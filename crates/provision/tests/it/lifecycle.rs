@@ -4208,6 +4208,19 @@ fn publish_with_sum(f: &Fake, tag: &str, line: &str) {
     give(f, tag, &files);
 }
 
+/// The release `tag` with a `.sha256` naming all zeros where the hash of
+/// `tarball` should be: refused as the sum that is not the one named.
+fn publish_bad(f: &Fake, tag: &str, tarball: &str) {
+    publish_with_sum(f, tag, &format!("{}  {tarball}\n", "0".repeat(64)));
+}
+
+/// The release `tag` signed by the seeded key of 23: neither the vendored
+/// key nor the fixture key holds it. The `tarball` is passed so both
+/// publish helpers share one shape.
+fn publish_other_key(f: &Fake, tag: &str, _tarball: &str) {
+    publish_of_key(f, tag, 23);
+}
+
 /// The factory's machine holds an instance.env that ends in `block`.
 fn runs_on(f: &Fake, block: &str) {
     f.port().file(
@@ -4643,40 +4656,70 @@ async fn a_release_that_fails_its_check_stops_before_any_change() {
 }
 
 /// The refused tarball of an upgrade never reaches root as an installer:
-/// the refusal comes at the install step, once `tehas update` has run, and
-/// root is never asked to run `install` and nothing of the refused
-/// release is pushed. The factory stays drained as it does for the
-/// step's other failures, which say to undrain it.
+/// the refusal comes at the install step, once `tehas update` has run, on
+/// the very path that runs the installer (the machine is not at the tag,
+/// so the install would fetch, push and run the release), and root is
+/// never asked to run `install` and nothing of the refused release is
+/// pushed. The refusal names the file it came from, and the factory stays
+/// drained as it does for the step's other failures, which say to undrain
+/// it.
 #[tokio::test]
 async fn a_refused_tarball_of_an_upgrade_runs_no_installer() {
-    let wrong = format!(
-        "{}  {}\n",
-        "0".repeat(64),
-        provision::layout::tehas_tarball("v2.31.0")
-    );
-    let f = upgradable("v2.30.0", "v2.31.0");
-    publish_with_sum(&f, "v2.31.0", &wrong);
-    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
-    assert_eq!(u.code, 1, "{}", u.e);
-    assert!(
-        u.e.contains("the factory stays drained"),
-        "the refusal says the factory is drained: {}",
-        u.e
-    );
-    // The refusal is at the install step: `tehas update` ran first.
-    at(&u.calls, &update_cmd("v2.31.0"));
-    assert!(
-        !u.calls.iter().any(|c| c.contains("/install --version")),
-        "root runs no installer of the refused release: {:#?}",
-        u.calls
-    );
-    assert!(
-        !u.calls
-            .iter()
-            .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
-        "nothing of the refused release is pushed: {:#?}",
-        u.calls
-    );
+    let tarball = provision::layout::tehas_tarball("v2.31.0");
+    for (why, publish, want) in [
+        (
+            "the sum is not the one the .sha256 names",
+            publish_bad as fn(&Fake, &str, &str),
+            tarball.as_str(),
+        ),
+        (
+            "the signature does not hold",
+            publish_other_key as fn(&Fake, &str, &str),
+            "the signature does not hold",
+        ),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        publish(&f, "v2.31.0", &tarball);
+        // The update did not move the machine to the tag: the install
+        // would fetch, push and run the release, and the refusal must
+        // stop it before any of that.
+        f.port().guest(|_, run, _, _| {
+            let at_tag = run.who == Who::Root
+                && run.cmd.program() == "sh"
+                && run
+                    .cmd
+                    .args()
+                    .last()
+                    .is_some_and(|a| a.starts_with("test \"$(readlink"));
+            at_tag.then(|| ran(1, b""))
+        });
+        let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+        assert_eq!(u.code, 1, "{why}: {}", u.e);
+        assert!(
+            u.e.contains(want),
+            "the refusal names what was refused ({why}): {}",
+            u.e
+        );
+        assert!(
+            u.e.contains("the factory stays drained"),
+            "the refusal says the factory is drained: {}",
+            u.e
+        );
+        // The refusal is at the install step: `tehas update` ran first.
+        at(&u.calls, &update_cmd("v2.31.0"));
+        assert!(
+            !u.calls.iter().any(|c| c.contains("/install --version")),
+            "root runs no installer of the refused release: {:#?}",
+            u.calls
+        );
+        assert!(
+            !u.calls
+                .iter()
+                .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+            "nothing of the refused release is pushed: {:#?}",
+            u.calls
+        );
+    }
 }
 
 /// The upgrade reaches the same download as `factory create`: when the
