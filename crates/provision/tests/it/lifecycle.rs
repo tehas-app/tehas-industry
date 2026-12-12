@@ -5406,11 +5406,13 @@ async fn a_resumed_upgrade_whose_update_fails_again_runs_no_root_step() {
 /// A resumed upgrade updates to the tag the machine already runs, so a
 /// same-tag update must keep the running release. The proof is the
 /// factory's own update module at the pinned tag, which the pull step
-/// vendored beside the kit: `go` answers with the version installed
-/// before it moves anything, the unpack returns at once when
+/// vendored beside the kit: the whole of `go`'s same-tag answer, one
+/// block of bytes, stands before its own calls to the download and unpack
+/// and to the switch, so a rerun at the tag answers where it is before it
+/// could move anything; the unpack returns at once when
 /// `versions/<tag>/VERSION` already names the tag, so nothing is fetched
-/// or unpacked again, the switch links `current` at `versions/<tag>` of
-/// that same tag, and the prune's `last_three` reads the history from the
+/// or unpacked again; the switch links `current` at `versions/<tag>` of
+/// that same tag; and the prune's `last_three` reads the history from the
 /// back and skips a repeated line, so the line a rerun appends keeps the
 /// same three versions kept.
 #[test]
@@ -5428,15 +5430,35 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
             .any(|l| l.split_whitespace().nth(2) == Some("console/ops/src/update/release.rs")),
         "the manifest names this file, so the vendored bytes are the tag's"
     );
-    // A same-tag `tehas update --to` answers where it is before it moves
-    // anything: no switch, no unpack, nothing was changed.
+    // The whole same-tag answer of `go`, one contiguous block: its test,
+    // its say, its plan tree, its return, none of them separable.
+    let answer = "if target == installed {\n        \
+                  say(&format!(\"release: {installed} is the version installed\"));\n        \
+                  plan.tree = current.display().to_string();\n        \
+                  return 0;\n    }";
+    let go = &update[update
+        .find("pub(crate) fn go(")
+        .expect("go names its function")..];
+    let go = &go[..go.find("pub(crate) fn undo(").expect("undo follows go")];
     assert!(
-        update.contains(
-            "if target == installed {\n        \
-             say(&format!(\"release: {installed} is the version installed\"));"
-        ),
-        "the update module holds no same-tag answer: {tag}"
+        go.contains(answer),
+        "the same-tag answer is no whole block before its return: {tag}"
     );
+    // And it stands before the calls that would move the host, so no
+    // rerun at its own tag reaches the unpack or the switch.
+    let answered = go.find(answer).unwrap();
+    for owed in [
+        "bring(site, host, &target, &tree, arch)",
+        "switch(host, &target)",
+    ] {
+        let called = go
+            .find(owed)
+            .unwrap_or_else(|| panic!("go never calls {owed}"));
+        assert!(
+            answered < called,
+            "the same-tag answer comes after {owed}, so a rerun can reach it: {tag}"
+        );
+    }
     // The unpack's early return: a version whose VERSION names the tag is
     // whole already, and is never fetched or unpacked again.
     assert!(
