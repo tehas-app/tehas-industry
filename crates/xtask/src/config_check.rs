@@ -285,6 +285,12 @@ fn pushed_form(
             slice_containers: f.cycles,
             plugins: &plugins,
             upstream: upstream.as_ref().map(|u| &u.lines),
+            // The render stands in for the login the install and the
+            // upgrade ask of GitHub, the word as the kit will name it.
+            // The command cannot ask: it renders settings, and never
+            // reaches GitHub.
+            bot_login: (upstream.is_some() && words.contains(&"adapter-upstream-login"))
+                .then_some(MILLWRIGHT_STAND_IN),
         },
     )
     .map_err(|e| at(format!("instance.env: {e}")))?;
@@ -529,6 +535,67 @@ mod tests {
             ),
             "{why}"
         );
+    }
+
+    /// The kit's words with the adapter upstream's word opened and the
+    /// word that loads the login's line opened with it, as the release
+    /// that reads the line will name it.
+    fn login_open() -> Vec<&'static str> {
+        let mut words = open();
+        words.push("adapter-upstream-login");
+        words
+    }
+
+    /// With the login's word open beside the upstream's the render opens
+    /// the block to its five lines: the login the gateway's minted tokens
+    /// act as, the command's stand-in for the one provision asks GitHub
+    /// for, quoted after the certificate's pair under the comment that
+    /// names it. Without the word the block stays the four lines, and
+    /// without the upstream's word the login's word alone writes nothing.
+    #[test]
+    fn the_render_writes_the_fifth_line_only_with_the_login_word() {
+        let (dir, s) = acme();
+        let mut named = listener(s, Some("gw.example.org"));
+        named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        client(&dir, named.factories.get_mut("acme-web").unwrap());
+        let plain = env(&named, &closed()).unwrap();
+        let four = env(&named, &open()).unwrap();
+        assert!(!four.contains("TEHAS_BOT_LOGIN"), "{four}");
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), four);
+        let size = "# Set by industry from the factory's size.\n";
+        let four_tail = format!(
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n{size}TEHAS_MAX_CYCLES=1\n",
+            "11".repeat(32),
+            "22".repeat(32)
+        );
+        let five_tail = format!(
+            "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+             TEHAS_BOT_LOGIN=\"{MILLWRIGHT_STAND_IN}\"\n{size}TEHAS_MAX_CYCLES=1\n",
+            "11".repeat(32),
+            "22".repeat(32)
+        );
+        assert!(four.ends_with(&four_tail), "{four}");
+        let five = env(&named, &login_open()).unwrap();
+        assert!(five.ends_with(&five_tail), "{five}");
+        // The five lines are the four with the comment naming the login and
+        // the line added beside the certificate's pair, nothing else
+        // changing.
+        assert_eq!(four, five.replace(&five_tail, &four_tail));
+        // The login's word names the line, never the upstream: with the
+        // upstream's word closed the render writes neither.
+        let mut closed_login = closed();
+        closed_login.push("adapter-upstream-login");
+        let none = env(&named, &closed_login).unwrap();
+        assert!(!none.contains("TEHAS_BOT_LOGIN"), "{none}");
+        assert_eq!(none, plain);
     }
 
     /// The p256 certificate and key of the settings' fixtures, copied into

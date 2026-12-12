@@ -1949,6 +1949,11 @@ pub struct UpgradeFiles {
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
+/// `upstream` carries the login the tokens the gateway mints act as
+/// beside its four lines, when one is given ([`settings::view::Pushed::bot_login`]):
+/// the caller looked it up before the bump, and gives it only when the
+/// kit's words open the word that loads the line. The four lines with
+/// no login push the block exactly as it was.
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,
@@ -1956,8 +1961,12 @@ pub fn upgrade_files(
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
-    upstream: Option<&[String; 4]>,
+    upstream: Option<(&[String; 4], Option<&str>)>,
 ) -> Result<UpgradeFiles, String> {
+    let (upstream, bot_login) = match upstream {
+        Some((lines, login)) => (Some(lines), login),
+        None => (None, None),
+    };
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
     let text =
@@ -1977,8 +1986,9 @@ pub fn upgrade_files(
             // upstream's settings first and stops on them (tehas-factory's
             // operator spec, revision 14), and then the lines the machine
             // carries now ([`upstream_on_machine`]), which its units agree
-            // with (decision 1312).
+            // with (decision 1312). The login goes with them, never alone.
             upstream,
+            bot_login,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -3553,6 +3563,15 @@ fn client_key_on_machine(user: &str) -> String {
     format!("{}/client.key", client_dir(user))
 }
 
+/// The kit word that says the factory's tehas loads a `TEHAS_BOT_LOGIN`
+/// line in its `instance.env`, so the fifth line of the adapter
+/// upstream's block may be written beside the four. The vendored kit's
+/// release does not know the word and refuses to load a file that holds
+/// the line, so until the factory's release adds it the block stays the
+/// four lines. The settings write their line for it only when
+/// [`upstream_push`] has given the four and the words hold this word.
+pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
@@ -4028,6 +4047,20 @@ pub fn install<R: Runner>(
     // tehas setup, after the machine.
     let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
     let app = apps.app.clone();
+    // The login the tokens the gateway mints act as, the fifth line of
+    // the adapter upstream's block: written only when the four are
+    // written and the kit's words open the word that loads the line. The
+    // factory's own millwright login when it has one, else industry's
+    // app's, asked here, before anything is touched, as every other read
+    // of the create is.
+    let bot_login = if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) {
+        Some(match &apps.millwright {
+            Some(login) => login.clone(),
+            None => crate::github::login(runner, &apps.industry)?,
+        })
+    } else {
+        None
+    };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
     let pushed_env = settings::view::instance_env(
@@ -4040,6 +4073,7 @@ pub fn install<R: Runner>(
             slice_containers: f.cycles,
             plugins: &plugin_lines,
             upstream: upstream.as_ref().map(|u| &u.lines),
+            bot_login: bot_login.as_deref(),
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;

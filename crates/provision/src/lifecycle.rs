@@ -824,6 +824,19 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         None => None,
     };
+    // The login the tokens the gateway mints act as, the fifth line of
+    // the adapter upstream's block, asked here with the other pre-bump
+    // checks: a login industry cannot read stops the upgrade with
+    // factory.toml as it was and the factory not drained. It is due only
+    // when a push is to write it ([`bot_login_of`]).
+    let bot_login = bot_login_of(
+        runner,
+        settings,
+        f,
+        &target,
+        tag.unwrap_or(&f.tag),
+        running.as_ref().and_then(|from| from.as_deref()),
+    )?;
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -853,7 +866,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to),
+        (running, to, bot_login.as_deref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -870,6 +883,50 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ));
     }
     done
+}
+
+/// The login the tokens the gateway mints act as, the fifth line of the
+/// adapter upstream's block: Some when a push is to write it, that is,
+/// when the kit's words hold the word that opens the line
+/// ([`create::ADAPTER_UPSTREAM_LOGIN`]) and either the release the
+/// machine will follow (`follow`) or the one it runs (`running`) takes
+/// the four lines ([`create::upstream_push`]). None while either fails:
+/// a kit that refuses to load the line gets none, and a factory that
+/// takes no upstream gets no fifth line whatever its words. The login of
+/// industry's app is asked here, before the bump, as every other pre-bump
+/// check is asked: a refusal stops the upgrade with factory.toml as it
+/// was and the factory not drained.
+fn bot_login_of<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    target: &Upgrade<'_>,
+    follow: &str,
+    running: Option<&str>,
+) -> Result<Option<String>, Stop> {
+    let words = runner.kit_words();
+    if !words.contains(&create::ADAPTER_UPSTREAM_LOGIN) {
+        return Ok(None);
+    }
+    let takes = |release: &str| {
+        create::upstream_push(settings, f, &words, release)
+            .map(|upstream| upstream.is_some())
+            .map_err(Stop::Settings)
+    };
+    let mut on_path = takes(follow)?;
+    if let Some(running) = running {
+        on_path |= takes(running)?;
+    }
+    if !on_path {
+        return Ok(None);
+    }
+    let all = create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
+    let id = settings::app_id(settings).map_err(Stop::Settings)?;
+    let key = settings::app_key(&all).map_err(Stop::Settings)?;
+    let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
+    crate::github::login(runner, &app)
+        .map(Some)
+        .map_err(Stop::Failed)
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path
@@ -930,7 +987,10 @@ async fn move_at<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    (running, to): (Option<Option<String>>, &str),
+    // `bot_login`, the login the gateway's minted tokens act as, comes
+    // with the tags: the caller asked it before the bump, and it joins
+    // the upstream's block alone with the four lines.
+    (running, to, bot_login): (Option<Option<String>>, &str, Option<&str>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1121,7 +1181,9 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                was.as_ref(),
+                // The login the caller looked up before the bump comes
+                // with the four lines as one, never alone.
+                was.as_ref().map(|was| (was, bot_login)),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

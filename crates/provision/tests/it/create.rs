@@ -5618,6 +5618,80 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     );
 }
 
+/// The vendored kit's words with the adapter upstream's word opened and
+/// the word that loads the login's line opened with it, as the release
+/// that reads the line will name it.
+fn login_open() -> Vec<&'static str> {
+    let mut words = upstream_open();
+    words.push("adapter-upstream-login");
+    words
+}
+
+/// The block the push writes when the login's word stands open too: the
+/// five lines under the comment that names the login, and the size's
+/// line after it.
+const LOGIN_BLOCK: &str = "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+     TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+     TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
+     2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+     TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+     # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
+
+/// With the login's word open beside the upstream's, the create opens the
+/// block to its five lines: the login the gateway's minted tokens act as
+/// goes after the certificate's pair, quoted, under the comment that
+/// names it, and the login is the industry App's, looked up as the other
+/// reads of the create are, before anything is touched.
+#[test]
+fn with_the_login_word_open_a_create_writes_the_fifth_line_and_asks_the_login() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(login_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
+    assert!(
+        fake.logins.borrow().contains(&APP_ID),
+        "the login of industry's App was asked: {:?}",
+        fake.logins.borrow()
+    );
+}
+
+/// Without the login's word the block is the four lines, byte for byte,
+/// and no login is asked: neither the upstream's word alone nor the
+/// login's word without it brings the fifth line or its lookup.
+#[test]
+fn a_create_without_the_login_word_writes_no_fifth_line_and_asks_none() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(
+        fake.logins.borrow().is_empty(),
+        "{:?}",
+        fake.logins.borrow()
+    );
+    // The login's word names the line, never the upstream: with the
+    // upstream's word closed nothing is written and nothing is asked,
+    // whatever the other word says.
+    let mut closed = closed_words();
+    closed.push("adapter-upstream-login");
+    assert!(!closed.contains(&factory_api::ADAPTER_UPSTREAM));
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+    assert!(
+        fake.logins.borrow().is_empty(),
+        "{:?}",
+        fake.logins.borrow()
+    );
+}
+
 /// With the word open, a create of a factory whose tag is before the
 /// vendored kit's keeps the App key path, byte for byte as with the word
 /// closed: the release it puts the factory on would stop on the pair, and

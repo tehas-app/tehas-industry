@@ -3,7 +3,9 @@
 //! the listener's host name and port as an https address,
 //! `TEHAS_ADAPTER_UPSTREAM_SPKI`, the sha256 of the listener's server key,
 //! the current and, before a rotation, the next, and the paths of the
-//! factory's client certificate and key on its machine. A factory pins the
+//! factory's client certificate and key on its machine, and, for a
+//! factory whose kit loads it, a fifth line with the login the gateway's
+//! minted tokens act as ([`BOT_LOGIN`]). A factory pins the
 //! gateway by that set and the name (the owner's ruling on #1773 of
 //! 2026-11-25).
 //!
@@ -31,6 +33,14 @@ const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
 const UPSTREAM_CERT: &str = "TEHAS_ADAPTER_UPSTREAM_CERT";
 /// The key of the client key's path on the factory's machine.
 const UPSTREAM_CERT_KEY: &str = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY";
+/// The key of the login the gateway's minted tokens act as, in a
+/// factory's instance.env: the fifth line of the adapter upstream's
+/// block, the login its pushes carry. Written with the four above, and
+/// only when the factory's kit names the word that says it loads the
+/// line, which provision holds beside the upstream's own word. A kit
+/// that does not know that word refuses to load an instance.env holding
+/// the line, so it goes to no factory whose release has not added it.
+const BOT_LOGIN: &str = "TEHAS_BOT_LOGIN";
 /// The port an https address leaves out.
 const HTTPS_PORT: u16 = 443;
 
@@ -1059,6 +1069,27 @@ pub(crate) fn pins_value(pins: &[[u8; 32]]) -> Result<String, String> {
             pins.len()
         )),
     }
+}
+
+/// The fifth line of the adapter upstream's block, `TEHAS_BOT_LOGIN=<login>`,
+/// the login the gateway's minted tokens act as and the factory's pushes
+/// therefore carry. Refused, naming the login, is one that does not end in
+/// `[bot]` with before it a slug the queue's rule takes
+/// ([`queue::login::is_login`]): the mint answers only such logins, and a
+/// login it could not answer as never reaches a factory's instance.env.
+/// [`instance_env`](crate::view::instance_env) quotes the value as it does
+/// the four above; the line reaches a factory only beside them, and only
+/// once its kit's words open the word that loads it.
+pub(crate) fn bot_login_line(login: &str) -> Result<String, String> {
+    let slug = login.strip_suffix("[bot]").ok_or_else(|| {
+        format!("{login:?} is not a bot login: a login a mint acts as ends [bot]")
+    })?;
+    if !queue::login::is_login(slug) {
+        return Err(format!(
+            "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
+        ));
+    }
+    Ok(format!("{BOT_LOGIN}={login}"))
 }
 
 fn hex(pin: &[u8; 32]) -> String {
