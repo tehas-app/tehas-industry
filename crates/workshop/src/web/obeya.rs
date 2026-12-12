@@ -1633,7 +1633,7 @@ impl App {
             }
             // A claim can wait for the write lock, so it runs on a
             // blocking thread of its own, with owned copies of its
-            // arguments: a waiting press holds no async task with it.
+            // arguments: a waiting claim holds no async task with it.
             // A thread that ends in a panic answers as a store error.
             let store = Arc::clone(&self.store);
             let factory = f.to_owned();

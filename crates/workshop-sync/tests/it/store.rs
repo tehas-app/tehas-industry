@@ -1389,21 +1389,30 @@ fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
     let (held_tx, held_rx) = std::sync::mpsc::channel::<Result<std::time::Instant, String>>();
     let p2 = p.clone();
     let writer = std::thread::spawn(move || -> Result<(), String> {
-        let held = (|| -> Result<std::time::Instant, String> {
-            let w = rusqlite::Connection::open(&p2).map_err(|e| format!("writer open: {e}"))?;
-            w.execute_batch("BEGIN IMMEDIATE")
-                .map_err(|e| format!("writer begin: {e}"))?;
-            // The moment the lock is held: the law's clock starts here.
-            let at = std::time::Instant::now();
-            std::thread::sleep(std::time::Duration::from_secs(6));
-            w.execute_batch("COMMIT")
-                .map_err(|e| format!("writer commit: {e}"))?;
-            Ok(at)
-        })();
-        // Report the lock with its moment, or the writer's own error
-        // when it failed before taking the lock.
-        let _ = held_tx.send(held.clone());
-        held.map(|_| ())
+        let taken = rusqlite::Connection::open(&p2)
+            .map_err(|e| format!("writer open: {e}"))
+            .and_then(|w| {
+                w.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|e| format!("writer begin: {e}"))?;
+                Ok(w)
+            });
+        // Report the lock the moment it is held, so the claim starts
+        // while the writer still holds it and the law's clock starts
+        // here; or report the writer's own error when it failed before
+        // taking the lock.
+        let w = match taken {
+            Ok(w) => {
+                let _ = held_tx.send(Ok(std::time::Instant::now()));
+                w
+            }
+            Err(e) => {
+                let _ = held_tx.send(Err(e.clone()));
+                return Err(e);
+            }
+        };
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        w.execute_batch("COMMIT")
+            .map_err(|e| format!("writer commit: {e}"))
     });
     let held_at = held_rx
         .recv_timeout(std::time::Duration::from_secs(30))
