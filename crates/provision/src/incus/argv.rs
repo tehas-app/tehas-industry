@@ -381,8 +381,9 @@ pub fn host_as_user(user: &str, cmd: &[String]) -> HostLine {
 
 /// The line that asks the host for the uid of `user`: `id -u <user>`,
 /// whose answer [`uid_of_answer`] reads. A caller of
-/// [`host_as_user_from`] asks it through its runner when the process is
-/// neither root nor that user.
+/// [`host_as_user_from`] asks it through its runner of every non root
+/// process whose own uid is known: the answer is how the user is
+/// recognised, so that user is asked of the host like any other caller.
 pub(crate) fn uid_of_line(user: &str) -> HostLine {
     HostLine {
         program: "id",
@@ -410,17 +411,19 @@ pub(crate) fn uid_of_answer(stdout: &[u8]) -> Option<u32> {
 /// Root, and a process whose uid the machine did not say, take the one
 /// runuser line of [`host_as_user`] and ask nothing of the host first:
 /// root never runs a command itself in files another user owns, and an
-/// unknown caller is put on the line the machine's own runuser will
-/// refuse rather than on a guessed one. A process that is that user runs
+/// unknown caller gets the runuser line, which the machine lets through
+/// only for root, rather than a guessed direct one. A process that is
+/// that user runs
 /// the command itself, `cmd`'s first word the program: the machine's
 /// runuser refuses every caller that is not root, that user among them,
 /// so that user's own tools are what may read files of their own. Anyone
-/// else is refused by name, told who it runs as, who the user is and its
-/// uid, and to run the command with sudo or as that user. The order is
+/// else is refused by name, told who it runs as, who the user is, its
+/// uid where the host answers it, and to run the command with sudo or as
+/// that user. The order is
 /// the safety: root is decided before any question to the host, so an
 /// answer to that question that the caller controls can only ever send a
 /// non root caller to run the command as itself.
-pub fn host_as_user_from(
+pub(crate) fn host_as_user_from(
     me: Option<u32>,
     user: &str,
     user_uid: impl FnOnce() -> Option<u32>,
@@ -875,5 +878,130 @@ mod tests {
             init_storage().argv(),
             ["incus", "admin", "init", "--preseed"]
         );
+    }
+
+    /// The git words the checkout check asks, its file left out so no
+    /// name of a settings file is spelled outside the settings code. The
+    /// words come through the owner of git's argv, so no law here spells
+    /// the git word either.
+    fn checkout_words() -> Vec<String> {
+        crate::create::strings(&argv_owners::git_argv(&[
+            "-C",
+            "/r",
+            "status",
+            "--porcelain",
+        ]))
+    }
+
+    /// The arguments of the runuser line of [`host_as_user`] around
+    /// `cmd`, for the laws that hold a caller to that one line.
+    fn runuser_args(cmd: &[String]) -> Vec<String> {
+        let mut args = words(&["-u", "industry", "--"]);
+        args.extend(cmd.iter().cloned());
+        args
+    }
+
+    /// Root never runs a command itself in files another user owns, so
+    /// its line is the runuser one, and that line may rest on no answer
+    /// the host could give: the uid of the user is never asked, so no
+    /// answer, false or otherwise, can steer root onto the direct path.
+    #[test]
+    fn root_takes_the_runuser_line_and_asks_no_uid() {
+        let asked = std::cell::Cell::new(false);
+        let cmd = checkout_words();
+        let (program, args) = host_as_user_from(
+            Some(0),
+            "industry",
+            || {
+                asked.set(true);
+                Some(0)
+            },
+            &cmd,
+        )
+        .unwrap();
+        assert_eq!(program, "runuser");
+        assert_eq!(args, runuser_args(&cmd));
+        assert!(!asked.get(), "root's line rests on no answer of the host");
+    }
+
+    /// A process whose own uid the machine did not say is not known safe
+    /// to run the command itself in files another user owns, and not
+    /// known not to be root: it takes the runuser line, which the
+    /// machine lets through for root alone, rather than a direct run on
+    /// a guess. The line rests on no answer of the host: the uid of the
+    /// user is never asked, so no answer can move this caller onto the
+    /// direct path either.
+    #[test]
+    fn a_process_the_machine_cannot_name_takes_the_runuser_line_and_asks_no_uid() {
+        let asked = std::cell::Cell::new(false);
+        let cmd = checkout_words();
+        let (program, args) = host_as_user_from(
+            None,
+            "industry",
+            || {
+                asked.set(true);
+                Some(1000)
+            },
+            &cmd,
+        )
+        .unwrap();
+        assert_eq!(program, "runuser");
+        assert_eq!(args, runuser_args(&cmd));
+        assert!(
+            !asked.get(),
+            "the line for an unknown caller rests on no answer of the host"
+        );
+    }
+
+    /// The machine's runuser refuses every caller that is not root, that
+    /// user among them, so that user's own tools are what may read files
+    /// of their own: the command runs itself, `cmd`'s first word the
+    /// program.
+    #[test]
+    fn a_process_that_is_the_user_runs_the_command_itself() {
+        let cmd = checkout_words();
+        let (program, args) =
+            host_as_user_from(Some(1000), "industry", || Some(1000), &cmd).unwrap();
+        assert_eq!(
+            program,
+            argv_owners::GIT_PROGRAM,
+            "the first word is the program"
+        );
+        assert_eq!(args, cmd[1..].to_vec(), "the rest are its arguments");
+    }
+
+    /// A third process may not drive a check that answers whether root
+    /// later acts on files that user can write: it is refused before the
+    /// command runs, and the refusal names both, so the caller can see
+    /// who it is and who it needs.
+    #[test]
+    fn a_third_caller_is_refused_naming_both_uids() {
+        let cmd = checkout_words();
+        let e = host_as_user_from(Some(1000), "industry", || Some(1001), &cmd).unwrap_err();
+        assert!(e.contains("1000"), "names who it runs as: {e}");
+        assert!(e.contains("1001"), "names the user's uid: {e}");
+        assert!(e.contains("industry"), "names the user it needs: {e}");
+        assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// A host that gives no uid for the user is no ground for a direct
+    /// run either: the caller is refused by name, and the refusal says
+    /// the uid is one the host does not say rather than naming one.
+    #[test]
+    fn a_third_caller_is_refused_when_the_host_gives_no_uid() {
+        let cmd = checkout_words();
+        let e = host_as_user_from(Some(1000), "industry", || None, &cmd).unwrap_err();
+        assert!(e.contains("1000"), "names who it runs as: {e}");
+        assert!(e.contains("industry"), "names the user it needs: {e}");
+        assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// A run with no command has no first word to make the program: it
+    /// is refused by name rather than run as an empty line.
+    #[test]
+    fn an_empty_command_is_refused_by_name() {
+        let e = host_as_user_from(Some(1000), "industry", || Some(1000), &[]).unwrap_err();
+        assert!(e.contains("industry"), "names the user it was for: {e}");
+        assert!(e.contains("no command"), "says what was missing: {e}");
     }
 }
