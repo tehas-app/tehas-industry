@@ -360,6 +360,46 @@ fn retag_changes_the_top_level_tag_only() {
     );
 }
 
+// --- the listener certificate edit ----------------------------------------
+
+/// `adapter_cert_set` changes that one line and nothing else: the file's
+/// comments, blank lines and every other key stay byte for byte, only the
+/// quoted path of `adapter_cert` differs. This is the edit a test of the
+/// shipped example makes to give the copied settings a listener
+/// certificate they can read.
+#[test]
+fn the_adapter_cert_edit_changes_only_that_line_and_keeps_the_rest() {
+    let d = testing::TestDir::new("industry-adapter-cert");
+    let text = "# The host and its gateway.\n\
+                [github]\napp_id = 123456\n\n\
+                [gateway]\nlisten = \"192.0.2.1:8480\"\n\
+                # the listener's own certificate, as the guide has it\n\
+                adapter_cert = \"/etc/industry/adapter/cert.pem\"\n\
+                adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    std::fs::write(d.join("industry.toml"), text).unwrap();
+    let cert = d.join("adapter-cert.pem");
+    std::fs::write(&cert, b"the edit reads no file\n").unwrap();
+    let got = settings::adapter_cert_set(d.as_ref(), &cert).unwrap();
+    assert_eq!(got, d.join("industry.toml"), "the settings' own file");
+    let want = text.replace(
+        "adapter_cert = \"/etc/industry/adapter/cert.pem\"",
+        &format!("adapter_cert = \"{}\"", cert.display()),
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("industry.toml")).unwrap(),
+        want,
+        "only the certificate's line changed, the rest byte for byte"
+    );
+    // A file with no line to set is refused, and stays as it was.
+    let none = testing::TestDir::new("industry-adapter-cert-none");
+    std::fs::write(none.join("industry.toml"), "[github]\napp_id = 1\n").unwrap();
+    assert!(settings::adapter_cert_set(none.as_ref(), &cert).is_err());
+    assert_eq!(
+        std::fs::read_to_string(none.join("industry.toml")).unwrap(),
+        "[github]\napp_id = 1\n"
+    );
+}
+
 // --- the settings' own: no link into the checkout -------------------------
 
 // An edit reads and writes the settings' own files: a link in the

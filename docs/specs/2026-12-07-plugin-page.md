@@ -541,7 +541,7 @@ security change, it is one.
    are proposed here; the words are internal and naming them is the
    implementation's. The feature words `plugin-fleet` and `plugin-list`
    are proposed to the factory, whose words they are; the signed
-   v2.1.0-beta.1 kit names neither, so a factory of it is managed with
+   v2.1.0-beta.3 kit names neither, so a factory of it is managed with
    no plugin line and no approval.
 3. **The adapter row.** The page reads a plugin whose kind is
    `adapter` and never turns or moves it: its selector stays internal

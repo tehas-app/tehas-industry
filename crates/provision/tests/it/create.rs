@@ -74,8 +74,10 @@ struct Fake {
     port: FakeMachines,
     /// What the machine's commands share with the test.
     guest: Arc<Mutex<Guest>>,
-    /// The kit's feature words the push is held to, when a test opens one
-    /// the vendored kit does not list; the kit's own otherwise.
+    /// The kit's feature words the push is held to: the kit's own with
+    /// the upstream's word closed when a test names no list of its own,
+    /// the kit's own alone when it names None, and the words of a fixture
+    /// when it names some.
     words: RefCell<Option<Vec<&'static str>>>,
     /// The words of the checkout's own `api/features.txt`, which the fake
     /// clone writes into the checkout it makes, when a test says them.
@@ -205,7 +207,10 @@ impl Default for Fake {
             code: Code::default(),
             port,
             guest,
-            words: RefCell::default(),
+            // The everyday run: the push is held to the kit's words with
+            // the upstream's closed, as on a kit that does not list it.
+            // The laws of the upstream path name their own words.
+            words: RefCell::new(Some(closed_words())),
             clone_features: RefCell::default(),
         }
     }
@@ -5485,6 +5490,16 @@ fn upstream_open() -> Vec<&'static str> {
     words
 }
 
+/// The vendored kit's words with the adapter upstream's word taken out:
+/// the fixture of a kit that keeps the upstream closed, as the vendored
+/// kit did before v2.1.0-beta.3.
+fn closed_words() -> Vec<&'static str> {
+    factory_api::kit_words()
+        .into_iter()
+        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
+        .collect()
+}
+
 /// A create of a fresh release machine, the push held to `words` (the
 /// vendored kit's when None).
 fn create_held_to(
@@ -5511,17 +5526,23 @@ fn setup_line(fake: &Fake) -> String {
         .expect("setup ran")
 }
 
-/// With the word closed, as on the vendored v2.1.0-beta.1 kit, a named
-/// adapter listener changes nothing a create does: the pushed
-/// instance.env, the setup arguments, and the App key's push and its
-/// removal are those of a gateway with no adapter listener, byte for byte.
+/// With the word closed, as on a kit whose words lack it (the fixture:
+/// the vendored kit's words with the word taken out), a named adapter
+/// listener changes nothing a create does: the pushed instance.env, the
+/// setup arguments, and the App key's push and its removal are those of a
+/// gateway with no adapter listener, byte for byte.
 #[test]
 fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
-    assert!(!factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    assert!(!closed_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let d = Dirs::new();
-    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), None);
+    let closed = Some(closed_words());
+    let (plain, r) = create_held_to(
+        &d,
+        &beside(&d, adapter_gateway(None, None, &[])),
+        closed.clone(),
+    );
     r.unwrap();
-    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), closed);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&named);
     assert_eq!(env, Dirs::instance_env_pushed(&plain));
@@ -5606,7 +5627,7 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
     let d = Dirs::new();
     let mut s = beside(&d, named_listener());
     s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
-    let (closed, r) = create_held_to(&d, &s, None);
+    let (closed, r) = create_held_to(&d, &s, Some(closed_words()));
     r.unwrap();
     let (open, r) = create_held_to(&d, &s, Some(upstream_open()));
     r.unwrap();
@@ -5783,7 +5804,10 @@ fn a_failed_apply_puts_the_key_back_and_not_the_copy_given_to_setup() {
 /// with the word open for a factory whose tag is before the kit's.
 #[test]
 fn without_the_pair_a_create_leaves_the_app_key_in_place() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (words, tag) in [
+        (Some(closed_words()), PAST_THE_KIT),
+        (Some(upstream_open()), "v2.0.0"),
+    ] {
         let d = Dirs::new();
         let (fake, mut s) = on_the_key_path(&d);
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
@@ -5824,6 +5848,93 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         s.gateway = g;
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+        assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
+        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+        assert!(fake.pushed().is_empty(), "nothing pushed");
+    }
+}
+
+/// The vendored kit's own words open the upstream, so a create held to no
+/// list of its own writes all four lines beside [`named_listener`], after
+/// the app's line and before the size's, pushes the factory's client
+/// certificate and key as root's to root's place for them, and setup is
+/// given no key and no app.
+#[test]
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
+    assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert_eq!(
+        env.lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .count(),
+        4,
+        "{env}"
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        client_pushes(&calls),
+        [
+            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
+            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+        ],
+        "{calls:#?}"
+    );
+    let client = d.client();
+    let pushed = fake.pushed();
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_CERT}")].as_bytes(),
+        client.cert_bytes,
+        "the certificate as its file holds it"
+    );
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_KEY}")].as_bytes(),
+        client.key_bytes,
+        "the key as its file holds it"
+    );
+    let setup = setup_line(&fake);
+    assert!(!setup.contains("--app-"), "{setup}");
+    // The root step of this create: the release's installer, given the
+    // four options of the four lines before the user, byte for byte as
+    // the values of the pushed lines, as the upstream_open() laws hold.
+    let values = upstream_values(&env);
+    let install = format!("{RELEASE_DIR}/install");
+    let ran = argv_of(&fake, &install);
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    let mut want: Vec<String> = [
+        "sh",
+        install.as_str(),
+        "--version",
+        PAST_THE_KIT,
+        "--from",
+        RELEASE_DIR,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    want.extend(upstream_options(&values));
+    want.push("tehas".to_owned());
+    assert_eq!(ran[0], want, "the installer ran with the four options");
+}
+
+/// With the vendored kit's own words and no upstream to give, a create
+/// stops with why before anything is asked or pushed, and never falls back
+/// to the App key path: no gateway, a gateway with no adapter listener,
+/// and a listener with no name.
+#[test]
+fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_machine() {
+    for g in [
+        None,
+        Some(adapter_gateway(None, None, &[])),
+        Some(adapter_gateway(Some("192.0.2.1:8481"), None, &[])),
+    ] {
+        let d = Dirs::new();
+        let mut s = d.release();
+        s.gateway = g;
+        let why = settings::view::adapter_upstream(&s, None).unwrap_err();
+        let (fake, r) = create_held_to(&d, &s, None);
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
         assert!(fake.pushed().is_empty(), "nothing pushed");
@@ -5885,7 +5996,7 @@ const UPSTREAM_REFUSED: &str =
 #[test]
 fn a_create_refuses_a_hand_written_upstream_line_by_name() {
     for (name, value) in UPSTREAM_LINES {
-        for words in [None, Some(upstream_open())] {
+        for words in [Some(closed_words()), Some(upstream_open())] {
             let d = Dirs::new();
             let env = d.repo.join("factories/acme-web/instance.env");
             std::fs::write(&env, format!("{ENV}{name}={value}\n")).unwrap();
@@ -6024,17 +6135,22 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
 }
 
 /// With the word closed, and with the word open for a release before the
-/// kit's, a create touches nothing under `/etc/tehas`.
+/// kit's (the closed reading on the fixture: the vendored kit's words with
+/// the word taken out, as they were before v2.1.0-beta.3), a create touches
+/// nothing under `/etc/tehas`.
 #[test]
 fn off_the_upstream_path_a_create_pushes_no_client_file() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (closed, words, tag) in [
+        (true, closed_words(), PAST_THE_KIT),
+        (false, upstream_open(), "v2.0.0"),
+    ] {
         let d = Dirs::new();
         let mut s = beside(&d, named_listener());
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-        let (fake, r) = create_held_to(&d, &s, words.clone());
+        let (fake, r) = create_held_to(&d, &s, Some(words.clone()));
         r.unwrap();
         let calls = fake.calls();
-        if words.is_none() {
+        if closed {
             assert!(
                 !calls.iter().any(|c| c.contains("/etc/tehas")),
                 "{tag}: {calls:#?}"
@@ -6408,15 +6524,17 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
     }
 }
 
-/// With the word closed, and with the word open for a release before the
-/// kit's, the installer's arguments are today's, byte for byte.
+/// With the word closed (the fixture: the vendored kit's words with the
+/// word taken out, as they were before v2.1.0-beta.3), and with the word
+/// open for a release before the kit's, the installer's arguments are
+/// today's, byte for byte.
 #[test]
 fn off_the_upstream_path_the_installer_is_given_no_option() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (words, tag) in [(closed_words(), PAST_THE_KIT), (upstream_open(), "v2.0.0")] {
         let d = Dirs::new();
         let mut s = beside(&d, named_listener());
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-        let (fake, r) = create_held_to(&d, &s, words);
+        let (fake, r) = create_held_to(&d, &s, Some(words));
         r.unwrap();
         let install = format!("{RELEASE_DIR}/install");
         assert_eq!(
@@ -6475,12 +6593,13 @@ fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
     );
 }
 
-/// With the word closed, `bootstrap.sh root` is given the user alone, as
-/// today.
+/// With the word closed (the fixture: the vendored kit's words with the
+/// word taken out, as they were before v2.1.0-beta.3), `bootstrap.sh root`
+/// is given the user alone, as today.
 #[test]
 fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
     let d = Dirs::new();
-    let fake = checkout_create(&d, None);
+    let fake = checkout_create(&d, Some(closed_words()));
     assert_eq!(
         argv_of(&fake, "./bootstrap.sh root"),
         [["./bootstrap.sh", "root", "tehas"]

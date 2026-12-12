@@ -850,6 +850,9 @@ fn settings_repo(d: &TestDir, with_chat: bool) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.path().join("repo");
     copy_tree(&example, &repo);
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     if with_chat {
         with_a_server(&repo.join("industry.toml"));
         append(

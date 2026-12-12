@@ -187,12 +187,15 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// The factory takes `TEHAS_ADAPTER_UPSTREAM` and
 /// `TEHAS_ADAPTER_UPSTREAM_SPKI` and reaches the gateway's adapter
 /// listener through them (tehas-factory's operator spec, parts 5.2 and
-/// 10.4; #1773). Industry's push writes the pair only when the vendored
-/// kit's words ([`kit_words`]) list this word, never the live factory's
-/// `tehas api`: the v2.1.0-beta.1 kit's do not, and its settings rules
-/// stop every command that sets either. It is in none of [`NEEDED`],
-/// [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory without it is managed on
-/// the App key path.
+/// 10.4; #1773). Industry's push writes the four lines, the paths of
+/// the factory's client certificate and key beside the two named here,
+/// only when the vendored kit's words ([`kit_words`]) list this word,
+/// never the live factory's `tehas api`: the vendored v2.1.0-beta.3
+/// kit's do. The listener comes from the host's `[gateway]`, a factory
+/// names no upstream of its own, and the lines go only to a factory on
+/// a release at or past the kit's tag. It is
+/// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
+/// whose words lack it is managed on the App key path.
 pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
 
 /// The vendored kit's `api/features.txt`, the words of the kit's release.
@@ -1354,18 +1357,17 @@ impl AdapterState {
     }
 }
 
-/// The factory's adapter row: the top-level `adapter` of
-/// `tehas plugin --json`, beside `api` and `plugins` (tehas
-/// `api/plugin.schema.json`). The type is closed as that schema is, so a
-/// field tehas adds must be added here too; the row is read whole or it
-/// does not read. Building with the plugins (docs/contract.md, "What is
-/// building"): the tehas release that ships the row fixes its shape.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The factory's adapter row: the plugin of kind `adapter` in the answer
+/// of `tehas plugin --json`, the adapter this release pins, with its tag,
+/// its commit and the two digests of its package (tehas
+/// `api/plugin.schema.json`, shipped by the v2.1.0-beta.3 kit). The shape
+/// is closed as that schema is, so a field tehas adds must be added here
+/// too; the row is read whole or it does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterRow {
-    /// The marker tehas prints beside the row. Kept to the crate: a row
-    /// that does not say `adapter` does not read, and industry has no
-    /// other use for the word.
+    /// The marker tehas prints on the row. Kept to the crate: the row is
+    /// the plugin that says `adapter`, and industry has no other use for
+    /// the word.
     pub(crate) kind: String,
     /// The release tag of the adapter, as the factory names it.
     pub tag: String,
@@ -1381,15 +1383,55 @@ pub struct AdapterRow {
 }
 
 /// The answer of `tehas plugin --json`, read for its adapter row alone:
-/// the plugins list is not read, and what tehas adds beside the two
-/// fields this reads says nothing of the row.
+/// the row is the plugin of kind `adapter`, and the plugins beside it are
+/// not read: what they print of their pins and grants says nothing of the
+/// row. The top-level `adapter`, the name of the adapter the release's
+/// selector picks, is not read either: the row itself answers whether the
+/// adapter may run, whichever name the pick prints.
 #[derive(Deserialize)]
 struct PluginAnswer {
     api: V1,
-    /// None when the factory prints no row: no field at all, or a null
-    /// one. Both say the factory reports no adapter.
     #[serde(default)]
-    adapter: Option<AdapterRow>,
+    plugins: Vec<serde_json::Value>,
+}
+
+/// One answer's adapter row, held to the kit's closed schema: every field
+/// `api/plugin.schema.json` requires of the plugin of kind `adapter` is
+/// here, and a field tehas adds must be added here too. Only the fields
+/// [`AdapterRow`] keeps are read: a row of another shape does not read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdapterEntry {
+    #[serde(rename = "name")]
+    _name: String,
+    kind: String,
+    #[serde(rename = "url")]
+    _url: Option<String>,
+    #[serde(default, rename = "annex")]
+    _annex: Option<String>,
+    commit: Option<String>,
+    tag: Option<String>,
+    asset_sha256: Option<String>,
+    component_sha256: Option<String>,
+    #[serde(rename = "grants")]
+    _grants: Vec<String>,
+    state: AdapterState,
+    #[serde(rename = "refusal")]
+    _refusal: Option<String>,
+    #[serde(rename = "manifest_sha256")]
+    _manifest_sha256: Option<String>,
+    #[serde(rename = "package_sha256")]
+    _package_sha256: Option<String>,
+    #[serde(rename = "vetted_serial")]
+    _vetted_serial: Option<u64>,
+    #[serde(rename = "standing")]
+    _standing: String,
+    #[serde(rename = "standing_why")]
+    _standing_why: Option<String>,
+    #[serde(rename = "last_run")]
+    _last_run: Option<serde_json::Value>,
+    #[serde(rename = "tokens_today")]
+    _tokens_today: u64,
 }
 
 /// Whether `s` is exactly `n` lower hex characters: the shape tehas's own
@@ -1410,29 +1452,39 @@ fn does_not_read(why: impl std::fmt::Display) -> Error {
 
 impl AdapterRow {
     /// `tehas plugin --json` read for its adapter row: Some for the row,
-    /// None when the factory reports none, and the words that say what
-    /// does not read. A row of another kind, of an unknown state, with an
-    /// empty tag or one of whitespace alone, with a pin or a digest that
-    /// is no lower hex, or with a field the closed type does not know, is
-    /// a row that does not read.
+    /// None when the factory reports none (no plugin of kind `adapter`),
+    /// and the words that say what does not read. The row of an unknown
+    /// state, with an empty tag or one of whitespace alone, with a null or
+    /// absent tag (a pin the factory cannot read), with a pin or a digest
+    /// that is no lower hex, or with a field the closed type does not
+    /// know, is a row that does not read. A plugin that is not of the
+    /// adapter kind is not the row.
     /// The exit is the handle's to say: see
     /// [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
         // The version is read first: an answer of another one is no
-        // answer, whatever else it prints. The read above holds it; V1
-        // refused any other, and only the row is taken past it.
-        let PluginAnswer { api: _v1, adapter } = serde_json::from_str(json)?;
-        let Some(row) = adapter else {
+        // answer, whatever else it prints. V1 refused any other, and only
+        // the row is taken past it.
+        let PluginAnswer { api: _v1, plugins } = serde_json::from_str(json)?;
+        // The row is the plugin the answer says `adapter`; a plugin of
+        // another kind is one of the plugins, not the row.
+        let Some(entry) = plugins
+            .into_iter()
+            .find(|p| p.get("kind").and_then(serde_json::Value::as_str) == Some("adapter"))
+        else {
             return Ok(None);
+        };
+        let entry: AdapterEntry = serde_json::from_value(entry)?;
+        let row = AdapterRow {
+            kind: entry.kind,
+            tag: entry.tag.unwrap_or_default(),
+            commit: entry.commit.unwrap_or_default(),
+            asset_sha256: entry.asset_sha256.unwrap_or_default(),
+            component_sha256: entry.component_sha256.unwrap_or_default(),
+            state: entry.state,
         };
         if row.tag.trim().is_empty() {
             return Err(does_not_read("the adapter row names no tag"));
-        }
-        if row.kind != "adapter" {
-            return Err(does_not_read(format!(
-                "the adapter row is of kind {:?}, not \"adapter\"",
-                row.kind
-            )));
         }
         for (field, value, n) in [
             ("commit", &row.commit, 40),

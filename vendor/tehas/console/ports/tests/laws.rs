@@ -4888,7 +4888,7 @@ fn cells() -> Vec<(Op, Fault, Call)> {
         }),
         (Op::Identity(IdentityOp::Standing), spent, |s, _| {
             s.identity(&full(), C)?
-                .standing(&AccountId::new("id-factory"))
+                .standing(&AccountId::new(tehas_ports::fake::FACTORY_ID.to_string()))
                 .map(drop)
         }),
         (

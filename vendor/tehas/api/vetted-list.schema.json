@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/vetted-list.schema.json",
+  "title": "The signed vetted list of our own plugins",
+  "description": "plugins.json of tehas-app/tehas-plugins, the list a host trusts only through its Sigstore signature, never through where it fetched it from (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302). The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field the reader does not know refuses the list, and a field tehas adds is added here first. serial increases with every signing, and the reader's accept rule discards a list below the one accepted; once past expires, the reader approves no new commit and holds nothing that runs. Each plugin row names its state; a vetted or revoked row carries its entry, a building or refused row none. An entry names its version beside its commit, and the reader keeps a memory of the entries of the lists it accepts, with these rules (tehas-app/tehas-factory#4145). Seen: every entry of a vetted or revoked row is seen, refused or not. One commit per version: the first commit seen for a repository's version is its commit for good, and a list that names one version at two commits binds neither. One repository per plugin: the first repository seen for a plugin is its repository for good. Taken: a release is taken once an accepted list has it vetted, not revoked and passing these rules, with the grants it asked when first taken. Same binding, no more grants: the same plugin, repository, version and commit may ask no grant beyond those it was taken with. Minor bump: an entry may not ask a grant that the highest taken release of the same plugin below it on the same <major>.<minor> did not ask; with no taken release below it on that line, there is no limit, and the refusal names that highest release. A grant dropped in a patch comes back only with a minor bump. The reader approves a pin only when its plugin's own entry passes these rules and the entry's version is the manifest's at the pin. The reader in console/core/src/plugin/vetted.rs is held to this schema and to its samples by that module's tests; the reader is the stricter: an adapter's entry carries routes_sha256 and origins and an ordinary plugin's carries neither.",
+  "type": "object",
+  "required": [
+    "api",
+    "serial",
+    "expires",
+    "plugins"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1,
+      "description": "The file's api version."
+    },
+    "about": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "serial": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increasing with every signing."
+    },
+    "expires": {
+      "type": "string",
+      "minLength": 1,
+      "description": "When the list expires, an ISO 8601 moment."
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "asks",
+          "model",
+          "needs",
+          "state"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "maxLength": 12,
+            "description": "The plugin's name: a lower case word, listed once."
+          },
+          "about": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository's address for showing; the entry's repo is the one the host checks."
+          },
+          "asks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The grants the listed manifest asks."
+          },
+          "model": {
+            "type": "boolean"
+          },
+          "needs": {
+            "type": "object",
+            "required": [
+              "tehas"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tehas": {
+                "type": "string",
+                "description": "The tehas version line the plugin needs."
+              }
+            }
+          },
+          "state": {
+            "enum": [
+              "building",
+              "vetted",
+              "refused",
+              "revoked"
+            ]
+          },
+          "vetted": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The vetted entry: what a vetted commit binds, as the signing job wrote it. null while the plugin is building or refused; a vetted or revoked row carries one whose state is the row's own. One shape: the release's default entries in api/plugins-default draw it by reference.",
+            "required": [
+              "repo",
+              "commit",
+              "version",
+              "dist_sha256",
+              "manifest_sha256",
+              "vendor",
+              "wasm",
+              "grants",
+              "policy",
+              "tests",
+              "blessed",
+              "state",
+              "at",
+              "by"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "repo": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                "description": "The repository the entry is of, owner and name: the one the host checks."
+              },
+              "commit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$",
+                "description": "The vetted commit."
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+                "description": "The release the commit is: its tag without the v, <major>.<minor>.<patch>, written as the manifest's version is and equal to it at the commit. The reader binds a repository's version to the first commit it sees for it and refuses the version at another commit, a moved tag. It measures a grant only against the highest release of the same plugin it took below this one on the same <major>.<minor>: a grant that release did not ask, new or dropped in a patch, needs a minor bump."
+              },
+              "dist_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "The sha256 of dist/, the hash an approval ties to."
+              },
+              "manifest_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "The sha256 of the manifest."
+              },
+              "routes_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "The sha256 of routes.json: an adapter's entry has it, an ordinary plugin's has none."
+              },
+              "vendor": {
+                "type": "object",
+                "description": "Each vendor library by name, with what the audit answered of its upstream: every one matched.",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "upstream",
+                    "matches"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "upstream": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_./-]+$"
+                    },
+                    "matches": {
+                      "const": true
+                    }
+                  }
+                }
+              },
+              "wasm": {
+                "type": "object",
+                "description": "Each WebAssembly module by name, hashed and rebuilt: a core plugin's module is never binary only.",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "sha256",
+                    "rebuilt"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "rebuilt": {
+                      "const": true
+                    }
+                  }
+                }
+              },
+              "origins": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "description": "The network origins with their credential flags: an adapter's entry has them, an ordinary plugin's has none.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "host",
+                    "credential"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "host": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_./-]+$"
+                    },
+                    "credential": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The grants the vetted commit asks."
+              },
+              "policy": {
+                "type": "string",
+                "pattern": "^tehas:(plugin|adapter)@[0-9]+\\.[0-9]+\\.[0-9]+$",
+                "description": "The policy world and its version, the plugin's or the adapter's."
+              },
+              "tests": {
+                "const": "passed",
+                "description": "The tests' word: the entry only stands when they passed."
+              },
+              "blessed": {
+                "type": "boolean",
+                "description": "The blessed mark, which a host takes only for a repository api/plugins-blessed names by the numeric repository id."
+              },
+              "state": {
+                "enum": [
+                  "building",
+                  "vetted",
+                  "refused",
+                  "revoked"
+                ],
+                "description": "The entry's state, equal to the row's own: vetted or revoked."
+              },
+              "at": {
+                "type": "string",
+                "minLength": 1,
+                "description": "When the entry was made, an ISO 8601 moment."
+              },
+              "by": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Who made it."
+              },
+              "refusal": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reason a revoked entry carries."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

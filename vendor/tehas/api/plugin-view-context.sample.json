@@ -1,0 +1,10 @@
+{
+  "type": "context",
+  "v": 1,
+  "part": "acme",
+  "view": "room",
+  "theme": "dark",
+  "locale": "fi-FI",
+  "protocol": 1,
+  "framed": "1.4.0"
+}

@@ -1,8 +1,10 @@
 {
   "api": 1,
+  "adapter": "github",
   "plugins": [
     {
       "name": "floorplan",
+      "kind": "plugin",
       "url": "https://github.com/tehas-app/tehas-plugin-floorplan",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "grants": [],
@@ -13,6 +15,25 @@
       "vetted_serial": null,
       "standing": "none",
       "standing_why": "installed on its own: only a plugin an annex package delivered stands embedded",
+      "last_run": null,
+      "tokens_today": 0
+    },
+    {
+      "name": "github",
+      "kind": "adapter",
+      "url": null,
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "tag": "v1.0.0-rc.5",
+      "asset_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "component_sha256": "ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1",
+      "grants": [],
+      "state": "refused",
+      "refusal": "not installed: libexec has no tehas-adapter",
+      "manifest_sha256": null,
+      "package_sha256": null,
+      "vetted_serial": null,
+      "standing": "none",
+      "standing_why": "the adapter this release pins, which the adapter host runs",
       "last_run": null,
       "tokens_today": 0
     }

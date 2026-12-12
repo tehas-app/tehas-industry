@@ -121,8 +121,15 @@ fn the_hand_over_entry_takes_a_version_and_nothing_of_a_first_run() {
 #[test]
 fn the_project_flag_wins_over_the_setting() {
     let named = |project: Option<&str>| {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-        let mut s = settings::load(&example).unwrap();
+        let dir = testing::TestDir::new("industry-host-cli-example");
+        // The example names the gateway's listener certificate at a host
+        // path no test host has: the copy carries one that reads beside it.
+        testing::copy_example(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &dir,
+            settings::adapter_cert_set,
+        );
+        let mut s = settings::load(&dir).unwrap();
         let (user, image, source) = match &s.backend {
             settings::Backend::Incus {
                 user,
@@ -291,8 +298,17 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
         },
     )
     .unwrap();
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("industry-host-cli-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
+    std::mem::forget(dir);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
     assert!(
         refused.iter().any(|line| line
@@ -315,8 +331,17 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
         },
     )
     .unwrap();
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("industry-host-cli-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
+    std::mem::forget(dir);
     let f = Fake::default();
     f.concierge(true);
     let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);

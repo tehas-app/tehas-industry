@@ -193,13 +193,14 @@ pub struct Annex {
 }
 
 /// What the loop last read of a factory's adapter (#2506), from the
-/// top-level `adapter` row of `tehas plugin --json`. `read` says how the
-/// last ask ended; the rest are the row's own fields, written always and
-/// null where that read has none, so a reader tells a field not known
-/// from a shape that lacks it, as it does across the view. The shape is
-/// closed, as the annex row's. Building until the tehas release that
-/// ships the row (`api/status.schema.json`, docs/contract.md, "What is
-/// building").
+/// plugin of kind `adapter` inside the `plugins` array of
+/// `tehas plugin --json`; the top-level `adapter`, a name, is not read.
+/// `read` says how the last ask ended; the rest are the row's own fields,
+/// written always and null where that read has none, so a reader tells a
+/// field not known from a shape that lacks it, as it does across the view.
+/// The shape is closed, as the annex row's. Building until the tehas
+/// release that ships the row (`api/status.schema.json`, docs/contract.md,
+/// "What is building").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterRow {

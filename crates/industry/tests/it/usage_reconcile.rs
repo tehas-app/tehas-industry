@@ -30,7 +30,17 @@ fn setup(d: &TestDir) -> (PathBuf, PathBuf) {
 }
 
 fn reconcile(state: &Path, from: &str, tokens: &str) -> Output {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("usage-reconcile-example");
+    // A copy with a listener certificate that reads: the command whose
+    // `--repo` this is loads the settings, and the example names its
+    // certificate at a host path no test host has.
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let example = std::path::PathBuf::from(dir.path());
+    std::mem::forget(dir);
     reconcile_in(&example, state, from, tokens)
 }
 

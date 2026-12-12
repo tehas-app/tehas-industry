@@ -23,11 +23,64 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// A settings checkout holding the fixture instances `names`.
+/// The adapter listener's lines, with the certificate copied into the tree
+/// beside the settings: the load reads its pins and never the key. The
+/// vendored kit's words open the upstream, so every factory a render makes
+/// is asked for the two lines and the settings must give an upstream; the
+/// factories stay on releases before the kit's, so the render writes
+/// neither line.
+fn with_adapter(dir: &testing::TestDir, instance: &str) {
+    let toml = dir.join(instance).join("industry.toml");
+    let cert = dir.join(instance).join("adapter-cert.pem");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
+        &cert,
+    )
+    .unwrap();
+    let lines = format!(
+        "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+         adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        cert.display()
+    );
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = if text.contains("[gateway]") {
+        text.replace(
+            "url = \"http://192.0.2.1:8480\"\n",
+            &format!("url = \"http://192.0.2.1:8480\"\n{lines}"),
+        )
+    } else {
+        format!(
+            "{text}\n[gateway]\nlisten = \"192.0.2.1:8480\"\n\
+             url = \"http://192.0.2.1:8480\"\n{lines}"
+        )
+    };
+    std::fs::write(&toml, text).unwrap();
+    // With a [gateway], industry's models.json is the factories' default,
+    // so a tree without one loads no further than its own file.
+    let models = dir.join(instance).join("models.json");
+    if !models.exists() {
+        std::fs::write(
+            &models,
+            "{\"providers\":{\"fleet\":{\"baseUrl\":\"http://192.0.2.1:8480/v1\",\
+             \"apiKey\":\"$TEHAS_MODEL_KEY_GATEWAY\",\
+             \"models\":[{\"id\":\"qwen3.8-flash-next\",\"contextWindow\":262144}]}}}",
+        )
+        .unwrap();
+    }
+}
+
+/// A settings checkout holding the fixture instances `names`, each with a
+/// named adapter listener for the upstream the vendored kit opens.
 fn checkout(names: &[&str]) -> testing::TestDir {
-    let dir = testing::TestDir::new("xtask-config-check");
+    // The name holds no `sk-`: the tree path goes into the settings as the
+    // certificate's path, and a value with `sk-` and 16 more reads as a
+    // model key, which the load refuses. "task" would hide one in its
+    // ending.
+    let dir = testing::TestDir::new("config-check-tree");
     for n in names {
         copy(&fixtures().join(n), &dir.join(n));
+        with_adapter(&dir, n);
     }
     dir
 }

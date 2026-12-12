@@ -50,6 +50,9 @@ fn host() -> (testing::TestDir, Layout) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&l.settings(), settings::adapter_cert_set);
     with_servers(&l.settings());
     (root, l)
 }
@@ -845,25 +848,6 @@ fn the_secrets_init_writes_keep_the_previous_layer_first() {
     assert!(cp < encrypt, "{calls:?}");
 }
 
-/// The example's gateway with its adapter listener on: the gateway then
-/// reads the App's key and the sign-in client at its start.
-fn with_adapter_listener(settings: &Path) {
-    let toml = settings.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let url = "\nurl = \"http://192.0.2.1:8480\"\n";
-    assert!(text.contains(url));
-    let text = text.replacen(
-        url,
-        &format!(
-            "{url}adapter_listen = \"192.0.2.1:8481\"\n\
-             adapter_cert = \"/etc/industry/adapter.pem\"\n\
-             adapter_cert_key = \"/etc/industry/adapter.key\"\n"
-        ),
-        1,
-    );
-    std::fs::write(toml, text).unwrap();
-}
-
 /// The example's workshop, which asks for the sign-in client.
 fn with_workshop(l: &Layout) {
     let dir = l.settings();
@@ -911,13 +895,15 @@ fn gateway_stale_after(l: &Layout, secrets: &str, given: &[&str]) -> bool {
 #[test]
 fn the_apps_key_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
     let (_root, l) = host();
+    common::without_adapter_listener(&l.settings());
     let without = secrets_but(&["INDUSTRY_GITHUB_APP_KEY"]);
     assert!(
         !gateway_stale_after(&l, &without, &["a"]),
         "without the adapter listener the gateway reads no App key"
     );
+    // The example as shipped names the listener, so the gateway reads the
+    // App's key at its start.
     let (_root, l) = host();
-    with_adapter_listener(&l.settings());
     assert!(gateway_stale_after(&l, &without, &["a"]));
 }
 
@@ -925,6 +911,7 @@ fn the_apps_key_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_
 fn the_sign_in_client_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
     let (_root, l) = host();
     with_workshop(&l);
+    common::without_adapter_listener(&l.settings());
     let without = secrets_but(&["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]);
     assert!(
         !gateway_stale_after(&l, &without, &["id-2", "secret-2"]),
@@ -934,9 +921,10 @@ fn the_sign_in_client_changed_marks_the_gateway_stale_when_its_adapter_listener_
         ("INDUSTRY_GITHUB_CLIENT_ID", "id-2"),
         ("INDUSTRY_GITHUB_CLIENT_SECRET", "secret-2"),
     ] {
+        // The example as shipped names the listener, so the gateway reads
+        // the sign-in client at its start.
         let (_root, l) = host();
         with_workshop(&l);
-        with_adapter_listener(&l.settings());
         assert!(
             gateway_stale_after(&l, &secrets_but(&[name]), &[given]),
             "{name}"

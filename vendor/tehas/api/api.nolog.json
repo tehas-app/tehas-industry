@@ -39,15 +39,17 @@
     "events",
     "config-set",
     "plugins",
-    "adapter"
+    "adapter",
+    "adapter-upstream"
   ],
   "flags": {
     "lean": false,
     "plugins": false,
     "adapter": true,
-    "adapter-upstream": false,
+    "adapter-upstream": true,
     "work-orders": false,
-    "remote-runner": false
+    "remote-runner": false,
+    "adapter-egress": false
   },
   "millwright": null,
   "poll": {

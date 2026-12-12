@@ -79,8 +79,12 @@ async fn millwright_with_no_factory_is_a_setting_missing() {
 
 /// The example settings with acme-web at `tag`.
 fn at_tag(tag: &str) -> settings::Settings {
-    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let mut s = settings::load(&example).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("millwright-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let mut s = settings::load(&dir).unwrap();
     s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
     s
 }

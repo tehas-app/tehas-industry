@@ -390,7 +390,9 @@ pub struct Upgrade<'a> {
     pub name: &'a str,
     pub no_drain: bool,
     /// `--tag`: the tag to move to. It goes into the factory's
-    /// `factory.toml` before anything touches the machine.
+    /// `factory.toml` before anything of the machine is touched: before
+    /// the bump the machine may have been read, for the release it runs
+    /// or its status, and a read changes nothing.
     pub tag: Option<&'a str>,
     /// The release industry runs, which the factory's env is given, as
     /// [`create::create`] takes it.
@@ -453,23 +455,29 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
     Ok(())
 }
 
-/// `--tag`: write the new tag into the factory's `factory.toml`. `settings::set`
-/// loads the settings again, so a change that leaves them malformed is put
-/// back and the machine is never touched for it.
-fn bump_tag<R: Runner>(
-    runner: &R,
-    repo: &Path,
-    name: &str,
-    tag: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
+/// `--tag`, refused before the bump and before the machine is asked for the
+/// release it runs: the tag must be a release tag, and
+/// `factories/<name>/factory.toml` must hold no change that is not
+/// committed. A refused bump touches nothing on the machine and leaves
+/// the file as it was. The machine may have been read before the
+/// refusal, for the release it runs (with `--no-drain`) or, on a plain
+/// upgrade, its status: a read changes nothing.
+fn refuse_bump<R: Runner>(runner: &R, repo: &Path, name: &str, tag: &str) -> Result<(), Stop> {
     if !queue::milestone::is_tag(tag) {
         return Err(Stop::Settings(format!(
             "--tag {tag:?} is not a release tag like v0.9.0"
         )));
     }
+    checkout_is_clean(runner, repo, &settings::factory_file(name))
+}
+
+/// `--tag`: write the new tag into the factory's `factory.toml`.
+/// `settings::set` loads the settings again, so a change that leaves them
+/// malformed is put back and the machine is never moved for it. The tag's
+/// shape and the checkout's cleanliness are refused first, before the
+/// machine is asked anything ([`refuse_bump`]).
+fn bump_tag(repo: &Path, name: &str, tag: &str, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
     let file = settings::factory_file(name);
-    checkout_is_clean(runner, repo, &file)?;
     settings::set(
         repo,
         name,
@@ -714,7 +722,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     }
     // The pushes write the upstream: with the word open and no upstream to
     // give, the upgrade stops here, before anything is asked, drained or
-    // pushed, rather than after the move. Which push carries the pair is
+    // pushed, rather than after the move. Which push carries the four lines is
     // the tag's of the release that reads it (`create::upstream_push`).
     create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
@@ -747,6 +755,19 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // The tag the machine will follow must be one industry manages; before
     // the bump, so a refused tag leaves factory.toml as it was.
     check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+    // The pushes write the upstream: with the word open, no upstream to
+    // give, or no client certificate and key to push on the path, the
+    // upgrade stops here, before the bump, the drain, every push and
+    // `tehas update`, rather than after the move. What is checked is the
+    // release the machine will follow, the tag factory.toml now names, the
+    // target it is given, or the newest release a plain upgrade moves to,
+    // and not the tag the file held before the bump: the release that reads
+    // the pushed file is the one it runs after the move
+    // (`create::upstream_push`). A plain upgrade has already asked the
+    // factory its newest release, and the refusal comes after that read;
+    // the read is of the factory's own report, and touches nothing.
+    create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+        .map_err(Stop::Settings)?;
     // Without a drain nothing is pushed, so a move off the upstream path is
     // refused here, before the bump and before anything is touched.
     let running = if target.no_drain {
@@ -763,8 +784,48 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         None
     };
+    // A tag that is not a release, and a `factory.toml` holding a change
+    // that is not committed, are refused here, before the machine is asked
+    // for the release it runs: a refused bump touches nothing on the
+    // machine and leaves the file as it was. With `--no-drain` the
+    // machine has already been read above, for the release it runs; a
+    // read changes nothing.
     if let Some(tag) = tag {
-        bump_tag(runner, repo, name, tag, say)?;
+        refuse_bump(runner, repo, name, tag)?;
+    }
+    // The release the machine runs now is checked too, exactly as the push
+    // before `tehas update` will need it (`on_machine` gives its four lines
+    // back byte for byte): a factory whose `factory.toml` has moved off the
+    // path while the machine still runs on it, with no client certificate
+    // and key to read, stops with 78 naming the setting and the path here,
+    // before the bump, the drain, the archive, every push and `tehas
+    // update`, so the file is left as it was and the factory is not
+    // drained at that push. An installed release that cannot be read stops
+    // here too, before the bump. The settings and the factory are those
+    // before the bump: the client pair settings do not change with the tag.
+    // The tag is read once, here, and given to `move_at`, which then asks
+    // the machine for it no more.
+    let running = match running {
+        Some(from) => Some(from),
+        None if matches!(
+            &settings.backend,
+            settings::Backend::Incus {
+                source: settings::Source::Release { .. },
+                ..
+            }
+        ) =>
+        {
+            let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+            if let Some(running) = from.as_deref() {
+                create::upstream_push(settings, f, &runner.kit_words(), running)
+                    .map_err(Stop::Settings)?;
+            }
+            Some(from)
+        }
+        None => None,
+    };
+    if let Some(tag) = tag {
+        bump_tag(repo, name, tag, say)?;
     }
     // The machine follows factory.toml, so the settings are read again after
     // a bump: `install` takes the tag from them too.
@@ -827,9 +888,9 @@ fn no_drain_takes_no_upstream(words: &[&str], name: &str) -> Result<(), String> 
 
 /// Refuse a `--no-drain` move that would take a factory off the adapter
 /// upstream's path: with `words` opening it, a factory running `from`, a
-/// release that takes the pair, holds the pair and no App key, and `to`,
-/// one that does not take it, would stop on the pair with no key to fall
-/// back to, since `--no-drain` pushes nothing. A move between two
+/// release that takes the four lines, holds them and no App key, and
+/// `to`, one that does not take them, would stop with no upstream and no
+/// key to fall back to, since `--no-drain` pushes nothing. A move between two
 /// releases on the same path, or with the word closed, passes. While
 /// [`no_drain_takes_no_upstream`] runs first it refuses nothing, and it
 /// stays as the second line should that one ever let the word through.

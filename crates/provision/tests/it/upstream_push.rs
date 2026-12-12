@@ -1,14 +1,16 @@
 //! The upstream lines the push writes ([`provision::create::upstream_push`])
 //! are gated by the `adapter-upstream` word alone (#1773), as the plugin
 //! lines are by theirs. The install, the upgrade and the config check hold
-//! the push to the vendored kit's words ([`factory_api::kit_words`]): with
-//! them it writes nothing and the factory keeps the App key path, and with
-//! the word added it writes the pair `adapter_upstream` makes for a
-//! release at or past the kit's tag, none for an older one, or stops with
-//! why there is none to give, whatever the release. It never gives half
-//! the pair. On the path it gives four lines, the pair and the paths of the
+//! the push to the vendored kit's words ([`factory_api::kit_words`]), which
+//! have listed the word since v2.1.0-beta.3: with them it writes what
+//! `adapter_upstream` makes for a release at or past the kit's tag, none
+//! for an older one, or stops with why there is none to give, whatever the
+//! release. On the path it gives four lines, the pair and the paths of the
 //! factory's client certificate and key on its machine (#2634), checked as
-//! the settings check them, or stops with why: never some of the four.
+//! the settings check them: never some of the four, and never half the
+//! pair. The fixture of the kit's words with the word taken out, as the
+//! vendored kit's were before v2.1.0-beta.3, keeps the closed path tested:
+//! with them it writes nothing and the factory keeps the App key path.
 
 use factory_api::{ADAPTER_UPSTREAM, kit_words};
 
@@ -61,7 +63,17 @@ fn open() -> Vec<&'static str> {
     words
 }
 
-/// A release past the vendored kit's (v2.1.0-beta.1).
+/// The vendored kit's words with the adapter upstream's word taken out:
+/// the fixture of a kit that keeps the upstream closed, as the vendored
+/// kit did before v2.1.0-beta.3.
+fn closed() -> Vec<&'static str> {
+    kit_words()
+        .into_iter()
+        .filter(|w| *w != ADAPTER_UPSTREAM)
+        .collect()
+}
+
+/// A release past the vendored kit's (v2.1.0-beta.3).
 const PAST_THE_KIT: &str = "v2.31.0";
 
 /// The lines the push writes, when it writes any.
@@ -104,15 +116,27 @@ fn every_gateway() -> [settings::Settings; 4] {
     ]
 }
 
-/// The kit's words open nothing: whatever the gateway, the push writes no
-/// upstream line and stops on nothing.
+/// The fixture of a kit that keeps the upstream closed: whatever the
+/// gateway, its words write no upstream line and stop on nothing.
 #[test]
-fn the_kit_s_words_give_no_upstream_whatever_the_gateway() {
-    let words = kit_words();
+fn the_closed_kit_s_words_give_no_upstream_whatever_the_gateway() {
+    let words = closed();
     assert!(!words.contains(&ADAPTER_UPSTREAM));
     for s in every_gateway() {
         assert_eq!(push(&s, &words), Ok(None));
     }
+}
+
+/// The vendored kit's own words open the upstream: a named listener gets
+/// the four lines for a release past the kit, and no upstream to give stops
+/// the push with why. The guard keeps the closed fixture above meaningful:
+/// it fails when the kit stops listing the word.
+#[test]
+fn the_vendored_kit_s_own_words_open_the_upstream() {
+    assert!(kit_words().contains(&ADAPTER_UPSTREAM));
+    let [named, none, ..] = every_gateway();
+    assert_eq!(push(&named, &kit_words()), Ok(Some(four(&named))));
+    assert!(push(&none, &kit_words()).is_err());
 }
 
 /// With the word, a named listener gives the pair as the settings make it,
@@ -158,7 +182,10 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
     assert!(why.contains("adapter_client_key is not set"), "{why}");
     assert_eq!(push(&named, &open()), Err(format!("{name}: {why}")));
     assert_eq!(push_for(&named, &open(), "v2.0.0"), Ok(None));
-    assert_eq!(push(&named, &kit_words()), Ok(None));
+    // With the word closed, as on the closed fixture (the vendored kit's
+    // words before v2.1.0-beta.3 listed no upstream), the client is not
+    // read at all and nothing goes.
+    assert_eq!(push(&named, &closed()), Ok(None));
 }
 
 /// The paths on the machine hold the backend's user, so a user the
@@ -206,7 +233,7 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     let [named, none, ..] = every_gateway();
     let lines = four(&named);
     for release in [
-        "v2.1.0-beta.1",
+        "v2.1.0-beta.3",
         "v2.1.0-rc.1",
         "v2.1.0",
         "v2.31.0",
@@ -223,11 +250,13 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         "v2.0.0",
         "v2.0.9",
         "v2.1.0-alpha.3",
+        "v2.1.0-beta.1",
+        "v2.1.0-beta.2",
         "main",
         "",
     ] {
         assert_eq!(push_for(&named, &open(), release), Ok(None), "{release}");
         assert!(push_for(&none, &open(), release).is_err(), "{release}");
-        assert_eq!(push_for(&named, &kit_words(), release), Ok(None));
+        assert_eq!(push_for(&named, &closed(), release), Ok(None));
     }
 }

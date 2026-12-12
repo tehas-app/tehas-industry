@@ -109,6 +109,59 @@ impl Drop for TestDir {
     }
 }
 
+/// The settings' listener certificate: the PEM the settings' adapter
+/// tests give the gateway's adapter listener as `adapter_cert`. It names
+/// `gw.example.org` exactly, the name the example's listener carries.
+const LISTENER_CERT: &[u8] =
+    include_bytes!("../../settings/tests/fixtures/adapter-upstream/current.pem");
+
+/// The example settings copied into `repo` with a listener certificate the
+/// load can read: the example names the gateway's adapter listener at
+/// `/etc/industry/adapter/cert.pem`, where no test host has a file, so
+/// the copy carries [`LISTENER_CERT`] beside the settings and names it.
+/// `set` is the settings' own edit of the line, `settings::adapter_cert_set`
+/// at each caller: this crate writes the PEM and asks the caller's edit to
+/// name it. Nothing else of the copied tree is touched: the settings are
+/// read as the example ships them.
+pub fn give_example_listener_cert(
+    repo: &Path,
+    set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
+) {
+    let cert = repo.join("adapter-cert.pem");
+    std::fs::write(&cert, LISTENER_CERT).expect("listener certificate: cannot write the PEM");
+    // The caller brings the settings' edit: the settings own the name of
+    // their file and the write, and this crate names no crate of the
+    // workspace. The edit sets the line the example holds to the path of
+    // the certificate written beside the copy. An example that names no
+    // listener certificate is refused there, by its own words.
+    set(repo, &cert).expect("listener certificate: cannot set the line");
+}
+
+/// The whole example tree copied into `repo`, which must not exist, with a
+/// readable listener certificate ([`give_example_listener_cert`], whose
+/// `set` argument this passes on). A loaded `Settings` names the files of
+/// the copy, so keep its folder alive as long as the loaded value is used.
+pub fn copy_example(
+    example: &Path,
+    repo: &Path,
+    set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
+) {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("copy_example: cannot make a folder");
+        for e in std::fs::read_dir(from).expect("copy_example: cannot read a folder") {
+            let e = e.expect("copy_example: one entry");
+            let t = to.join(e.file_name());
+            if e.file_type().expect("copy_example: one file type").is_dir() {
+                copy(&e.path(), &t);
+            } else {
+                std::fs::copy(e.path(), &t).expect("copy_example: cannot copy a file");
+            }
+        }
+    }
+    copy(example, repo);
+    give_example_listener_cert(repo, set);
+}
+
 /// A port on 127.0.0.1 that was free a moment ago, for a program under test
 /// to listen on. Another process can take it before the program binds it, so
 /// a test that starts a server on it retries on a new port when the start

@@ -415,6 +415,41 @@ pub fn pool_set(
     Ok(repo.join("industry.toml"))
 }
 
+/// `industry.toml` with the gateway's `adapter_cert` set to `cert`, keeping
+/// the comments and layout around the line. Fails unless the key is there
+/// to set: an edit never gives a new name to a setting the file does not
+/// hold.
+pub(crate) fn edit_adapter_cert(text: &str, cert: &str) -> Result<String, String> {
+    let mut doc = parse(text, "industry.toml")?;
+    let gateway = doc
+        .as_table_mut()
+        .get_mut("gateway")
+        .ok_or("industry.toml: no [gateway] table")?
+        .as_table_mut()
+        .ok_or("industry.toml: gateway is not a table")?;
+    if gateway.get("adapter_cert").is_none() {
+        return Err("industry.toml: gateway adapter_cert is not set".to_owned());
+    }
+    put(gateway, "adapter_cert", cert);
+    Ok(doc.to_string())
+}
+
+/// Set the gateway's `adapter_cert` in the instance's `industry.toml` to
+/// `cert`, and return the file's path. For tests and setup tooling working
+/// over a copy, never for a command: a command edits through the checked
+/// edits, which load the settings and refuse what they cannot use. This
+/// writes without loading the settings to check the change, as the copy it
+/// serves is the shipped example whose named certificate is the very file
+/// missing until the caller writes it: the settings do not load before the
+/// edit, so the load's refusal would stop the one change that lets them.
+pub fn adapter_cert_set(repo: &Path, cert: &Path) -> Result<PathBuf, String> {
+    let (folder, file_name) = checkout::folder(repo, "industry.toml")?;
+    let (text, kept) = folder.read(&file_name)?;
+    let text = edit_adapter_cert(&text, &cert.display().to_string())?;
+    folder.write(&file_name, &text, &kept)?;
+    Ok(repo.join("industry.toml"))
+}
+
 /// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
 /// exactly one such line names `from`, so a record that does not match the
 /// file never changes it.

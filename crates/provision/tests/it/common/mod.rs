@@ -13,14 +13,21 @@ use provision::Output;
 use provision::create::Runner;
 use testing::fake_host::{self, Reply};
 
-/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
+/// The example tree, loaded from a copy of its own whose gateway names a
+/// listener certificate that reads ([`testing::give_example_listener_cert`]):
+/// the example names it at a host path no test host has. The folder outlives
+/// this value on purpose: a loaded `Settings` names the copied files, and a
+/// test reads a factory's files from it. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = settings::load(&root).unwrap();
+    let dir = testing::TestDir::new("provision-example");
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
+    std::mem::forget(dir);
     s
 }
 

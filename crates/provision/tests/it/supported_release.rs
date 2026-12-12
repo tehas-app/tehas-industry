@@ -8,8 +8,15 @@ fn example_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
 }
 
+/// The example, loaded from a copy of its own whose gateway names a
+/// listener certificate that reads ([`testing::copy_example`]). Nothing
+/// here reads a file after the load, so the folder is left to the runner.
 fn example() -> settings::Settings {
-    settings::load(&example_dir()).unwrap()
+    let dir = testing::TestDir::new("supported-release-example");
+    testing::copy_example(&example_dir(), &dir, settings::adapter_cert_set);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
+    s
 }
 
 fn with_tag(tag: &str) -> settings::Settings {

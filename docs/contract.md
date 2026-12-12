@@ -682,8 +682,9 @@ generator's `NOT_PUBLIC` as building.
   on a field tehas adds as tehas printed it.
 - The factory's adapter row (#2506): `factory_api::AdapterRow`,
   `AdapterState` and `plugin_args` and `Factory::plugin_read`, over the
-  top-level `adapter` field of tehas's `tehas plugin --json` (tehas
-  `api/plugin.schema.json`), and the `adapter` field of a factory's row of
+  plugin of kind `adapter` in the `plugins` array of tehas's answer to
+  `tehas plugin --json` (tehas `api/plugin.schema.json`), and the
+  `adapter` field of a factory's row of
   `industry status --json` (`api/status.schema.json` and the samples). The
   read is only ever a read: it asks `tehas plugin --json` alone, pushes no
   plugin line and turns nothing on, and a factory that refuses it keeps
@@ -744,7 +745,7 @@ generator's `NOT_PUBLIC` as building.
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
   value. The push writes plugin lines only when the vendored kit's
-  feature words list `plugin-fleet`; the v2.1.0-beta.1 kit's do not, so it
+  feature words list `plugin-fleet`; the v2.1.0-beta.3 kit's do not, so it
   writes none. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
   `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
@@ -915,9 +916,10 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.1 kit's do not, so it writes
-  neither, and every factory keeps the App key path. Once the words list
-  it, the pair goes only to a release at or past the vendored kit's tag,
+  list `adapter-upstream`; the v2.1.0-beta.3 kit's do, so it writes
+  them: with no upstream to give, create and upgrade stop with 78 before
+  anything is pushed, and nothing falls back to the App key. The pair goes
+  only to a release at or past the vendored kit's tag,
   which takes it: industry reads no factory's own words for this, so a
   factory on an older release, or on a tag that is no release, gets
   neither line and keeps the App key path. The pair comes as a block of
@@ -934,16 +936,17 @@ generator's `NOT_PUBLIC` as building.
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
   line is written, and nothing falls back to the App key. A factory
-  given the pair is given no App key: `tehas setup` gets no `--app-id`
-  and no `--app-key-file`, no key file is pushed, and the factory's
-  files carry none. Every push that writes the pair, the push before
+  given the four lines is given no App key: `tehas setup` gets no
+  `--app-id` and no `--app-key-file`, no key file is pushed, and the
+  factory's
+  files carry none. Every push that writes the four lines, the push before
   `tehas update` included, removes both files of an App key an earlier
   setup can leave, the key it installed, `github-app.pem`, and the copy
   it was given, `github-app.pem.setup`. If `tehas setup` does not take
   the new files, the install puts the key, `github-app.pem`, back with
   the factory's other files, and the copy given to setup stays removed
   and is not put back; the push before the update keeps nothing aside,
-  as it gives the pair only to a release that takes it.
+  as it gives the four lines only to a release that takes them.
   `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them. The check
@@ -994,9 +997,14 @@ generator's `NOT_PUBLIC` as building.
   past the kit's tag. The operator makes them, and industry makes none
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
-  refused at load with `78` when it is not. On the path, `factory create`
-  and `factory upgrade` read and check each file before anything is
-  touched, and stop with `78`, naming the setting and the path and never
+  refused at load with `78` when it is not. An upgrade checks them for
+  every release the machine may run on, before anything of the machine
+  is touched: the tag `factory.toml` names, the target it is given, the
+  newest release a plain upgrade moves to, and the release the machine
+  runs now, each before the bump; every check comes before the drain,
+  the archive, the pushes and `tehas update`. On the path, `factory
+  create` and `factory upgrade` read and check each file before anything
+  is touched, and stop with `78`, naming the setting and the path and never
   a byte of either file, when: a setting is not set; a file is not a
   regular file (a link is not one, and the open refuses one) or does not
   read; the key file gives its group or

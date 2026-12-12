@@ -66,6 +66,9 @@ fn ready() -> (testing::TestDir, Layout, Host) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&l.settings(), settings::adapter_cert_set);
     with_servers(&l.settings());
     let h = Host::default();
     h.answer("uname -r", 0, "6.18.0-1-amd64\n");
@@ -169,6 +172,9 @@ fn no_new_key_no_restart() {
 #[test]
 fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     let (_r, l, h) = ready();
+    // The example names the adapter listener, and a gateway with one reads
+    // the App's key; this law is about a gateway with none.
+    common::without_adapter_listener(&l.settings());
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.answer(
         "systemd-creds decrypt",

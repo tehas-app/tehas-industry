@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugins-signers.schema.json",
+  "title": "The signing identities a host accepts for the vetted list",
+  "description": "api/plugins-signers, the gate file tehas reads to decide who may have signed the vetted list (plugin spec 2.0.0 part 4; tehas-app/tehas-factory#3302). A host trusts the list only through its signature (plugins.json.sig), never through where it fetched the list from: the certificate the bundle carries must chain to the pinned root and must name, field by field, one of the entries in signers, or the list is refused and the accepted state is unchanged (4.1). Each entry is one signing identity of the producer repository: the OIDC issuer, the repository by name and by the numeric repository id, the workflow ref (the Build Signer URI), the source ref, and the triggers that may sign, from a closed set that holds no pull request trigger. The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field tehas adds is added here first. An empty signers list allows nobody, and a host with no file reads it as that empty list: no list is accepted. The release's own file arrives in a later prerelease; its repository id is set from the repository itself by a person, and the sample beside this schema names a fixture id. A gate file: it changes through a pull request with the reviewing account's code owner approval, and the repo-settings check reads its code owner back in CI and fails when the line is missing. The reader parse_signers in console/core/src/plugin/vetted.rs is held to this schema and its sample by that module's tests; the reader is the stricter: the workflow must be the named repository's own vet.yml at refs/heads/main, where the pattern takes any branch.",
+  "type": "object",
+  "required": [
+    "api",
+    "signers"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "signers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "repository",
+          "workflow",
+          "source_ref",
+          "triggers"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "issuer": {
+            "description": "The OIDC issuer the certificate must name. For GitHub this is the token issuer; the release names it so a ceremony cannot quietly widen it.",
+            "const": "https://token.actions.githubusercontent.com"
+          },
+          "repository": {
+            "type": "object",
+            "required": [
+              "name",
+              "id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The producer repository, owner and name. The host checks it against the certificate, and by the id too, so a renamed or recreated repository gains nothing.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+              },
+              "id": {
+                "description": "The numeric repository id, the immutable number the code host answers for the repository and the signing certificate carries: 1 to 20 digits with no leading zero.",
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
+              }
+            }
+          },
+          "workflow": {
+            "description": "The workflow ref (the Build Signer URI) the signing certificate must carry: the producer's vetting workflow at its protected ref, never a pull request workflow.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/vet\\.yml@refs/heads/[A-Za-z0-9._-]+$"
+          },
+          "source_ref": {
+            "description": "The source ref the signing run must have been bound to: the producer's protected default branch.",
+            "const": "refs/heads/main"
+          },
+          "triggers": {
+            "description": "The run triggers (the Build Triggers) that may sign. A closed set with no pull request trigger: pull_request and pull_request_target are unnameable here, so a list signed from a pull request run is refused whatever the certificate says.",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "push",
+                "workflow_dispatch"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# The plugin engine the operator is to run: the release of tehas that
+# carries it, by its component's sha256. Its builds are not reproducible,
+# so it is built once and carried, never rebuilt: commit is the commit it
+# was built from, by .github/workflows/engine.yml for the tag
+# engine-componentize-js-0.23.0, which its provenance names. Only a
+# reviewed change sets it, after gh attestation verify of the component
+# and its .wit with that tag and commit, and a check that the release it
+# names lists both with these sha256s (host/docs/tools-releases.md).
+# A change to the engine's WIT moves wit_sha256 in its own change and
+# leaves this naming an older engine until the pin moves. The operator
+# reads no pin yet; once it loads the engine, it checks it by this sha256
+# and its imports, never by wit_sha256 alone.
+tag=v2.1.0-beta.2
+commit=02ce4141da3beebbf89a2b4c242d4b3402480e18
+sha256=dd0485b762924d76a0f004005200aa1cdd9d74b8956a115420e8a1c1f77fe4ae
+wit_sha256=9b06c1f5f6859c7de9c17663b516f8ea88328f045a33f692d1f99ccd73ebd182

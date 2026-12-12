@@ -1067,6 +1067,9 @@ mod tests {
              \n[annex.{ANNEX}.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         );
         std::fs::write(industry_file(&repo), text).unwrap();
+        // The example names the gateway's listener certificate at a host
+        // path no test host has: the copy carries one that reads beside it.
+        testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
         repo
     }
 

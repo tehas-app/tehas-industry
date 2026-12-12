@@ -18,27 +18,41 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const ASSET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const COMPONENT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-/// What `tehas plugin --json` prints with an adapter row: the row beside
-/// `api` and `plugins`, as the factory change of #2506 will print it.
+/// What `tehas plugin --json` prints with an adapter row: the row as the
+/// plugin of kind `adapter` in `plugins`, as the v2.1.0-beta.3 kit prints
+/// it (#2506). `None` prints no such plugin: the factory reports no row.
 fn plugin_answer(adapter: Option<Value>) -> Output {
     let mut v = json!({
         "api": 1,
+        "adapter": "github",
         "plugins": [],
     });
-    if let Some(a) = adapter {
-        v["adapter"] = a;
+    if let Some(r) = adapter {
+        v["plugins"] = json!([r]);
     }
     ok(&v)
 }
 
+/// An adapter row as the kit prints it, every field of the closed schema.
 fn row_json() -> Value {
     json!({
+        "name": "github",
         "kind": "adapter",
+        "url": null,
         "tag": "v0.9.0",
         "commit": COMMIT,
         "asset_sha256": ASSET,
         "component_sha256": COMPONENT,
+        "grants": [],
         "state": "ready",
+        "refusal": null,
+        "manifest_sha256": null,
+        "package_sha256": null,
+        "vetted_serial": null,
+        "standing": "none",
+        "standing_why": null,
+        "last_run": null,
+        "tokens_today": 0,
     })
 }
 

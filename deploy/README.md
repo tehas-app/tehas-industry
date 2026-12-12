@@ -75,6 +75,21 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
+The adapter listener's settings must be there before that first `create`
+too. While the vendored kit's feature words list `adapter-upstream`,
+`[gateway]` in `industry.toml` names the listener: `adapter_listen`,
+`adapter_name`, `adapter_cert` and `adapter_cert_key`, and each factory
+names its own client certificate and key, `adapter_client_cert` and
+`adapter_client_key`, in its `factory.toml` (see "The adapter upstream's
+client files" below, and `example/industry.toml` and
+`example/factories/acme-web/factory.toml`, which now ship these lines).
+`factory create` and `factory upgrade` stop with 78 while the listener
+is not named or its certificate does not read, whatever the factory's
+tag, and nothing falls back to the App key. The client pair is asked of
+a factory on a release at or past the kit's tag: its create and upgrade
+stop with 78 while the pair is not named, a file does not read, or the
+certificate's key is none of the factory's `adapter_spki` pins.
+
 The workshop and millwright are refused by the settings while their pool
 has no servers.
 
@@ -396,7 +411,9 @@ Use it only for a release that updates without a drain, and only for a factory
 installed from a release. A failed upgrade adds no drain. While the vendored
 kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
 before anything is asked or touched (see the adapter upstream's client files
-below).
+below). The vendored v2.1.0-beta.3 kit lists the word, so an upgrade on the
+path takes no `--no-drain`: run it without the flag, and it drains the
+factory and undrains it again on its own.
 
 ### Moving a standalone factory in
 
@@ -966,9 +983,10 @@ repository.
 
 ### The adapter upstream's client files
 
-This is building, and nothing below happens until the vendored kit's
-feature words list `adapter-upstream`; the signed v2.1.0-beta.1 kit's do
-not. A factory on the adapter upstream's path (the word listed, and the
+This is building. The vendored v2.1.0-beta.3 kit lists `adapter-upstream`,
+so what is written below happens: a create or an upgrade of a factory on
+the path pushes the client files and writes the four lines. A factory on
+the adapter upstream's path (the word listed, and the
 factory's release at or past the vendored kit's tag) reaches the gateway's
 adapter listener with mutual TLS, and needs a client certificate and its
 key. The operator makes them and keeps them on the industry host; industry

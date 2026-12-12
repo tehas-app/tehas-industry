@@ -310,6 +310,9 @@ fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Sett
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     if workshop {
         let toml = repo.join("industry.toml");
         let mut text = std::fs::read_to_string(&toml).unwrap().replace(

@@ -24,10 +24,21 @@ fn kit_words() -> Vec<&'static str> {
 /// exactly the words of the kit's `api/features.txt`.
 fn kit_factory() -> crate::Api {
     crate::Api::parse(
-        &serde_json::json!({"api": 1, "tehas": "v2.1.0-beta.1", "repo": "acme/acme-web", "features": kit_words()})
+        &serde_json::json!({"api": 1, "tehas": "v2.1.0-beta.3", "repo": "acme/acme-web", "features": kit_words()})
             .to_string(),
     )
     .unwrap()
+}
+
+/// The kit's words with `adapter-upstream` taken out: the fixture of a kit
+/// that does not list it, as the vendored one was before v2.1.0-beta.3.
+/// The laws of the closed path read these, so the path stays tested while
+/// the vendored kit lists the word.
+fn kit_words_without_adapter_upstream() -> Vec<&'static str> {
+    kit_words()
+        .into_iter()
+        .filter(|w| *w != crate::ADAPTER_UPSTREAM)
+        .collect()
 }
 
 /// Every word industry needs is a word the released factory of the
@@ -71,17 +82,39 @@ fn every_word_of_needed_is_named_once() {
     }
 }
 
-/// The vendored kit's factory does not take the adapter upstream yet
-/// (#1773): its words do not list [`crate::ADAPTER_UPSTREAM`], so the push
-/// writes no `TEHAS_ADAPTER_UPSTREAM*` line, and the word is in no list of
-/// industry's, as a factory without it is managed on the App key path. A
-/// kit that lists it turns this red, and the push then writes the pair.
+/// The vendored v2.1.0-beta.3 kit lists the adapter upstream's word
+/// (#1773), so the push writes the four `TEHAS_ADAPTER_UPSTREAM*` lines for
+/// a factory that names an upstream. The word is in no list of industry's,
+/// as a factory that has it is managed on the upstream path alone and
+/// never needs it: it is not what industry holds a factory to.
 #[test]
-fn the_adapter_upstream_word_is_closed_on_the_kit_and_in_no_list() {
+fn the_adapter_upstream_word_is_open_on_the_kit_and_in_no_list() {
     assert_eq!(crate::ADAPTER_UPSTREAM, "adapter-upstream");
-    assert!(!kit_words().contains(&crate::ADAPTER_UPSTREAM));
-    assert!(!kit_factory().has(crate::ADAPTER_UPSTREAM));
+    assert!(kit_words().contains(&crate::ADAPTER_UPSTREAM));
+    assert!(kit_factory().has(crate::ADAPTER_UPSTREAM));
     assert!(!crate::NEEDED.contains(&crate::ADAPTER_UPSTREAM));
     assert!(!crate::OPTIONAL.contains(&crate::ADAPTER_UPSTREAM));
     assert!(!crate::PLUGIN_WORDS.contains(&crate::ADAPTER_UPSTREAM));
+}
+
+/// A kit whose words lack the word keeps the upstream closed: its factory
+/// is managed all the same and its api does not have the word. The push's
+/// own laws hold the closed path; this one holds the fixture those laws
+/// read to a kit of the kit's own shape, the word taken out and nothing
+/// else.
+#[test]
+fn a_kit_without_the_word_keeps_the_upstream_closed() {
+    let words = kit_words_without_adapter_upstream();
+    assert!(!words.contains(&crate::ADAPTER_UPSTREAM));
+    assert!(
+        kit_words().contains(&crate::ADAPTER_UPSTREAM),
+        "the fixture is only a fixture while the kit lists the word"
+    );
+    let api = crate::Api::parse(
+        &serde_json::json!({"api": 1, "tehas": "v2.1.0-beta.1", "repo": "acme/acme-web", "features": words})
+            .to_string(),
+    )
+    .unwrap();
+    api.check_manageable().unwrap();
+    assert!(!api.has(crate::ADAPTER_UPSTREAM));
 }

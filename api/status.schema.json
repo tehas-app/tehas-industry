@@ -103,7 +103,7 @@
     },
     "adapter": {
       "type": "object",
-      "description": "What the loop last read of the factory's adapter, from the top-level adapter row of tehas plugin --json (#2506). Every field is written, null where the read has none. read says how the last ask ended: row for the row the factory named, with its tag, pin, digests and state; none when it named none; unreadable when the command did not answer or the answer did not read, with why; and not_asked when the loop never asked, as a snapshot written before this field keeps. Building until the tehas release that ships the row (docs/contract.md, 'What is building').",
+      "description": "What the loop last read of the factory's adapter, from the plugin of kind adapter inside the plugins array of tehas plugin --json; the top-level adapter, a name, is not read (#2506). Every field is written, null where the read has none. read says how the last ask ended: row for the row the factory named, with its tag, pin, digests and state; none when it named none; unreadable when the command did not answer or the answer did not read, with why; and not_asked when the loop never asked, as a snapshot written before this field keeps. Building until the tehas release that ships the row (docs/contract.md, 'What is building').",
       "required": ["read", "tag", "commit", "asset_sha256", "component_sha256", "state", "why"],
       "additionalProperties": false,
       "properties": {

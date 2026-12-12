@@ -3256,7 +3256,11 @@ fn no_factory_takes_millwright_s_name() {
 #[test]
 fn example_settings_load() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = load(&root).unwrap();
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    let dir = testing::TestDir::new("example-load");
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = load(&dir).unwrap();
 
     assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
     let gateway = s.gateway.expect("the example has a gateway");
@@ -3281,6 +3285,7 @@ fn the_examples_commented_servers_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let main = &repo.load().unwrap().gateway.unwrap().servers["main"];
     assert_eq!(main.len(), 2, "a main endpoint and a backup");
     assert_eq!(main[0].url, "https://models.example.org/v1");
@@ -4718,6 +4723,7 @@ fn the_examples_commented_archive_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let a = repo.load().unwrap().archive.unwrap();
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
@@ -4738,6 +4744,7 @@ fn the_examples_commented_skills_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let s = repo.load().unwrap();
     assert_eq!(
         s.skills,
@@ -6989,6 +6996,7 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(
@@ -9842,7 +9850,7 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
 }
 
 /// The plugin rows of the vendored kit's `api/settings-rules.json`: the
-/// signed tehas v2.1.0-beta.1 kit carries them, so the fixture the alpha
+/// signed tehas v2.1.0-beta.3 kit carries them, so the fixture the alpha
 /// kit needed is gone and this seam reads the kit's file (#1760). The
 /// pushed lines must hold the shapes these rules check, since the factory
 /// loads the file industry writes.
@@ -9899,7 +9907,7 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
     assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
     assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
     // The origins row is still the kit's placeholder: rule `one-word`,
-    // marked building in the signed beta.1 kit, which settles nothing
+    // marked building in the signed beta.3 kit, which settles nothing
     // here. The operator spec 5.1 makes the value a list of exact origins
     // parted by single spaces, which is what industry writes; the two
     // readings agree for one origin only, and the join stays open until

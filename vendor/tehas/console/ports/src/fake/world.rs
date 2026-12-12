@@ -17,6 +17,10 @@ use crate::{
 
 /// The login of the factory's own account in a `World`.
 pub const FACTORY: &str = "factory";
+/// The id of the factory's own account in every realm of a `World`, a
+/// decimal as a code host's bot id is, so a host that knows the bot id
+/// can tell the account from a component's word.
+pub const FACTORY_ID: u64 = 4242;
 /// The login of the operator's own account in a `World`.
 pub const OPERATOR: &str = "operator";
 /// The prefix of a ticket's key in a split world: `PROJ-7`.
