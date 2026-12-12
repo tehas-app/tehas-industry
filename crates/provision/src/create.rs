@@ -4153,8 +4153,6 @@ pub fn install<R: Runner>(
             let dir = work.0.join("tehas-release");
             if !installed || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let key = work.0.join("minisign.pub");
-                std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
@@ -4166,7 +4164,7 @@ pub fn install<R: Runner>(
                 // installer taken out of it. The root step unpacks, and
                 // the installer checks, the same file; no second read of
                 // another one.
-                fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
+                fetch_release(runner, release_repo, &f.tag, &dir, &reach, say)?;
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -4394,21 +4392,26 @@ fn is_plain_path(v: &str) -> bool {
 /// Download the release and check it in process, stopping before any
 /// machine is touched when the release lacks one of the three tarball
 /// files, when its SHA-256 is not the one its `.sha256` names, when its
-/// signature does not hold against `key`, a file holding [`RELEASE_KEY`],
-/// or when the checked tarball holds no installer: a release of that shape
-/// cannot make a factory this way, and nothing is pushed. The installer
-/// root later runs is the member `host/release/install` of the checked
-/// tarball, written beside the downloaded files: never a loose file from
-/// the download. The release is read as `reach` says, by the reader's rule
-/// (`crate::github`): with no credential for a public repository, else the
-/// App's token over that repository alone, which goes in a request's
-/// header, never on a command line.
+/// signature does not hold against [`RELEASE_KEY`], the vendored key the
+/// binary carries, or when the checked tarball holds no installer: a
+/// release of that shape cannot make a factory this way, and nothing is
+/// pushed. No key file is read and none is written: the check is given the
+/// vendored text directly, and never a key from the download. Under the
+/// `fakes` feature the seeded fixture key of the tests holds beside the
+/// vendored one, so a test can build a release without tehas's private
+/// key; a shipped binary builds without the feature and only the vendored
+/// key holds. The installer root later runs is the member
+/// `host/release/install` of the checked tarball, written beside the
+/// downloaded files: never a loose file from the download. The release is
+/// read as `reach` says, by the reader's rule (`crate::github`): with no
+/// credential for a public repository, else the App's token over that
+/// repository alone, which goes in a request's header, never on a command
+/// line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,
     dir: &Path,
-    key: &Path,
     reach: &crate::github::Reach,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4430,25 +4433,26 @@ fn fetch_release<R: Runner>(
     }
     crate::github::download_release(runner, repo, tag, &wanted, dir, reach)
         .map_err(|e| format!("{what}: {e}"))?;
-    // The key is industry's own: the vendored one the create wrote beside
-    // the download. It is read like every other host file here, through
-    // the runner; never a file from the download.
+    // The key is industry's own: the vendored text the binary carries,
+    // given to the check directly. It is never read back from a file and
+    // never a key from the download. Under `fakes` the seeded fixture key
+    // of the tests holds beside it, so a test can build a release without
+    // tehas's private key.
     say(&format!("check the tarball of tehas {tag}"));
-    let read = runner
-        .ask("cat", &["--".to_owned(), key.display().to_string()])
-        .map_err(|e| format!("read the release key {}: {e}", key.display()))?;
-    if !read.ok() {
-        return Err(format!(
-            "read the release key {}: {}",
-            key.display(),
-            read.failure()
-        ));
-    }
-    let bytes = read.stdout;
-    let key = std::str::from_utf8(&bytes)
-        .map_err(|_| format!("the release key {}: not UTF-8", key.display()))?;
-    let tarball = crate::layout::checked_tehas_tarball(dir, key, tag)
-        .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    let tarball = match crate::layout::checked_tehas_tarball(dir, RELEASE_KEY, tag) {
+        Ok(tarball) => tarball,
+        // Under `fakes` the fixture's own check answers for a release the
+        // fixture signed, so its refusal reads as the key that matches the
+        // bytes would; a shipped binary has no second key and the vendored
+        // key's refusal is what a person sees.
+        #[cfg(feature = "fakes")]
+        Err(_vendored) => {
+            crate::layout::checked_tehas_tarball(dir, &crate::layout::tehas_fixture_key(), tag)
+                .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?
+        }
+        #[cfg(not(feature = "fakes"))]
+        Err(e) => return Err(format!("check tehas {tag} from {repo}: {e}")),
+    };
     let installer = crate::layout::tehas_member(
         &tarball[..],
         tag,

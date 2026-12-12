@@ -2085,16 +2085,16 @@ fn fresh_release_machine() -> Fake {
 
 /// The release `tag` of tehas-app/tehas-factory on the fake code host as
 /// the three tarball files only, a real gzip tar signed with the fixture
-/// key holding the installer, and that key as the answer of the reader of
-/// the vendored key file, so the in-process check holds.
+/// key holding the installer. The in-process check of the fetch holds the
+/// fixture key under the `fakes` feature beside the vendored one, so no
+/// key file is read and no key is asked of the host.
 fn publish_signed(fake: &Fake, tag: &str) {
-    let (files, key) = common::signed_release(tag);
+    let (files, _key) = common::signed_release(tag);
     let files: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let _ = fake.code.world.clone().release(tag, &files);
-    fake.answer("ask: cat -- ", 0, &key);
 }
 
 /// The release `tag`, its three files signed by the seeded key of `seed`:
@@ -2171,7 +2171,6 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
-    let check = find("ask: cat -- ");
     let launch = find("port launch");
     let push = find("port push --recursive ");
     let install = find(&format!(
@@ -2188,19 +2187,30 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         })
         .expect("tehas setup with the instance's values");
     assert!(
-        check < launch && launch < push && push < install && install < setup,
-        "check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+        launch < push && push < install && install < setup,
+        "the machine, then the release and the installer on it, then setup: {calls:#?}"
     );
     let download = said
         .iter()
         .position(|l| l == "download tehas v2.0.0 from tehas-app/tehas-factory")
         .expect("the download said");
+    let check = said
+        .iter()
+        .position(|l| l == "check the tarball of tehas v2.0.0")
+        .expect("the check said");
+    assert!(download < check, "{said:#?}");
     assert!(
-        said.iter()
-            .position(|l| l == "check the tarball of tehas v2.0.0")
-            .is_some_and(|c| download < c)
+        check
+            < said
+                .iter()
+                .position(|l| l == "push the release")
+                .expect("the push said"),
+        "the check holds before the release goes on the machine: {said:#?}"
     );
-    assert!(calls[check].ends_with("/minisign.pub"), "{}", calls[check]);
+    assert!(
+        !calls.iter().any(|c| c.starts_with("ask: cat")),
+        "no key file is read: the vendored key is in the binary: {calls:#?}"
+    );
     assert!(
         !calls.iter().any(|c| c.starts_with("minisign")),
         "industry checks the tarball in process: {calls:#?}"
@@ -2266,7 +2276,7 @@ fn a_tarball_whose_sum_does_not_match_stops_before_any_machine_step() {
     let fake = fresh_machine();
     fake.exits("sh -c test", 1, "");
     let tarball = provision::layout::tehas_tarball("v2.0.0");
-    let (files, key) = provision::layout::signed_tehas_release_with_sum(
+    let (files, _key) = provision::layout::signed_tehas_release_with_sum(
         format!("{}  {tarball}\n", "0".repeat(64)).as_bytes(),
         "v2.0.0",
         &[(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)],
@@ -2276,27 +2286,29 @@ fn a_tarball_whose_sum_does_not_match_stops_before_any_machine_step() {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let _ = fake.code.world.clone().release("v2.0.0", &files);
-    fake.answer("ask: cat -- ", 0, &key);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("SHA-256") && e.contains(&tarball), "{e}");
     untouched_machine(&fake);
 }
 
-/// A signature by another key stops the create before any machine step
-/// runs and before anything is pushed: the vendored key is the only one
-/// that holds.
+/// A tarball signed by a fixture key that is not the vendored one stops
+/// the create before any machine step runs and before anything is pushed:
+/// the vendored key the binary carries is the only one that holds outside
+/// the tests, no key is read from a file or from the download, and a
+/// signature of a third key holds under neither.
 #[test]
 fn a_release_signed_by_another_key_stops_before_any_machine_step() {
     let d = Dirs::new();
     let fake = fresh_machine();
     fake.exits("sh -c test", 1, "");
     let _other = publish_signed_of_key(&fake, "v2.0.0", 23);
-    // The reader of the vendored key file answers with the key the
-    // fixtures of the other laws sign with: the other key does not hold.
-    let (_files, key) = common::signed_release("v2.0.0");
-    fake.answer("ask: cat -- ", 0, &key);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("the signature does not hold"), "{e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("ask: cat")),
+        "no key file is read: {calls:#?}"
+    );
     untouched_machine(&fake);
 }
 
@@ -2313,7 +2325,7 @@ fn a_trusted_comment_of_another_tag_or_file_stops_before_any_machine_step() {
         let d = Dirs::new();
         let fake = fresh_machine();
         fake.exits("sh -c test", 1, "");
-        let (files, key) = provision::layout::signed_tehas_release_under_comment(
+        let (files, _key) = provision::layout::signed_tehas_release_under_comment(
             &comment,
             "v2.0.0",
             &[(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)],
@@ -2323,7 +2335,6 @@ fn a_trusted_comment_of_another_tag_or_file_stops_before_any_machine_step() {
             .map(|(n, b)| (n.as_str(), b.as_slice()))
             .collect();
         let _ = fake.code.world.clone().release("v2.0.0", &files);
-        fake.answer("ask: cat -- ", 0, &key);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(e.contains("signed as") && e.contains(&comment), "{e}");
         untouched_machine(&fake);
@@ -2338,13 +2349,12 @@ fn a_tarball_without_the_installer_stops_before_any_machine_step() {
     let d = Dirs::new();
     let fake = fresh_machine();
     fake.exits("sh -c test", 1, "");
-    let (files, key) = provision::layout::signed_tehas_release("v2.0.0", &[]);
+    let (files, _key) = provision::layout::signed_tehas_release("v2.0.0", &[]);
     let files: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let _ = fake.code.world.clone().release("v2.0.0", &files);
-    fake.answer("ask: cat -- ", 0, &key);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.contains(provision::layout::TEHAS_INSTALLER),
@@ -2797,19 +2807,6 @@ fn a_release_lacking_a_tarball_file_names_it_and_touches_no_machine() {
         );
         untouched_machine(&fake);
     }
-}
-
-/// A create that cannot read the vendored key file stops before any
-/// machine step runs: without the key there is nothing to check the
-/// tarball against, and nothing is pushed.
-#[test]
-fn a_release_key_that_cannot_be_read_touches_no_machine() {
-    let d = Dirs::new();
-    let fake = fresh_release_machine();
-    fake.answer("ask: cat -- ", 1, "no such file");
-    let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("read the release key"), "{e}");
-    untouched_machine(&fake);
 }
 
 #[test]
@@ -7244,16 +7241,32 @@ fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values(
     let calls = fake.calls();
     let at = |part: &str| call_at(&calls, part);
     let tarball = provision::layout::tehas_tarball(PAST_THE_KIT);
-    // The reader of the vendored key file: the release is checked in
-    // process with it, and nothing of it is touched before that.
-    let checked = at("ask: cat -- ");
+    // The release is checked in process with the key the binary carries:
+    // no key file is read, and the check is said after the download and
+    // before the plugins step says its own.
+    assert!(
+        !calls.iter().any(|c| c.starts_with("ask: cat")),
+        "no key file is read: {calls:#?}"
+    );
+    let check = said
+        .iter()
+        .position(|l| l == &format!("check the tarball of tehas {PAST_THE_KIT}"))
+        .expect("the check said");
+    assert!(
+        check
+            < said
+                .iter()
+                .position(|l| l.contains("bootstrap.sh plugins"))
+                .expect("the plugins said"),
+        "the check holds before the machine is touched: {said:#?}"
+    );
     let made = at("mktemp -d /root/tehas-plugins.XXXXXXXXXX");
     let pushed = at(&format!(" acme-web{WORK}/{tarball} as 0:0 mode 0600"));
     let plugins = at("/bootstrap.sh plugins tehas");
     let removed = at(&format!("rm -rf -- {WORK}"));
     let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
     assert!(
-        checked < key && key < made && made < pushed && pushed < plugins && plugins < removed,
+        key < made && made < pushed && pushed < plugins && plugins < removed,
         "{calls:#?}"
     );
     assert!(removed < env_push_at(&calls), "{calls:#?}");

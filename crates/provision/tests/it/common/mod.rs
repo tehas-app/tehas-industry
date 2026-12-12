@@ -365,9 +365,9 @@ pub fn watch_installer(port: &provision::FakeMachines) -> Arc<Mutex<Vec<u8>>> {
 /// tehas's release `tag` as the fake code host takes it: the three tarball
 /// files only, a real gzip tar signed with the seeded test key and holding
 /// the installer at [`provision::layout::TEHAS_INSTALLER`], with the public
-/// half of the key that holds them. A law publishes these and answers the
-/// reader of the vendored key file with the key, so the in-process check
-/// holds on fixture bytes.
+/// half of the key that holds them. The fetch's in-process check holds the
+/// seeded key beside the vendored one under the `fakes` feature, so a law
+/// that publishes these needs no answer of a key file.
 pub fn signed_release(tag: &str) -> (Vec<(String, Vec<u8>)>, String) {
     provision::layout::signed_tehas_release(
         tag,

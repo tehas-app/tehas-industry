@@ -4167,15 +4167,15 @@ const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
 const INSTANCE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
 
 /// Put `release`'s three tarball files on the fake code host as the
-/// release `tag`, and answer the reader of the vendored key file with the
-/// key `key`, so the in-process check holds on these bytes.
-fn give(f: &Fake, tag: &str, files: &[(String, Vec<u8>)], key: &str) {
+/// release `tag`. The in-process check of the fetch holds the fixture key
+/// under the `fakes` feature beside the vendored one, so no key file is
+/// read and no key is asked of the host.
+fn give(f: &Fake, tag: &str, files: &[(String, Vec<u8>)]) {
     let files: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let _ = f.code.0.clone().release(tag, &files);
-    f.answer("cat -- ", &[out(0, key, "")]);
 }
 
 /// The member list every fixture tarball carries: the installer, as the
@@ -4188,24 +4188,24 @@ fn members() -> Vec<(&'static str, &'static [u8])> {
 /// the three tarball files only: a real gzip tar signed with the fixture
 /// key and holding the installer.
 fn publish(f: &Fake, tag: &str) {
-    let (files, key) = common::signed_release(tag);
-    give(f, tag, &files, &key);
+    let (files, _key) = common::signed_release(tag);
+    give(f, tag, &files);
 }
 
-/// [`publish`], its signature made by the seeded key of `seed`: refused
-/// under the key the reader of the vendored file is given.
+/// [`publish`], its signature made by the seeded key of `seed`: good under
+/// that key alone and refused under the vendored one and under the tests'
+/// fixture key alike.
 fn publish_of_key(f: &Fake, tag: &str, seed: u8) {
     let (files, _other) = provision::layout::signed_tehas_release_of_key(seed, tag, &members());
-    let key = common::signed_release(tag).1;
-    give(f, tag, &files, &key);
+    give(f, tag, &files);
 }
 
 /// [`publish`], its `.sha256` holding `line` where the tarball's hash
 /// should be: refused unless it is that line.
 fn publish_with_sum(f: &Fake, tag: &str, line: &str) {
-    let (files, key) =
+    let (files, _key) =
         provision::layout::signed_tehas_release_with_sum(line.as_bytes(), tag, &members());
-    give(f, tag, &files, &key);
+    give(f, tag, &files);
 }
 
 /// The factory's machine holds an instance.env that ends in `block`.
@@ -4495,13 +4495,12 @@ async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open
     let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
-    // No cat of the machine's instance.env: the only cat is the reader of
-    // the vendored key file, which the in-process check of the download
-    // asks before anything is touched.
+    // No cat of the machine's instance.env, and no cat of a key file: the
+    // in-process check holds the key the binary carries.
     assert!(
-        !u.calls.iter().any(|c| {
-            c.contains("--upstream") || (c.contains("cat -- ") && !c.ends_with("/minisign.pub"))
-        }),
+        !u.calls
+            .iter()
+            .any(|c| c.contains("--upstream") || c.contains("cat -- ")),
         "{:#?}",
         u.calls
     );

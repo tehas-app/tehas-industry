@@ -17,6 +17,10 @@ mod units;
 /// system units: their modules are this one's own, and the items their
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
+/// The seeded fixture key, for the fetch's check under the `fakes` feature:
+/// crate-private, so no test builds a release through it directly.
+#[cfg(feature = "fakes")]
+pub(crate) use release::tehas_fixture_key;
 pub use release::{
     ROOT, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, annex_files, annex_requires,
     annex_tarball, arch, checked_tehas_tarball, download, files, is_key, latest, named_sum,
