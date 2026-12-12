@@ -86,6 +86,9 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: std::cell::Cell<bool>,
+    /// The scripted answers of the labels pass on the factory's own
+    /// repository, and the log of what it asked there.
+    labels: common::Labels,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -225,6 +228,7 @@ impl Default for Fake {
             words: RefCell::new(Some(closed_words())),
             clone_features: RefCell::default(),
             mark_check: std::cell::Cell::new(false),
+            labels: common::Labels::default(),
         }
     }
 }
@@ -637,8 +641,20 @@ impl Runner for Fake {
     fn code_host_site(
         &self,
         repo: &str,
-        _reach: provision::github::Reach,
+        reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
+        if repo == "acme/web" {
+            // The factory's own repository, which only the labels pass
+            // opens: the ask is kept among the host's lines, so a law can
+            // pin it between the install and `tehas setup`.
+            let reach = match &reach {
+                provision::github::Reach::App(a) => format!("app {}", a.id),
+                provision::github::Reach::Operator(_) => "operator".to_owned(),
+                provision::github::Reach::Anonymous => "anonymous".to_owned(),
+            };
+            self.keep_said(&format!("github site {repo} as {reach}"));
+            return Ok(self.labels.site(repo, &reach));
+        }
         assert_eq!(repo, "tehas-app/tehas-factory");
         let site = FakeSite::new(&self.code.world);
         Ok(match *self.code.fault.borrow() {
@@ -4614,28 +4630,82 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
         int.said()
     );
     int.type_in(b"\x03");
-    // The child's own signal that it heard the Ctrl-C: its mark on disk,
-    // and, when the terminal still lives to carry it, the word it says.
-    // The word alone is not enough: the Ctrl-C ends this test binary's
-    // other half, the session leader that owns the terminal, and the
-    // terminal can go before the child's line is on its way, while the
-    // mark stays. A loaded host can also be late with the key and slow to
-    // run the trap, so the wait carries the 8 second bound the waits
-    // above use, not the five the child's old ten-second timer left room
-    // for.
+    hears_the_ctrl_c(&int, &mark);
+}
+
+/// The Ctrl-C half of the two terminal laws, after the key was typed: the
+/// child's own signal that it heard the Ctrl-C is its mark on disk, and,
+/// when the terminal still lives to carry it, the word it says. The word
+/// alone is not enough for either law: it can be lost while the mark
+/// stays. Under the plain law the key ends this test binary's other half,
+/// the session leader that owns the terminal, and the terminal can go
+/// before the child's line is on its way. Under the law that ignores
+/// SIGINT that half inherits the ignore and lives on until the child's
+/// trap runs or the child's bound ends, so the terminal goes later, on
+/// the run's way out. A loaded host can also be late with the key and
+/// slow to run the trap, so the wait carries the 8 second bound the waits
+/// above use, not the five the child's old ten second timer left room
+/// for. When neither signal comes by that bound the wait keeps going on
+/// the mark alone, bounded inside the child's own 30 second run bound,
+/// and fails by name: a key that came late, or one that never reached the
+/// child's trap, said with whether the child entered with its SIGINT
+/// ignored.
+fn hears_the_ctrl_c(int: &Pty, mark: &Path) {
     let began = Instant::now();
-    while !int.said().contains("heard")
-        && !mark.exists()
-        && began.elapsed() < Duration::from_secs(8)
-    {
+    let first = Duration::from_secs(8);
+    let extra = Duration::from_secs(10);
+    while !int.said().contains("heard") && !mark.exists() && began.elapsed() < first {
         std::thread::sleep(Duration::from_millis(50));
     }
+    if int.said().contains("heard") || mark.exists() {
+        assert!(mark.exists(), "the child made its mark: {}", int.said());
+        return;
+    }
+    // Neither signal came by the first bound. Keep waiting on the mark,
+    // bounded, inside the child's own 30 second run bound, to tell a key
+    // that came late apart from one that never reached the child's trap.
+    while !mark.exists() && began.elapsed() < first + extra {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if mark.exists() {
+        panic!(
+            "the key came late: the mark appeared after {} ms, more than the 8 s bound: {}",
+            began.elapsed().as_millis(),
+            int.said(),
+        );
+    }
+    let said = int.said();
+    let entry = if said.contains("ready sigint=yes") {
+        "the child's SIGINT was ignored at its start"
+    } else if said.contains("ready sigint=no") {
+        "the child's SIGINT was at its default at its start"
+    } else {
+        "the child's ready line said nothing about its SIGINT"
+    };
+    panic!(
+        "the key never reached the child's trap: no mark by the end of the extra wait, and {entry}: {said}",
+    );
+}
+
+/// The same terminal check when the run that starts it ignores the Ctrl-C:
+/// an ignored signal survives exec, so the terminal child starts with
+/// SIGINT ignored too, and a shell that is not interactive cannot trap a
+/// signal it entered ignored (POSIX). Any `cmd &` from a shell that is not
+/// interactive starts its run that way, so the child must meet SIGINT at
+/// its default before its script sets the trap. The mode is started under
+/// `sh` with SIGINT ignored, as that `cmd &` does.
+#[test]
+fn a_child_on_a_terminal_hears_its_ctrl_c_when_the_run_ignores_sigint() {
+    let dir = testing::TestDir::new("provision-ctrl-c-ignored");
+    let mark = dir.join("heard");
+    let mut int = Pty::start_ignoring_sigint("tty-int", &[(MARK, &mark.display().to_string())]);
     assert!(
-        int.said().contains("heard") || mark.exists(),
-        "the child heard the Ctrl-C: {}",
+        int.saw("ready", Duration::from_secs(8)),
+        "the child started: {}",
         int.said()
     );
-    assert!(mark.exists(), "the child made its mark: {}", int.said());
+    int.type_in(b"\x03");
+    hears_the_ctrl_c(&int, &mark);
 }
 
 /// Names what [`in_a_session_of_its_own`] does when it is run again.
@@ -4668,15 +4738,38 @@ impl Pty {
             .map(|w| format!("'{w}'"))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut child = Command::new("script")
-            .args(["-q", "-e", "-c", &line, "/dev/null"])
+        Pty::spawn(
+            Command::new("script").args(["-q", "-e", "-c", &line, "/dev/null"]),
+            mode,
+            env,
+        )
+    }
+
+    /// `start`, with the run's SIGINT ignored at its entry, as a `cmd &`
+    /// from a shell that is not interactive does: what the child on the
+    /// terminal inherits then is what
+    /// [`a_child_on_a_terminal_hears_its_ctrl_c_when_the_run_ignores_sigint`]
+    /// checks the child does not depend on.
+    fn start_ignoring_sigint(mode: &str, env: &[(&str, &str)]) -> Pty {
+        let line = again()
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        // `line` travels as $0: putting it in the script text would ask
+        // the shell there to read its quotes a second time.
+        let outer = "trap '' INT; exec script -q -e -c \"$0\" /dev/null";
+        Pty::spawn(Command::new("sh").args(["-c", outer, &line]), mode, env)
+    }
+
+    fn spawn(command: &mut Command, mode: &str, env: &[(&str, &str)]) -> Pty {
+        command
             .env(SESSION, mode)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
         let out: Arc<Mutex<Vec<u8>>> = Arc::default();
         let (mut pipe, kept) = (child.stdout.take().unwrap(), Arc::clone(&out));
         std::thread::spawn(move || {
@@ -4772,15 +4865,52 @@ fn in_a_session_of_its_own() {
             // stopped listening on a timer of its own could miss a Ctrl-C
             // a loaded host delivers late, and no waiting by the test could
             // bring the mark back then.
+            // The ready line carries whether the shell entered with its
+            // SIGINT ignored, from the SIGINT bit of its SigIgn mask
+            // (value 2: signal N sits at bit N minus 1): the wait names
+            // that in its failure, so a child that never heard the key
+            // says why it could not have heard it. Only the last hex
+            // digit of the mask is read, since signal 2 is value 2 of the
+            // lowest hex digit: a mask with bit 63 set cannot saturate
+            // dash's 64 bit arithmetic then. A mask that is not hex
+            // digits leaves ign=unknown, rather than killing the shell
+            // before its ready line.
             let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; \
                           echo heard >/dev/tty; exit 0' INT; \
-                          trap '' HUP; echo ready >/dev/tty; \
+                          trap '' HUP; \
+                          ign=unknown; \
+                          mask=$(grep SigIgn /proc/$$/status 2>/dev/null | awk '{print $2}'); \
+                          case \"$mask\" in \
+                            '' | *[!0-9a-fA-F]*) : ;; \
+                            *) \
+                              d=${mask#\"${mask%?}\"}; \
+                              case \"$d\" in \
+                                2|3|6|7|a|b|e|f|A|B|E|F) ign=yes ;; \
+                                *) ign=no ;; \
+                              esac ;; \
+                          esac; \
+                          echo \"ready sigint=$ign\" >/dev/tty; \
                           while :; do sleep 0.1; done";
+            // `env --default-signal` (GNU coreutils 8.31 and later)
+            // resets SIGINT to its default before the exec: a shell
+            // that is not interactive cannot trap a signal it entered
+            // ignored, and an ignored signal survives exec, so the child
+            // of a run started with SIGINT ignored (any `cmd &` from a
+            // shell that is not interactive) would never hear the Ctrl-C.
+            // `env` execs `sh` in its place, so the child still keeps the
+            // caller's group, which is the other half of what this law
+            // checks.
+            // The bound is 30 s, longer than the law's worst case from the
+            // child's start: up to 8 s for the ready line, then 8 s of
+            // first wait and 10 s of extra wait after the key, 26 s in
+            // all. A bound nearer 20 s would end the child while the wait
+            // is still going, and name a key that came late as one that
+            // never reached the trap.
             let _ = provision::create::System.run_env_within(
-                "sh",
-                &line(&["-c", script]),
+                "env",
+                &line(&["--default-signal=INT", "sh", "-c", script]),
                 &[],
-                Duration::from_secs(20),
+                Duration::from_secs(30),
             );
         }
         _ => {}
@@ -7848,5 +7978,386 @@ fn a_release_directory_not_root_s_alone_stops_the_create_before_the_push() {
             .iter()
             .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
         "the refused directory is removed: {calls:#?}"
+    );
+}
+
+// --- The labels of an upstream factory, made through industry's App (#2685) ----
+
+/// The position of the first call holding `what`, or none.
+fn holding(calls: &[String], what: &str) -> Option<usize> {
+    calls.iter().position(|c| c.contains(what))
+}
+
+/// The create of a factory beside a named adapter listener, on a kit whose
+/// words open the upstream: the adapter upstream's path.
+fn upstream_create(d: &Dirs) -> (Fake, Result<Vec<String>, String>) {
+    create_held_to(d, &beside(d, named_listener()), Some(upstream_open()))
+}
+
+/// On the adapter upstream's path a create makes the factory's labels on
+/// its own repository through industry's own App: once, as the App of
+/// `[github] app_id`, after the root step of the install and before
+/// `tehas setup` runs, so no cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_makes_the_labels_between_the_install_and_the_setup() {
+    let d = Dirs::new();
+    let (fake, r) = upstream_create(&d);
+    r.expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    let site = asks.iter().position(|a| a.starts_with("site acme/web "));
+    let prepare = asks.iter().position(|a| a == "prepare");
+    let marks = asks.iter().position(|a| a == "marks");
+    assert!(
+        site < prepare && prepare < marks,
+        "write then read: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let install = holding(&calls, "/install --version v2.31.0").expect("the root step ran");
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let setup = holding(&calls, "/bin/tehas setup ").expect("setup ran");
+    assert!(
+        install < site && site < setup,
+        "between the install and the setup: {calls:#?}"
+    );
+}
+
+/// On the direct path, with no upstream named, a create asks nothing of
+/// the labels: neither the write nor the read, not even a site on the
+/// factory's repository.
+#[test]
+fn a_direct_create_asks_nothing_of_the_labels() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the create reaches its end");
+    assert!(fake.labels.asks().is_empty(), "{:#?}", fake.labels.asks());
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("github site acme/web")),
+        "{:#?}",
+        fake.calls()
+    );
+}
+
+/// The client's files are back where they were, and the error says the
+/// words every other failure after the push carries.
+fn assert_put_back(fake: &Fake, e: &str) {
+    assert!(
+        e.contains("the client's files are as they were before the run"),
+        "the put back ran and says so: {e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas")),
+        "the kept files came back: {calls:#?}"
+    );
+    assert!(
+        fake.files_under(CLIENT_DIR).is_empty(),
+        "{:#?}",
+        fake.files_under(CLIENT_DIR)
+    );
+    assert!(
+        fake.files_under("/etc/tehas/upstream-kept").is_empty(),
+        "{:#?}",
+        fake.files_under("/etc/tehas/upstream-kept")
+    );
+}
+
+/// When the port's write refuses, the create stops with the named cause:
+/// the labels, the repository and the port's own why, before `tehas setup`
+/// ever runs, so no half-set-up factory is left to read absent labels. The
+/// client's files, which went on before the installer, are put back.
+#[test]
+fn a_refused_prepare_stops_an_upstream_create_before_it_sets_the_factory_up() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// When the write succeeds but the read of the repository's labels holds
+/// no row of the table, the create stops naming that label, before
+/// `tehas setup` ever runs: an absent row is no footing for a cycle. The
+/// client's files, which went on before the installer, are put back.
+#[test]
+fn a_create_stops_naming_a_label_the_read_does_not_hold() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    fake.labels.hold(held);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// A create of a fresh machine from a checkout, beside a named listener,
+/// the kit's words open, with the factory's client files: the adapter
+/// upstream's path from a checkout.
+fn upstream_checkout(d: &Dirs) -> (Fake, settings::Settings) {
+    let fake = fresh_machine();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    (fake, s)
+}
+
+/// An upstream create from a checkout asks prepare once, on the factory's
+/// repository, as industry's own App, before the install: the pass comes
+/// before the push of the checkout and before `bootstrap.sh root`, so no
+/// cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a.starts_with("site acme/web ")),
+        "the pass opened the factory's repository: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let push = holding(&calls, "port push --recursive").expect("the install pushed the checkout");
+    let root = holding(&calls, "./bootstrap.sh root").expect("the install ran the root step");
+    assert!(
+        site < push && site < root,
+        "the labels come before the install: {calls:#?}"
+    );
+}
+
+/// A refused prepare on the checkout's path stops the create before the
+/// install, with the named cause: the labels, the repository and the
+/// port's own why. Nothing of the install is pushed and its root step
+/// never runs, as on the release's path before `tehas setup`.
+#[test]
+fn a_refused_prepare_stops_an_upstream_create_from_a_checkout_before_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    fake.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("./bootstrap.sh root")),
+        "the root step never ran: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("port push --recursive")),
+        "no file of the install was pushed: {calls:#?}"
+    );
+}
+
+// --- The manager restart after the root step (#2682) -------------------------
+
+/// The machine's answer to the question of its factory user's systemd
+/// manager, as the unit of the tests' user names it.
+const MANAGER: &str = "user@1001.service";
+
+/// With the word open, a create on the path whose manager runs restarts
+/// it after the root step and before `tehas setup`: the user units take
+/// their groups when the manager starts them, and a manager that started
+/// before the root step put the factory's user in the instance group
+/// leaves them all outside it. The question and the restart each name
+/// the unit of the factory user's own manager, and one restart runs.
+#[test]
+fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let plugins = at("/bootstrap.sh plugins tehas");
+    let asked = at(&format!("systemctl is-active {MANAGER}"));
+    let restart = at(&format!("systemctl restart {MANAGER}"));
+    let setup = at("/bin/tehas setup ");
+    assert!(
+        plugins < asked && asked < restart && restart < setup,
+        "{calls:#?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "exactly one restart: {calls:#?}"
+    );
+}
+
+/// With the word open, a create on the path whose manager does not run
+/// asks the question and restarts nothing: a unit takes its groups when
+/// it starts, and a create starts no manager. An inactive unit and a
+/// failed one answer alike.
+#[test]
+fn on_the_path_a_create_leaves_a_manager_that_does_not_run_alone() {
+    for (said, code) in [("inactive\n", 3), ("failed\n", 1)] {
+        let d = Dirs::new();
+        let (fake, s) = on_the_key_path(&d);
+        *fake.words.borrow_mut() = Some(upstream_open());
+        fake.answers_with(
+            &format!("systemctl is-active {MANAGER}"),
+            ran(code, said.as_bytes(), ""),
+        );
+        run_create(&fake, &d, &s).unwrap();
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains(&format!("systemctl is-active {MANAGER}"))),
+            "the question was asked: {calls:#?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+            "{said:?} is no running manager to restart: {calls:#?}"
+        );
+    }
+}
+
+/// With the word open but no upstream named (the factory's release does
+/// not take it), a create runs no question of the manager at all: neither
+/// the question of its state nor of its main pid, and no restart, even
+/// where the very same machine would answer that the manager runs. The
+/// plain root step it does get runs as before. The on-path arm of the
+/// same question shows what the off-path one is held from: with the
+/// upstream named and the manager answering `active`, the restart runs.
+#[test]
+fn with_no_upstream_named_a_create_asks_nothing_of_the_manager() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    publish_checked(&fake);
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "the root step still runs: {calls:#?}"
+    );
+    for part in [
+        "systemctl is-active",
+        "systemctl show -p MainPID",
+        &format!("systemctl restart {MANAGER}"),
+    ] {
+        assert!(
+            !calls.iter().any(|c| c.contains(part)),
+            "{part} in {calls:#?}"
+        );
+    }
+    // The same machine with the upstream named and the manager answering
+    // `active` gets the restart: the step is the path's, not the machine's.
+    let d2 = Dirs::new();
+    let (on_path, s) = on_the_key_path(&d2);
+    *on_path.words.borrow_mut() = Some(upstream_open());
+    on_path.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&on_path, &d2, &s).unwrap();
+    let calls = on_path.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "the path gets the restart: {calls:#?}"
+    );
+}
+
+/// A restart that fails stops the create with the machine's own words,
+/// naming the unit: as the root step's other failures do, before `tehas
+/// setup` has taken the new files, and the kept client files go back.
+#[test]
+fn a_failed_manager_restart_stops_the_create_naming_the_unit() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    fake.exits(&format!("systemctl restart {MANAGER}"), 1, "refused");
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains(MANAGER), "{e}");
+    assert!(e.contains("refused"), "{e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
     );
 }

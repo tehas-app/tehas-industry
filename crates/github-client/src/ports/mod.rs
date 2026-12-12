@@ -175,7 +175,7 @@ pub(crate) use wire::Fault;
 // the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use board::KeptReads;
-pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
+pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime, prepare_labels};
 pub use callers::{
     FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
     WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_REPORT, WORKSHOP_SIGN_IN, WORKSHOP_SYNC,
