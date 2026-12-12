@@ -960,13 +960,20 @@ struct MadeToFail {
 }
 
 /// What the racers did after the meeting broke: the steps they claimed
-/// on a broken meeting, and the mark of steps the meeting had turned
-/// loose at its first break. A claimed step at or above the mark was
-/// turned loose after the break, which a broken meeting must never do.
+/// on a broken meeting, the mark of steps the meeting had turned loose at
+/// its first break, and the count of steps it had turned loose when the
+/// race ended. A claimed step at or above the mark, or a final count
+/// above it, was turned loose after the break, which a broken meeting
+/// must never do.
 struct LateClaims {
     steps: std::sync::Mutex<Vec<u64>>,
     /// u64::MAX until the race ends broken: the laws read it only then.
     released_at_break: AtomicU64,
+    /// The steps turned loose when the race ended. The release inside
+    /// turn_around is refused on a broken meeting, so its guard holds
+    /// this to the mark. u64::MAX until the race ends broken, like the
+    /// mark.
+    released_at_end: AtomicU64,
 }
 
 impl LateClaims {
@@ -974,6 +981,7 @@ impl LateClaims {
         LateClaims {
             steps: std::sync::Mutex::new(Vec::new()),
             released_at_break: AtomicU64::new(u64::MAX),
+            released_at_end: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -992,8 +1000,9 @@ impl LateClaims {
 /// When exactly one failure is injected, the injected racer's own error
 /// is the one named, whatever else failed: a law asserts its own error,
 /// so an unrelated real failure must not steal its naming. `late`
-/// collects the claims made after the meeting broke, and the mark of
-/// steps loose at the break, for the laws to judge.
+/// collects the claims made after the meeting broke, the mark of steps
+/// loose at the break, and the steps loose when the race ended, for the
+/// laws to judge.
 fn racing_reclaims(
     path: &Path,
     fail: &[MadeToFail],
@@ -1100,6 +1109,8 @@ fn racing_reclaims(
         // break: the laws read that mark to judge the claims made after.
         if let Some(mark) = meeting.state().released_at_break {
             late.released_at_break.store(mark, Ordering::SeqCst);
+            late.released_at_end
+                .store(meeting.state().released, Ordering::SeqCst);
         }
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
@@ -1200,9 +1211,35 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
             "step {step} was claimed after the break, which left only {mark} steps turned loose"
         );
     }
+    let released_at_end = late.released_at_end.load(Ordering::SeqCst);
+    assert_eq!(
+        released_at_end, mark,
+        "the meeting had turned loose {released_at_end} steps when the race ended, past the mark of {mark} taken at the break"
+    );
     assert!(
         ended < std::time::Duration::from_secs(20),
         "the race took {ended:?} to end, not seconds"
+    );
+}
+
+/// The same hold seen with no threads at all: a meeting that has already
+/// broken turns loose nothing, not even for a step its racers never came
+/// to. The guard inside turn_around is what holds this: a law with
+/// threads catches its removal only when a racer happens to win the late
+/// step's claim, so this one, needing no racers, must fail on every run
+/// once the guard goes.
+#[test]
+fn a_broken_meeting_turns_loose_nothing_at_all() {
+    let meeting = Meeting::new();
+    meeting.break_it(Some("a racer was made to fail".to_owned()));
+    meeting.turn_around(0);
+    assert_eq!(
+        meeting.state().released, 0,
+        "turn_around turned step 0 loose on a broken meeting"
+    );
+    assert!(
+        !meeting.wait_for_turn(0),
+        "wait_for_turn answered true for a step never turned loose"
     );
 }
 
