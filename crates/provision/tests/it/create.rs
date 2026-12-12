@@ -8591,27 +8591,42 @@ EOF
     echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
 }"##;
 
+/// The SHA-256 of the whole of vendor/tehas/bootstrap.sh, read from the
+/// bytes vendored at v2.1.0-beta.3. The law below pins eight functions of
+/// the root part, but the script runs more than those spans: a top level
+/// definition can shadow `id`, the `case` dispatch can run steps beside
+/// `do_root`, and helpers the pinned guards call, like `group_of`,
+/// `passwd_of`, `slice_loaded` and `plugin_plan`, stand outside them. One
+/// changed byte anywhere in the file can make a rerun converge elsewhere,
+/// so the whole file is pinned and the spans only explain the reading.
+const BOOTSTRAP_SHA256: &str = "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e";
+
 /// The installer the create runs prepares the host with the release's
 /// own `bootstrap.sh root <user>`, on every run and so again on a host
 /// the first run already prepared: a rerun at its tag converges to the
-/// same state. Each state-changing step of that root part is either
-/// skipped by its guard or redone to the same end. The redo steps run
-/// on every rerun and end where the first run ended: `apt-get update`
-/// and `apt-get install` of the one package list, `usermod -aG docker`,
-/// which keeps a member a member, `loginctl enable-linger` and
-/// `systemctl enable --now docker`, each the command that leaves an
-/// already-ready host as it was. The skipped steps are the proof of the
-/// vendored bytes of the real script at the pinned tag, no stub: the
-/// user is made only when `id` says it is missing, the cgroup-driver
-/// step returns at once when Docker already uses the systemd driver,
-/// the slice is skipped whole when its three files equal what is
-/// installed and systemd has read them, and the plugin part makes each
-/// group, user, directory, unit, rule and drop in only when that result
-/// is not yet in place, each guard read inside the function that owns
-/// the step it guards and standing before it. Every function the root
-/// part runs that changes the host is pinned whole below, header to
-/// closing brace, so a later tag cannot move a guard unread
-/// (tehas-app/tehas-industry#2701).
+/// state the claim names: the user, its groups, the package set
+/// installed, lingering on, the units enabled. The skipped steps are the
+/// proof of the vendored bytes of the real script at the pinned tag, no
+/// stub: the user is made only when `id` says it is missing, the
+/// cgroup-driver step returns at once when Docker already uses the
+/// systemd driver, the slice is skipped whole when its three files equal
+/// what is installed and systemd has read them, and the plugin part makes
+/// each group, user, directory, unit, rule and drop in only when that
+/// result is not yet in place, each guard read inside the function that
+/// owns the step it guards and standing before it. The redo steps run on
+/// every rerun, and they redo rather than preserve: `apt-get update`
+/// refreshes the package lists on every run, and `apt-get install` of the
+/// one package set may upgrade a package once a newer candidate appears;
+/// `usermod -aG docker` keeps a member a member; `loginctl enable-linger`
+/// and `systemctl enable --now docker` are the same commands again. They
+/// are the same end the first run reaches at that moment, so the rerun
+/// converges on the state the claim names. The whole of
+/// the file is pinned below by its SHA-256, because the script runs code
+/// outside every function span a rerun answers in, and each function span
+/// is still read, header to closing brace, so the law says which guard
+/// holds which step and in what order. A second definition of a pinned
+/// function fails the law by name, because bash runs the last definition
+/// and not the first (tehas-app/tehas-industry#2701).
 #[test]
 fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     let tag = pinned_tag();
@@ -8620,17 +8635,13 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
         manifest.lines().any(|l| l == format!("tag {tag}")),
         "the vendored bootstrap.sh is the pinned tag's"
     );
-    assert!(
-        manifest
-            .lines()
-            .any(|l| l.split_whitespace().nth(2) == Some("bootstrap.sh")),
-        "the manifest names this file, so the vendored bytes are the tag's"
-    );
     let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
     // Every function the root part runs that changes the host, pinned
     // whole: a later pull that moves a guard, deadens one, or sets a
     // step down beside one changes these bytes and must be read again
-    // before the claims below are made of the root part.
+    // before the claims below are made of the root part. A second header
+    // for any of them fails here by name, since the script would run that
+    // later definition while the pin read the first.
     for (name, read) in [
         ("do_root", BOOTSTRAP_DO_ROOT),
         ("docker_systemd_driver", BOOTSTRAP_DOCKER_SYSTEMD_DRIVER),
@@ -8649,6 +8660,25 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
              read again for a rerun to converge"
         );
     }
+    // The whole file, hashed as the pull hashed it: the code outside the
+    // spans above, the top level definitions, the helpers the guards call
+    // and the dispatch that runs the root part, is one pin here. Any byte
+    // of it changed at a new tag fails and asks for a new reading, not
+    // only a change inside a pinned function.
+    let digest = common::sha256_hex(bootstrap.as_bytes());
+    assert!(
+        manifest
+            .lines()
+            .any(|l| l == format!("file {digest} bootstrap.sh")),
+        "the vendored bootstrap.sh differs from its MANIFEST line, which \
+         hashed it {digest}: the folder was edited by hand or the pull went wrong"
+    );
+    assert!(
+        digest == BOOTSTRAP_SHA256,
+        "vendor/tehas/bootstrap.sh changed at {tag}: the whole file differs \
+         from the bytes read at the tag and must be read again for a rerun \
+         to converge"
+    );
     let root = bootstrap_fn(bootstrap, "do_root");
     let driver = bootstrap_fn(bootstrap, "docker_systemd_driver");
     let slice = bootstrap_fn(bootstrap, "slice_install");
@@ -8812,8 +8842,21 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
 /// header line to the first line that closes it, a `}` at column 0. The
 /// bytes of the function, found by its header and never by a line
 /// number, so the pins read wherever the function stands in the file.
+/// The script must define `name` exactly once: bash runs the last
+/// definition of a function, so a second header at column 0 fails the
+/// law by name rather than pinning the copy the script will not run.
 fn bootstrap_fn<'t>(script: &'t str, name: &str) -> &'t str {
     let header = format!("{name}() {{");
+    let definitions = script
+        .lines()
+        .filter(|line| line.starts_with(&header))
+        .count();
+    if definitions != 1 {
+        panic!(
+            "the vendored bootstrap.sh defines {name} {definitions} times: bash runs the \
+             last definition, so a later tag cannot hide a second one behind a pinned first"
+        );
+    }
     let mut start: Option<usize> = None;
     let mut end: Option<usize> = None;
     let mut offset = 0;
