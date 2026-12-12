@@ -444,17 +444,23 @@ impl Items {
         }
     }
 
-    /// A 2xx's answer must hold the label after it is put on.
+    /// The presence checks compare the name ignoring ASCII case, as the
+    /// reads of the adapter and the code host's own mark writes do: the
+    /// site holds one label per name whatever the case, so a ticket the
+    /// read names marked can carry the row in the repository's own
+    /// spelling, and a 2xx's answer must hold the label after it is put
+    /// on in any case, GitHub answering with its own spelling.
     fn mark_on(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let label = label_of(mark)?;
         let n = number(key)?;
-        if self.labels(n)?.contains(&label) {
+        let carries = |labels: &[String]| labels.iter().any(|l| l.eq_ignore_ascii_case(&label));
+        if carries(&self.labels(n)?) {
             return Ok(());
         }
         let path = format!("{}/labels", self.issue_path(n));
         let answer =
             self.judged_write(Method::POST, path, Some(&LabelsBody { labels: [&label] }))?;
-        if labels_after(&answer)?.contains(&label) {
+        if carries(&labels_after(&answer)?) {
             Ok(())
         } else {
             Err(NOT_APPLIED)
@@ -466,14 +472,21 @@ impl Items {
     /// (workshop-sync/src/github.rs line 1459, millwright/src/github.rs
     /// line 958). Any other 404 is the issue or the project gone or hidden
     /// since it was read: `NotFound`. A 2xx's answer must not hold the
-    /// label.
+    /// label. The presence checks compare the name ignoring ASCII case as
+    /// the reads do, and the DELETE names the label as the ticket holds
+    /// it, the repository's own spelling of the row, never the table's,
+    /// so the request answers for the label the site actually holds.
     fn mark_off(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let label = label_of(mark)?;
         let n = number(key)?;
-        if !self.labels(n)?.contains(&label) {
+        let Some(held) = self
+            .labels(n)?
+            .into_iter()
+            .find(|l| l.eq_ignore_ascii_case(&label))
+        else {
             return Ok(());
-        }
-        let path = format!("{}/labels/{}", self.issue_path(n), encoded(&label));
+        };
+        let path = format!("{}/labels/{}", self.issue_path(n), encoded(&held));
         let answer = self.send_write::<()>(Method::DELETE, path, None)?;
         if answer.status == 404 {
             let said: Option<Said> = serde_json::from_slice(&answer.body).ok();
@@ -482,7 +495,10 @@ impl Items {
             }
         }
         self.h.judged(&answer, Asked::Write)?;
-        if labels_after(&answer)?.contains(&label) {
+        if labels_after(&answer)?
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&label))
+        {
             Err(NOT_APPLIED)
         } else {
             Ok(())

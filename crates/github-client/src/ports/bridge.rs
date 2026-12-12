@@ -153,8 +153,8 @@ impl Handles {
 /// site compares a label name that way, and `prepare` keeps the case the
 /// project's label has, putting right only the colour and the text that
 /// differ, so the read back and `prepare` must agree on case or a
-/// repository that spells a row differently passes `prepare`, which keeps
-/// the case the project's label has, and then stops the pass that reads
+/// repository that spells a row differently passes `prepare` and then
+/// stops the pass that reads
 /// it back. Ok: the table's labels the
 /// read does not hold, each by its name, empty when it holds every row.
 /// Err: the step's own outcome, the write's or the read's. Nothing is
