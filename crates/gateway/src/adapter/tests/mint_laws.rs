@@ -443,21 +443,135 @@ fn seen_bytes(sup: &Fake) -> String {
     all
 }
 
-/// The raw answer body writes its keys in order: each `"key":` must come
-/// after the one before it, so the bytes hold the keys exactly as the
-/// contract names them. A law of the answer's shape lists the keys it
-/// expects, in that order. Sorting the parsed keys cannot say this:
-/// serde_json's map would answer either way.
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(c) if c.is_ascii_whitespace()) {
+        i += 1;
+    }
+    i
+}
+
+/// The string that starts at `at` with its opening quote, and the byte
+/// right after its closing one. An escape carries the byte after the
+/// backslash with it, so a quote or a brace inside a value is never
+/// taken for structure.
+fn read_string<'a>(b: &[u8], at: usize, body: &'a str) -> (&'a str, usize) {
+    assert_eq!(b.get(at), Some(&b'"'), "no string at byte {at} of {body}");
+    let mut i = at + 1;
+    while let Some(c) = b.get(i) {
+        match c {
+            b'\\' => i += 2,
+            b'"' => return (&body[at + 1..i], i + 1),
+            _ => i += 1,
+        }
+    }
+    panic!("the string at byte {at} never closes in {body}");
+}
+
+/// The byte right after the JSON value that starts at `at`.
+fn after_value(b: &[u8], at: usize, body: &str) -> usize {
+    let Some(c) = b.get(at) else {
+        panic!("no value at byte {at} of {body}");
+    };
+    match c {
+        b'"' => read_string(b, at, body).1,
+        b'{' => object_members(body, at).1,
+        b'[' => {
+            let mut i = skip_ws(b, at + 1);
+            if b.get(i) == Some(&b']') {
+                return i + 1;
+            }
+            loop {
+                i = skip_ws(b, after_value(b, skip_ws(b, i), body));
+                match b.get(i) {
+                    Some(b',') => i = skip_ws(b, i + 1),
+                    Some(b']') => return i + 1,
+                    other => panic!(
+                        "byte {i} is neither a comma nor a closing bracket in {body}: {other:?}"
+                    ),
+                }
+            }
+        }
+        _ => {
+            // A number, true, false or null: the run of its characters.
+            let mut j = at;
+            while matches!(b.get(j), Some(x) if x.is_ascii_alphanumeric() || matches!(x, b'-' | b'+' | b'.'))
+            {
+                j += 1;
+            }
+            assert!(j > at, "no value at byte {at} of {body}");
+            j
+        }
+    }
+}
+
+/// The keys of the object whose `{` sits at `open`, in the order they
+/// were written, each once for each time it was written, with the byte
+/// at which its value starts, and the byte right after the object's
+/// closing brace.
+fn object_members(body: &str, open: usize) -> (Vec<(String, usize)>, usize) {
+    let b = body.as_bytes();
+    assert_eq!(
+        b.get(open),
+        Some(&b'{'),
+        "no object opens at byte {open} of {body}"
+    );
+    let mut members = Vec::new();
+    let mut i = skip_ws(b, open + 1);
+    if b.get(i) == Some(&b'}') {
+        return (members, i + 1);
+    }
+    loop {
+        let (key, after) = read_string(b, skip_ws(b, i), body);
+        i = skip_ws(b, after);
+        assert_eq!(
+            b.get(i),
+            Some(&b':'),
+            "no colon after the key {key:?} in {body}"
+        );
+        let value = skip_ws(b, i + 1);
+        members.push((key.to_owned(), value));
+        i = skip_ws(b, after_value(b, value, body));
+        match b.get(i) {
+            Some(b',') => i = skip_ws(b, i + 1),
+            Some(b'}') => return (members, i + 1),
+            other => {
+                panic!("byte {i} is neither a comma nor the closing brace in {body}: {other:?}")
+            }
+        }
+    }
+}
+
+/// The raw answer body writes exactly these top level keys, in this
+/// order, none repeated and none left in: the bytes are read as
+/// written. Sorting the parsed keys cannot say this: serde_json's map
+/// would answer either way.
 #[track_caller]
 fn keys_written_in_order(body: &str, keys: &[&str]) {
-    let mut from = 0;
-    for key in keys {
-        let needle = format!("\"{key}\":");
-        let at = body[from..]
-            .find(&needle)
-            .unwrap_or_else(|| panic!("{needle} missing from the answer: {body}"));
-        from += at + needle.len();
-    }
+    let members = object_members(body, 0).0;
+    let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        got, keys,
+        "the top level keys of the answer, as written: {body}"
+    );
+}
+
+/// The same for the keys of the one object of the `repositories` array.
+#[track_caller]
+fn repository_keys_written_in_order(body: &str, keys: &[&str]) {
+    let (members, _) = object_members(body, 0);
+    let (_, repos) = members
+        .into_iter()
+        .find(|(k, _)| k == "repositories")
+        .unwrap_or_else(|| panic!("no repositories key in the answer: {body}"));
+    let b = body.as_bytes();
+    assert_eq!(b[repos], b'[', "repositories is not an array: {body}");
+    let only = skip_ws(b, repos + 1);
+    let members = object_members(body, only).0;
+    let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        got, keys,
+        "the keys of the one repository, as written: {body}"
+    );
 }
 
 /// The secrets no answer and no record may hold: the App key's body, a
@@ -1412,8 +1526,9 @@ async fn the_cycle_answer_holds_exactly_the_four_keys() {
     let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["expires_at", "permissions", "repositories", "token"]);
-    // And in the order the contract names them, as written: the pin the
-    // sorted keys cannot hold.
+    // And exactly these keys, in the order the contract names them, as
+    // written: the pins the sorted keys cannot hold, none repeated and
+    // none left in.
     keys_written_in_order(
         body_of(&got),
         &["token", "expires_at", "permissions", "repositories"],
@@ -1466,8 +1581,9 @@ async fn the_cycle_answer_carries_the_one_repository_with_its_id_name_and_full_n
     keys.sort();
     assert_eq!(keys, ["full_name", "id", "name"]);
     // Written in the order the contract names them, as the body shows:
-    // the pin the sorted keys cannot hold.
-    keys_written_in_order(body_of(&got), &["id", "name", "full_name"]);
+    // the pins the sorted keys cannot hold, none repeated and none left
+    // in.
+    repository_keys_written_in_order(body_of(&got), &["id", "name", "full_name"]);
     assert_eq!(only["id"], json!(REPOSITORY_ID));
     assert_eq!(only["name"], json!("web"));
     assert_eq!(only["full_name"], json!("acme/web"));
