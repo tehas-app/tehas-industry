@@ -496,33 +496,37 @@ impl Fake {
             .file(&target(), &GuestPath::new(path).unwrap(), text.as_bytes());
     }
 
-    /// The machine's files under `dir`, as (path, text).
+    /// The machine's text files under `dir`, as (path, text). A create
+    /// puts the release's tarball on the machine too, and its bytes are
+    /// not text: they are no file a law reads through this map, so they
+    /// go unread here and the rest is read strictly, never with bytes
+    /// replaced. A law that wants the tarball's bytes reads them from
+    /// the port's own record.
     fn files_under(&self, dir: &str) -> Vec<(String, String)> {
         let prefix = format!("{dir}/");
         self.port
             .files(&target())
             .into_iter()
-            .map(|(p, b)| {
-                (
-                    p.as_str().to_owned(),
-                    String::from_utf8_lossy(&b).into_owned(),
-                )
+            .filter_map(|(p, b)| {
+                let text = String::from_utf8(b).ok()?;
+                Some((p.as_str().to_owned(), text))
             })
             .filter(|(p, _)| p.starts_with(&prefix))
             .collect()
     }
 
-    /// What the last push to each file carried, by where it went, the
-    /// machine's name in front.
+    /// What the last push to each text file carried, by where it went,
+    /// the machine's name in front. A recursive push of a release feeds
+    /// this map the tarball's bytes too, which are not text: those go
+    /// unread here, and a law that needs a member's bytes reads them
+    /// from the port's own `pushed`.
     fn pushed(&self) -> BTreeMap<String, String> {
         self.port
             .pushed()
             .into_iter()
-            .map(|(t, p, b)| {
-                (
-                    format!("{}{}", t.name(), p.as_str()),
-                    String::from_utf8_lossy(&b).into_owned(),
-                )
+            .filter_map(|(t, p, b)| {
+                let text = String::from_utf8(b).ok()?;
+                Some((format!("{}{}", t.name(), p.as_str()), text))
             })
             .collect()
     }
