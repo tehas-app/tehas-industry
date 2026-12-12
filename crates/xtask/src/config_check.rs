@@ -295,7 +295,7 @@ fn pushed_form(
             // upgrade ask of GitHub, the word as the kit will name it.
             // The command cannot ask: it renders settings, and never
             // reaches GitHub.
-            bot_login: (upstream.is_some() && words.contains(&"adapter-upstream-login"))
+            bot_login: (upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN))
                 .then_some(MILLWRIGHT_STAND_IN),
         },
     )
