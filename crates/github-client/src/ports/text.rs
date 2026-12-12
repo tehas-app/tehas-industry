@@ -27,8 +27,10 @@ const BY: &str = " by=";
 const BLOCKED_MAX: usize = 20;
 
 /// The adapter's reading of a label, its wire text: the mark it is,
-/// tehas's by the vendored table, else a project's own by its name.
-/// `Mark::Unknown`, which authorises nothing, for a name no mark can have.
+/// tehas's by the vendored table, its name compared ignoring ASCII case
+/// as the site and the port's fake compare one, else a project's own by
+/// its name. `Mark::Unknown`, which authorises nothing, for a name no
+/// mark can have.
 pub fn mark_of(label: &str) -> Mark {
     words::mark_of(label).unwrap_or(Mark::Unknown)
 }
