@@ -1011,8 +1011,10 @@ generator's `NOT_PUBLIC` as building.
   factory, drain it, run `industry factory create`, then undrain it:
   `industry factory drain <project>`, `industry factory create
   <project>`, `industry factory undrain <project>`. Create runs on a
-  factory that is already there and at its tag. It installs nothing
-  again, writes `instance.env` with the pins for the factory's tag, and
+  factory that is already there and at its tag. It always installs the
+  release again, its installer from a fresh folder root makes, an
+  install the release's own script is built to run over, writes
+  `instance.env` with the pins for the factory's tag, and
   removes an App key on the upstream path. It also runs `tehas setup`
   again, which is not proven safe under running cycles (the reason
   `--no-drain` exists), and it does not drain on its own. With the word
@@ -1159,26 +1161,32 @@ generator's `NOT_PUBLIC` as building.
   upstream, are given none of the four: a `bootstrap.sh` that names none
   of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
-  in the push before it. With the word listed, every create and every
-  upgrade from a release that finds the machine at its tag runs the root
-  step below: an upgrade after `tehas update`, a resumed one alike, and a
-  create at the tag the machine runs already, which runs no installer.
+  in the push before it. With the word listed, every upgrade from a
+  release runs the root step below: after `tehas update`, a resumed one
+  alike, and only once this very run saw its own `tehas update` of the
+  tag exit 0; an install asked to run the step otherwise refuses by
+  name. A create always installs the release from a fresh folder root
+  makes with `mktemp`, and runs no root step: its installer renders the
+  root's unit itself. What `~/tehas/current` points at is never read:
+  the link lives under the factory's own home, which its login user can
+  write, and nothing a login user can write decides what root runs.
   This holds whether the factory is on the path, moves onto it, changes
   its address, pins or client paths, leaves it, or was never on it. An
   upgrade with `--no-drain` runs no root step, so with the word listed
   it is refused with `64` before anything is asked or touched (above). A
-  create that runs the release's installer runs no root step: on the
-  path the installer is given the four options and renders the root's
-  unit with them, and off it the installer is given none of the four
-  and runs only for a release that does not take the upstream: one
+  create always runs the release's installer and runs no root step: on
+  the path the installer is given the four options and renders the
+  root's unit with them, and off it the installer is given none of the
+  four. A release that does not take the upstream is one
   before the vendored kit's tag, one whose tag does not read as a
   version, and, while the vendored kit is pinned by a commit and not
   by a tag, one at any version. Only the first of these has a
   `bootstrap.sh` that can know none of the four; the others may know
-  them and still be given none. On the path a create at its tag
-  puts on the client files, then runs the root step, then writes the new
+  them and still be given none. On the path a create
+  puts on the client files, then runs the installer with the four
+  options, then writes the new
   four lines. Off the path
-  it runs the root step, then pushes `instance.env` with none of the
+  it runs the installer plain, then pushes `instance.env` with none of the
   four lines, then removes the client files if they are there. An
   upgrade runs in this order: the push
   before `tehas update` carries the four lines the factory's
@@ -1194,10 +1202,16 @@ generator's `NOT_PUBLIC` as building.
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
   an upgrade, so the root step renders it. Industry downloads the
-  release of the factory's tag, as `factory create` does, and checks on
-  its own side that the tarball's sha256 is the one its `.sha256` names
-  and that its signature holds against the vendored tehas key, before
-  anything of the step is touched. Root makes a fresh work directory
+  release of the tag the machine will follow, as `factory create` does,
+  and checks on its own side that the tarball's sha256 is the one its
+  `.sha256` names and that its signature holds against the vendored
+  tehas key, before the bump and the drain: a refused release stops the
+  upgrade with the factory undrained and `factory.toml` as it was, and
+  the install after `tehas update` works from those bytes and downloads
+  no release of its own. The upgrade also asks both App logins, the
+  factory's own and industry's, once before the bump and carries them
+  to both pushes, so the push before `tehas update` and the install
+  after it ask GitHub for no login. Root makes a fresh work directory
   with `mktemp -d /root/tehas-plugins.XXXXXXXXXX`, and the step stops,
   changing nothing, when it is not root's with mode `0700` or when
   `/root` or `/` is not root's or is written by its group or others.
@@ -1235,8 +1249,9 @@ generator's `NOT_PUBLIC` as building.
   files and lines stay in place beside the unit. Either way the root's
   unit carries what the plugins slice of the factory's tag rendered until
   the create or upgrade is run again, which puts it right, and the error
-  says so. With the word closed every step and argument of a create and of an
-  upgrade is as it was, and there is no root step. Before the push, root copies the
+  says so. With the word closed every step and argument of an
+  upgrade is as it was, and there is no root step: a create installs the
+  release from its own fresh folder whatever the word. Before the push, root copies the
   directory aside to `/etc/tehas/upstream-kept`, puts it back when the
   installer or the apply fails, the files pushed removed when there were
   none, and removes the copy when it succeeds. With the word listed,
