@@ -36,8 +36,8 @@ use crate::incus::IncusMachines;
 use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
 use crate::machines::{
-    Boot as MachineBoot, Bound, CpuLimit, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
-    HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
+    Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
+    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
     Refusal, Run, Secret, Size, Target, UserName, Who,
 };
@@ -3897,25 +3897,41 @@ fn user_manager_unit(uid: u32) -> String {
     format!("user@{uid}.service")
 }
 
-/// Restart the factory user's systemd manager after the root step of a
-/// create on the adapter upstream's path (#2682). The root step has just
+/// Where tehas's bootstrap records the instances on the machine: one file
+/// per instance, root's, named by the id of its instance directory, eight
+/// lowercase hex digits. The id is also the name of the instance's group,
+/// `tehas-<id>`, which the root step adds the factory's user to and which
+/// alone may open the adapter host's sockets of the instance.
+const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
+
+/// Restart the factory user's systemd manager after the root step of an
+/// install on the adapter upstream's path (#2682). The root step has just
 /// put the factory's user in the instance group, which a step run with
 /// `runuser` takes fresh but the manager keeps from its own start: a
 /// manager that started before the root step leaves every user unit of
 /// the factory outside the group, unable to reach the adapter host. A
 /// create restarts the manager whenever it runs: on a machine the create
 /// has just made this stops nothing of value, and it is the same whether
-/// linger is on or off. A manager that does not run is left alone: a unit
-/// takes its groups when it starts, and nothing here starts a manager. A
-/// restart that fails stops the create, naming the unit.
+/// linger is on or off. The upgrade restarts it only when it runs and
+/// does not hold the group of an instance the machine records: that group
+/// is what the root step has just made, and a manager that holds it needs
+/// nothing. A manager that does not run is left alone on both paths: a
+/// unit takes its groups when it starts, and nothing here starts a
+/// manager. A restart that fails stops the command, naming the unit.
 fn restart_user_manager<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
+    upgrade: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let ids = ids(runner, m)?;
     let unit = user_manager_unit(ids.uid);
-    if !manager_is_running(runner, m, &unit)? {
+    let restart = if upgrade {
+        manager_lacks_the_group(runner, m, &unit)?
+    } else {
+        manager_is_running(runner, m, &unit)?
+    };
+    if !restart {
         return Ok(());
     }
     let step = root_step(
@@ -3935,6 +3951,123 @@ fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Res
         .ask_root(runner, "systemctl", &["is-active", unit])
         .map_err(|e| format!("{asked}: {e}"))?;
     Ok(String::from_utf8_lossy(&ran.stdout).trim() == "active")
+}
+
+/// Whether the factory user's manager runs and does not hold the group of
+/// an instance the machine records. A manager with no main pid does not
+/// run, and nothing here starts one. A manager gone by the time its
+/// status is read has started again since the pid was taken, and the new
+/// one holds the groups of a start behind the root step. With no record
+/// there is no group to look for, and no reason to restart.
+fn manager_lacks_the_group<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<bool, String> {
+    let asked = format!("ask the main pid of {unit}");
+    let ran = m
+        .ask_root(
+            runner,
+            "systemctl",
+            &["show", "-p", "MainPID", "--value", unit],
+        )
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{asked}: {}", ran.failure()));
+    }
+    let pid = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+    // An inactive unit answers `0`, and a unit the machine does not know
+    // answers nothing: either way no manager runs. An answer that is
+    // neither is not a machine industry knows, and the command stops.
+    match pid.as_str() {
+        "" | "0" => return Ok(false),
+        _ if pid.bytes().all(|b| b.is_ascii_digit()) => {}
+        _ => return Err(format!("{asked}: {unit} answered {pid:?}")),
+    }
+    let status = format!("/proc/{pid}/status");
+    let asked = format!("read the groups of the manager of {unit}");
+    let ran = m
+        .ask_root(runner, "cat", &["--", &status])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        return Ok(false);
+    }
+    let groups = process_groups(&ran.stdout)
+        .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))?;
+    for id in instance_ids(runner, m)? {
+        match instance_gid(runner, m, &id)? {
+            // No such group is an answer: a group the machine does not
+            // have is one no manager holds.
+            None => return Ok(true),
+            Some(gid) if !groups.contains(&gid) => return Ok(true),
+            Some(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The groups of a process, from the `Groups:` line of its own status
+/// file. A file with no such line is not an answer, and the caller says
+/// so naming the file.
+fn process_groups(status: &[u8]) -> Option<Vec<u32>> {
+    let text = String::from_utf8_lossy(status);
+    let line = text.lines().find(|l| l.starts_with("Groups:"))?;
+    line["Groups:".len()..]
+        .split_whitespace()
+        .map(|n| n.parse::<u32>().ok())
+        .collect()
+}
+
+/// The ids of the instances the machine records: the names of the files
+/// in its record directory, each eight lowercase hex digits, the shape
+/// tehas's own bootstrap gives one. A name of another shape stops the
+/// command: industry will not ask for a group of a name the machine made
+/// up.
+fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
+    let asked = format!("read the instance records of {INSTANCE_RECORDS}");
+    let ran = m
+        .ask_root(runner, "ls", &["-1", "--", INSTANCE_RECORDS])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{asked}: {}", ran.failure()));
+    }
+    String::from_utf8_lossy(&ran.stdout)
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let id = name.len() == 8
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            id.then(|| name.to_owned())
+                .ok_or_else(|| format!("{asked}: {INSTANCE_RECORDS} holds {name:?}"))
+        })
+        .collect()
+}
+
+/// The gid of the instance group `tehas-<id>`, read from the machine with
+/// `getent`, or none when the machine has no such group. An answer that
+/// reads like a group line but holds no gid stops the command: only the
+/// machine's own words decide what its groups are.
+fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<Option<u32>, String> {
+    let group = format!("tehas-{id}");
+    let asked = format!("read the gid of the group {group}");
+    let ran = m
+        .ask_root(runner, "getent", &["group", &group])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        // `getent` exits 1 when the name is nowhere, and 2 when it cannot
+        // read the databases: only the first is the answer "no group".
+        return match ran.ended {
+            Ended::Exit(1) => Ok(None),
+            _ => Err(format!("{asked}: {}", ran.failure())),
+        };
+    }
+    let line = String::from_utf8_lossy(&ran.stdout);
+    match line.split(':').nth(2).map(str::parse::<u32>) {
+        Some(Ok(gid)) => Ok(Some(gid)),
+        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+    }
 }
 
 /// Whether tehas `release` takes what the vendored kit's words open: it is
@@ -4350,7 +4483,7 @@ pub fn install<R: Runner>(
                         say,
                     )?;
                 }
-                if first && !upgrade {
+                if first {
                     // The root step has just put the factory's user in the
                     // instance group, which alone may open the adapter
                     // host's sockets of the instance. The user's own
@@ -4359,7 +4492,7 @@ pub fn install<R: Runner>(
                     // server and the plugin gate) reach none of them
                     // until it runs again (#2682). It runs before the ids
                     // are asked and before any step runs as the user.
-                    restart_user_manager(runner, &m, say)?;
+                    restart_user_manager(runner, &m, upgrade, say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)

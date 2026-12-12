@@ -5365,3 +5365,178 @@ async fn a_mktemp_answer_naming_no_work_directory_removes_nothing() {
         u.calls
     );
 }
+
+// --- The manager restart after the root step (#2682) -------------------------
+
+/// The unit of the factory user's own systemd manager, as the machine's
+/// user of these tests names it.
+const MANAGER: &str = "user@1001.service";
+
+/// Answer a root question of the machine by its whole command line,
+/// exiting 0 with `stdout`.
+fn manager_says(f: &Fake, words: &str, stdout: &str) {
+    let words: Vec<&str> = words.split(' ').collect();
+    let cmd = GuestCommand::new(words[0], &words[1..]).unwrap();
+    f.port()
+        .answer(&a(), &Who::Root, &cmd, &[ran(0, stdout.as_bytes())]);
+}
+
+/// Answer a root question of the machine by its whole command line,
+/// exiting `code` and saying `said`.
+fn manager_exits(f: &Fake, words: &str, code: i32, said: &str) {
+    let words: Vec<&str> = words.split(' ').collect();
+    let cmd = GuestCommand::new(words[0], &words[1..]).unwrap();
+    f.port().answer(
+        &a(),
+        &Who::Root,
+        &cmd,
+        &[Ran {
+            ended: Ended::Exit(code),
+            stdout: Vec::new(),
+            said: said.to_owned(),
+        }],
+    );
+}
+
+/// Say what the machine answers for its factory user's manager: the main
+/// pid, the instance record, its group's gid, and the groups line of the
+/// manager process.
+fn manager_at(f: &Fake, groups: &str) {
+    manager_says(
+        f,
+        &format!("systemctl show -p MainPID --value {MANAGER}"),
+        "4242\n",
+    );
+    manager_says(f, "ls -1 -- /etc/tehas/instances", "1a2b3c4d\n");
+    manager_says(
+        f,
+        "getent group tehas-1a2b3c4d",
+        "tehas-1a2b3c4d:x:2002:tehas\n",
+    );
+    manager_says(f, "cat -- /proc/4242/status", groups);
+}
+
+/// On the path, an upgrade whose manager runs and does not hold the
+/// group of the instance the machine records restarts it once, after the
+/// root step and before the next step run as the user: the root step has
+/// just added the factory's user to the group, and the drained factory's
+/// units take their groups when the manager starts them.
+#[tokio::test]
+async fn on_the_path_an_upgrade_restarts_a_manager_that_lacks_the_instance_group() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    in_order(
+        &u.calls,
+        &[
+            "bootstrap.sh plugins tehas",
+            &format!("systemctl restart {MANAGER}"),
+            "libexec/console settings rules",
+            "/bin/tehas setup ",
+        ],
+    );
+    assert_eq!(
+        u.calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "exactly one restart: {:#?}",
+        u.calls
+    );
+}
+
+/// On the path, an upgrade whose manager already holds the group the
+/// machine records asks the questions and restarts nothing: the manager
+/// holds what the root step did not change.
+#[tokio::test]
+async fn on_the_path_an_upgrade_leaves_a_manager_that_holds_the_group_alone() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001 2002\n");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl show -p MainPID --value {MANAGER}"))),
+        "the question was asked: {:#?}",
+        u.calls
+    );
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains("getent group tehas-1a2b3c4d")),
+        "the group was read: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "a manager that holds the group is left alone: {:#?}",
+        u.calls
+    );
+}
+
+/// With the word open but no upstream named, an upgrade asks nothing of
+/// the manager: no question of its state, no question of its main pid,
+/// and no restart. The root step of the path it does not take runs as
+/// before. The on-path arm shows what the off-path one is held from: on
+/// the path, with the manager lacking the group, the restart runs.
+#[tokio::test]
+async fn with_no_upstream_named_an_upgrade_asks_nothing_of_the_manager() {
+    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    for part in [
+        "systemctl is-active",
+        "systemctl show -p MainPID",
+        &format!("systemctl restart {MANAGER}"),
+    ] {
+        assert!(
+            !u.calls.iter().any(|c| c.contains(part)),
+            "{part} in {:#?}",
+            u.calls
+        );
+    }
+    // On the path, with the manager answering that it lacks the group,
+    // the restart runs: the step is the path's, not the machine's.
+    let on_path = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+    })
+    .await;
+    assert_eq!(on_path.code, 0, "{}", on_path.e);
+    assert!(
+        on_path
+            .calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "the path gets the restart: {:#?}",
+        on_path.calls
+    );
+}
+
+/// A restart that fails stops the upgrade with the machine's own words,
+/// naming the unit, and leaves the factory drained as its other failures
+/// after the drain do, naming the way back.
+#[tokio::test]
+async fn a_failed_manager_restart_stops_the_upgrade_naming_the_unit() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+        manager_exits(f, &format!("systemctl restart {MANAGER}"), 1, "refused");
+    })
+    .await;
+    assert_eq!(u.code, 1, "the failed restart stops it: {}", u.e);
+    assert!(u.e.contains(MANAGER), "{}", u.e);
+    assert!(u.e.contains("refused"), "{}", u.e);
+    assert!(
+        u.e.contains("industry factory undrain a"),
+        "the drained factory says how to put it back: {}",
+        u.e
+    );
+    let setup = u.calls.iter().any(|c| c.contains("/bin/tehas setup "));
+    assert!(!setup, "setup never ran: {:#?}", u.calls);
+}
