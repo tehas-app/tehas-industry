@@ -196,9 +196,17 @@ impl Default for Fake {
                 Who::Root if command_line(run).contains(" /etc/tehas/") => {
                     file_command(&mut g.dirs, files, run)
                 }
-                // Root makes a fresh work directory for the root step.
+                // Root makes a fresh directory for the root step, and a
+                // fresh release directory for the installer: each answer
+                // has the shape of the template it was asked with.
                 Who::Root if run.cmd.program() == "mktemp" => {
-                    Some(ran(0, format!("{WORK}\n").as_bytes(), ""))
+                    let asked_release = run
+                        .cmd
+                        .args()
+                        .last()
+                        .is_some_and(|t| t.starts_with("/root/tehas-release."));
+                    let name = if asked_release { RELEASE_WORK } else { WORK };
+                    Some(ran(0, format!("{name}\n").as_bytes(), ""))
                 }
                 Who::Root => None,
             }
@@ -7568,5 +7576,162 @@ fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right(
             .iter()
             .any(|c| c.contains("/bootstrap.sh plugins tehas")),
         "{calls:#?}"
+    );
+}
+
+// --- The create's release directory (#2664) ---------------------------------
+
+/// The fresh release directory the machine's `mktemp` makes for the
+/// installer: the name of the template's answer, letters and digits where
+/// the template holds its `X`s.
+const RELEASE_WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
+
+/// Where the release's files land in it: the name of the run's folder,
+/// kept by the push.
+const RELEASE_FOLDER: &str = "/root/tehas-release.t7Hq2Nxv4P/tehas-release";
+
+/// The first call of `calls` matching `what`, and its index.
+fn first_call(calls: &[String], what: impl Fn(&String) -> bool) -> (usize, String) {
+    calls
+        .iter()
+        .position(|c| what(c))
+        .map(|i| (i, calls[i].clone()))
+        .unwrap_or_else(|| panic!("no call in {calls:#?}"))
+}
+
+/// The create pushes the release into a fresh directory that root itself
+/// made under root's home, runs the installer from it with `--from`, and
+/// removes it after a good install. Nothing rides on a fixed name: a
+/// fixed directory under the world-writable `/var/tmp` is one the
+/// factory's login user can recreate between root's removal and root's
+/// push, and root would then write the release where that user rules.
+#[test]
+fn the_create_pushes_the_release_into_a_fresh_directory_root_made() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/var/tmp")),
+        "the fixed name is gone: {calls:#?}"
+    );
+    let (made, _) = first_call(&calls, |c| {
+        c.contains("mktemp -d /root/tehas-release.XXXXXXXXXX")
+    });
+    let (checked, _) = first_call(&calls, |c| c.contains("w=$1") && c.contains(RELEASE_WORK));
+    let (pushed, push) = first_call(&calls, |c| {
+        c.starts_with("port push --recursive ") && c.ends_with(&format!("acme-web{RELEASE_WORK}/"))
+    });
+    assert!(
+        push.ends_with(&format!("acme-web{RELEASE_WORK}/")),
+        "{push}"
+    );
+    let (installed, _) = first_call(&calls, |c| {
+        c.contains(&format!(
+            "sh {RELEASE_FOLDER}/install --version v2.0.0 --from {RELEASE_FOLDER} tehas"
+        ))
+    });
+    let (removed, _) = first_call(&calls, |c| {
+        c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")
+    });
+    assert!(
+        made < checked && checked < pushed && pushed < installed && installed < removed,
+        "made, checked, pushed into, installed from, removed: {calls:#?}"
+    );
+    assert!(
+        calls[removed + 1..]
+            .iter()
+            .all(|c| !c.contains(RELEASE_WORK)),
+        "nothing runs in it after it is gone: {calls:#?}"
+    );
+}
+
+/// A `mktemp` answer that is not a directory of the template's shape is
+/// refused before anything is pushed or run: the name it names is not one
+/// this run made. A word of the answer that has the template's shape is
+/// removed, knowing root made it.
+#[test]
+fn an_mktemp_answer_outside_the_shape_is_refused_before_any_push() {
+    for (said, named) in [
+        ("/var/tmp/tehas-release\n", false),
+        ("made /root/tehas-release.t7Hq2Nxv4P\n", true),
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_release_machine();
+        fake.answers_with("mktemp -d /root/tehas-release", ran(0, said.as_bytes(), ""));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains("mktemp did not answer with a directory of /root/tehas-release.XXXXXXXXXX"),
+            "{said:?}: {e}"
+        );
+        let calls = fake.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("port push --recursive ") && c.contains(RELEASE_WORK)),
+            "{said:?}: nothing is pushed into it: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains("/install --version")),
+            "{said:?}: no installer runs: {calls:#?}"
+        );
+        let removed = calls
+            .iter()
+            .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}"));
+        assert_eq!(removed, named, "{said:?}: {calls:#?}");
+    }
+}
+
+/// The install failing still removes the directory this run made: the
+/// name it removes is the one `mktemp` answered, and it goes on the
+/// failure path too.
+#[test]
+fn a_failed_install_still_removes_the_release_directory() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits(
+        &format!("sh {RELEASE_FOLDER}/install"),
+        1,
+        "the installer refused",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("install tehas v2.0.0"), "{e}");
+    let calls = fake.calls();
+    let (installed, _) = first_call(&calls, |c| c.contains("/install --version"));
+    let (removed, _) = first_call(&calls, |c| {
+        c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")
+    });
+    assert!(installed < removed, "{calls:#?}");
+}
+
+/// A release directory, or a parent of it, that the check of the work
+/// directory refuses stops the create before anything is pushed into it
+/// or run from it, and the directory is removed.
+#[test]
+fn a_release_directory_not_root_s_alone_stops_the_create_before_the_push() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits("sh -c w=", 1, "is not a directory of root's alone");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("check the release directory and its parents are root's alone"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("port push --recursive ") && c.contains(RELEASE_WORK)),
+        "nothing is pushed into the refused directory: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "no installer runs from it: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
+        "the refused directory is removed: {calls:#?}"
     );
 }
