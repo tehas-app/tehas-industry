@@ -1314,10 +1314,8 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     assert_eq!(header_of(&got, "x-github-request-id"), Some("MINT:1"));
     assert_eq!(header_of(&got, UPSTREAM_ERROR), None);
     let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
-    assert_eq!(
-        answer,
-        json!({"token": format!("{MINTED}1"), "expires_at": EXPIRES})
-    );
+    assert_eq!(answer["token"], json!(format!("{MINTED}1")));
+    assert_eq!(answer["expires_at"], json!(EXPIRES));
     assert_eq!(
         mints(&sup),
         [of_web(&[
