@@ -1162,9 +1162,11 @@ generator's `NOT_PUBLIC` as building.
   of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every upgrade from a
-  release runs the root step below: after `tehas update`, a resumed one
-  alike, and only once this very run saw its own `tehas update` of the
-  tag exit 0; an install asked to run the step otherwise refuses by
+  release runs the root step below, and only after this run's own
+  `tehas update` of the tag exited 0: a resumed upgrade runs that
+  update again first, and when it fails again the upgrade stops there,
+  drained and named by the update, running no step of the release; an
+  install asked to run the step otherwise refuses by
   name. A create always installs the release from a fresh folder root
   makes with `mktemp`, and runs no root step: its installer renders the
   root's unit itself. What `~/tehas/current` points at is never read:
@@ -1201,17 +1203,19 @@ generator's `NOT_PUBLIC` as building.
   lines, or none when the factory leaves the path; then the install's
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
-  an upgrade, so the root step renders it. Industry downloads the
-  release of the tag the machine will follow, as `factory create` does,
-  and checks on its own side that the tarball's sha256 is the one its
-  `.sha256` names and that its signature holds against the vendored
-  tehas key, before the bump and the drain: a refused release stops the
-  upgrade with the factory undrained and `factory.toml` as it was, and
-  the install after `tehas update` works from those bytes and downloads
-  no release of its own. The upgrade also asks both App logins, the
+  an upgrade, so the root step renders it. On the release route
+  industry downloads the release of the tag the machine will follow,
+  as `factory create` does, and checks on its own side that the
+  tarball's sha256 is the one its `.sha256` names and that its
+  signature holds against the vendored tehas key, before the bump and
+  the drain: a refused release stops the upgrade with the factory
+  undrained and `factory.toml` as it was, and the install after
+  `tehas update` works from those bytes and downloads no release of
+  its own. On that route the upgrade also asks both App logins, the
   factory's own and industry's, once before the bump and carries them
   to both pushes, so the push before `tehas update` and the install
-  after it ask GitHub for no login. Root makes a fresh work directory
+  after it ask GitHub for no login; an upgrade from a checkout asks its
+  App logins in its install, as before. Root makes a fresh work directory
   with `mktemp -d /root/tehas-plugins.XXXXXXXXXX`, and the step stops,
   changing nothing, when it is not root's with mode `0700` or when
   `/root` or `/` is not root's or is written by its group or others.
