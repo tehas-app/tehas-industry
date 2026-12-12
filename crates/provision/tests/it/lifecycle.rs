@@ -5871,43 +5871,152 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
         .unwrap_or(&source[start..end])
 }
 
-/// The SHA-256 of the whole of vendor/tehas/console/ops/src/update/
-/// release.rs, read from the bytes vendored at v2.1.0-beta.3. The same-tag
-/// answer is not only `go`: it compares the tag against `installed`, asks
-/// `target` which release to move to, and both of those, with the `list`
-/// `target` consults, the early-return unpack, the `switch` and the
-/// `last_three`, live in this file. One changed byte anywhere in it, most
-/// of them outside the pinned `go`, can send a same-tag update on to the
-/// switch, so the whole file is pinned.
-const UPDATE_RELEASE_SHA256: &str =
-    "b1a7430356800e5bd16c1dc25fc774911e4938dd19eca651679fd7ffe5f7f941";
-
-/// The SHA-256 of the whole of vendor/tehas/console/ops/src/update/
-/// mod.rs, read from the bytes vendored at v2.1.0-beta.3. The release
-/// half calls into this file: `installed` and the unpack read its
-/// `first_line`, the same-tag answer speaks through its `say`, and both
-/// follow the `current` of its `Host`.
-const UPDATE_MOD_SHA256: &str = "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55";
+/// Every file of the vendored update module, by name under
+/// vendor/tehas/console/ops/src/update/ and SHA-256 read from the bytes
+/// vendored at v2.1.0-beta.3, the whole folder in one table. The same-tag
+/// answer is `go` in release.rs, and `installed`, `target`, the early
+/// return of the unpack, the `switch` and the `last_three` beside it live
+/// in that file too; the update enters the module through mod.rs, whose
+/// `prepare` runs `leftover`, which reads through steps.rs, before it
+/// calls `go`, and goes on after the answer through run.rs, which runs
+/// the release's install.sh over the tree `go` names, and finish.rs,
+/// whose finisher prunes the history the answer leaves. One changed byte
+/// in any file of the folder, most of them outside the pinned `go`, can
+/// send a same-tag update on to the switch, so the whole folder is
+/// pinned and the law keeps the table and the folder equal: a folder that
+/// holds a file the table does not name, or lacks one it names, fails.
+const UPDATE_PINS: &[(&str, &str)] = &[
+    (
+        "assets.rs",
+        "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
+    ),
+    (
+        "carry.rs",
+        "f940f5911dd628ccde2c1d9f0be68ef70c9d85318835be37f97a4a14d504f9ae",
+    ),
+    (
+        "checkout.rs",
+        "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
+    ),
+    (
+        "files.rs",
+        "e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a",
+    ),
+    (
+        "findings.rs",
+        "c1c0bbb23d46572ca3d4edb818054770d23a48b24b44420d258afc775a7a579d",
+    ),
+    (
+        "finish.rs",
+        "8487fdc61e555c69660ac65ee9a84f72e2078128aa33888ed8e39f2dbad1ece2",
+    ),
+    (
+        "host.rs",
+        "ad916f03486c111a40e07ed322729d7ea29a38bedc8c26b0138f4b44f13cad0d",
+    ),
+    (
+        "kit.rs",
+        "ed7bff9e72da6e66325c0b8a3d479b08e7f9313cb8327e43f34ccc7426ec62ac",
+    ),
+    (
+        "leftovers.rs",
+        "e3f219919de51ef80017b89928f29ef076e6a02f07bef343010ee2371737493f",
+    ),
+    (
+        "lock.rs",
+        "ef8aaba474dc72512b26cac7edab6ec3c7b117049912add8a827e0587a9170f5",
+    ),
+    (
+        "mod.rs",
+        "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55",
+    ),
+    (
+        "pages.rs",
+        "1fea5e389de3269c5121b7a44d4c368c242300bc5a7e0a0fcab98794a9177901",
+    ),
+    (
+        "pi.rs",
+        "afd0e17c48149fbbbb0c3574d742debde8c2d1829f7d5c14f3821bf0062dd50d",
+    ),
+    (
+        "programs.rs",
+        "7b0634de20d8bbc9db2c9c655761df2658fb2a24e8034b2e28426f6e522ebbc4",
+    ),
+    (
+        "push.rs",
+        "03cd92175605ab848af9011b1b55cf001a3a15bd862d2fcd570f8b9b9c151bb4",
+    ),
+    (
+        "release.rs",
+        "b1a7430356800e5bd16c1dc25fc774911e4938dd19eca651679fd7ffe5f7f941",
+    ),
+    (
+        "report.rs",
+        "74920ab65540e36d04b701368f55e04a4e95efbe7d8bedf1e515bcd7f2094858",
+    ),
+    (
+        "retired.list",
+        "c515201b511dd85b383acf8f27e78f57cc87e7b3dce41e652da3a6406861a46d",
+    ),
+    (
+        "run.rs",
+        "499c93714c5d535783574f150da7c5394cefe11b138b431cad971f5e140ad478",
+    ),
+    (
+        "sandbox.rs",
+        "c17692ebe8c98959b9945e8e2baedfec69619a4bd6cbc5b4a1ba7ad76901a106",
+    ),
+    (
+        "sources.rs",
+        "ab730290b4504fd041901e651a5b84dbe773bdf6cea30205cfa22d6a9f6a6450",
+    ),
+    (
+        "steps.rs",
+        "d2a28c2b7e5d23622d5222094a23d28cfa77f94845df063ac1ad8bfa7c980689",
+    ),
+    (
+        "tree.rs",
+        "023cead395632c220ba5b911516aad0ba6a2b97f70ce363d44cf0a889c9dda58",
+    ),
+    (
+        "types.rs",
+        "dcb3abef2bc44e9dc6da3e88593884784e75d270c4d1f78f50016b2bdb03465b",
+    ),
+    (
+        "wait.rs",
+        "c028591ed20a5ec8723d0145d22f32d9469c53f49a56d2bd5a0b2fe3212dd6f1",
+    ),
+];
 
 /// A resumed upgrade updates to the tag the machine already runs, so a
 /// same-tag update must keep the running release. The proof is the
 /// factory's own update module at the pinned tag, which the pull step
-/// vendored beside the kit. The whole of `release.rs` is pinned below by
-/// its SHA-256, because the answer reads `installed` and `target` beside
-/// `go`, and the whole of `mod.rs` beside it, because the answer calls its
-/// `first_line`, `say` and the `current` of its `Host`: a later tag that
-/// changed either file fails here and asks for a new reading, wherever in
-/// them the change sits. The whole of `go` is still read, header to
-/// closing brace, so the law says what the answer is and where it stands:
-/// the same-tag answer, one block of bytes, stands before the calls to the
-/// download and unpack and to the switch, so a rerun at the tag answers
-/// where it is before it could move anything, and a second `fn go(` header
-/// fails the law by name. The unpack returns at once when
-/// `versions/<tag>/VERSION` already names the tag, so nothing is fetched
-/// or unpacked again; the switch links `current` at `versions/<tag>` of
-/// that same tag; and the prune's `last_three` reads the history from the
-/// back and skips a repeated line, so the line a rerun appends keeps the
-/// same three versions kept.
+/// vendored beside the kit. The whole folder is pinned below, one table
+/// of name and SHA-256, because the answer is `go` in release.rs, the
+/// module runs through mod.rs to reach it, and the update goes on
+/// through the other files of the folder after the answer: a changed
+/// byte in any of them fails here and asks for a new reading, and so
+/// does a tag that adds a file to the folder or drops one. What stays
+/// outside the folder is not pinned here, and is left to the rc chain
+/// run on a real host (tehas-app/tehas-industry#2505): the release
+/// tree's `install.sh`, which run.rs runs over the tree the answer names
+/// and which the pull does not vendor; the `tehas_core` functions `go`
+/// calls, `release::repo` and `release::moved` beside the version
+/// functions the list reading uses, which are not vendored either; the
+/// `TEHAS_UPDATE_FROM` value, set outside the vendored files, which makes
+/// the update take `checkout::pull` in place of `go` when it says `git`;
+/// and the `update finish` child as built, from these bytes, by the
+/// release. The whole of `go` is still read, header to closing brace, so
+/// the law says what the answer is and where it stands: the same-tag
+/// answer, one block of bytes, stands before the calls to the download
+/// and unpack and to the switch, so a rerun at the tag answers where it
+/// is before it could move anything, and a second `fn go(` header fails
+/// the law by name. The unpack returns at once when `versions/<tag>/VERSION`
+/// already names the tag, so nothing is fetched or unpacked again; the
+/// switch links `current` at `versions/<tag>` of that same tag; and the
+/// prune's `last_three` reads the history from the back and skips a
+/// repeated line, so the line a rerun appends keeps the same three
+/// versions kept.
 #[test]
 fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
     let tag = kit_tag();
@@ -5930,39 +6039,60 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
          bytes read at the tag and must be read again for a same-tag \
          update to keep the running release"
     );
-    // The whole files the answer runs on, hashed as the pull hashed them:
-    // `installed` and `target` stand beside `go` in release.rs, and the
-    // helpers it calls live in mod.rs, so pinning `go` alone would leave
-    // a later tag free to deaden the answer outside it.
-    let release_sha = common::sha256_hex(update.as_bytes());
-    assert!(
-        manifest
-            .lines()
-            .any(|l| l == format!("file {release_sha} console/ops/src/update/release.rs")),
-        "the vendored release.rs differs from its MANIFEST line, which \
-         hashed it {release_sha}: the folder was edited by hand or the pull went wrong"
-    );
-    assert!(
-        release_sha == UPDATE_RELEASE_SHA256,
-        "vendor/tehas/console/ops/src/update/release.rs changed at {tag}: the whole \
-         file differs from the bytes read at the tag and must be read again for a \
-         same-tag update to keep the running release"
-    );
-    let update_mod = include_str!("../../../../vendor/tehas/console/ops/src/update/mod.rs");
-    let mod_sha = common::sha256_hex(update_mod.as_bytes());
-    assert!(
-        manifest
-            .lines()
-            .any(|l| l == format!("file {mod_sha} console/ops/src/update/mod.rs")),
-        "the vendored mod.rs differs from its MANIFEST line, which hashed \
-         it {mod_sha}: the folder was edited by hand or the pull went wrong"
-    );
-    assert!(
-        mod_sha == UPDATE_MOD_SHA256,
-        "vendor/tehas/console/ops/src/update/mod.rs changed at {tag}: the whole \
-         file differs from the bytes read at the tag and must be read again for a \
-         same-tag update to keep the running release"
-    );
+    // The whole folder, hashed as the pull hashed it: `installed` and
+    // `target` stand beside `go` in release.rs, the module enters through
+    // mod.rs, and the update goes on through the other files after the
+    // answer, so pinning `go` alone would leave them free. The table and
+    // the folder must name each other: a file the folder holds that the
+    // table lacks fails by name, and so does a table entry the folder no
+    // longer holds, which is how a later tag that adds a file to the
+    // module, or drops one from it, fails until it is read again.
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/tehas/console/ops/src/update");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap_or_else(|e| panic!("the vendored update folder cannot be listed: {e}"))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("the vendored update folder cannot be listed: {e}"))
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    on_disk.sort();
+    for name in &on_disk {
+        assert!(
+            UPDATE_PINS.iter().any(|(path, _)| name.as_str() == *path),
+            "the vendored update folder holds {name}, which the table does not name: a \
+             tag that adds a file to the update module must be read again for a same-tag \
+             update to keep the running release"
+        );
+    }
+    for (path, sha) in UPDATE_PINS {
+        assert!(
+            on_disk.iter().any(|name| name.as_str() == *path),
+            "the vendored update folder lacks {path}, which the table names: a tag that \
+             drops a file from the update module must be read again for a same-tag update \
+             to keep the running release"
+        );
+        let bytes = std::fs::read(folder.join(path)).unwrap_or_else(|e| {
+            panic!("the vendored console/ops/src/update/{path} cannot be read: {e}")
+        });
+        let digest = common::sha256_hex(&bytes);
+        assert!(
+            manifest
+                .lines()
+                .any(|l| l == format!("file {digest} console/ops/src/update/{path}")),
+            "the vendored {path} differs from its MANIFEST line, which \
+             hashed it {digest}: the folder was edited by hand or the pull went wrong"
+        );
+        assert!(
+            digest == *sha,
+            "vendor/tehas/console/ops/src/update/{path} changed at {tag}: the whole \
+             file differs from the bytes read at the tag and must be read again for a \
+             same-tag update to keep the running release"
+        );
+    }
     // The whole same-tag answer of `go`, one contiguous block: its test,
     // its say, its plan tree, its return, none of them separable.
     let answer = "if target == installed {\n        \
