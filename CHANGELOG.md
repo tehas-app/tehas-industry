@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-- A host with no tehas now gets the tehas front v2.1.0-beta.2 as `/usr/local/bin/tehas` (was v2.0.0), put in place by `init` and every upgrade, so a fresh host has a `tehas` to type (#2594).
+- An x86_64 host with no tehas now gets the tehas front v2.1.0-beta.2 as `/usr/local/bin/tehas` (was v2.0.0), put in place by `init` and every upgrade, so a fresh host has a `tehas` to type; a host on another architecture still gets none, and init says tehas has no front for it (#2594).
 
 - A press on a busy machine waits for the workshop store instead of failing with database is locked, and pages keep answering while it waits (#2699).
 
