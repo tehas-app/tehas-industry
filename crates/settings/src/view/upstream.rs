@@ -680,29 +680,42 @@ fn client_walk_parts<'p>(name: &str, path: &'p Path) -> Result<Vec<&'p str>, Str
 /// after it every part must be UTF-8 text and a plain one ([`plain_part`]
 /// says what plain is), so a path that is not absolute, one holding a `.`
 /// or a `..` part, one holding a doubled slash and one ending in a slash
-/// or in `/.` are each refused naming the path as written, before the
-/// walk of [`open_unowned`] ever opens a part. The load's path rule
-/// refuses a path this refuses, so production walks no path that this
-/// does not take; the refusal is the fail closed answer to a setting that
-/// did not come through that rule.
+/// or in `/.` are each refused naming the path as written and what is
+/// wrong with the part (an empty part, a `.` part, a `..` part, a part
+/// that is not UTF-8 text), before the walk of [`open_unowned`] ever
+/// opens a part. The load's path rule checks only that the two client
+/// settings are absolute paths, and nothing more: a path with a `.` part,
+/// a doubled slash or a trailing slash loads, and this refusal is what
+/// stops such a setting on the read, where the fix is to write the plain
+/// absolute path the load's rule takes. The words "not an absolute path"
+/// belong to the first case alone: an absolute path is never refused as
+/// non absolute.
 fn walk_parts(path: &Path) -> Result<Vec<&str>, String> {
     use std::os::unix::ffi::OsStrExt;
     let written = path.display().to_string();
-    let refuse = || {
-        format!(
-            "{written} is not an absolute path of plain parts the walk can open one part at a time from /"
-        )
-    };
     let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/") else {
-        return Err(refuse());
+        return Err(format!(
+            "{written} is not an absolute path: it does not begin with /"
+        ));
+    };
+    let bad = |what: &str| -> Result<Vec<&str>, String> {
+        Err(format!(
+            "{written} is not a path of plain parts the walk can open one part at a time from /: it holds {what}"
+        ))
     };
     let mut parts = Vec::new();
     for raw in rest.split(|b| *b == b'/') {
         let Ok(part) = std::str::from_utf8(raw) else {
-            return Err(refuse());
+            return bad("a part that is not UTF-8 text");
         };
-        if !plain_part(part) {
-            return Err(refuse());
+        if part.is_empty() {
+            return bad("an empty part");
+        }
+        if part == "." {
+            return bad("a `.` part");
+        }
+        if part == ".." {
+            return bad("a `..` part");
         }
         parts.push(part);
     }

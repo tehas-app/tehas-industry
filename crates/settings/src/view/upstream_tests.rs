@@ -498,6 +498,40 @@ fn a_non_root_read_walks_a_folder_it_cannot_list() {
     }
 }
 
+/// (w6) The refusal of a path the non root walk will not open names what
+/// is wrong with the part. The load holds the two client settings to be
+/// absolute paths and checks nothing more, so a path with a `.` part and
+/// one with a doubled slash both load, and the read is what refuses them:
+/// an absolute path is never called non absolute.
+#[test]
+fn a_non_root_read_names_the_part_it_refuses() {
+    let (dir, _owner) = walk_fixture("settings-user-walk-bad-parts");
+    let inner = dir.path().join("upstream");
+    std::fs::create_dir(&inner).unwrap();
+    let key = user_key(dir.path(), "client.key");
+    let dotted = inner.join("./client.pem");
+    let why = user_read(dotted.clone(), key.clone()).unwrap_err();
+    assert_eq!(
+        why,
+        user_refusal(
+            &dotted,
+            "is not a path of plain parts the walk can open one part at a time from /: it holds a `.` part"
+        ),
+        "{why}"
+    );
+    let doubled = std::path::PathBuf::from(format!("{}//client.pem", inner.display()));
+    let why = user_read(doubled.clone(), key).unwrap_err();
+    assert_eq!(
+        why,
+        user_refusal(
+            &doubled,
+            "is not a path of plain parts the walk can open one part at a time from /: it holds an empty part"
+        ),
+        "{why}"
+    );
+    assert!(!why.contains("not an absolute path"), "{why}");
+}
+
 /// The walk root's read of a client file does, on the seam it gives its
 /// tests: the expected owner and the folder the walk starts from. These
 /// run as non-root, from a fresh folder of their own under TMPDIR whose
