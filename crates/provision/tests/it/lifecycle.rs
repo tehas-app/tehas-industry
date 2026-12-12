@@ -2830,6 +2830,89 @@ async fn a_third_user_is_refused_before_any_git() {
     assert_eq!(d.factory(), factory_toml("v2.30.0"), "nothing was written");
 }
 
+/// A process whose own uid `/proc` did not say takes root's line: it is
+/// not known safe to run the check's git itself in a checkout the
+/// industry user owns, and not known not to be root, so the fail-safe
+/// line is the runuser one, which the machine lets through for root
+/// alone, never a direct run on a guess. That line rests on no answer of
+/// the host: whether the host would answer this process's own uid,
+/// another one, or nothing at all, the runuser line runs, no git of the
+/// checkout runs in process, and the user's uid is never asked.
+#[tokio::test]
+async fn a_process_the_machine_cannot_name_keeps_the_runuser_line_and_asks_no_uid() {
+    let own = provision::layout::effective_uid(
+        &std::fs::read_to_string("/proc/self/status").unwrap_or_default(),
+    )
+    .unwrap_or(1000);
+    for answer in [Some(own), Some(own + 1), None] {
+        // Clean: the check passes on root's line and the upgrade goes on
+        // as it does for root.
+        let d = Dirs::release("v2.30.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        match answer {
+            Some(uid) => f.answer("id -u industry", &[out(0, &format!("{uid}\n"), "")]),
+            None => f.answer(
+                "id -u industry",
+                &[out(1, "", "id: industry: no such user")],
+            ),
+        };
+        let check = format!(
+            "runuser -u industry -- git -C {} status --porcelain -- factories/a/factory.toml",
+            d.repo.display()
+        );
+        let (r, _) = run_tag_as(&f, &d, "v2.31.0", None).await;
+        r.unwrap();
+        let calls = f.calls();
+        assert!(
+            calls.iter().any(|c| c == &check),
+            "root's line ran: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("git ")),
+            "an unknown caller runs no git itself: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("id ")),
+            "the line for an unknown caller rests on no answer of the host: {calls:#?}"
+        );
+
+        // A person's edit that is not committed yet: the same line sees
+        // it, and the bump is refused as it is on root's line.
+        let d = Dirs::release("v2.30.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        match answer {
+            Some(uid) => f.answer("id -u industry", &[out(0, &format!("{uid}\n"), "")]),
+            None => f.answer(
+                "id -u industry",
+                &[out(1, "", "id: industry: no such user")],
+            ),
+        };
+        let check = format!(
+            "runuser -u industry -- git -C {} status --porcelain -- factories/a/factory.toml",
+            d.repo.display()
+        );
+        f.answer(&check, &[out(0, " M factories/a/factory.toml\n", "")]);
+        let (r, _) = run_tag_as(&f, &d, "v2.31.0", None).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 78, "{e}");
+        assert!(e.contains("not committed"), "{e}");
+        let calls = f.calls();
+        assert!(
+            calls.iter().any(|c| c == &check),
+            "root's line ran: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("git ")),
+            "an unknown caller runs no git itself: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("id ")),
+            "the line for an unknown caller rests on no answer of the host: {calls:#?}"
+        );
+        assert_eq!(d.factory(), factory_toml("v2.30.0"), "nothing was written");
+    }
+}
+
 #[tokio::test]
 async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
     let d = Dirs::release("v2.30.0");
