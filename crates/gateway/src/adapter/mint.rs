@@ -21,7 +21,12 @@
 //! narrower token minted in its place. A token GitHub answers wider than
 //! asked, beside the `metadata: read` it always adds, or for another
 //! repository, is not used, and nor is one whose answer does not say its
-//! permissions, its repositories and a selection of `selected`. The
+//! permissions, its repositories and a selection of `selected`. A
+//! cycle's answer goes further: it carries GitHub's permissions of the
+//! token and the factory's repository with its id, name and full name,
+//! so a cycle's mint is refused as `mint` too when the answer's
+//! repositories are not exactly one such repository ([`answered`]). An
+//! `adapter` mint reads none of that and answers the token alone. The
 //! cycle's credential is bounded first by the cycle's own upper bound,
 //! [`CYCLE_BOUND`], the factory's `narrowed()`.
 //!
@@ -177,11 +182,50 @@ struct Kept {
     until: u64,
 }
 
-/// A token minted, with the request id of GitHub's answer to the mint.
+/// A token minted, with the request id of GitHub's answer to the mint
+/// and, for the cycle's answer, what GitHub's answer says of the token:
+/// its permissions and the factory's one repository. Only a cycle's mint
+/// reads those two; the `adapter` class answers the token alone.
 pub(crate) struct Minted {
     pub(crate) token: InstallationToken,
     pub(crate) until: u64,
     pub(crate) supplier_request_id: Option<String>,
+    /// GitHub's `permissions` object of the token, exactly as GitHub
+    /// answered it: what was asked, no wider, and GitHub's `metadata` at
+    /// `read` beside it. The cycle's answer hands it on as GitHub wrote
+    /// it. Empty for an `adapter` mint, whose answer names the token
+    /// alone: [`Minter::mint`] reads it only for a cycle.
+    pub(crate) permissions: serde_json::Map<String, serde_json::Value>,
+    /// The factory's repository, as GitHub named it in its answer to the
+    /// mint. As [`Minted::permissions`]: read for a cycle's mint alone,
+    /// empty for an `adapter` one, which answers none of it. The cycle's
+    /// answer reads it through [`Minted::repository`]; the type stays the
+    /// module's.
+    repository: Repository,
+}
+
+impl Minted {
+    /// The factory's repository as the cycle's answer carries it: the id
+    /// GitHub gives it, its name, and its full name of owner and name,
+    /// all as GitHub wrote them.
+    pub(crate) fn repository(&self) -> (u64, &str, &str) {
+        (
+            self.repository.id,
+            self.repository.name.as_str(),
+            self.repository.full_name.as_str(),
+        )
+    }
+}
+
+/// The one repository of GitHub's answer to a cycle's mint, as GitHub
+/// named it: the id GitHub gives it beside its name and its full name of
+/// owner and name. The cycle's answer carries it through
+/// [`Minted::repository`]; nothing else reads it.
+#[derive(Default)]
+struct Repository {
+    id: u64,
+    name: String,
+    full_name: String,
 }
 
 /// What mints: industry's App, when the settings give its key, and the
@@ -242,7 +286,9 @@ impl Minter {
         if let Some(credential) = self.kept(&key, epoch()) {
             return Ok(credential);
         }
-        let minted = bounded(deadline, self.mint(supplier, repo, permissions)).await?;
+        // The `adapter` class answers the token alone: its mint reads
+        // nothing of GitHub's answer beyond what `narrow` checks.
+        let minted = bounded(deadline, self.mint(supplier, repo, permissions, false)).await?;
         let Some(credential) = bearer(&minted.token.value) else {
             return Err(refused(MINT, minted.supplier_request_id));
         };
@@ -270,7 +316,9 @@ impl Minter {
         if !within {
             return Err(CYCLE.into());
         }
-        bounded(deadline, self.mint(supplier, repo, permissions)).await
+        // The cycle's answer carries the permissions and the repository,
+        // so its mint reads them out of the same answer `narrow` checked.
+        bounded(deadline, self.mint(supplier, repo, permissions, true)).await
     }
 
     /// A kept token of `key` with more than [`KEPT_LEFT`] left at `now`.
@@ -306,12 +354,19 @@ impl Minter {
     }
 
     /// The two requests of a mint: the installation of `repo` and its grant,
-    /// then a token of exactly `permissions` over `repo` alone.
+    /// then a token of exactly `permissions` over `repo` alone. With
+    /// `cycle` the answer is read stricter still, as the cycle's answer
+    /// needs it ([`answered`]): an answer whose repositories are not the
+    /// one repository with its id, name and full_name is refused as every
+    /// other failure of a mint is, `502` with `mint`. Without it the
+    /// `adapter` class keeps what `narrow` alone says, and answers the
+    /// token alone.
     async fn mint(
         &self,
         supplier: &Supplier,
         repo: &str,
         permissions: &Permissions,
+        cycle: bool,
     ) -> Result<Minted, Refused> {
         let app = self.app.as_ref().ok_or(MINT)?;
         let (_, name) = github_client::split_repo(repo).map_err(|_| MINT)?;
@@ -355,12 +410,19 @@ impl Minter {
         let read = app::installation_token(&answer.body)
             .and_then(|token| token.expires().map(|until| (token, until)));
         let Ok((token, until)) = read else {
-            return Err(refused(MINT, id));
+            return Err(refused(MINT, id.clone()));
+        };
+        let (permissions, repository) = if cycle {
+            answered(&answer.body, repo).ok_or_else(|| refused(MINT, id.clone()))?
+        } else {
+            (serde_json::Map::new(), Repository::default())
         };
         Ok(Minted {
             token,
             until,
             supplier_request_id: id,
+            permissions,
+            repository,
         })
     }
 }
@@ -498,6 +560,55 @@ fn narrow(answer: &[u8], asked: &Permissions, name: &str) -> bool {
         _ => false,
     };
     selected && permissions_ok && repositories_ok
+}
+
+/// The permissions and the one repository of GitHub's answer to a cycle's
+/// mint, for the cycle to answer, read after [`narrow`] has said the
+/// answer narrow: the `permissions` object as GitHub wrote it (its
+/// `metadata: read` among it, every level one GitHub names, `narrow`
+/// having read each), and the `repositories` as exactly one entry, whose
+/// `id` is a positive integer that fits `u64`, whose `name` and
+/// `full_name` are strings, and whose `full_name` names `repo`
+/// (`owner/name`) compared in any case, as [`narrow`] compares `name`.
+/// GitHub's values go on as GitHub wrote them, never the factory's
+/// spelling. None for an answer that gives anything else: two
+/// repositories, none, one with no id, no name or no full name, an id of
+/// zero or a shape it cannot name, or a full name of another owner. The
+/// cycle's mint refuses such an answer as every other failure, with
+/// nothing answered in its place; the `adapter` class never asks this.
+fn answered(
+    answer: &[u8],
+    repo: &str,
+) -> Option<(serde_json::Map<String, serde_json::Value>, Repository)> {
+    let serde_json::Value::Object(v) = serde_json::from_slice(answer).ok()? else {
+        return None;
+    };
+    let serde_json::Value::Object(permissions) = v.get("permissions")? else {
+        return None;
+    };
+    let serde_json::Value::Array(repositories) = v.get("repositories")? else {
+        return None;
+    };
+    let [only] = repositories.as_slice() else {
+        return None;
+    };
+    let id = only
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0)?;
+    let name = only.get("name").and_then(serde_json::Value::as_str)?;
+    let full_name = only.get("full_name").and_then(serde_json::Value::as_str)?;
+    if !full_name.eq_ignore_ascii_case(repo) {
+        return None;
+    }
+    Some((
+        permissions.clone(),
+        Repository {
+            id,
+            name: name.to_owned(),
+            full_name: full_name.to_owned(),
+        },
+    ))
 }
 
 #[cfg(test)]

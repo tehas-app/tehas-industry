@@ -1379,6 +1379,119 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     key_went_nowhere(&sup, &run);
 }
 
+/// The cycle's answer is exactly four keys, and nothing else of GitHub's
+/// answer (its `repository_selection`, its `installation`) passes through.
+#[tokio::test]
+async fn the_cycle_answer_holds_exactly_the_four_keys() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["expires_at", "permissions", "repositories", "token"]);
+}
+
+/// The token's permissions go out as GitHub answered them: the three the
+/// cycle asked, and GitHub's `metadata` at `read` beside them, which a
+/// check of the answer against the bound must take.
+#[tokio::test]
+async fn the_cycle_answer_hands_on_the_permissions_as_answered_with_metadata_read() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    assert_eq!(
+        answer["permissions"],
+        json!({
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "read",
+            "metadata": "read",
+        })
+    );
+    assert_eq!(answer["permissions"]["metadata"], "read");
+}
+
+/// The repositories are one object, no more and no less: GitHub's id of
+/// the factory's repository, its name and its full name.
+#[tokio::test]
+async fn the_cycle_answer_carries_the_one_repository_with_its_id_name_and_full_name() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    let repos = answer["repositories"].as_array().unwrap();
+    assert_eq!(repos.len(), 1, "{:?}", answer["repositories"]);
+    let only = repos[0].as_object().unwrap();
+    let mut keys: Vec<&String> = only.keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["full_name", "id", "name"]);
+    assert_eq!(only["id"], json!(REPOSITORY_ID));
+    assert_eq!(only["name"], json!("web"));
+    assert_eq!(only["full_name"], json!("acme/web"));
+}
+
+/// A GitHub answer that cannot be read into the one named repository is
+/// `502` with `mint`, with no token in the body and GitHub's request id
+/// on the record, as the wider and unlisted answers are: the two entries
+/// (which `narrow` alone takes), the entry with no id, the one with no
+/// full name, and the one whose full name names another owner.
+#[tokio::test]
+async fn a_cycle_answer_that_cannot_name_the_one_repository_is_refused_as_mint() {
+    for goes in [Goes::Two, Goes::NoId, Goes::NoFullName, Goes::OtherOwner] {
+        let sup = fake("supplier", github(goes)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let got = send_a(
+            &run,
+            &cycle("contents:write pull_requests:write issues:read", FAR),
+        )
+        .await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+        holds_no_secret("the answer", &got, true);
+        assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
+        let lines = lines(&run.records, 1).await;
+        assert_eq!(lines[0].0.supplier_request_id.as_deref(), Some("MINT:1"));
+    }
+}
+
+/// The stricter repository read is the cycle's alone: the `adapter` class
+/// still takes what `narrow` takes, the two entries among them, and uses
+/// the token and nothing else of GitHub's answer.
+#[tokio::test]
+async fn the_adapter_class_still_takes_what_the_cycle_refuses() {
+    for goes in [Goes::Two, Goes::NoId, Goes::NoFullName, Goes::OtherOwner] {
+        let sup = fake("supplier", github(goes)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+        let sent = forwarded(&sup);
+        assert_eq!(sent.len(), 1, "one forwarded: {sent:#?}");
+        assert!(
+            sent[0]
+                .header("authorization")
+                .is_some_and(|a| a.starts_with(b"Bearer minted-token-")),
+            "the forwarded request carries the minted token"
+        );
+    }
+}
+
 #[tokio::test]
 async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
     let sup = fake("supplier", github(Goes::Minted)).await;

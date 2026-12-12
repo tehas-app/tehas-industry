@@ -45,8 +45,13 @@
 //! ([`own_search`]). Every other path, method and search is refused with
 //! `403` and `repository` before any mint; a token is kept per
 //! factory and exact permission set until ten minutes before it expires.
-//! `mint/cycle` answers the token and its expiry, as JSON, within the
-//! cycle's bound, and never keeps it. A name that is not one of GitHub's
+//! `mint/cycle` answers exactly four keys, as JSON: the token and its
+//! expiry, the token's permissions as GitHub answered them (its
+//! `metadata: read` among them), and the factory's repository with its
+//! id, name and full name, within the cycle's bound, and never keeps
+//! the token; a GitHub answer that cannot be read into those four is
+//! `502` with `mint`, as a mint refused for width is. A name that is
+//! not one of GitHub's
 //! repository permissions, a permission the installation does not grant,
 //! or a level above its own, is `403` with `permissions`, and GitHub's
 //! refusal or failure of a mint, an answer that does not say it is narrow
@@ -639,13 +644,35 @@ async fn forwarded(
     }
 }
 
-/// The answer of `mint/cycle`: the token and its expiry as GitHub wrote
-/// it, as JSON, never to be kept by a cache, with GitHub's request id.
+/// The answer of `mint/cycle`: exactly four keys, in this order, built
+/// field by field and never GitHub's answer passed through (it carries
+/// `repository_selection`, `installation` and more): `token` and
+/// `expires_at` as GitHub wrote them, `permissions` as GitHub answered
+/// them for the token (its `metadata: read` among them), and
+/// `repositories` as one object of `id`, `name` and `full_name`, the
+/// factory's repository as GitHub named it. As JSON, never to be kept by
+/// a cache, with GitHub's request id.
 fn cycle_answer(minted: &Minted) -> Response<Full<Bytes>> {
-    let body = serde_json::json!({
-        "token": minted.token.value,
-        "expires_at": minted.token.expires_at,
-    });
+    let (id, name, full_name) = minted.repository();
+    let mut repository = serde_json::Map::new();
+    repository.insert("id".to_owned(), serde_json::json!(id));
+    repository.insert("name".to_owned(), serde_json::json!(name));
+    repository.insert("full_name".to_owned(), serde_json::json!(full_name));
+    let mut body = serde_json::Map::new();
+    body.insert("token".to_owned(), serde_json::json!(minted.token.value));
+    body.insert(
+        "expires_at".to_owned(),
+        serde_json::json!(minted.token.expires_at),
+    );
+    body.insert(
+        "permissions".to_owned(),
+        serde_json::Value::Object(minted.permissions.clone()),
+    );
+    body.insert(
+        "repositories".to_owned(),
+        serde_json::Value::Array(vec![serde_json::Value::Object(repository)]),
+    );
+    let body = serde_json::Value::Object(body);
     let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
