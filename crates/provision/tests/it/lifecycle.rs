@@ -5403,13 +5403,255 @@ async fn a_resumed_upgrade_whose_update_fails_again_runs_no_root_step() {
     );
 }
 
+// The whole `go` function of the vendored update source, read at the
+// pinned tag: its header line to the line that closes it, a `}` at
+// column 0. The law below holds the vendored function to these bytes, so
+// a later tag pull cannot nest the same-tag answer under another
+// condition, or bring or switch ahead of it, without a new reading that
+// changes these bytes too.
+
+/// `go` as read at the tag.
+const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan) -> u8 {
+    let check = plan.mode == Mode::Check;
+    let installed = installed(host);
+    if let Some(moved) = release::repo().and_then(|r| release::moved(&r, release::Holder::Setting))
+    {
+        say(&format!("release: {moved}"));
+    }
+    let list = match list(site) {
+        Ok(list) => list,
+        Err(rc) => return rc,
+    };
+    if let Some(to) = to {
+        if !list.iter().any(|r| r.tag == to) {
+            tell(&format!(
+                "release: there is no published release {to}; nothing was changed"
+            ));
+            return 1;
+        }
+    }
+    // A prerelease is never the newest: a host runs one only when it is named
+    // with --to.
+    let newest = newest(&list).unwrap_or_default().to_string();
+    let mut target = match target(&list, to) {
+        Some(target) => target.to_string(),
+        None => {
+            let named = repo().unwrap_or_default();
+            tell(&format!(
+                "release: {named} has no published release; nothing was changed"
+            ));
+            return 1;
+        }
+    };
+    let newest_said = if newest.is_empty() { "none" } else { &newest };
+    // Named here, before the download directory is made: nothing is written on a
+    // machine that has no release to download.
+    let arch = match arch() {
+        Ok(arch) => arch,
+        Err(words) => {
+            fault(&words);
+            return 1;
+        }
+    };
+    // The notes start at the version the host came from: what is installed, or,
+    // for a host that ran from its platform checkout, the tag of that checkout.
+    // It has no installed version, so it still switches when the tag is the
+    // newest. Without a tag the notes are every release.
+    let mut from_note = installed.clone();
+    let tag = if installed.is_empty() {
+        checkout_tag(&host.checkout())
+    } else {
+        String::new()
+    };
+    if tag.is_empty() {
+        let was = if installed.is_empty() {
+            "none, this host ran from its platform checkout"
+        } else {
+            &installed
+        };
+        match ahead(&installed, &newest, &list) {
+            Some(lines) if to.is_none() => lines.iter().for_each(|l| say(l)),
+            _ => say(&format!("release: installed {was}, newest {newest_said}")),
+        }
+    } else {
+        say(&format!(
+            "release: installed none, this host ran from its platform checkout at {tag}, newest {newest_said}"
+        ));
+        from_note = tag;
+    }
+    // A checkout ahead of the newest release, on a prerelease, moves to the
+    // release of its own tag: the newest would take it back.
+    if to.is_none() && installed.is_empty() && !from_note.is_empty() && older(&newest, &from_note) {
+        if !list.iter().any(|r| r.tag == from_note) {
+            tell(&format!(
+                "release: the checkout's {from_note} is newer than the newest release {newest} and is not published; tehas update --to names the release to move to; nothing was changed"
+            ));
+            return 1;
+        }
+        say(&format!(
+            "release: the checkout's {from_note} is newer than the newest release; it moves to the release of its own tag"
+        ));
+        target = from_note.clone();
+    }
+    // A host ahead of the newest release stays where it is.
+    if to.is_none() && !installed.is_empty() && older(&newest, &installed) {
+        target = installed.clone();
+    }
+    // The prereleases of a version are read as that version's notes, so only
+    // the one moved to or from is shown.
+    let list: Vec<Published> = list
+        .into_iter()
+        .filter(|r| !prerelease(&r.tag) || r.tag == target || r.tag == from_note)
+        .collect();
+    notes(&target, &installed, &from_note, &list);
+
+    let current = host.current();
+    plan.tree = host.checkout().display().to_string();
+    if check {
+        if target != installed {
+            say(&format!("release: would switch to {target}"));
+            plan.found = true;
+        }
+        // What is installed is checked by the install.sh it came from.
+        if fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+            plan.tree = current.display().to_string();
+        } else if !host.checkout().join("install.sh").is_file() {
+            // No install.sh to ask.
+            plan.over = !plan.found;
+            return if plan.found {
+                tehas_core::exit::NO
+            } else {
+                tehas_core::exit::OK
+            };
+        }
+        return 0;
+    }
+    if target == installed {
+        say(&format!("release: {installed} is the version installed"));
+        plan.tree = current.display().to_string();
+        return 0;
+    }
+    let tree = host.home.join("versions").join(&target);
+    if first_line(&tree.join("VERSION")) == target {
+        say(&format!(
+            "release: {target} is on this host from before; it is not downloaded again"
+        ));
+    } else {
+        let rc = bring(site, host, &target, &tree, arch);
+        if rc != 0 {
+            return rc;
+        }
+    }
+    match settings_hold(&tree, SETTINGS_LIMIT) {
+        Held::Yes => {}
+        Held::Missing => {
+            tell(&format!(
+                "settings: {target} asks for settings this instance does not have; nothing was switched"
+            ));
+            return 78;
+        }
+        Held::Unanswered => {
+            tell(&format!(
+                "settings: {target} did not say whether this instance has its settings; nothing was switched"
+            ));
+            return 1;
+        }
+    }
+    let (unknown, unread) =
+        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    for key in unknown {
+        tell(&format!(
+            "WARN: {}/instance.env sets {key}, which {target} does not know",
+            instance_dir()
+        ));
+    }
+    if !unread.is_empty() {
+        tell(&format!(
+            "WARN: {} could not be searched for {}; whether {target} knows them is not checked",
+            tree.display(),
+            unread.join(", ")
+        ));
+    }
+    if !switch(host, &target) {
+        tell(&format!(
+            "release: current could not be pointed at {target}; nothing was installed"
+        ));
+        return 1;
+    }
+    let was = if installed.is_empty() {
+        "the platform checkout"
+    } else {
+        &installed
+    };
+    say(&format!("release: current is {target}, was {was}"));
+    plan.tree = current.display().to_string();
+    let mut undo = Undo {
+        to: target.clone(),
+        was: installed.clone(),
+        image: None,
+    };
+    let before = image_id(&host.image);
+    match reuse_image(host, &target) {
+        Reuse::Done => {
+            say(&format!(
+                "sandbox: the image {target} ran with is in use again"
+            ));
+            plan.reused = true;
+            undo.image = before;
+        }
+        Reuse::OtherLayer => say(&format!(
+            "sandbox: the image {target} ran with was built from another sandbox.Dockerfile, so it is not put back"
+        )),
+        Reuse::No => {}
+    }
+    plan.undo = Some(undo);
+    0
+}"##;
+
+/// The text of the function in `source` whose header line begins with
+/// `header`: that line to the first line that closes it, a `}` at column
+/// 0. The bytes of the function, found by its header and never by a line
+/// number, so the pin reads wherever the function stands in the file.
+fn rust_fn<'t>(source: &'t str, header: &str) -> &'t str {
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        match start {
+            None => {
+                if line.starts_with(header) {
+                    start = Some(offset);
+                }
+            }
+            Some(_) => {
+                if line == "}" || line == "}\n" {
+                    end = Some(offset + line.len());
+                    break;
+                }
+            }
+        }
+        offset += line.len();
+    }
+    let (Some(start), Some(end)) = (start, end) else {
+        panic!(
+            "the vendored update source holds no function with header {header:?} closed by a }} at column 0"
+        );
+    };
+    // The closing line's own newline is not part of the span.
+    source[start..end]
+        .strip_suffix('\n')
+        .unwrap_or(&source[start..end])
+}
+
 /// A resumed upgrade updates to the tag the machine already runs, so a
 /// same-tag update must keep the running release. The proof is the
 /// factory's own update module at the pinned tag, which the pull step
-/// vendored beside the kit: the whole of `go`'s same-tag answer, one
-/// block of bytes, stands before its own calls to the download and unpack
-/// and to the switch, so a rerun at the tag answers where it is before it
-/// could move anything; the unpack returns at once when
+/// vendored beside the kit: the whole of `go`, header to closing brace,
+/// is pinned above byte for byte, so a later tag cannot nest the answer
+/// unread or reach the switch ahead of it; the whole of `go`'s same-tag
+/// answer, one block of bytes, stands before its own calls to the
+/// download and unpack and to the switch, so a rerun at the tag answers
+/// where it is before it could move anything; the unpack returns at once when
 /// `versions/<tag>/VERSION` already names the tag, so nothing is fetched
 /// or unpacked again; the switch links `current` at `versions/<tag>` of
 /// that same tag; and the prune's `last_three` reads the history from the
@@ -5436,10 +5678,17 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
                   say(&format!(\"release: {installed} is the version installed\"));\n        \
                   plan.tree = current.display().to_string();\n        \
                   return 0;\n    }";
-    let go = &update[update
-        .find("pub(crate) fn go(")
-        .expect("go names its function")..];
-    let go = &go[..go.find("pub(crate) fn undo(").expect("undo follows go")];
+    // The whole function, header to closing brace, pinned byte for byte:
+    // a rerun of the pull at another tag that nests the answer under
+    // another condition, or calls the switch ahead of it, changes these
+    // bytes and fails here first, asking for a new reading of `go`.
+    let go = rust_fn(update, "pub(crate) fn go(");
+    assert!(
+        go == UPDATE_GO,
+        "the vendored update module changed at {tag}: go differs from the \
+         bytes read at the tag and must be read again for a same-tag \
+         update to keep the running release"
+    );
     assert!(
         go.contains(answer),
         "the same-tag answer is no whole block before its return: {tag}"
