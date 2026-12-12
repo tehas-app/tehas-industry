@@ -895,7 +895,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// takes no upstream gets no fifth line whatever its words. The login of
 /// industry's app is asked here, before the bump, as every other pre-bump
 /// check is asked: a refusal stops the upgrade with factory.toml as it
-/// was and the factory not drained. Once the bump stands the answer
+/// was and the factory not drained, and so does a login of a shape a
+/// mint does not answer, checked here with the rule the line itself
+/// carries. Once the bump stands the answer
 /// serves both pushes, the one before `tehas update` and the install
 /// after it: the line's login is not asked of GitHub again. The ask is of
 /// the line alone: a factory that acts as an App of its own is still
@@ -930,9 +932,23 @@ fn bot_login_of<R: Runner>(
     let id = settings::app_id(settings).map_err(Stop::Settings)?;
     let key = settings::app_key(&all).map_err(Stop::Settings)?;
     let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-    crate::github::login(runner, &app)
-        .map(Some)
-        .map_err(Stop::Failed)
+    let login = crate::github::login(runner, &app).map_err(Stop::Failed)?;
+    // The check the line itself carries when it is written
+    // (`settings::view::upstream::bot_login_line`), run on the looked up
+    // login here too: a login of a refused shape stops the upgrade
+    // before the bump, the drain and every push, instead of meeting the
+    // same refusal in the push after the drain.
+    let slug = login.strip_suffix("[bot]").ok_or_else(|| {
+        Stop::Failed(format!(
+            "{login:?} is not a bot login: a login a mint acts as ends [bot]"
+        ))
+    })?;
+    if !queue::login::is_login(slug) {
+        return Err(Stop::Failed(format!(
+            "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
+        )));
+    }
+    Ok(Some(login))
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path

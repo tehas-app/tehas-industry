@@ -66,6 +66,11 @@ struct Fake {
     /// one to see that the upgrade never makes a second ask. `None`
     /// leaves the asks to `login_fails` alone.
     login_refused_after: Mutex<Option<usize>>,
+    /// The login GitHub answers whatever the App: a law of the login's
+    /// shape sets it to one of a shape a mint does not answer, to see
+    /// that the ask refuses it before the bump. `None` lets the Apps
+    /// answer their own logins.
+    login_answer: Mutex<Option<String>>,
     /// The kit's feature words the push is held to: the kit's own with the
     /// upstream's word closed when a test names no list of its own, the
     /// kit's own alone when it names None, and its own list when a law of
@@ -99,6 +104,7 @@ impl Default for Fake {
             logins: Mutex::new(Vec::new()),
             login_fails: Mutex::new(false),
             login_refused_after: Mutex::new(None),
+            login_answer: Mutex::new(None),
             // The everyday run: the push is held to the kit's words with
             // the upstream's closed, as on a kit that does not list it.
             // The laws of the upstream path name their own words.
@@ -244,6 +250,9 @@ impl Runner for Fake {
                 .is_some_and(|k| asks >= k)
         {
             return Err("GitHub does not answer for the app".to_owned());
+        }
+        if let Some(answer) = self.login_answer.lock().unwrap().as_ref() {
+            return Ok(answer.clone());
         }
         Ok(if app.id == OWN_APP_ID {
             OWN_APP_LOGIN.to_owned()
@@ -3577,6 +3586,54 @@ async fn an_upgrade_that_cannot_read_the_login_stops_before_the_bump_and_the_dra
         !said.iter().any(|l| l.contains("now says")),
         "the refusal comes before the bump, so no bump is said: {said:?}"
     );
+}
+
+/// A login of a shape a mint does not answer, a slug holding `_` or `.`,
+/// is refused by the pre-bump ask itself, with the same check the line
+/// carries when it is written: the upgrade stops before the bump, the
+/// drain, every push and `tehas update`, `factory.toml` byte for byte as
+/// it was and no bump said. Without the check in the ask the same
+/// refusal is only met in the push after the drain, with the factory
+/// drained and the file bumped.
+#[tokio::test]
+async fn an_upgrade_refuses_a_login_of_a_shape_a_mint_does_not_answer_before_the_bump() {
+    for slug in ["acme_industry", "acme.industry"] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let file = d.repo.join("factories/a/factory.toml");
+        let before = std::fs::read(&file).unwrap();
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(login_open());
+        *f.login_answer.lock().unwrap() = Some(format!("{slug}[bot]"));
+        publish(&f, "v2.31.0");
+        runs_on(&f, &upstream_block());
+        let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+        let (code, e) = outcome(r);
+        let calls = f.calls();
+        assert_eq!(
+            code, 1,
+            "a refused shape stops it: {e}\nsaid: {said:#?}\ncalls: {calls:#?}"
+        );
+        assert!(e.contains("its slug is not one the queue takes"), "{e}");
+        assert!(
+            !calls.iter().any(|c| c.contains("tehas@a drain")),
+            "never drained: {calls:#?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains(&update_head_to())),
+            "never updated: {calls:#?}"
+        );
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "factory.toml is left byte for byte as it was"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("now says")),
+            "the refusal comes before the bump, so no bump is said: {said:?}"
+        );
+    }
 }
 
 /// A happy upgrade with the login's word open asks GitHub for the login
