@@ -1491,49 +1491,64 @@ pub fn release_files(tag: &str) -> [String; 3] {
 /// machine.
 const INSTALLER_MAX: u64 = 1 << 20;
 
-/// The steps that put the release's files of the host folder `dir` into
-/// the fresh directory `work` root just made, and run its installer as
-/// root from there: the installer checks the tarball, makes the user and
-/// prepares the machine with that release's `bootstrap.sh`, then puts the
-/// release in `~/tehas/versions/<tag>` with `~/tehas/current` pointing at
-/// it. On the adapter upstream's path, `upstream`, the installer is given
-/// its options before the user, which it passes to `bootstrap.sh`
-/// (tehas-app/tehas-factory#4677, part E); off it, none. `work` is taken
-/// only from [`release_install`], which made it with `mktemp` this run,
-/// checked it and removes it after.
-pub fn release_steps(
-    m: &Machine<'_>,
-    dir: &Path,
-    tag: &str,
-    upstream: Option<&Upstream>,
-    work: &str,
-) -> Result<Vec<Step>, String> {
-    let folder = format!(
-        "{work}/{}",
-        dir.file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("the release folder has no name to push under")?
-    );
-    let install = format!("{folder}/install");
-    let mut installer = vec!["sh", install.as_str(), "--version", tag, "--from", &folder];
-    if let Some(u) = upstream {
-        installer.extend(u.options());
+mod release {
+    use super::*;
+
+    /// The steps that put the release's files of the host folder `dir` into
+    /// the fresh directory `work` root just made, and run its installer as
+    /// root from there: the installer checks the tarball, makes the user
+    /// and prepares the machine with that release's `bootstrap.sh`, then
+    /// puts the release in `~/tehas/versions/<tag>` with `~/tehas/current`
+    /// pointing at it. On the adapter upstream's path, `upstream`, the
+    /// installer is given its options before the user, which it passes to
+    /// `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
+    /// none. `work` is taken only from [`super::release_install`], which
+    /// made it with `mktemp` this run, checked it and removes it after.
+    pub fn steps(
+        m: &Machine<'_>,
+        dir: &Path,
+        tag: &str,
+        upstream: Option<&Upstream>,
+        work: &str,
+    ) -> Result<Vec<Step>, String> {
+        let folder = format!(
+            "{work}/{}",
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("the release folder has no name to push under")?
+        );
+        let install = format!("{folder}/install");
+        let mut installer = vec!["sh", install.as_str(), "--version", tag, "--from", &folder];
+        if let Some(u) = upstream {
+            installer.extend(u.options());
+        }
+        installer.push(m.user);
+        Ok(vec![
+            root_step(
+                m,
+                "check the release directory and its parents are root's alone",
+                &["sh", "-c", WORK_SH, "sh", work, WORK_IN, "/"],
+            )?,
+            // The installer apt-gets minisign before that release's
+            // bootstrap.sh refreshes the package index, and a fresh image
+            // has none.
+            root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+                .within(APT_BOUND)?,
+            push_tree(m, "push the release", dir, &format!("{work}/"))?,
+            root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
+        ])
     }
-    installer.push(m.user);
-    Ok(vec![
-        root_step(
-            m,
-            "check the release directory and its parents are root's alone",
-            &["sh", "-c", WORK_SH, "sh", work, WORK_IN, "/"],
-        )?,
-        // The installer apt-gets minisign before that release's bootstrap.sh
-        // refreshes the package index, and a fresh image has none.
-        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
-            .within(APT_BOUND)?,
-        push_tree(m, "push the release", dir, &format!("{work}/"))?,
-        root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
-    ])
 }
+
+/// The steps of [`release::steps`]: in the shipped build a name of the
+/// crate alone, whose only caller is [`release_install`], so its promise
+/// that `work` is a directory this run made, checked and removed holds by
+/// visibility. The argv-pin laws of this crate's own tests build these
+/// steps under `fakes`, as `layout` opens its signed fixtures there.
+#[cfg(not(feature = "fakes"))]
+pub(crate) use release::steps as release_steps;
+#[cfg(feature = "fakes")]
+pub use release::steps as release_steps;
 
 /// The create's install of the release (tehas-app/tehas-industry#2664),
 /// shaped as the upgrade's root step: root makes a fresh release directory
@@ -3792,16 +3807,17 @@ enum Plugins<'a> {
     Plain,
 }
 
-/// Whether a create or an upgrade from a release at the machine's tag runs
-/// the root step, and with what (decision 1329): `open` says the words open
-/// the adapter upstream, `now` is the upstream the settings give the
-/// factory at its tag, and `takes` says that tag takes the upstream
-/// ([`takes_upstream`]). With the word open every one runs it: on the path
-/// with the four options; off it with `--upstream direct` from a release
-/// that takes the upstream and the plain call from one before, which
-/// refuses any option of the upstream's. With the word closed there is no
-/// step. What the machine's `instance.env` says is not asked: a file the
-/// factory's user can write does not decide what root runs.
+/// Whether the upgrade's install runs the root step, and with what
+/// (decision 1329): `open` says the words open the adapter upstream,
+/// `now` is the upstream the settings give the factory at its tag, and
+/// `takes` says that tag takes the upstream ([`takes_upstream`]). With
+/// the word open the install runs it: on the path with the four options;
+/// off it with `--upstream direct` from a release that takes the upstream
+/// and the plain call from one before, which refuses any option of the
+/// upstream's. With the word closed there is no step. A create never runs
+/// it: its installer renders the root's unit itself. What the machine's
+/// `instance.env` says is not asked: a file the factory's user can write
+/// does not decide what root runs.
 fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
     match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
@@ -4065,10 +4081,10 @@ pub fn install<R: Runner>(
     upgrade: bool,
     // Whether this very run saw its own `tehas update` of the factory to
     // its tag exit 0: the only thing that lets the upgrade's root step
-    // run. A resumed upgrade passes it too, as the run whose update moved
-    // the machine is what left the mark that made this one a resume. A
-    // create passes false: its installer, not an update, brings the
-    // machine to the tag.
+    // run, and never an earlier run's answer nor a mark left on the
+    // drain. A resumed upgrade runs that update again and passes this
+    // run's own exit of it (lifecycle). A create passes false: its
+    // installer, not an update, brings the machine to the tag.
     updated: bool,
     industry_version: &str,
     // The login the gateway's minted tokens act as, when the upgrade

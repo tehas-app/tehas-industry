@@ -6036,6 +6036,50 @@ fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_ope
     );
 }
 
+/// The install's own gate on the root step: an upgrade install asked to
+/// run the step when this very run saw no `tehas update` of the tag exit
+/// 0 refuses by name and touches nothing. The upgrade path brings the
+/// exit of its own step, a resumed one included, which runs the update
+/// again; the gate holds whatever a caller brings instead
+/// (tehas-app/tehas-industry#2667).
+#[test]
+fn the_install_refuses_the_root_step_when_this_run_saw_no_update_exit_0() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = running_factory();
+    publish_checked(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        // This run saw no `tehas update` of the tag exit 0: the root
+        // step of the release is refused by name, not run.
+        false,
+        INDUSTRY_VERSION,
+        Some(Some("acme-industry[bot]")),
+        // The refusal of the step comes before the question of the
+        // folder of checked bytes.
+        None,
+        None,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("ran no `tehas update` of acme-web to")
+            && e.contains("root runs no step of the release"),
+        "the refusal names the missing update: {e}"
+    );
+    assert!(
+        fake.pushed().is_empty(),
+        "nothing pushed: {:?}",
+        fake.pushed()
+    );
+}
+
 /// With the word open, a create of a factory whose tag is before the
 /// vendored kit's keeps the App key path, byte for byte as with the word
 /// closed: the release it puts the factory on would stop on the pair, and

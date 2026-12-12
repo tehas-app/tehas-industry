@@ -655,6 +655,24 @@ pub fn create_factory<R: Runner>(
         .map_err(Stop::Failed)
 }
 
+/// What the upgrade read before its bump: the Apps the factory's files
+/// name, their logins asked once, the tokens they mint from, and the
+/// release of the tag the machine will follow, fetched and checked into a
+/// folder of the run's own. The pushes after the bump take the answers
+/// and the bytes and ask or download no more (tehas-app/tehas-industry
+/// #2664 and #2667). The folder and the guard that removes it are the
+/// run's, and go with it whatever the upgrade did next.
+struct PreBump {
+    /// The guard that removes the release folder; its path is inside it.
+    _work: Option<create::Scratch>,
+    /// The checked release, when the install's root step is to work from
+    /// it; `None` when nothing of the release runs.
+    dir: Option<std::path::PathBuf>,
+    apps: create::FactoryApp,
+    /// The tokens the pushes and the fetch read.
+    tokens: String,
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
 /// job when the settings have `[archive]`, move tehas to that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
@@ -664,8 +682,9 @@ pub fn create_factory<R: Runner>(
 /// drained before the upgrade stays drained. Any failure leaves it drained,
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
 /// succeeds clears that drain. A factory at its tag with that mark on did not
-/// finish its upgrade, so the next one runs the install again before it
-/// undrains, and skips only the move.
+/// finish its upgrade; the mark is no proof that an update of the tag ever
+/// exited 0, so the next one runs that update and the install again before
+/// it undrains.
 ///
 /// Without `tag`, a factory from a release that runs the tag in its
 /// `factory.toml` and says it is behind takes the newest release it names
@@ -692,24 +711,6 @@ pub fn create_factory<R: Runner>(
 /// takes a release source only. A failure adds no drain.
 ///
 /// `clock` is read at most once, and only for the archive job.
-/// What the upgrade read before its bump: the Apps the factory's files
-/// name, their logins asked once, the tokens they mint from, and the
-/// release of the tag the machine will follow, fetched and checked into a
-/// folder of the run's own. The pushes after the bump take the answers
-/// and the bytes and ask or download no more (tehas-app/tehas-industry
-/// #2664 and #2667). The folder and the guard that removes it are the
-/// run's, and go with it whatever the upgrade did next.
-struct PreBump {
-    /// The guard that removes the release folder; its path is inside it.
-    _work: Option<create::Scratch>,
-    /// The checked release, when the install's root step is to work from
-    /// it; `None` when nothing of the release runs.
-    dir: Option<std::path::PathBuf>,
-    apps: create::FactoryApp,
-    /// The tokens the pushes and the fetch read.
-    tokens: String,
-}
-
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
@@ -1000,10 +1001,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// carries. Once the bump stands the answer
 /// serves both pushes, the one before `tehas update` and the install
 /// after it: the line's login is not asked of GitHub again. The ask is of
-/// the line alone: a factory that acts as an App of its own is still
-/// asked its App's login and industry's in each of the two pushes, as it
-/// was before the line existed, when a push reads its App files
-/// (`create::FactoryApp::of`).
+/// the line alone: on the release route a factory that acts as an App of
+/// its own had its App's login and industry's asked with the line's,
+/// once before the bump, and both pushes take those answers from the
+/// read the caller made ([`create::FactoryApp::of`]). An upgrade from a
+/// checkout carries no such answer: its install reads the Apps and asks
+/// both logins in the install, as it did before the line existed.
 fn bot_login_of<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
@@ -1126,10 +1129,11 @@ async fn move_at<R: Runner, B: Backend>(
     // with the tags: the caller asked it before the bump, and it joins
     // the upstream's block alone with the four lines. Both pushes read
     // it, the one before `tehas update` and the install after it, so
-    // neither asks GitHub for this line's login again. A factory with an
-    // App of its own is still asked its App's login and industry's in
-    // both pushes, as before: those asks belong to its App files
-    // (`create::FactoryApp::of`), not to the line.
+    // neither asks GitHub for this line's login again. On the release
+    // route the Apps with both their logins come from `pre` too, asked
+    // once before the bump; neither push asks GitHub an App's login
+    // either. A checkout upgrade carries no `pre`: its install reads
+    // the Apps and asks the logins, as it always did.
     (running, to, bot_login, pre): (Option<Option<String>>, &str, Option<&str>, Option<&PreBump>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
@@ -1279,9 +1283,18 @@ async fn move_at<R: Runner, B: Backend>(
             None => Ok(None),
         }
     };
-    // A resumed upgrade has had its `tehas update`: the machine is at the
-    // tag, and the install below pushes the files and runs `tehas setup`.
-    if let (settings::Source::Release { .. }, false) = (source, resume) {
+    // Whether this run saw its own `tehas update` of the tag exit 0: the
+    // only thing that lets the install's root step run. Nothing else
+    // says so. That the machine's own tehas answers the tag is the word
+    // of the login user's own program, and the mark an earlier upgrade
+    // left says only that an install was left owed, not that an update
+    // of the tag ever exited 0: a run whose update failed leaves both.
+    // So a resumed upgrade from a release runs the same update step
+    // again, as the user and under the same bound: on a machine already
+    // at the tag the vendored update ends that step without moving
+    // anything, and this run keeps this step's own exit as the word.
+    let mut updated = false;
+    if let settings::Source::Release { .. } = source {
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
         // `tehas update` builds the image, so the instance files have to be
         // on the machine before it runs: files pushed after it are read by
@@ -1352,6 +1365,7 @@ async fn move_at<R: Runner, B: Backend>(
         .and_then(|s| s.within(crate::bounds::INSTALL_BOUND))
         .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
+        updated = true;
     }
     if !no_drain {
         install(
@@ -1361,19 +1375,19 @@ async fn move_at<R: Runner, B: Backend>(
             secrets,
             name,
             true,
-            // This run saw its own `tehas update` of the tag exit 0, or it
-            // is the retry of an upgrade whose run did: the machine is at
-            // the tag by an update industry watched, which is what lets
-            // the root step of the release run. The link under the
-            // factory's home is asked of nothing (tehas-app/tehas-industry
-            // #2667).
-            true,
+            // Whether this very run saw its own `tehas update` of the
+            // tag exit 0: the only thing that lets the root step of the
+            // release run. Never a literal, never an earlier run's
+            // answer, never the machine's own word: a resumed upgrade
+            // ran the update again, and this is that step's exit of
+            // this run (tehas-app/tehas-industry#2667). A checkout
+            // upgrade brings false: its route has no update step, and
+            // its install arm runs no root step.
+            updated,
             industry_version,
             // The same login the push before `tehas update` carried: the
             // upgrade asked it before the bump, so the install asks
-            // GitHub for this line's login no more. A factory with an
-            // App of its own is still asked its App's and industry's
-            // logins here, as reading its App files always did.
+            // GitHub for this line's login no more.
             Some(bot_login),
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
