@@ -833,6 +833,10 @@ struct MeetingState {
     released: u64,
     /// A racer or the main thread failed; waiters are leaving.
     broken: bool,
+    /// The steps turned loose when the meeting first broke: a step
+    /// claimed after the break must sit below this mark, or it was
+    /// turned loose after the break.
+    released_at_break: Option<u64>,
     /// The first failure handed to a broken meeting, kept for the naming.
     first_failure: Option<String>,
 }
@@ -865,12 +869,17 @@ impl Meeting {
     }
 
     /// The main thread waits until every racer has come, then turns the
-    /// step loose. A broken meeting releases without waiting: its racers
-    /// left already, or will as they come.
+    /// step loose. A broken meeting turns loose no further step: its
+    /// racers left already, or will as they come; the wake below lets the
+    /// ones still waiting leave at once.
     fn turn_around(&self, step: u64) {
         let mut st = self.state();
         while !st.broken && st.arrived < RACERS {
             st = self.turned.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        if st.broken {
+            self.turned.notify_all();
+            return;
         }
         st.arrived = 0;
         st.released = step + 1;
@@ -881,9 +890,14 @@ impl Meeting {
     /// stops claiming, and no further step is turned loose. `failure`
     /// names what broke it: the meeting keeps the first one handed here,
     /// so the race names the failure that came first in time, whatever
-    /// order the racers are joined in.
+    /// order the racers are joined in. The meeting also marks how many
+    /// steps it had turned loose at that first break, for the laws to
+    /// judge the claims made after it.
     fn break_it(&self, failure: Option<String>) {
         let mut st = self.state();
+        if !st.broken {
+            st.released_at_break = Some(st.released);
+        }
         st.broken = true;
         if st.first_failure.is_none() {
             st.first_failure = failure;
@@ -944,6 +958,25 @@ struct MadeToFail {
     wait: std::time::Duration,
 }
 
+/// What the racers did after the meeting broke: the steps they claimed
+/// on a broken meeting, and the mark of steps the meeting had turned
+/// loose at its first break. A claimed step at or above the mark was
+/// turned loose after the break, which a broken meeting must never do.
+struct LateClaims {
+    steps: std::sync::Mutex<Vec<u64>>,
+    /// u64::MAX until the race ends broken: the laws read it only then.
+    released_at_break: AtomicU64,
+}
+
+impl LateClaims {
+    fn new() -> LateClaims {
+        LateClaims {
+            steps: std::sync::Mutex::new(Vec::new()),
+            released_at_break: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
 /// The racing body, shared by the test and by its laws. The main thread
 /// makes each step's fresh claim and the racers press its aged key
 /// together, as the workshop's threads do: each racer goes through its
@@ -955,10 +988,12 @@ struct MadeToFail {
 /// racers claim nothing beyond the steps already in the water: the race
 /// ends at once. Err names the failure the meeting saw first, whatever
 /// order the racers are joined in; a racer that panics ends it likewise.
+/// `late` collects the claims made after the meeting broke, and the mark
+/// of steps loose at the break, for the laws to judge.
 fn racing_reclaims(
     path: &Path,
     fail: &[MadeToFail],
-    claimed_after_break: &AtomicU64,
+    late: &LateClaims,
 ) -> Result<Vec<Vec<CommentKey>>, String> {
     let store = open(path);
     let t = 1_000_000;
@@ -997,7 +1032,10 @@ fn racing_reclaims(
                             ) {
                                 Ok(claim) => {
                                     if meeting.state().broken {
-                                        claimed_after_break.fetch_add(1, Ordering::SeqCst);
+                                        late.steps
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push(step);
                                     }
                                     claims.push(claim);
                                 }
@@ -1054,6 +1092,11 @@ fn racing_reclaims(
         // only for the claims already in the water.
         meeting.break_it(None);
         guard.stand_down();
+        // The meeting marked the steps it had turned loose at its first
+        // break: the laws read that mark to judge the claims made after.
+        if let Some(mark) = meeting.state().released_at_break {
+            late.released_at_break.store(mark, Ordering::SeqCst);
+        }
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
             .map(|racer| {
@@ -1092,8 +1135,8 @@ fn racing_reclaims(
 #[test]
 fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
     let d = dir();
-    let after_break = AtomicU64::new(0);
-    let won = racing_reclaims(&d.join("chat.db"), &[], &after_break)
+    let late = LateClaims::new();
+    let won = racing_reclaims(&d.join("chat.db"), &[], &late)
         .expect("every racer claims its aged key without error");
     for step in 0..STEPS {
         let taken = won
@@ -1114,13 +1157,16 @@ fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
 /// step beyond those already in the water: only a few claims follow the
 /// break, where a meeting that went on claiming made hundreds of them,
 /// and the race ends in a time a full run of the 300 steps does not
-/// reach on a loaded host. With a meeting that cannot be broken this law
-/// never ends: the failing racer never comes back, and the rest wait at
-/// the meeting for ever.
+/// reach on a loaded host. The meeting marks the steps it had turned
+/// loose at the break: the law asserts every claim made after it is of a
+/// step below that mark, not only that there are few, for a step at or
+/// above the mark was turned loose after the break. With a meeting that
+/// cannot be broken this law never ends: the failing racer never comes
+/// back, and the rest wait at the meeting for ever.
 #[test]
 fn a_racer_that_fails_ends_the_race_with_its_error() {
     let d = dir();
-    let after_break = AtomicU64::new(0);
+    let late = LateClaims::new();
     let started = std::time::Instant::now();
     let outcome = racing_reclaims(
         &d.join("chat.db"),
@@ -1129,16 +1175,24 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
             step: 1,
             wait: std::time::Duration::ZERO,
         }],
-        &after_break,
+        &late,
     );
     let ended = started.elapsed();
     let e = outcome.expect_err("the racer made to fail ends the race with an error");
     assert!(e.contains("made to fail"), "{e}");
-    let late = after_break.load(Ordering::SeqCst);
+    let steps = late.steps.lock().unwrap_or_else(|e| e.into_inner());
+    let count = steps.len() as u64;
     assert!(
-        late <= 3 * RACERS,
-        "the race claimed {late} steps after the break, not the few already in the water"
+        count <= 3 * RACERS,
+        "the race claimed {count} steps after the break, not the few already in the water"
     );
+    let mark = late.released_at_break.load(Ordering::SeqCst);
+    for &step in steps.iter() {
+        assert!(
+            step < mark,
+            "step {step} was claimed after the break, which left only {mark} steps turned loose"
+        );
+    }
     assert!(
         ended < std::time::Duration::from_secs(20),
         "the race took {ended:?} to end, not seconds"
@@ -1147,13 +1201,13 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
 
 /// The first failure in time is the one the race names, even when the
 /// later failure belongs to the lower-numbered racer: racer 5 fails as
-/// soon as its step is turned loose, racer 2 only a second after, so the
-/// race returns racer 5's error. Naming failures by racer order would
-/// answer with racer 2 here.
+/// soon as its step is turned loose, racer 2 a second after, so the race
+/// returns racer 5's error. Naming failures by racer order would answer
+/// with racer 2 here.
 #[test]
 fn the_race_names_the_failure_that_came_first_in_time() {
     let d = dir();
-    let after_break = AtomicU64::new(0);
+    let late = LateClaims::new();
     let outcome = racing_reclaims(
         &d.join("chat.db"),
         &[
@@ -1168,7 +1222,7 @@ fn the_race_names_the_failure_that_came_first_in_time() {
                 wait: std::time::Duration::from_secs(1),
             },
         ],
-        &after_break,
+        &late,
     );
     let e = outcome.expect_err("the racers made to fail end the race with an error");
     assert!(e.contains("racer 5 was made to fail"), "{e}");
