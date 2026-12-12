@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use queue::ticket::{Hold, Source, Ticket};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::board::Book;
@@ -1090,8 +1090,14 @@ impl Store {
                 None => CommentKey::Claimed,
             });
         }
-        let made = self
-            .db()
+        // The three statements share one immediate transaction, so the
+        // claim waits for the write lock once, at its opening, whatever
+        // the answer. The transaction commits before any answer returns.
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        let made = tx
             .execute(
                 "INSERT INTO comment_keys (factory, issue, login, key, url, at)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5)
@@ -1106,10 +1112,10 @@ impl Store {
             )
             .map_err(sqlerr)?;
         if made == 1 {
+            tx.commit().map_err(sqlerr)?;
             return Ok(CommentKey::Claimed);
         }
-        let row = self
-            .db()
+        let row = tx
             .query_row(
                 "SELECT url, at FROM comment_keys
                  WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
@@ -1120,6 +1126,7 @@ impl Store {
             .map_err(sqlerr)?;
         let (url, at) = row.unwrap_or((None, 0));
         if let Some(url) = url {
+            tx.commit().map_err(sqlerr)?;
             return Ok(CommentKey::Posted(url));
         }
         if now - at >= crate::ticket_chat::PENDING_STALE {
@@ -1127,8 +1134,7 @@ impl Store {
             // it. The one UPDATE takes the row only from the state just
             // read, so two claims of one aged key leave one winner and
             // the other sees a fresh Pending.
-            let taken = self
-                .db()
+            let taken = tx
                 .execute(
                     "UPDATE comment_keys SET at = ?5
                      WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
@@ -1144,9 +1150,11 @@ impl Store {
                 )
                 .map_err(sqlerr)?;
             if taken == 1 {
+                tx.commit().map_err(sqlerr)?;
                 return Ok(CommentKey::Claimed);
             }
         }
+        tx.commit().map_err(sqlerr)?;
         Ok(CommentKey::Pending)
     }
 
