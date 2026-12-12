@@ -4389,6 +4389,20 @@ fn is_plain_path(v: &str) -> bool {
         })
 }
 
+/// The keys [`fetch_release`] trusts for a tehas release, in the order it
+/// tries them: [`RELEASE_KEY`], the vendored key the binary carries, is
+/// first. Under the `fakes` feature the seeded fixture key of the tests is
+/// second, so a test can build a release without tehas's private key; a
+/// shipped binary builds without the feature and the vendored key is the
+/// only one that holds. Crate private, and read nowhere else: the list is
+/// the single place the trusted keys live.
+fn trusted_tehas_keys() -> Vec<String> {
+    let mut keys = vec![RELEASE_KEY.to_owned()];
+    #[cfg(feature = "fakes")]
+    keys.push(crate::layout::tehas_fixture_key());
+    keys
+}
+
 /// Download the release and check it in process, stopping before any
 /// machine is touched when the release lacks one of the three tarball
 /// files, when its SHA-256 is not the one its `.sha256` names, when its
@@ -4439,19 +4453,28 @@ fn fetch_release<R: Runner>(
     // of the tests holds beside it, so a test can build a release without
     // tehas's private key.
     say(&format!("check the tarball of tehas {tag}"));
-    let tarball = match crate::layout::checked_tehas_tarball(dir, RELEASE_KEY, tag) {
-        Ok(tarball) => tarball,
-        // Under `fakes` the fixture's own check answers for a release the
-        // fixture signed, so its refusal reads as the key that matches the
-        // bytes would; a shipped binary has no second key and the vendored
-        // key's refusal is what a person sees.
-        #[cfg(feature = "fakes")]
-        Err(_vendored) => {
-            crate::layout::checked_tehas_tarball(dir, &crate::layout::tehas_fixture_key(), tag)
-                .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?
+    // The keys the fetch trusts, tried in turn: the vendored key the binary
+    // carries is first and alone in a shipped build; under `fakes` the
+    // seeded fixture key of the tests holds beside it, so a test can build
+    // a release without tehas's private key. It is never a key from the
+    // download, and none is read back from a file. When every key refuses,
+    // the last refusal is what a person sees, so a trusted-comment refusal
+    // of a fixture-signed tarball reads as the key that matches the bytes
+    // would.
+    let mut tarball = None;
+    let mut refusal = String::new();
+    for key in trusted_tehas_keys() {
+        match crate::layout::checked_tehas_tarball(dir, &key, tag) {
+            Ok(bytes) => {
+                tarball = Some(bytes);
+                break;
+            }
+            Err(e) => refusal = e,
         }
-        #[cfg(not(feature = "fakes"))]
-        Err(e) => return Err(format!("check tehas {tag} from {repo}: {e}")),
+    }
+    let tarball = match tarball {
+        Some(tarball) => tarball,
+        None => return Err(format!("check tehas {tag} from {repo}: {refusal}")),
     };
     let installer = crate::layout::tehas_member(
         &tarball[..],
@@ -4503,8 +4526,8 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, named_work_dirs,
-        plugins_argv, plugins_due, work_dir,
+        Plugins, RELEASE_KEY, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path,
+        named_work_dirs, plugins_argv, plugins_due, trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -4688,6 +4711,38 @@ mod tests {
         }
         for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
             assert!(!is_plain_path(no), "{no:?}");
+        }
+    }
+
+    /// The fetch trusts the vendored key first and, in a shipped build,
+    /// that key alone: the first trusted key is [`RELEASE_KEY`], and with
+    /// the `fakes` feature closed there is exactly one. With `fakes` the
+    /// seeded fixture key of the tests may stand second, and never in
+    /// place of the vendored key.
+    #[test]
+    fn the_fetch_trusts_the_vendored_key_and_no_other_shipped() {
+        let keys = trusted_tehas_keys();
+        assert_eq!(
+            keys.first().map(String::as_str),
+            Some(RELEASE_KEY),
+            "the vendored key the binary carries is the one the fetch checks against first"
+        );
+        if cfg!(feature = "fakes") {
+            assert_eq!(
+                keys.len(),
+                2,
+                "under `fakes` the fixture key stands beside it"
+            );
+            assert_ne!(
+                keys[0], keys[1],
+                "the fixture key never stands in place of the vendored"
+            );
+        } else {
+            assert_eq!(
+                keys.len(),
+                1,
+                "a shipped build trusts the vendored key alone"
+            );
         }
     }
 }
