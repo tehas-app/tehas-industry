@@ -1,0 +1,526 @@
+//! The one-shot carry of a live pause from the old control issue, for a
+//! host whose instance still sets `TEHAS_CONTROL_ISSUE`.
+//!
+//! 2.0 makes pause the host flag alone: `tehas pause` and `tehas resume`.
+//! A pause mark left on the control issue holds no cycle of itself, so
+//! install.sh reads that issue under the dispatcher's hold, before the
+//! first copy of a program of the new release, and carries a live pause
+//! into the host flag: the mark on the issue, or its last pause event
+//! one that left the host paused. Before that copy the home still holds
+//! the old programs, so a run that stops here leaves the old dispatcher
+//! running: it honours the labels, so a pause is held while the next run
+//! retries. The reads have their once per host: the marker of the carry,
+//! `state/pause-carried`, says the issue was read once, whether or not a
+//! pause was found: a person who resumed made their choice, and a later
+//! run reads nothing. `tehas resume` lifts what the carry wrote.
+//!
+//! A clean read, an issue which is not there, and a setting which names
+//! no issue all write the marker and go on: none of them can hold a mark,
+//! so a deleted issue never blocks updates. A read which a passing minute
+//! defeats, and a console which can make no handle to ask with, fail
+//! closed: the flag of `tehas update` is written and the run stops with
+//! 69 without the marker, so nothing starts and the next run reads again.
+//! The way out of a stuck 69 is the network or the token, and updating
+//! again; or, to let the host skip the read, the marker
+//! `state/pause-carried` made by hand, empty and in mode 0600 as the
+//! carry writes it. `tehas resume` after checking lifts a fail-closed
+//! flag. A flag or a marker which cannot be written stops the run with 69
+//! too.
+//!
+//! install.sh runs this by `console update carry`, the newly installed
+//! console and not the one the update started from: on a host's first
+//! update onto this code the console in the home is the old one, which
+//! knows no carry, while the script is always the new one. The setting is
+//! read raw, from the environment or the instance file: the load's rules
+//! stop knowing the name when the setting is retired, and the carry must
+//! work before that and after it.
+
+use super::{say, tell};
+use std::env;
+use std::fs;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::num::NonZeroU64;
+use std::path::Path;
+use tehas_core::events::pause_holds_marks;
+use tehas_core::file::Temp;
+use tehas_core::home::{Home, State};
+use tehas_core::pause::{read as read_flag, Pause};
+use tehas_core::time::{iso, now};
+use tehas_ports::{Act, HappenedKind, Mark, Outcome, TicketKey, Tickets, Window, ALL_MAX};
+
+/// Who writes the carried flag.
+const BY: &str = "tehas update";
+
+/// The owner the hold of a failed read writes on its flag: only a flag the
+/// update still owns may be lifted by a later clean read. A flag with no
+/// owner is a pause a person asked for, whatever its `by` says. The word
+/// is the carry's to give and to read, and nobody else's to name.
+const OWNER_UPDATE: &str = "update";
+
+/// Whether the flag is the update's own hold: the update's word for
+/// itself binds only together with its `by` and a flag that reads. A
+/// flag of anybody else is a person's flag, whatever its owner key says.
+fn is_update_hold(current: &Pause) -> bool {
+    current.state == "ok" && current.by == BY && current.owner == OWNER_UPDATE
+}
+
+/// The door of the flag: the one place that acts on it. The lock of the
+/// flag's name is taken, the flag is read again behind it, and `act` is
+/// asked with the fresh reading and whether it is the update's own hold,
+/// so re-read, compare and act stand together under one flock which
+/// `tehas pause` shares: a pause taken while GitHub is being asked
+/// cannot be lost under the reading that predates it. The reads of the
+/// issue stay outside, which need no more than to be read before this.
+/// `act` is given the flag as it stands: only a flag the update still
+/// owns and which has not changed under it may be removed or written
+/// over; a person's flag is left whole.
+pub(crate) fn pause_door<R>(
+    file: &Path,
+    act: impl FnOnce(&Pause, bool) -> Result<R, String>,
+) -> Result<R, String> {
+    if let Some(dir) = file.parent() {
+        if let Err(e) = fs::create_dir_all(dir) {
+            return Err(format!("could not create {}: {e}", dir.display()));
+        }
+    }
+    let lock = format!("{}.lock", file.display());
+    let f = File::create(&lock).map_err(|e| format!("{lock}: {e}"))?;
+    let _held = tehas_core::lock::Held::take(f).map_err(|e| format!("{lock}: {e}"))?;
+    let current = read_flag(file);
+    act(&current, is_update_hold(&current))
+}
+
+/// Why the carry holds, from the reads of the control issue.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The pause mark is on the issue now.
+    On,
+    /// The last pause event took the mark off, and `who` may not authorise
+    /// work here. Empty when the event names nobody.
+    RemovedBy(String),
+    /// The last pause event applied the mark: nothing took it back.
+    Applied,
+    /// The issue is not there, or its repository is not there, or the
+    /// number names no issue at all: nothing can hold a mark there. `run`
+    /// marks the read done and goes on, so a deleted issue never blocks
+    /// updates.
+    Missing,
+    /// No answer could be had: a read a passing minute defeated, or a
+    /// console which can make no handle to ask with. `run` fails closed:
+    /// it writes the host pause flag, stops with 69 and writes no marker,
+    /// so the next run reads again.
+    Unreadable,
+}
+
+/// What the reads of the control issue say about pausing: `Some` with a
+/// [`Why`] when the host is held or held back, `None` when nothing
+/// pauses. A number of no issue answers `Missing`: it names nothing to
+/// read. Who lifted the mark decides (AGENTS.md rule 5), through
+/// [`pause_holds_marks`]. The setting itself is judged before the ask, by
+/// [`run`]'s `judge`.
+pub fn decide(
+    tickets: &mut dyn Tickets,
+    control: u64,
+    allowed: &dyn Fn(&str) -> bool,
+) -> Option<Why> {
+    let Some(control) = NonZeroU64::new(control) else {
+        return Some(Why::Missing);
+    };
+    let key = TicketKey::Number(control);
+    let pause = Mark::Act(Act::Pause);
+    let Some((_, read)) = tickets.several(std::slice::from_ref(&key)).pop() else {
+        return Some(Why::Unreadable);
+    };
+    let digest = match read {
+        Ok(digest) => digest,
+        Err(why) => return Some(hold_of(why)),
+    };
+    if digest.marks.contains(&pause) {
+        return Some(Why::On);
+    }
+    let kinds = [HappenedKind::Marked, HappenedKind::Unmarked];
+    let read = match tickets.history(&key, Window::Whole(ALL_MAX), Some(&kinds)) {
+        Ok(read) => read,
+        Err(why) => return Some(hold_of(why)),
+    };
+    let (lifted, by) = pause_holds_marks(&read.items, allowed)?;
+    Some(if lifted {
+        Why::RemovedBy(by)
+    } else {
+        Why::Applied
+    })
+}
+
+/// Whether a failed read says nothing can hold a mark there (`Missing`,
+/// the site has no such issue) or that no answer was had (`Unreadable`).
+fn hold_of(why: Outcome) -> Why {
+    if why == Outcome::NotFound {
+        Why::Missing
+    } else {
+        Why::Unreadable
+    }
+}
+
+/// The carry, run by install.sh under the dispatcher's hold, before the
+/// first copy of a program. `tickets` reads the control issue, or is
+/// `None` when the console can make no handle to ask with: that fails
+/// closed like a read a passing minute defeated. The marker of an earlier
+/// carry reads nothing; the person's own flag holds every start and marks
+/// the once with it, so a later resume is not undone by a stale label; a
+/// flag of the carry itself makes the read had again, and a clean answer
+/// then lifts it. Err says the run must stop before any program: a read
+/// which failed, with its fail-closed flag written and no marker, or a
+/// flag or a marker which could not be written. The caller ends the run,
+/// so a pause is never dropped silently, and the next run reads again.
+pub(crate) fn run(home: &Path, tickets: Option<Box<dyn Tickets>>) -> Result<(), String> {
+    let home = Home::new(home);
+    let file = home.state(State::Pause);
+    let marker = home.state(State::PauseCarried);
+    if marker.exists() {
+        return Ok(());
+    }
+    let held = read_flag(&file);
+    // Only the update's own hold falls through to the read below: a clean
+    // answer may lift it, and the retry writes both again. Every other
+    // flag stands, whatever its by says: an operator's pause, a carried
+    // pause, a hold of an older update which named no owner, and a file
+    // which is no flag to read.
+    let update_hold = is_update_hold(&held);
+    if held.state != "none" && !update_hold {
+        // The person's own flag holds every start. The once goes on with
+        // it, so a resume cannot be undone by a stale label of a later
+        // read.
+        return write_marker(&marker);
+    }
+    let Some(raw) = control_setting() else {
+        // No issue is named: nothing can hold a mark.
+        return write_marker(&marker);
+    };
+    let (name, control) = judge(&raw);
+    let Some(control) = control else {
+        // A setting of no number names no issue to read: it can hold no
+        // mark, as good as no setting, and is marked the same.
+        return write_marker(&marker);
+    };
+    let Some(mut tickets) = tickets else {
+        // No handle to ask with: no answer could be had.
+        return fail_closed(&file, &name, &held);
+    };
+    let list = env::var("TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+    let allowed = |who: &str| tehas_core::events::allowed_in(&list, who);
+    let line = match decide(&mut *tickets, control, &allowed) {
+        // The read was had and nothing pauses: the once is spent, and a
+        // fail-closed hold of an earlier failed read comes off with it.
+        None | Some(Why::Missing) => {
+            lift_fail_flag(&file, &held)?;
+            return write_marker(&marker);
+        }
+        Some(Why::Unreadable) => return fail_closed(&file, &name, &held),
+        Some(Why::On) => format!(
+            "update: the pause mark is on issue #{name}, which no longer pauses: the pause is carried to the host flag; tehas resume lifts it"
+        ),
+        Some(Why::RemovedBy(_)) | Some(Why::Applied) => format!(
+            "update: the last pause event on issue #{name} leaves it paused: the pause is carried to the host flag; tehas resume lifts it"
+        ),
+    };
+    write_flag(&file, &marker, &name, line, &held)
+}
+
+/// The fail-closed hold of a read which could not be had: the flag of
+/// `tehas update` is written, so no new cycle starts while the old
+/// programs stand and the next run retries, and with no marker the next
+/// run reads again. Err is the words for the caller: the run stops with
+/// them, before any program was copied.
+fn fail_closed(file: &Path, name: &str, decided_from: &Pause) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if !(current.state == "none" || (own && current == decided_from)) {
+            // A pause was taken while the issue was read. The person's
+            // flag is never written over, and it holds the host already:
+            // the run stops, the once is not spent, and the next run
+            // reads again.
+            return Err(format!(
+                "issue #{name} could not be read and the host is already held by a pause flag: tehas resume lifts it, and the next run reads again"
+            ));
+        }
+        let at = iso(now());
+        let reason = format!(
+            "control issue #{name} could not be read: tehas update holds the host until the carry reads it again"
+        );
+        let doc = crate::holds::flag_bytes(BY, &at, &reason, Some(OWNER_UPDATE));
+        write_flag_doc(file, doc.as_bytes())?;
+        Err(format!(
+            "issue #{name} could not be read: the host is held by the pause flag written; tehas resume lifts it, and the next run reads again"
+        ))
+    })
+}
+
+/// A fail-closed flag of an earlier failed read comes off when the read
+/// is had at last and answers that nothing pauses. The door re-reads the
+/// flag under the lock and removes only what the update still owns and
+/// what has not changed since the run decided from it: a pause taken
+/// while GitHub was asked leaves a different flag behind, and it is held
+/// by that flag now, not lifted by a stale answer. The person's flag and
+/// a carried pause normally never come here: the caller reads the flag
+/// before the ask and returns on both.
+fn lift_fail_flag(file: &Path, decided_from: &Pause) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if current.state == "none" {
+            return Ok(());
+        }
+        if !(own && current == decided_from) {
+            // What stands here is not the hold this run decided from: a
+            // pause taken while the issue was read, or a flag the update
+            // no longer owns. It is left whole and the host stays held:
+            // the once is not spent and the next run reads again.
+            return Err(String::from(
+                "the pause flag changed while the control issue was read: the flag that stands is not the update's hold; tehas resume lifts it",
+            ));
+        }
+        if let Err(e) = fs::remove_file(file) {
+            if e.kind() == ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(format!(
+                "could not remove {}: {e}; the host stays held, tehas resume lifts it",
+                file.display()
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// `console update carry`: the one call install.sh makes under the
+/// dispatcher's hold, before the first copy of a program, by the newly
+/// built console. 69 says a read failed and its fail-closed flag was
+/// written, or the carry could not write what a live pause asks for; 78
+/// says the host's own settings are refused. Either way install.sh stops
+/// there, before any program is copied, so the old programs and the old
+/// dispatcher stand, and the next run reads again. 0 says this host needed
+/// no read, or had its one.
+pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
+    let host = match super::host_or_refuse() {
+        Ok(host) => host,
+        Err(rc) => return rc,
+    };
+    match run(&host.home, tickets()) {
+        Ok(()) => 0,
+        Err(e) => {
+            tell(&format!("update carry: {e}"));
+            69
+        }
+    }
+}
+
+/// The gate of `tehas update --pending` on its follow-ups: the command
+/// runs them without running install.sh, and the carry belongs to the
+/// script, so it asks here whether the carry has had its one. `Some` is
+/// the words the run must stop on, with 69 and no follow-up; `None` says
+/// the carry would ask nothing of GitHub: its marker stands, a flag holds
+/// the host, or the setting can hold no mark (then the once is marked
+/// here, as the carry would have).
+pub(crate) fn pending_gate(home: &Path) -> Option<String> {
+    let home = Home::new(home);
+    let marker = home.state(State::PauseCarried);
+    if marker.exists() || read_flag(&home.state(State::Pause)).state != "none" {
+        return None;
+    }
+    let Some(raw) = control_setting() else {
+        return write_marker(&marker).err();
+    };
+    if judge(&raw).1.is_none() {
+        return write_marker(&marker).err();
+    }
+    Some(String::from(
+        "tehas update --pending: the pause of the old control issue has not been carried, so no follow-up is run; run tehas update (install.sh carries it), then --pending again",
+    ))
+}
+
+/// The setting as the carry judges it: the name to speak and the number to
+/// ask, or `None` when the value names no issue to read.
+fn judge(raw: &str) -> (String, Option<u64>) {
+    match raw.parse::<u64>() {
+        Ok(control) if control > 0 => (control.to_string(), Some(control)),
+        _ => (String::from("?"), None),
+    }
+}
+
+/// The flag, its bytes, and the marker which says the read has had its
+/// once; then the words which say the flag is there. Err is the words of
+/// the failure for the caller: the flag and the marker are written before
+/// anything is said, so what is said is what is true.
+fn write_flag(
+    file: &Path,
+    marker: &Path,
+    name: &str,
+    line: String,
+    decided_from: &Pause,
+) -> Result<(), String> {
+    pause_door(file, |current, own| {
+        if !(current.state == "none" || (own && current == decided_from)) {
+            // The operator paused while the issue was read: their flag
+            // stands whole and holds the host. The read was had, so the
+            // once goes on with it and no later run carries a stale
+            // label under their pause.
+            say(&format!(
+                "update: the pause mark is on issue #{name}, but the host is already held by a pause flag: tehas resume lifts it"
+            ));
+            return write_marker(marker);
+        }
+        let at = iso(now());
+        // The word of the label belongs to the adapter's table (R1): the
+        // reason of the ruling quotes it, so this builds it from its
+        // halves.
+        let reason = format!("carried from tehas:{} on control issue #{name}", "pause");
+        // The carried pause is the person's own: it names no owner, so
+        // no later read lifts it and only `tehas resume` takes it off.
+        let doc = crate::holds::flag_bytes(BY, &at, &reason, None);
+        write_flag_doc(file, doc.as_bytes())?;
+        if let Err(e) = tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable) {
+            // The flag holds the host already; a lost marker would let a
+            // later update carry again, which is the lesser harm and is
+            // said too.
+            return Err(format!(
+                "could not write {}: {e}; the host is held by the flag written, tehas resume lifts it",
+                marker.display()
+            ));
+        }
+        say(&line);
+        say(&format!(
+            "no new cycle starts on this host: {}",
+            file.display()
+        ));
+        Ok(())
+    })
+}
+
+/// The flag's bytes at the file's name: the directory made, the write
+/// atomic, mode 0600. Err is the words of the failure for the caller.
+fn write_flag_doc(file: &Path, doc: &[u8]) -> Result<(), String> {
+    let Some(dir) = file.parent() else {
+        return Err(format!(
+            "could not find the directory of {}",
+            file.display()
+        ));
+    };
+    if let Err(e) = fs::create_dir_all(dir) {
+        return Err(format!(
+            "could not create {}: {e}; the pause is not carried",
+            dir.display()
+        ));
+    }
+    if let Err(e) = tehas_core::file::write_atomic(file, doc, 0o600, &Temp::Predictable) {
+        return Err(format!(
+            "could not write {}: {e}; the pause is not carried",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The marker alone: the read was had and found nothing to carry. Err is
+/// the words of the failure for the caller: with no marker the next run
+/// reads again, which is the lesser harm but is said.
+fn write_marker(marker: &Path) -> Result<(), String> {
+    if let Some(dir) = marker.parent() {
+        if let Err(e) = fs::create_dir_all(dir) {
+            return Err(format!(
+                "could not create {}: {e}; the read is not marked, the next run reads again",
+                dir.display()
+            ));
+        }
+    }
+    tehas_core::file::write_atomic(marker, b"", 0o600, &Temp::Predictable).map_err(|e| {
+        format!(
+            "could not write {}: {e}; the read is not marked, the next run reads again",
+            marker.display()
+        )
+    })
+}
+
+/// The raw `TEHAS_CONTROL_ISSUE`: what the load left in the environment,
+/// else the line of the instance file, which the load may drop without
+/// the carry losing its read. A name no file sets, or a value of spaces
+/// only, is no setting.
+fn control_setting() -> Option<String> {
+    if let Ok(given) = env::var("TEHAS_CONTROL_ISSUE") {
+        let given = given.trim();
+        return (!given.is_empty()).then(|| given.to_string());
+    }
+    let dir = crate::settings::instance_dir(&crate::settings::this_environment());
+    let text = fs::read_to_string(format!("{dir}/instance.env")).ok()?;
+    setting_line(&text, "TEHAS_CONTROL_ISSUE")
+}
+
+/// The value `name` holds in an instance file, as its shell would: the
+/// last line which sets it, its `export `, its trailing comment and one
+/// pair of quotes off. A value of spaces only is no value.
+fn setting_line(text: &str, name: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let Some(rest) = line.strip_prefix(name).and_then(|r| r.strip_prefix('=')) else {
+            continue;
+        };
+        let value = rest.split('#').next().unwrap_or(rest).trim();
+        let quoted = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')));
+        let value = quoted.unwrap_or(value).trim();
+        if !value.is_empty() {
+            found = Some(value.to_string());
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{judge, setting_line};
+
+    const NAME: &str = "TEHAS_CONTROL_ISSUE";
+
+    #[test]
+    fn the_line_reads_as_its_shell_would() {
+        let got = |text: &str| setting_line(text, NAME);
+        assert_eq!(got("TEHAS_CONTROL_ISSUE=7\n").as_deref(), Some("7"));
+        assert_eq!(got("export TEHAS_CONTROL_ISSUE=7\n").as_deref(), Some("7"));
+        assert_eq!(
+            got("  export  TEHAS_CONTROL_ISSUE=7\n").as_deref(),
+            Some("7")
+        );
+        assert_eq!(got("TEHAS_CONTROL_ISSUE=\"7\"\n").as_deref(), Some("7"));
+        assert_eq!(got("TEHAS_CONTROL_ISSUE='7'\n").as_deref(), Some("7"));
+        assert_eq!(
+            got("TEHAS_CONTROL_ISSUE=7 # the control issue\n").as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            got("# TEHAS_CONTROL_ISSUE=9\nTEHAS_CONTROL_ISSUE=7\n").as_deref(),
+            Some("7")
+        );
+        // The last line wins, as the shell which runs the file has it.
+        assert_eq!(
+            got("TEHAS_CONTROL_ISSUE=1\nTEHAS_CONTROL_ISSUE=7\n").as_deref(),
+            Some("7")
+        );
+        assert_eq!(got("TEHAS_REPO=acme/widget\n").as_deref(), None);
+        assert_eq!(got("TEHAS_CONTROL_ISSUE=\n").as_deref(), None);
+        assert_eq!(got("TEHAS_CONTROL_ISSUE=   \n").as_deref(), None);
+        // A value which is no number is still the value the run judges.
+        assert_eq!(got("TEHAS_CONTROL_ISSUE=7x\n").as_deref(), Some("7x"));
+    }
+
+    #[test]
+    fn a_value_of_no_number_judges_like_no_setting() {
+        assert_eq!(judge("7"), (String::from("7"), Some(7)));
+        assert_eq!(judge("0"), (String::from("?"), None));
+        assert_eq!(judge("7x"), (String::from("?"), None));
+        assert_eq!(judge(" "), (String::from("?"), None));
+    }
+}

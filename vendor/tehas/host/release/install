@@ -1,0 +1,209 @@
+#!/bin/sh
+# Install tehas on this host from a release, as root:
+#
+#   curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- <user>
+#
+# It downloads the newest release (or the one --version names), checks the
+# tarball against its .sha256 and its minisign signature with the key written
+# below, never one from the download, and unpacks it. Then it prepares the host
+# with that release's `bootstrap.sh root <user>`, which makes the user when it
+# is missing, puts the release in ~<user>/tehas/versions/<version>, points
+# ~<user>/tehas/current at it and gives both to the user. What is left is
+# `tehas setup`, as that user.
+#
+# Until the repository is public, a download needs a token, so download the
+# three files of a release by hand (gh release download <tag> --pattern
+# 'tehas-*') and pass their directory with --from.
+#
+# Usage: install [--version vX.Y.Z[-beta.N]] [--from <dir>] [--repo owner/name]
+#                [--no-bootstrap] [<upstream options>] <user>
+#   --version       a release other than the newest, or a prerelease
+#                   (vX.Y.Z-alpha.N, -beta.N, -rc.N), which is never the newest
+#   --from <dir>    the tarball, its .sha256 and its .minisig are in <dir>;
+#                   nothing is downloaded. Needs --version
+#   --repo          where the releases are, owner/name on GitHub
+#   --no-bootstrap  the host is prepared already; only place the release
+#   --upstream direct, or --upstream <https url> --upstream-spki "<pin>[ <pin>]"
+#     --upstream-cert <path> --upstream-cert-key <path>
+#                   the adapter host's upstream, handed unchanged to
+#                   bootstrap.sh root, whose manual page gives their forms;
+#                   each at most once, and none with --no-bootstrap
+#
+# Exit: 0 installed; 1 a download, a check, the unpack or bootstrap.sh failed,
+#       and nothing was put in the user's home; 64 usage, an upstream option
+#       out of its form or set, or not run as root.
+set -eu
+
+repo=tehas-app/tehas-factory
+version=""
+from=""
+bootstrap=1
+user=""
+
+# The key every release is signed with, the same as host/release/minisign.pub;
+# test/release_install_test.sh fails when the two differ.
+pubkey='untrusted comment: minisign public key FE1F47199BDF1A8A
+RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12'
+
+say() { printf 'install: %s\n' "$*"; }
+die() { printf 'install: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 64; }
+
+# The architecture in the name of the asset: the same choice as
+# console/ops/src/update/release.rs, repeated because this script runs on a host that has
+# nothing of tehas on it yet. Releases are published for x86_64 only, so
+# another machine stops before anything is downloaded.
+# The upstream options, held before any download to the forms bootstrap.sh
+# holds them to, which are the settings rules upstream, spki-pins and path:
+# the release's bootstrap.sh is not here yet to ask.
+up_opts="" up="" up_spki="" up_cert="" up_key=""
+up_bad() { printf 'install: %s\n' "$*" >&2; exit 64; }
+up_opt() { # <option> <value>
+  case "$up_opts " in *" $1 "*) up_bad "$1 is given twice" ;; esac
+  up_opts="$up_opts $1"
+  case $1 in --upstream) up=$2 ;; --upstream-spki) up_spki=$2 ;; --upstream-cert) up_cert=$2 ;; *) up_key=$2 ;; esac
+}
+nl='
+'
+upstream_shaped() { # <url>
+  case $1 in https://*) ;; *) return 1 ;; esac
+  host=${1#https://} port=""
+  case $host in *[!abcdefghijklmnopqrstuvwxyz0123456789.:-]* | *:) return 1 ;; *:*) port=${host#*:} host=${host%%:*} ;; esac
+  case $port in 0* | *[!0123456789]* | ??????*) return 1 ;; "") ;; *) [ "$port" -le 65535 ] || return 1 ;; esac
+  [ "${#host}" -le 253 ] && printf '%s\n' "$host" | LC_ALL=C grep -Eqx '([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || return 1
+  last=${host##*.}
+  case $last in *[!0123456789]*) ;; *) return 1 ;; esac
+  case $last in 0x*) case ${last#0x} in *[!0123456789abcdef]*) ;; *) return 1 ;; esac ;; esac
+}
+pins_shaped() { # <pins>
+  case $1 in *"$nl"*) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eqx '[0-9a-f]{64}( [0-9a-f]{64})?' || return 1
+  case $1 in *" "*) [ "${1% *}" != "${1#* }" ] ;; esac
+}
+path_shaped() { # <path>
+  case $1 in /*) ;; *) return 1 ;; esac
+  case $1 in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]* | *..* | *//* | */) return 1 ;; esac
+}
+upstream_given() {
+  [ -n "$up_opts" ] || return 0
+  [ "$bootstrap" = 1 ] || up_bad "the upstream options are bootstrap.sh's, which --no-bootstrap leaves out"
+  case "$up_opts " in *" --upstream "*) ;; *) up_bad "--upstream-spki, --upstream-cert and --upstream-cert-key go with --upstream <https address>" ;; esac
+  if [ "$up" = direct ]; then
+    [ "$up_opts" = " --upstream" ] || up_bad "--upstream direct takes no other upstream option"
+    return 0
+  fi
+  upstream_shaped "$up" || up_bad "--upstream takes direct or an https address: expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address"
+  for o in --upstream-spki --upstream-cert --upstream-cert-key; do
+    case "$up_opts " in *" $o "*) ;; *) up_bad "--upstream $up needs --upstream-spki, --upstream-cert and --upstream-cert-key" ;; esac
+  done
+  pins_shaped "$up_spki" || up_bad "--upstream-spki takes one argument: expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space"
+  path_shaped "$up_cert" || up_bad "--upstream-cert takes an absolute path of ASCII letters, digits, dots, dashes and underscores, with no .. and no empty part: expected an absolute path"
+  path_shaped "$up_key" || up_bad "--upstream-cert-key takes an absolute path of ASCII letters, digits, dots, dashes and underscores, with no .. and no empty part: expected an absolute path"
+}
+
+release_arch() {
+  case "$(uname -m)" in
+    x86_64 | amd64) echo x86_64 ;;
+    *) return 1 ;;
+  esac
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version) [ "$#" -ge 2 ] || usage; version=$2; shift ;;
+    --from) [ "$#" -ge 2 ] || usage; from=$2; shift ;;
+    --repo) [ "$#" -ge 2 ] || usage; repo=$2; shift ;;
+    --no-bootstrap) bootstrap=0 ;;
+    --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key) [ "$#" -ge 2 ] || usage; up_opt "$1" "$2"; shift ;;
+    -h | --help) usage ;;
+    -*) printf 'install: unknown argument: %s\n' "$1" >&2; exit 64 ;;
+    *) [ -z "$user" ] || usage; user=$1 ;;
+  esac
+  shift
+done
+[ -n "$user" ] || { echo "install: name the user tehas runs as" >&2; exit 64; }
+case "$user" in root | -* | *[!a-z0-9_-]*) echo "install: not a user name for tehas: $user" >&2; exit 64 ;; esac
+case "$repo" in */*) ;; *) echo "install: --repo is owner/name: $repo" >&2; exit 64 ;; esac
+if [ -n "$version" ]; then
+  printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' || { echo "install: --version is vX.Y.Z, or vX.Y.Z-alpha.N, -beta.N or -rc.N: $version" >&2; exit 64; }
+fi
+[ -z "$from" ] || [ -n "$version" ] || { echo "install: --from needs --version" >&2; exit 64; }
+upstream_given
+[ "$(id -u)" = 0 ] || { echo "install: run this as root (sudo sh -s -- $user)" >&2; exit 64; }
+
+for tool in tar sha256sum uname; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
+done
+if ! command -v minisign >/dev/null 2>&1; then
+  command -v apt-get >/dev/null 2>&1 || die "minisign is not installed, and this host has no apt-get to install it with"
+  say "installing minisign to check the signature"
+  apt-get install -y minisign >/dev/null || die "apt-get could not install minisign"
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/tehas-install.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+if [ -z "$version" ]; then
+  # The latest release's page redirects to its tag.
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
+    die "could not ask GitHub for the newest release of $repo (a private repository needs --from)"
+  version=${url##*/}
+  printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$repo has no release to install"
+fi
+arch=$(release_arch) ||
+  die "this machine has no tehas release to install: releases are published for x86_64 only, and uname -m says $(uname -m)"
+tarball=tehas-$version-linux-$arch.tar.gz
+
+mkdir "$work/dl"
+for f in "$tarball" "$tarball.sha256" "$tarball.minisig"; do
+  if [ -n "$from" ]; then
+    cp "$from/$f" "$work/dl/$f" || die "$f is not in $from"
+  else
+    curl -fsSL -o "$work/dl/$f" "https://github.com/$repo/releases/download/$version/$f" || die "could not download $f"
+  fi
+done
+
+[ "$(awk '{print $2}' "$work/dl/$tarball.sha256")" = "$tarball" ] || die "$tarball.sha256 does not name $tarball"
+(cd "$work/dl" && sha256sum -c --status "$tarball.sha256") || die "$tarball does not match its .sha256"
+printf '%s\n' "$pubkey" >"$work/minisign.pub"
+minisign -q -V -p "$work/minisign.pub" -m "$work/dl/$tarball" -x "$work/dl/$tarball.minisig" >/dev/null 2>&1 ||
+  die "$tarball is not signed by the tehas release key"
+say "$tarball matches its .sha256 and its signature"
+
+# Files and directories under tehas-<version>/ only.
+bad=$(tar -tvzf "$work/dl/$tarball" | awk -v top="tehas-$version/" '
+  { type = substr($1, 1, 1); name = $6 }
+  (type != "-" && type != "d") || index(name, top) != 1 || name ~ /(^|\/)\.\.(\/|$)/ { print name }')
+[ -z "$bad" ] || die "$tarball holds what a release does not: $bad"
+mkdir "$work/tree"
+tar -xzf "$work/dl/$tarball" -C "$work/tree" --no-same-owner || die "could not unpack $tarball"
+tree=$work/tree/tehas-$version
+[ "$(head -n 1 "$tree/VERSION" 2>/dev/null)" = "$version" ] || die "$tarball does not say it is $version"
+# bootstrap.sh runs the user's part as the user, from this tree.
+chmod 755 "$work" "$work/tree"
+
+if [ "$bootstrap" = 1 ]; then
+  say "preparing the host: bootstrap.sh root $user"
+  set -- root "$user"
+  [ -z "$up_opts" ] || set -- "$@" --upstream "$up"
+  [ "$up" = direct ] || [ -z "$up_opts" ] || set -- "$@" --upstream-spki "$up_spki" --upstream-cert "$up_cert" --upstream-cert-key "$up_key"
+  "$tree/bootstrap.sh" "$@" || die "bootstrap.sh root $user failed; nothing was put in the home of $user"
+fi
+
+home=$(getent passwd "$user" | cut -d: -f6)
+[ -n "$home" ] && [ -d "$home" ] || die "$user has no home directory"
+group=$(id -gn "$user") || die "cannot read the group of $user"
+mkdir -p "$home/tehas/versions"
+rm -rf "$home/tehas/versions/$version"
+mv "$tree" "$home/tehas/versions/$version"
+ln -sfn "versions/$version" "$home/tehas/current.new"
+mv -Tf "$home/tehas/current.new" "$home/tehas/current"
+# What tehas update reads to keep the last three versions.
+mkdir -p "$home/tehas/state"
+printf '%s\n' "$version" >>"$home/tehas/state/release-history"
+chown -R "$user:$group" "$home/tehas/versions/$version" "$home/tehas/state"
+chown -h "$user:$group" "$home/tehas/current"
+chown "$user:$group" "$home/tehas" "$home/tehas/versions"
+
+say "tehas $version is in $home/tehas/versions/$version, and $home/tehas/current points at it"
+say "now run, as $user: ~/tehas/current/bin/tehas setup"

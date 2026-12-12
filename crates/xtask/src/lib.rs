@@ -78,7 +78,12 @@ pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 /// own words, which factory-api's tests hold its bounds to.
 /// `host/markers.tsv` is how each of tehas's markers is written, which the
 /// GitHub adapter's words are built from.
-pub const RELEASE_FILES: [&str; 10] = [
+/// `host/release/install` is the installer the create runs on every run,
+/// and `bootstrap.sh` the one it prepares the host with: the laws of the
+/// create's rerun at its tag read the factory's own scripts at the pinned
+/// tag, so both are vendored beside the key the installer checks with
+/// (tehas-app/tehas-industry#2701).
+pub const RELEASE_FILES: [&str; 12] = [
     "host/labels.tsv",
     "host/markers.tsv",
     "host/versions.env",
@@ -89,6 +94,8 @@ pub const RELEASE_FILES: [&str; 10] = [
     "host/fun/favicon.svg",
     "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",
+    "host/release/install",
+    "bootstrap.sh",
 ];
 
 /// The front-end kit's folder, in a tehas checkout, its release tarball and
@@ -166,6 +173,15 @@ pub fn from_release(path: &str) -> bool {
 /// (docs/specs/2026-11-23-taking-tehas-ports.md).
 pub const PORTS: &str = "console/ports/";
 
+/// Where tehas's update module is, in tehas's source and in [`VENDOR`]:
+/// the code `tehas update` runs, whose unpack keeps a version that is
+/// already on the host, whose switch moves `current` and appends the
+/// history, and whose prune keeps the last three switches. A resumed
+/// upgrade runs `tehas update --to` the tag the machine already runs, so
+/// the law of that rerun reads this module at the pinned tag
+/// (tehas-app/tehas-industry#2701).
+pub const UPDATE: &str = "console/ops/src/update/";
+
 /// tehas's licence and notice, at the root of its source. The vendored
 /// folder carries them while it holds tehas's files.
 pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
@@ -173,7 +189,7 @@ pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
     LEGAL.contains(&path)
-        || ["api/", PORTS]
+        || ["api/", PORTS, UPDATE]
             .iter()
             .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
 }

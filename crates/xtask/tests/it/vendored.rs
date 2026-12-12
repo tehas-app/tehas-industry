@@ -148,6 +148,8 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/IBMPlexSans-400.woff2",
         "host/fun/kit/MANIFEST",
         "host/fun/kit/vendor/solid.js",
+        "host/release/install",
+        "bootstrap.sh",
     ] {
         assert!(from_release(take), "{take}");
     }
@@ -159,6 +161,8 @@ fn the_step_takes_only_the_files_it_names() {
         "bin/tehas",
         "host/fun/kit/",
         "host/fun/kitchen.js",
+        "install.sh",
+        "host/docs/bootstrap.md",
     ] {
         assert!(!from_release(leave), "{leave}");
     }
@@ -169,6 +173,10 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("console/ports/src/fake/world.rs"));
     assert!(!from_source("console/ports/"));
     assert!(!from_source("console/core/src/lib.rs"));
+    assert!(from_source("console/ops/src/update/release.rs"));
+    assert!(from_source("console/ops/src/update/mod.rs"));
+    assert!(!from_source("console/ops/src/update/"));
+    assert!(!from_source("console/ops/Cargo.toml"));
     for take in LEGAL {
         assert!(from_source(take), "{take}");
     }
