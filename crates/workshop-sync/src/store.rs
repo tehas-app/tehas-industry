@@ -274,6 +274,12 @@ pub struct ChangeRow {
     pub at: i64,
 }
 
+/// How long one statement waits for the write lock before it fails. A
+/// loaded machine can put a writer to sleep while it holds the lock, so
+/// a statement can wait past a few seconds and still get its turn: a
+/// press waits rather than fails with database is locked.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
 /// The waits the last reports named, as JSON, so the page and a restart see
@@ -333,7 +339,7 @@ impl Store {
         // WAL lets the page read lines while a session appends them.
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         // A store made before answers said whether plugin skills shaped
