@@ -5403,6 +5403,66 @@ async fn a_resumed_upgrade_whose_update_fails_again_runs_no_root_step() {
     );
 }
 
+/// A resumed upgrade updates to the tag the machine already runs, so a
+/// same-tag update must keep the running release. The proof is the
+/// factory's own update module at the pinned tag, which the pull step
+/// vendored beside the kit: `go` answers with the version installed
+/// before it moves anything, the unpack returns at once when
+/// `versions/<tag>/VERSION` already names the tag, so nothing is fetched
+/// or unpacked again, the switch links `current` at `versions/<tag>` of
+/// that same tag, and the prune's `last_three` reads the history from the
+/// back and skips a repeated line, so the line a rerun appends keeps the
+/// same three versions kept.
+#[test]
+fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
+    let tag = kit_tag();
+    let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    assert!(
+        manifest.lines().any(|l| l == format!("tag {tag}")),
+        "the vendored update source is the pinned tag's"
+    );
+    let update = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
+    assert!(
+        manifest
+            .lines()
+            .any(|l| l.split_whitespace().nth(2) == Some("console/ops/src/update/release.rs")),
+        "the manifest names this file, so the vendored bytes are the tag's"
+    );
+    // A same-tag `tehas update --to` answers where it is before it moves
+    // anything: no switch, no unpack, nothing was changed.
+    assert!(
+        update.contains(
+            "if target == installed {\n        \
+             say(&format!(\"release: {installed} is the version installed\"));"
+        ),
+        "the update module holds no same-tag answer: {tag}"
+    );
+    // The unpack's early return: a version whose VERSION names the tag is
+    // whole already, and is never fetched or unpacked again.
+    assert!(
+        update.contains(
+            "if first_line(&tree.join(\"VERSION\")) == tag {\n        return true;\n    }"
+        ),
+        "the unpack does not keep a version that is already on the host: {tag}"
+    );
+    // The switch moves no version bytes: it links current at the versions
+    // folder of the very tag, renamed over the old link.
+    assert!(
+        update.contains(
+            "unix_fs::symlink(format!(\"versions/{tag}\"), &new).is_ok()\n        \
+             && fs::rename(&new, host.current()).is_ok()"
+        ),
+        "the switch no longer points current at versions/<tag>: {tag}"
+    );
+    // The prune's last reads skip a repeat: the history line a rerun
+    // appends names a version the last three already hold.
+    assert!(
+        update.contains("for line in history.lines().rev()")
+            && update.contains("if !keep.contains(&line) {"),
+        "the prune reads no repeated history line as a fourth version: {tag}"
+    );
+}
+
 /// The root runs on the machine whose program is `program` and whose last
 /// argument is `last` exit 1.
 fn root_fails(f: &Fake, program: &'static str, last: &'static str) {
