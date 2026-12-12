@@ -749,12 +749,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
     check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
     // The pushes write the upstream: with the word open, no upstream to
     // give, or no client certificate and key to push on the path, the
-    // upgrade stops here, before anything is asked, drained, bumped or
-    // pushed, rather than after the move. What is checked is the release
-    // the machine will follow, the tag factory.toml now names or the target
-    // it is about to be bumped to, and not the tag the file held before the
-    // bump: the release that reads the pushed file is the one it runs after
-    // the move (`create::upstream_push`).
+    // upgrade stops here, before the bump, the drain, every push and
+    // `tehas update`, rather than after the move. What is checked is the
+    // release the machine will follow, the tag factory.toml now names, the
+    // target it is given, or the newest release a plain upgrade moves to,
+    // and not the tag the file held before the bump: the release that reads
+    // the pushed file is the one it runs after the move
+    // (`create::upstream_push`). A plain upgrade has already asked the
+    // factory its newest release, and the refusal comes after that read;
+    // the read is of the factory's own report, and touches nothing.
     create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
         .map_err(Stop::Settings)?;
     // Without a drain nothing is pushed, so a move off the upstream path is
@@ -796,6 +799,34 @@ pub async fn upgrade<R: Runner, B: Backend>(
             })?
             .tag
             .as_str(),
+    };
+    // The release the machine runs now is checked too, exactly as the push
+    // before `tehas update` will need it (`on_machine` gives its four lines
+    // back byte for byte): a factory whose `factory.toml` has moved off the
+    // path while the machine still runs on it, with no client certificate
+    // and key to read, stops with 78 naming the setting and the path here,
+    // before the drain, the archive, every push and `tehas update`, and not
+    // drained at that push. The bump stands before this: a refused bump
+    // asks the machine nothing. The tag is read once, here, and given to
+    // `move_at`, which then asks the machine for it no more.
+    let running = match running {
+        Some(from) => Some(from),
+        None if matches!(
+            &settings.backend,
+            settings::Backend::Incus {
+                source: settings::Source::Release { .. },
+                ..
+            }
+        ) =>
+        {
+            let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+            if let (Some(f), Some(running)) = (current.factories.get(name), from.as_deref()) {
+                create::upstream_push(current, f, &runner.kit_words(), running)
+                    .map_err(Stop::Settings)?;
+            }
+            Some(from)
+        }
+        None => None,
     };
     let done = move_at(
         runner,
