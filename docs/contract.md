@@ -935,8 +935,10 @@ generator's `NOT_PUBLIC` as building.
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
-  line is written, and nothing falls back to the App key. A factory given the four lines is given no App key: `tehas setup` gets no `--app-id`
-  and no `--app-key-file`, no key file is pushed, and the factory's
+  line is written, and nothing falls back to the App key. A factory
+  given the four lines is given no App key: `tehas setup` gets no
+  `--app-id` and no `--app-key-file`, no key file is pushed, and the
+  factory's
   files carry none. Every push that writes the four lines, the push before
   `tehas update` included, removes both files of an App key an earlier
   setup can leave, the key it installed, `github-app.pem`, and the copy
@@ -996,9 +998,12 @@ generator's `NOT_PUBLIC` as building.
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
-  the release the machine will follow, the target it is given or the tag
-  `factory.toml` names, before the bump, the drain, the pushes and
-  `tehas update`. On the path, `factory create`
+  every release the machine may run on, before anything of the machine
+  is touched: the tag `factory.toml` names, the target it is given and
+  the newest release a plain upgrade moves to, each before the bump,
+  and the release the machine runs now, after the bump; every check
+  comes before the drain, the archive, the pushes and `tehas update`.
+  On the path, `factory create`
   and `factory upgrade` read and check each file before anything is
   touched, and stop with `78`, naming the setting and the path and never
   a byte of either file, when: a setting is not set; a file is not a
