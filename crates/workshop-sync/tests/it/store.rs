@@ -847,7 +847,8 @@ impl Meeting {
     }
 
     /// A racer comes to the meeting for `step` and waits for its turn.
-    /// False when the meeting broke before it was turned loose.
+    /// False when the meeting broke before the step was turned loose:
+    /// a step already turned loose stays turned loose, broken or not.
     fn wait_for_turn(&self, step: u64) -> bool {
         let mut st = self.state();
         st.arrived += 1;
@@ -855,7 +856,7 @@ impl Meeting {
         while !st.broken && st.released < step + 1 {
             st = self.turned.wait(st).unwrap_or_else(|e| e.into_inner());
         }
-        !st.broken
+        st.released >= step + 1
     }
 
     /// The main thread waits until every racer has come, then turns the
@@ -903,14 +904,14 @@ fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<Comm
                     let raced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut claims = Vec::new();
                         for step in 0..STEPS {
-                            if !meeting.wait_for_turn(step) {
-                                return Ok(claims);
-                            }
                             if fail == Some((racer, step)) {
                                 meeting.break_it();
                                 return Err(format!(
                                     "racer {racer} was made to fail at step {step}"
                                 ));
+                            }
+                            if !meeting.wait_for_turn(step) {
+                                return Ok(claims);
                             }
                             match handle.claim(
                                 "alpha",
@@ -951,18 +952,29 @@ fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<Comm
             }
             meeting.turn_around(step);
         }
+        // Every step is released or the meeting is broken by now, so no
+        // racer can block: joining waits only for its last claim.
+        meeting.break_it();
+        let results: Vec<Result<Vec<CommentKey>, String>> = racers
+            .into_iter()
+            .map(|racer| {
+                racer
+                    .join()
+                    .unwrap_or_else(|_| Err("a racer thread ended in a panic".to_owned()))
+            })
+            .collect();
+        if let Some((racer, _)) = fail {
+            // The law's racer always returns its error: name that one,
+            // whatever else failed while the race ran.
+            if let Err(e) = &results[racer as usize] {
+                return Err(e.clone());
+            }
+        }
         let mut won = Vec::new();
-        for racer in racers {
-            match racer.join() {
-                Ok(Ok(claims)) => won.push(claims),
-                Ok(Err(e)) => {
-                    meeting.break_it();
-                    return Err(e);
-                }
-                Err(_) => {
-                    meeting.break_it();
-                    return Err("a racer thread ended in a panic".to_owned());
-                }
+        for result in results {
+            match result {
+                Ok(claims) => won.push(claims),
+                Err(e) => return Err(e),
             }
         }
         Ok(won)
