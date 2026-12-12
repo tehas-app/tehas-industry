@@ -817,9 +817,10 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
 /// The meeting the racing test's racers come to. A barrier cannot be
 /// broken: a racer that fails never comes back to it, and the others wait
 /// there for ever. Here the meeting breaks on the first failure: every
-/// waiter leaves, the main thread makes no fresh claim and turns loose no
-/// further step, and the racers claim nothing beyond the few steps
-/// already turned loose. The race ends at once with that failure named.
+/// waiter leaves, the main thread makes no fresh claim once it has seen
+/// the break and turns loose no further step, and the racers claim
+/// nothing beyond the few steps already turned loose. The race ends at
+/// once with that failure named.
 struct Meeting {
     state: std::sync::Mutex<MeetingState>,
     turned: std::sync::Condvar,
@@ -984,7 +985,7 @@ impl LateClaims {
 /// commit window really open under the others' reads. `fail` names the
 /// racers made to return an error instead of claiming at a chosen step,
 /// so the laws can show that a failing racer ends the race. Once the
-/// meeting is broken the main thread claims and releases no more and the
+/// main thread has seen the break it claims and releases no more and the
 /// racers claim nothing beyond the steps already in the water: the race
 /// ends at once. Err names the failure the meeting saw first, whatever
 /// order the racers are joined in; a racer that panics ends it likewise.
@@ -1068,8 +1069,8 @@ fn racing_reclaims(
             })
             .collect();
         for step in 0..STEPS {
-            // Once the meeting is broken the race is over: no fresh
-            // claim, no further step turned loose.
+            // Once the main thread has seen the break the race is over:
+            // no fresh claim, no further step turned loose.
             if meeting.state().broken {
                 break;
             }
@@ -1155,17 +1156,20 @@ fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
 }
 
 /// The law of the meeting: a racer made to fail on purpose ends the race
-/// at once, with its own error. The main thread makes no fresh claim and
-/// turns loose no step after the break, and the other racers claim no
-/// step beyond those already in the water: only a few claims follow the
-/// break, where a meeting that went on claiming made hundreds of them,
-/// and the race ends in a time a full run of the 300 steps does not
-/// reach on a loaded host. The meeting marks the steps it had turned
-/// loose at the break: the law asserts every claim made after it is of a
-/// step below that mark, not only that there are few, for a step at or
-/// above the mark was turned loose after the break. With a meeting that
-/// cannot be broken this law never ends: the failing racer never comes
-/// back, and the rest wait at the meeting for ever.
+/// at once, with its own error. The main thread makes no fresh claim once
+/// it has seen the break and turns loose no step further, and the other
+/// racers claim no step beyond those already in the water: only a few
+/// claims follow the break, where a meeting that went on claiming made
+/// hundreds of them, and the race ends in a time a full run of the 300
+/// steps does not reach on a loaded host. The meeting marks the steps it
+/// had turned loose at the break: the law asserts every claim made after
+/// it is of a step below that mark, not only that there are few, for a
+/// step at or above the mark was turned loose after the break. The law
+/// also asserts that the count of steps the meeting had turned loose
+/// when the race ended equals that mark: a step turned loose past it can
+/// slip past the claim check when no racer wins its claim. With a meeting
+/// that cannot be broken this law never ends: the failing racer never
+/// comes back, and the rest wait at the meeting for ever.
 #[test]
 fn a_racer_that_fails_ends_the_race_with_its_error() {
     let d = dir();
