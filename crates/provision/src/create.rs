@@ -4059,13 +4059,19 @@ exit 0
 /// upgrade gets the root step of that release
 /// ([`plugins_due`]) after the client files and before the new
 /// `instance.env`, and it runs only when this very run saw its own
-/// `tehas update` of the tag exit 0 (`updated`): a create's installer
-/// renders the root's unit itself, and what `~/tehas/current` points at
-/// is a link under the factory's own home, which its login user can
-/// write, so it decides nothing (tehas-app/tehas-industry#2667).
-/// The bytes of the release the root step works from are the ones the
-/// upgrade fetched and checked before its bump (`checked`): the install
-/// fetches none of its own (tehas-app/tehas-industry#2664).
+/// `tehas update` of the tag exit 0 (`updated`): never a literal, never
+/// an earlier run's answer. That step runs the tehas that
+/// `~/tehas/current` points at, as the login user, so its exit is the
+/// machine's own word too: it decides only when root runs the release's
+/// step, never what root runs. Root runs the release the upgrade fetched
+/// and checked before its bump (`checked`), from a folder only root can
+/// write: the install fetches none of its own
+/// (tehas-app/tehas-industry#2664). A login user who fakes the exit can
+/// make root run that checked step early or again, nothing else. What
+/// `~/tehas/current` points at decides nothing of its own: the link is
+/// under the factory's own home, which the login user can write, and
+/// root's step never works from it (tehas-app/tehas-industry#2667). A
+/// create's installer renders the root's unit itself.
 /// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
@@ -4366,12 +4372,18 @@ pub fn install<R: Runner>(
                 app_id: Some(app.id),
                 instance,
             };
-            // What of the release runs, and what root runs after it, are
-            // decided by the kind of run this is and by what this run saw
-            // its own `tehas update` do: never by `~/tehas/current`, a
-            // link under the factory's own home that its login user can
-            // write (tehas-app/tehas-industry#2667). The create always
-            // installs the release; the installer makes the user, prepares
+            // The kind of run this is decides what of the release runs,
+            // and what root runs after it: the bytes of that step are
+            // the release this run fetched and checked, never
+            // `~/tehas/current`, a link under the factory's own home
+            // that its login user can write
+            // (tehas-app/tehas-industry#2667). What this run saw its own
+            // `tehas update` exit decides only when root runs that step:
+            // the update is the login user's own tehas, so its exit is
+            // the machine's word too, and a login user who fakes it can
+            // bring the checked step early or again, nothing else.
+            // The create always installs the release; the installer
+            // makes the user, prepares
             // the machine with that release's `bootstrap.sh`, root's unit
             // among its work, and a rerun over an installed release is
             // what the vendored script is built for. The upgrade installs

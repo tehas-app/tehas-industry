@@ -683,8 +683,9 @@ struct PreBump {
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
 /// succeeds clears that drain. A factory at its tag with that mark on did not
 /// finish its upgrade; the mark is no proof that an update of the tag ever
-/// exited 0, so the next one runs that update and the install again before
-/// it undrains.
+/// exited 0, so the next upgrade runs the install again before it undrains,
+/// and on the release route runs that update first: an upgrade from a
+/// checkout has no update step.
 ///
 /// Without `tag`, a factory from a release that runs the tag in its
 /// `factory.toml` and says it is behind takes the newest release it names
@@ -1283,16 +1284,25 @@ async fn move_at<R: Runner, B: Backend>(
             None => Ok(None),
         }
     };
-    // Whether this run saw its own `tehas update` of the tag exit 0: the
-    // only thing that lets the install's root step run. Nothing else
-    // says so. That the machine's own tehas answers the tag is the word
-    // of the login user's own program, and the mark an earlier upgrade
-    // left says only that an install was left owed, not that an update
-    // of the tag ever exited 0: a run whose update failed leaves both.
-    // So a resumed upgrade from a release runs the same update step
-    // again, as the user and under the same bound: on a machine already
-    // at the tag the vendored update ends that step without moving
-    // anything, and this run keeps this step's own exit as the word.
+    // Whether this run saw its own `tehas update` of the tag exit 0:
+    // this run's own update step's exit, never a literal and never an
+    // earlier run's answer. Nothing else lets the install's root step
+    // run. The step runs the tehas that `~/tehas/current` points at, as
+    // the login user: its exit is the machine's own word too, like the
+    // answer that reports the tag. So it decides only when root runs
+    // the release's step, never what root runs: root runs the release
+    // this run fetched and checked itself before the drain, from a
+    // folder only root can write. A login user who fakes that exit can
+    // make root run the checked step early or again, nothing else:
+    // before this gate the install asked the machine what that link
+    // pointed at, and that answer could make root skip or run the step.
+    // The mark an earlier upgrade left says only that an install was
+    // left owed, not that an update of the tag ever exited 0: a run
+    // whose update failed leaves both. So a resumed upgrade from a
+    // release runs the same update step again, as the user and under
+    // the same bound: on a machine already at the tag that tehas ends
+    // the step as a no op for the release switch, and this run keeps
+    // this step's own exit as the word.
     let mut updated = false;
     if let settings::Source::Release { .. } = source {
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
@@ -1376,13 +1386,15 @@ async fn move_at<R: Runner, B: Backend>(
             name,
             true,
             // Whether this very run saw its own `tehas update` of the
-            // tag exit 0: the only thing that lets the root step of the
-            // release run. Never a literal, never an earlier run's
-            // answer, never the machine's own word: a resumed upgrade
+            // tag exit 0: never a literal, never an earlier run's
+            // answer (tehas-app/tehas-industry#2667). A resumed upgrade
             // ran the update again, and this is that step's exit of
-            // this run (tehas-app/tehas-industry#2667). A checkout
-            // upgrade brings false: its route has no update step, and
-            // its install arm runs no root step.
+            // this run. The step is the login user's own tehas, so the
+            // exit is the machine's word too: it decides only when root
+            // runs the release's step, never what root runs, which is
+            // the release this run fetched and checked itself. A
+            // checkout upgrade brings false: its route has no update
+            // step, and its install arm runs no root step.
             updated,
             industry_version,
             // The same login the push before `tehas update` carried: the
