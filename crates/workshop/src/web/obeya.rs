@@ -1631,7 +1631,21 @@ impl App {
             {
                 return *r;
             }
-            match self.store.claim(f, number, login, key, now(), false) {
+            // A claim can wait for the write lock, so it runs on a
+            // blocking thread of its own, with owned copies of its
+            // arguments: a waiting claim holds no async task with it.
+            // A thread that ends in a panic answers as a store error.
+            let store = Arc::clone(&self.store);
+            let factory = f.to_owned();
+            let commenter = login.to_owned();
+            let comment_key = key.clone();
+            let at = now();
+            let claimed = tokio::task::spawn_blocking(move || {
+                store.claim(&factory, number, &commenter, &comment_key, at, false)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("store: the comment key: {e}")));
+            match claimed {
                 // The comment was posted: its own address answers, and
                 // GitHub is not pressed again.
                 Ok(CommentKey::Posted(url)) => {

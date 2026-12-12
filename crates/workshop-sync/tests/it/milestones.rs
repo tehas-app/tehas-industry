@@ -2191,7 +2191,8 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
         .expect("taken over");
     assert_eq!(r.bumps().len(), 1);
 
-    let s = store(&dir("takeover-refused"));
+    let held = dir("takeover-refused");
+    let s = store(&held);
     let r = project();
     r.world.push("release-v0.9.3", "bob's own work", BOB);
     let got = pressed(&r, &setup(true), &s, &Press::Patch, 1000).await;
@@ -2201,7 +2202,8 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     );
     assert_eq!(s.releases("acme-web").unwrap().pending, None);
 
-    let s = store(&dir("takeover-open"));
+    let held = dir("takeover-open");
+    let s = store(&held);
     let r = project();
     r.world
         .clone()
@@ -2255,7 +2257,8 @@ async fn a_tag_on_the_same_commit_is_done_and_on_another_is_said() {
     keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
     assert_eq!(s.releases("acme-web").unwrap().done.len(), 1);
 
-    let s = store(&dir("tag-elsewhere"));
+    let held = dir("tag-elsewhere");
+    let s = store(&held);
     let r = project();
     pressed(&r, &setup(true), &s, &Press::Release, 1000)
         .await
