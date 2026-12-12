@@ -4182,6 +4182,9 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
+    // The factory's repository, the one `tehas setup` is named: its labels
+    // are the ones the factory's cycles read.
+    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -4208,6 +4211,13 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            if !upgrade && client.on() {
+                // On the adapter upstream's path the factory is given no
+                // App key, so its cycles could not make the labels they
+                // read: industry's App makes them before the install puts
+                // a cycle in reach of the machine.
+                crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
+            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -4328,6 +4338,16 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
+            if !upgrade && client.on() {
+                // The same call as the checkout's arm: on the adapter
+                // upstream's path the factory is given no App key, so its
+                // cycles could not make the labels they read. Industry's
+                // App makes them here, after the root step and before
+                // `tehas setup` runs, so no cycle reads a label that is
+                // not there.
+                crate::github::prepare_labels(runner, &apps.industry, &labels_repo)
+                    .map_err(after_root)?;
+            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
