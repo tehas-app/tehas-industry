@@ -1449,16 +1449,20 @@ pub fn machine_extra_steps(
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
 /// the one its installer carries, as the pull step took it from the pinned
 /// release (`cargo xtask tehas pull`). The installer checks the tarball with
-/// it on the machine; industry checks the same bytes itself, in process,
-/// before anything is touched, and takes the installer out of them. Never a
-/// key from the download.
+/// it on the machine; industry checks the same bytes itself, in process, and
+/// takes the installer out of them. On a create the check stops before any
+/// machine is touched; the upgrade reaches it at its install step, after
+/// `tehas update` has run, and a refusal there runs no installer and leaves
+/// the factory drained as the step's other failures do. Never a key from the
+/// download.
 pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
 
 /// The files of a release industry needs: the tarball with its checksum and
-/// signature, which industry checks in process before anything is touched.
+/// signature, which industry checks in process before a create touches a
+/// machine.
 /// The installer is not one of them: industry takes it out of the checked
 /// tarball, so a release is never asked for a loose installer or its own
 /// signature.
@@ -4403,18 +4407,20 @@ fn trusted_tehas_keys() -> Vec<String> {
     keys
 }
 
-/// Download the release and check it in process, stopping before any
-/// machine is touched when the release lacks one of the three tarball
-/// files, when its SHA-256 is not the one its `.sha256` names, when its
-/// signature does not hold against [`RELEASE_KEY`], the vendored key the
-/// binary carries, or when the checked tarball holds no installer: a
-/// release of that shape cannot make a factory this way, and nothing is
-/// pushed. No key file is read and none is written: the check is given the
-/// vendored text directly, and never a key from the download. Under the
-/// `fakes` feature the seeded fixture key of the tests holds beside the
-/// vendored one, so a test can build a release without tehas's private
-/// key; a shipped binary builds without the feature and only the vendored
-/// key holds. The installer root later runs is the member
+/// Download the release and check it in process, stopping when the release
+/// lacks one of the three tarball files, when its SHA-256 is not the one its
+/// `.sha256` names, when its signature does not hold against a key from
+/// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
+/// release of that shape cannot make a factory this way. On a create this
+/// runs before any machine is touched, so nothing is pushed; the upgrade
+/// reaches it at its install step, after `tehas update` has run, and a
+/// refusal there runs no installer and leaves the factory drained as the
+/// step's other failures do. No key file is read and none is written: the
+/// check is given the vendored text directly, and never a key from the
+/// download. Under the `fakes` feature the seeded fixture key of the tests
+/// holds beside the vendored one, so a test can build a release without
+/// tehas's private key; a shipped binary builds without the feature and only
+/// the vendored key holds. The installer root later runs is the member
 /// `host/release/install` of the checked tarball, written beside the
 /// downloaded files: never a loose file from the download. The release is
 /// read as `reach` says, by the reader's rule (`crate::github`): with no
