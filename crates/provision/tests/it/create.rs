@@ -21,7 +21,7 @@ use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
     RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
-    boot_state, create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow,
+    boot_state, create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
     install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
     machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
     run_steps, slice_check, tokens, upgrade_files, with_mcp,
@@ -5848,6 +5848,114 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     assert!(
         !paths.iter().any(|p| p.contains("github-app.pem")),
         "{paths:#?}"
+    );
+}
+
+/// The vendored kit's words with the adapter upstream's word opened and
+/// the word that loads the login's line opened with it, as the release
+/// that reads the line will name it.
+fn login_open() -> Vec<&'static str> {
+    let mut words = upstream_open();
+    words.push("adapter-upstream-login");
+    words
+}
+
+/// The block the push writes when the login's word stands open too: the
+/// five lines under the comment that names the login, and the size's
+/// line after it.
+const LOGIN_BLOCK: &str = "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+     TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+     TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
+     2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+     TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+     # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
+
+/// With the login's word open beside the upstream's, the create opens the
+/// block to its five lines: the login the gateway's minted tokens act as
+/// goes after the certificate's pair, quoted, under the comment that
+/// names it, and the login is the industry App's, looked up as the other
+/// reads of the create are, before anything is touched.
+#[test]
+fn with_the_login_word_open_a_create_writes_the_fifth_line_and_asks_the_login() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(login_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
+    assert!(
+        fake.logins.borrow().contains(&APP_ID),
+        "the login of industry's App was asked: {:?}",
+        fake.logins.borrow()
+    );
+}
+
+/// Without the login's word the block is the four lines, byte for byte,
+/// and no login is asked: neither the upstream's word alone nor the
+/// login's word without it brings the fifth line or its lookup.
+#[test]
+fn a_create_without_the_login_word_writes_no_fifth_line_and_asks_none() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(
+        fake.logins.borrow().is_empty(),
+        "{:?}",
+        fake.logins.borrow()
+    );
+    // The login's word names the line, never the upstream: with the
+    // upstream's word closed nothing is written and nothing is asked,
+    // whatever the other word says.
+    let mut closed = closed_words();
+    closed.push("adapter-upstream-login");
+    assert!(!closed.contains(&factory_api::ADAPTER_UPSTREAM));
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+    assert!(
+        fake.logins.borrow().is_empty(),
+        "{:?}",
+        fake.logins.borrow()
+    );
+}
+
+/// The two gates disagree, and the install refuses rather than drop the
+/// line: the upgrade passed `Some(None)`, that its ask found no push was
+/// to write the login's line, while this install's own gate is open, the
+/// four lines to write and the login's word listed. The block of four
+/// alone would leave the factory on the upstream with no login the
+/// gateway's tokens act as, said as success. The refusal names the
+/// disagreement and comes before anything is pushed.
+#[test]
+fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_open() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = running_factory();
+    publish_checked(&fake);
+    *fake.words.borrow_mut() = Some(login_open());
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        INDUSTRY_VERSION,
+        Some(None),
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("the two gates disagree"), "{e}");
+    assert!(
+        fake.pushed().is_empty(),
+        "nothing pushed: {:?}",
+        fake.pushed()
     );
 }
 

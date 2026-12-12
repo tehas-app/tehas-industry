@@ -824,6 +824,19 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         None => None,
     };
+    // The login the tokens the gateway mints act as, the fifth line of
+    // the adapter upstream's block, asked here with the other pre-bump
+    // checks: a login industry cannot read stops the upgrade with
+    // factory.toml as it was and the factory not drained. It is due only
+    // when a push is to write it ([`bot_login_of`]).
+    let bot_login = bot_login_of(
+        runner,
+        settings,
+        f,
+        &target,
+        tag.unwrap_or(&f.tag),
+        running.as_ref().and_then(|from| from.as_deref()),
+    )?;
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -853,7 +866,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to),
+        (running, to, bot_login.as_deref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -870,6 +883,72 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ));
     }
     done
+}
+
+/// The login the tokens the gateway mints act as, the fifth line of the
+/// adapter upstream's block: Some when a push is to write it, that is,
+/// when the kit's words hold the word that opens the line
+/// ([`create::ADAPTER_UPSTREAM_LOGIN`]) and either the release the
+/// machine will follow (`follow`) or the one it runs (`running`) takes
+/// the four lines ([`create::upstream_push`]). None while either fails:
+/// a kit that refuses to load the line gets none, and a factory that
+/// takes no upstream gets no fifth line whatever its words. The login of
+/// industry's app is asked here, before the bump, as every other pre-bump
+/// check is asked: a refusal stops the upgrade with factory.toml as it
+/// was and the factory not drained, and so does a login of a shape a
+/// mint does not answer, checked here with the rule the line itself
+/// carries. Once the bump stands the answer
+/// serves both pushes, the one before `tehas update` and the install
+/// after it: the line's login is not asked of GitHub again. The ask is of
+/// the line alone: a factory that acts as an App of its own is still
+/// asked its App's login and industry's in each of the two pushes, as it
+/// was before the line existed, when a push reads its App files
+/// (`create::FactoryApp::of`).
+fn bot_login_of<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    target: &Upgrade<'_>,
+    follow: &str,
+    running: Option<&str>,
+) -> Result<Option<String>, Stop> {
+    let words = runner.kit_words();
+    if !words.contains(&create::ADAPTER_UPSTREAM_LOGIN) {
+        return Ok(None);
+    }
+    let takes = |release: &str| {
+        create::upstream_push(settings, f, &words, release)
+            .map(|upstream| upstream.is_some())
+            .map_err(Stop::Settings)
+    };
+    let mut on_path = takes(follow)?;
+    if let Some(running) = running {
+        on_path |= takes(running)?;
+    }
+    if !on_path {
+        return Ok(None);
+    }
+    let all = create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
+    let id = settings::app_id(settings).map_err(Stop::Settings)?;
+    let key = settings::app_key(&all).map_err(Stop::Settings)?;
+    let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
+    let login = crate::github::login(runner, &app).map_err(Stop::Failed)?;
+    // The check the line itself carries when it is written
+    // (`settings::view::upstream::bot_login_line`), run on the looked up
+    // login here too: a login of a refused shape stops the upgrade
+    // before the bump, the drain and every push, instead of meeting the
+    // same refusal in the push after the drain.
+    let slug = login.strip_suffix("[bot]").ok_or_else(|| {
+        Stop::Failed(format!(
+            "{login:?} is not a bot login: a login a mint acts as ends [bot]"
+        ))
+    })?;
+    if !queue::login::is_login(slug) {
+        return Err(Stop::Failed(format!(
+            "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
+        )));
+    }
+    Ok(Some(login))
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path
@@ -930,7 +1009,15 @@ async fn move_at<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    (running, to): (Option<Option<String>>, &str),
+    // `bot_login`, the login the gateway's minted tokens act as, comes
+    // with the tags: the caller asked it before the bump, and it joins
+    // the upstream's block alone with the four lines. Both pushes read
+    // it, the one before `tehas update` and the install after it, so
+    // neither asks GitHub for this line's login again. A factory with an
+    // App of its own is still asked its App's login and industry's in
+    // both pushes, as before: those asks belong to its App files
+    // (`create::FactoryApp::of`), not to the line.
+    (running, to, bot_login): (Option<Option<String>>, &str, Option<&str>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1121,7 +1208,9 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                was.as_ref(),
+                // The login the caller looked up before the bump comes
+                // with the four lines as one, never alone.
+                was.as_ref().map(|was| (was, bot_login)),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)
@@ -1155,6 +1244,12 @@ async fn move_at<R: Runner, B: Backend>(
             name,
             true,
             industry_version,
+            // The same login the push before `tehas update` carried: the
+            // upgrade asked it before the bump, so the install asks
+            // GitHub for this line's login no more. A factory with an
+            // App of its own is still asked its App's and industry's
+            // logins here, as reading its App files always did.
+            Some(bot_login),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;

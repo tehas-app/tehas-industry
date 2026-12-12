@@ -1177,6 +1177,7 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
             slice_containers: Some(4),
             plugins: &[],
             upstream: None,
+            bot_login: None,
         },
     )
     .unwrap();
@@ -8049,6 +8050,7 @@ fn pushed(
             slice_containers: None,
             plugins: &[],
             upstream: None,
+            bot_login: None,
         },
     )
     .unwrap()
@@ -8959,6 +8961,7 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
                     slice_containers: None,
                     plugins: &[],
                     upstream: None,
+                    bot_login: None,
                 },
             );
             assert_eq!(pushed, Err(says));
@@ -8989,8 +8992,13 @@ fn industry_pair() -> [String; 4] {
     ]
 }
 
-/// The push of `text` as a factory's own instance.env beside `upstream`.
-fn push_upstream(text: &str, upstream: Option<&[String; 4]>) -> Result<String, String> {
+/// The push of `text` as a factory's own instance.env beside `upstream`
+/// and, when given, the login the gateway's minted tokens act as.
+fn push_upstream(
+    text: &str,
+    upstream: Option<&[String; 4]>,
+    bot_login: Option<&str>,
+) -> Result<String, String> {
     settings::view::instance_env(
         text,
         &settings::view::Pushed {
@@ -9001,6 +9009,7 @@ fn push_upstream(text: &str, upstream: Option<&[String; 4]>) -> Result<String, S
             slice_containers: None,
             plugins: &[],
             upstream,
+            bot_login,
         },
     )
 }
@@ -9043,14 +9052,14 @@ fn refused_by_the_load_and_the_push(lines: &[(String, &[&str])]) {
             want.iter().collect::<Vec<_>>(),
             "{line:?}: {problems:#?}"
         );
-        let push = push_upstream(&text, Some(&pair));
+        let push = push_upstream(&text, Some(&pair), None);
         assert_eq!(push, Err(says.join("\n")), "{line:?}");
         for value in HAND_VALUES {
             assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
             assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
         }
     }
-    let out = push_upstream(ENV, Some(&pair)).unwrap();
+    let out = push_upstream(ENV, Some(&pair), None).unwrap();
     assert!(
         out.contains("TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"),
         "{out}"
@@ -9248,7 +9257,7 @@ fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &text);
         assert!(repo.load().is_ok(), "{line:?}");
-        assert!(push_upstream(&text, Some(&pair)).is_ok(), "{line:?}");
+        assert!(push_upstream(&text, Some(&pair), None).is_ok(), "{line:?}");
     }
 }
 
@@ -9285,7 +9294,7 @@ readonly TEHAS_ADAPTER_UP\\\r\nTEHAS_GITHUB_APP_ID=5\nSTREAM_SPKI={pin}\n"
         let want = format!("factories/acme-web/instance.env: {want}");
         assert!(problems.contains(&want), "{want:?}: {problems:#?}");
     }
-    let push = push_upstream(&text, Some(&industry_pair()));
+    let push = push_upstream(&text, Some(&industry_pair()), None);
     assert_eq!(push, Err(says.join("\n")));
     for value in HAND_VALUES {
         assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
@@ -9321,7 +9330,7 @@ fn a_line_the_push_would_join_to_another_is_refused() {
             vec![format!("factories/acme-web/instance.env: {says}")],
             "{lines:?}"
         );
-        assert_eq!(push_upstream(&text, None), Err(says), "{lines:?}");
+        assert_eq!(push_upstream(&text, None, None), Err(says), "{lines:?}");
     }
     for lines in ["X=a\\\nb\nY=c\n", "X=a\\\\\r\nTEHAS_GITHUB_APP_ID=5\nY=b\n"] {
         let text = format!("{ENV}{lines}");
@@ -9329,7 +9338,7 @@ fn a_line_the_push_would_join_to_another_is_refused() {
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &text);
         assert!(repo.load().is_ok(), "{lines:?}");
-        assert!(push_upstream(&text, None).is_ok(), "{lines:?}");
+        assert!(push_upstream(&text, None, None).is_ok(), "{lines:?}");
     }
 }
 
@@ -9573,6 +9582,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             slice_containers: None,
             plugins: &lines,
             upstream: None,
+            bot_login: None,
         },
     )
     .unwrap();
@@ -9604,6 +9614,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             slice_containers: None,
             plugins: &lines,
             upstream: Some(&upstream),
+            bot_login: None,
         },
     )
     .unwrap();
@@ -9635,10 +9646,82 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             slice_containers: None,
             plugins: &[],
             upstream: None,
+            bot_login: None,
         },
     )
     .unwrap();
     assert!(!plain.contains("plugin"), "{plain}");
+}
+
+/// A login given beside the four lines joins the adapter upstream's block
+/// as its fifth: written quoted after the client key pair, under the
+/// comment that names the login, and sourcing it as shell gives that login
+/// alone and runs nothing. With no login the block is the four lines, byte
+/// for byte, and the push is Ok. With no upstream there is no fifth line
+/// whatever the login holds, and no login, however shaped, stops that
+/// push: the line is written only with the four.
+#[test]
+fn a_login_joins_the_block_and_no_upstream_writes_none_of_it() {
+    let pair = industry_pair();
+    let four = push_upstream(ENV, Some(&pair), None).unwrap();
+    assert!(
+        four.ends_with(&format!(
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"{}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{}\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
+            ON_MACHINE[0], ON_MACHINE[1]
+        )),
+        "{four}"
+    );
+    let five = push_upstream(ENV, Some(&pair), Some("acme-industry[bot]")).unwrap();
+    assert!(
+        five.ends_with(&format!(
+            "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"{}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{}\"\n\
+             TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
+            ON_MACHINE[0], ON_MACHINE[1]
+        )),
+        "{five}"
+    );
+    let (stderr, values) = sourced(&five, &["TEHAS_BOT_LOGIN"]);
+    assert_eq!(stderr, "", "{stderr}");
+    assert_eq!(values, ["acme-industry[bot]"], "{values:?}");
+    for login in ["acme-industry[bot]", "no shape at all"] {
+        let out = push_upstream(ENV, None, Some(login)).unwrap();
+        assert!(!out.contains("TEHAS_BOT_LOGIN"), "{out}");
+    }
+}
+
+/// A login a mint cannot act as stops the push that writes the block,
+/// naming the login: the line reaches no factory in a shape the gateway
+/// never answers.
+#[test]
+fn a_login_that_is_not_a_bot_stops_the_push_and_names_it() {
+    let pair = industry_pair();
+    for login in [
+        "acme-industry",   // a slug with no [bot]
+        "[bot]",           // a [bot] with no slug
+        "-acme[bot]",      // a slug that begins with a hyphen
+        "acme-[bot]",      // a slug that ends with one
+        "a--b[bot]",       // a slug with a doubled hyphen
+        "no shape at all", // not a login of any shape
+    ] {
+        let e = push_upstream(ENV, Some(&pair), Some(login))
+            .err()
+            .unwrap_or_else(|| panic!("took {login:?} as a login a mint acts as"));
+        assert!(e.contains(login), "{login:?}: {e}");
+        assert!(e.contains("mint"), "{login:?}: {e}");
+    }
+    // The shape a mint answers stands: the same push that takes this one
+    // writes the fifth line.
+    push_upstream(ENV, Some(&pair), Some("acme-web-app[bot]")).unwrap();
 }
 
 /// Two pins in the shape the factory's rule takes, for the block laws.
@@ -9703,6 +9786,7 @@ fn pushed_upstream(listen: &str) -> String {
             slice_containers: None,
             plugins: &[],
             upstream: Some(&upstream),
+            bot_login: None,
         },
     )
     .unwrap()

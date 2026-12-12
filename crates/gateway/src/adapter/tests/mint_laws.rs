@@ -34,6 +34,9 @@ const GRANTED: [(&str, &str); 7] = [
 const EXPIRES: &str = "2999-01-01T00:00:00Z";
 /// The words of every token the fake mints, before its number.
 const MINTED: &str = "minted-token-";
+/// The GitHub id the fake gives each repository of a mint's answer, the
+/// number GitHub puts in `repositories` beside `name` and `full_name`.
+const REPOSITORY_ID: u64 = 123_456_789;
 
 /// How the fake answers a mint.
 #[derive(Clone, Copy)]
@@ -58,6 +61,14 @@ enum Goes {
     /// The installation's look up answered in a content coding other than
     /// identity.
     LookupGzip,
+    /// A token whose answer lists its repositories twice.
+    Two,
+    /// A token whose one repository names no `id`.
+    NoId,
+    /// A token whose one repository names no `full_name`.
+    NoFullName,
+    /// A token whose one repository's `full_name` names another owner.
+    OtherOwner,
 }
 
 /// The test App: github-client's test key.
@@ -127,6 +138,9 @@ fn github(goes: Goes) -> Script {
         }
         if is_mint(got) {
             let id = if got.target.contains("/77/") { 77 } else { 88 };
+            // The repository's owner is the installation's: acme/web 77,
+            // beta/web 88, as [`fake_installation`] pairs them.
+            let owner = if id == 77 { "acme" } else { "beta" };
             let asked: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
             let within = asked["permissions"].as_object().is_some_and(|p| {
                 p.iter().all(|(name, level)| {
@@ -163,11 +177,21 @@ fn github(goes: Goes) -> Script {
             if let Goes::Wider = goes {
                 permissions["administration"] = json!("write");
             }
+            // GitHub answers each repository of the mint as a whole
+            // object, not the bare name it was asked with: its id, its
+            // name and its full name of owner and name.
             let repositories: Vec<serde_json::Value> = asked["repositories"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|name| json!({"name": name}))
+                .map(|name| {
+                    let name = name.as_str().unwrap();
+                    json!({
+                        "id": REPOSITORY_ID,
+                        "name": name,
+                        "full_name": format!("{owner}/{name}"),
+                    })
+                })
                 .collect();
             let mut body = json!({
                 "token": format!("{MINTED}{n}"),
@@ -182,6 +206,24 @@ fn github(goes: Goes) -> Script {
                     body.as_object_mut().unwrap().remove("repositories");
                 }
                 Goes::Every => body["repository_selection"] = json!("all"),
+                Goes::Two => {
+                    let repos = body["repositories"].as_array_mut().unwrap();
+                    let second = repos.first().cloned().unwrap();
+                    repos.push(second);
+                }
+                Goes::NoId => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    only.remove("id");
+                }
+                Goes::NoFullName => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    only.remove("full_name");
+                }
+                Goes::OtherOwner => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    let name = only["name"].as_str().unwrap().to_owned();
+                    only["full_name"] = json!(format!("other/{name}"));
+                }
                 _ => {}
             }
             let mut headers = json_headers(&format!("MINT:{n}"));
@@ -399,6 +441,137 @@ fn seen_bytes(sup: &Fake) -> String {
         all.push_str(&String::from_utf8_lossy(&g.body));
     }
     all
+}
+
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(c) if c.is_ascii_whitespace()) {
+        i += 1;
+    }
+    i
+}
+
+/// The string that starts at `at` with its opening quote, and the byte
+/// right after its closing one. An escape carries the byte after the
+/// backslash with it, so a quote or a brace inside a value is never
+/// taken for structure.
+fn read_string<'a>(b: &[u8], at: usize, body: &'a str) -> (&'a str, usize) {
+    assert_eq!(b.get(at), Some(&b'"'), "no string at byte {at} of {body}");
+    let mut i = at + 1;
+    while let Some(c) = b.get(i) {
+        match c {
+            b'\\' => i += 2,
+            b'"' => return (&body[at + 1..i], i + 1),
+            _ => i += 1,
+        }
+    }
+    panic!("the string at byte {at} never closes in {body}");
+}
+
+/// The byte right after the JSON value that starts at `at`.
+fn after_value(b: &[u8], at: usize, body: &str) -> usize {
+    let Some(c) = b.get(at) else {
+        panic!("no value at byte {at} of {body}");
+    };
+    match c {
+        b'"' => read_string(b, at, body).1,
+        b'{' => object_members(body, at).1,
+        b'[' => {
+            let mut i = skip_ws(b, at + 1);
+            if b.get(i) == Some(&b']') {
+                return i + 1;
+            }
+            loop {
+                i = skip_ws(b, after_value(b, skip_ws(b, i), body));
+                match b.get(i) {
+                    Some(b',') => i = skip_ws(b, i + 1),
+                    Some(b']') => return i + 1,
+                    other => panic!(
+                        "byte {i} is neither a comma nor a closing bracket in {body}: {other:?}"
+                    ),
+                }
+            }
+        }
+        _ => {
+            // A number, true, false or null: the run of its characters.
+            let mut j = at;
+            while matches!(b.get(j), Some(x) if x.is_ascii_alphanumeric() || matches!(x, b'-' | b'+' | b'.'))
+            {
+                j += 1;
+            }
+            assert!(j > at, "no value at byte {at} of {body}");
+            j
+        }
+    }
+}
+
+/// The keys of the object whose `{` sits at `open`, in the order they
+/// were written, each once for each time it was written, with the byte
+/// at which its value starts, and the byte right after the object's
+/// closing brace.
+fn object_members(body: &str, open: usize) -> (Vec<(String, usize)>, usize) {
+    let b = body.as_bytes();
+    assert_eq!(
+        b.get(open),
+        Some(&b'{'),
+        "no object opens at byte {open} of {body}"
+    );
+    let mut members = Vec::new();
+    let mut i = skip_ws(b, open + 1);
+    if b.get(i) == Some(&b'}') {
+        return (members, i + 1);
+    }
+    loop {
+        let (key, after) = read_string(b, skip_ws(b, i), body);
+        i = skip_ws(b, after);
+        assert_eq!(
+            b.get(i),
+            Some(&b':'),
+            "no colon after the key {key:?} in {body}"
+        );
+        let value = skip_ws(b, i + 1);
+        members.push((key.to_owned(), value));
+        i = skip_ws(b, after_value(b, value, body));
+        match b.get(i) {
+            Some(b',') => i = skip_ws(b, i + 1),
+            Some(b'}') => return (members, i + 1),
+            other => {
+                panic!("byte {i} is neither a comma nor the closing brace in {body}: {other:?}")
+            }
+        }
+    }
+}
+
+/// The raw answer body writes exactly these top level keys, in this
+/// order, none repeated and none left in: the bytes are read as
+/// written. Sorting the parsed keys cannot say this: serde_json's map
+/// would answer either way.
+#[track_caller]
+fn keys_written_in_order(body: &str, keys: &[&str]) {
+    let members = object_members(body, 0).0;
+    let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        got, keys,
+        "the top level keys of the answer, as written: {body}"
+    );
+}
+
+/// The same for the keys of the one object of the `repositories` array.
+#[track_caller]
+fn repository_keys_written_in_order(body: &str, keys: &[&str]) {
+    let (members, _) = object_members(body, 0);
+    let (_, repos) = members
+        .into_iter()
+        .find(|(k, _)| k == "repositories")
+        .unwrap_or_else(|| panic!("no repositories key in the answer: {body}"));
+    let b = body.as_bytes();
+    assert_eq!(b[repos], b'[', "repositories is not an array: {body}");
+    let only = skip_ws(b, repos + 1);
+    let members = object_members(body, only).0;
+    let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        got, keys,
+        "the keys of the one repository, as written: {body}"
+    );
 }
 
 /// The secrets no answer and no record may hold: the App key's body, a
@@ -1314,10 +1487,8 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     assert_eq!(header_of(&got, "x-github-request-id"), Some("MINT:1"));
     assert_eq!(header_of(&got, UPSTREAM_ERROR), None);
     let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
-    assert_eq!(
-        answer,
-        json!({"token": format!("{MINTED}1"), "expires_at": EXPIRES})
-    );
+    assert_eq!(answer["token"], json!(format!("{MINTED}1")));
+    assert_eq!(answer["expires_at"], json!(EXPIRES));
     assert_eq!(
         mints(&sup),
         [of_web(&[
@@ -1337,6 +1508,130 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     holds_no_secret("the records' folder", &written(&run), true);
     holds_no_secret("the answer", &got, false);
     key_went_nowhere(&sup, &run);
+}
+
+/// The cycle's answer is exactly four keys, and nothing else of GitHub's
+/// answer (its `repository_selection`, its `installation`) passes through.
+#[tokio::test]
+async fn the_cycle_answer_holds_exactly_the_four_keys() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["expires_at", "permissions", "repositories", "token"]);
+    // And exactly these keys, in the order the contract names them, as
+    // written: the pins the sorted keys cannot hold, none repeated and
+    // none left in.
+    keys_written_in_order(
+        body_of(&got),
+        &["token", "expires_at", "permissions", "repositories"],
+    );
+}
+
+/// The token's permissions go out as GitHub answered them: the three the
+/// cycle asked, and GitHub's `metadata` at `read` beside them, which a
+/// check of the answer against the bound must take.
+#[tokio::test]
+async fn the_cycle_answer_hands_on_the_permissions_as_answered_with_metadata_read() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    assert_eq!(
+        answer["permissions"],
+        json!({
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "read",
+            "metadata": "read",
+        })
+    );
+    assert_eq!(answer["permissions"]["metadata"], "read");
+}
+
+/// The repositories are one object, no more and no less: GitHub's id of
+/// the factory's repository, its name and its full name.
+#[tokio::test]
+async fn the_cycle_answer_carries_the_one_repository_with_its_id_name_and_full_name() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    let repos = answer["repositories"].as_array().unwrap();
+    assert_eq!(repos.len(), 1, "{:?}", answer["repositories"]);
+    let only = repos[0].as_object().unwrap();
+    let mut keys: Vec<&String> = only.keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["full_name", "id", "name"]);
+    // Written in the order the contract names them, as the body shows:
+    // the pins the sorted keys cannot hold, none repeated and none left
+    // in.
+    repository_keys_written_in_order(body_of(&got), &["id", "name", "full_name"]);
+    assert_eq!(only["id"], json!(REPOSITORY_ID));
+    assert_eq!(only["name"], json!("web"));
+    assert_eq!(only["full_name"], json!("acme/web"));
+}
+
+/// A GitHub answer that cannot be read into the one named repository is
+/// `502` with `mint`, with no token in the body and GitHub's request id
+/// on the record, as the wider and unlisted answers are: the two entries
+/// (which `narrow` alone takes), the entry with no id, the one with no
+/// full name, and the one whose full name names another owner.
+#[tokio::test]
+async fn a_cycle_answer_that_cannot_name_the_one_repository_is_refused_as_mint() {
+    for goes in [Goes::Two, Goes::NoId, Goes::NoFullName, Goes::OtherOwner] {
+        let sup = fake("supplier", github(goes)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let got = send_a(
+            &run,
+            &cycle("contents:write pull_requests:write issues:read", FAR),
+        )
+        .await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+        holds_no_secret("the answer", &got, true);
+        assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
+        let lines = lines(&run.records, 1).await;
+        assert_eq!(lines[0].0.supplier_request_id.as_deref(), Some("MINT:1"));
+    }
+}
+
+/// The stricter repository read is the cycle's alone: the `adapter` class
+/// still takes what `narrow` takes, the two entries among them, and uses
+/// the token and nothing else of GitHub's answer.
+#[tokio::test]
+async fn the_adapter_class_still_takes_what_the_cycle_refuses() {
+    for goes in [Goes::Two, Goes::NoId, Goes::NoFullName, Goes::OtherOwner] {
+        let sup = fake("supplier", github(goes)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+        let sent = forwarded(&sup);
+        assert_eq!(sent.len(), 1, "one forwarded: {sent:#?}");
+        assert!(
+            sent[0]
+                .header("authorization")
+                .is_some_and(|a| a.starts_with(b"Bearer minted-token-")),
+            "the forwarded request carries the minted token"
+        );
+    }
 }
 
 #[tokio::test]
