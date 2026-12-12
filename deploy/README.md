@@ -342,10 +342,12 @@ credentials, so a person never handles the tokens. `init` prints the `create`
 line of each factory in the settings that has no machine yet.
 
 `create` makes a factory from the signed tehas release at the factory's tag
-(the settings' `[backend]`): it downloads the release and its installer,
-checks the installer's signature, pushes the files into the machine, runs the
-installer as root (which prepares the machine and places the release), pushes
-the instance directory and the tokens, then runs `tehas setup` as the
+(the settings' `[backend]`): it asks the release for its tarball, the
+tarball's `.sha256` and its `.minisig`, checks the tarball against the
+vendored tehas key before anything is touched, takes the installer out of
+the checked tarball, pushes it with the files into the machine, and root
+runs it (which prepares the machine and places the release), pushes the
+instance directory and the tokens, then runs `tehas setup` as the
 factory's user with the values of `instance.env` and `install.sh --check`.
 Before it starts the enabled timers and paths, it enables
 `tehas-clean.timer`, which tehas installs and leaves off. The cleaner runs
