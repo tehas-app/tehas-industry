@@ -1107,11 +1107,14 @@ fn racing_reclaims(
         guard.stand_down();
         // The meeting marked the steps it had turned loose at its first
         // break: the laws read that mark to judge the claims made after.
-        if let Some(mark) = meeting.state().released_at_break {
+        // One lock for both reads: the guard of an `if let` lives through
+        // its block, so a second lock taken inside it waits for ever.
+        let st = meeting.state();
+        if let Some(mark) = st.released_at_break {
             late.released_at_break.store(mark, Ordering::SeqCst);
-            late.released_at_end
-                .store(meeting.state().released, Ordering::SeqCst);
+            late.released_at_end.store(st.released, Ordering::SeqCst);
         }
+        drop(st);
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
             .map(|racer| {
