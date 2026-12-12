@@ -242,9 +242,11 @@ fn default_names_fakes(root: &Path) -> Vec<String> {
 /// No normal or build dependency of any member of the workspace turns
 /// on the `fakes` feature of provision: with it the fetch would trust
 /// the fixture key beside the vendored one, and that key's private half
-/// is written in the source. The law asks cargo, the resolver, for the
-/// members and for each member's tree, and reads only provision's own
-/// `[features]` `default` by hand.
+/// is written in the source. The law reads each member alone and the
+/// whole workspace together with default features: the release builds
+/// its programs together, which the workspace call covers. The law
+/// asks cargo, the resolver, for the members and for each member's
+/// tree, and reads only provision's own `[features]` `default` by hand.
 #[test]
 fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
