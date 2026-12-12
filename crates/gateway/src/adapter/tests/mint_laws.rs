@@ -34,6 +34,9 @@ const GRANTED: [(&str, &str); 7] = [
 const EXPIRES: &str = "2999-01-01T00:00:00Z";
 /// The words of every token the fake mints, before its number.
 const MINTED: &str = "minted-token-";
+/// The GitHub id the fake gives each repository of a mint's answer, the
+/// number GitHub puts in `repositories` beside `name` and `full_name`.
+const REPOSITORY_ID: u64 = 123_456_789;
 
 /// How the fake answers a mint.
 #[derive(Clone, Copy)]
@@ -58,6 +61,14 @@ enum Goes {
     /// The installation's look up answered in a content coding other than
     /// identity.
     LookupGzip,
+    /// A token whose answer lists its repositories twice.
+    Two,
+    /// A token whose one repository names no `id`.
+    NoId,
+    /// A token whose one repository names no `full_name`.
+    NoFullName,
+    /// A token whose one repository's `full_name` names another owner.
+    OtherOwner,
 }
 
 /// The test App: github-client's test key.
@@ -127,6 +138,9 @@ fn github(goes: Goes) -> Script {
         }
         if is_mint(got) {
             let id = if got.target.contains("/77/") { 77 } else { 88 };
+            // The repository's owner is the installation's: acme/web 77,
+            // beta/web 88, as [`fake_installation`] pairs them.
+            let owner = if id == 77 { "acme" } else { "beta" };
             let asked: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
             let within = asked["permissions"].as_object().is_some_and(|p| {
                 p.iter().all(|(name, level)| {
@@ -163,11 +177,21 @@ fn github(goes: Goes) -> Script {
             if let Goes::Wider = goes {
                 permissions["administration"] = json!("write");
             }
+            // GitHub answers each repository of the mint as a whole
+            // object, not the bare name it was asked with: its id, its
+            // name and its full name of owner and name.
             let repositories: Vec<serde_json::Value> = asked["repositories"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|name| json!({"name": name}))
+                .map(|name| {
+                    let name = name.as_str().unwrap();
+                    json!({
+                        "id": REPOSITORY_ID,
+                        "name": name,
+                        "full_name": format!("{owner}/{name}"),
+                    })
+                })
                 .collect();
             let mut body = json!({
                 "token": format!("{MINTED}{n}"),
@@ -182,6 +206,24 @@ fn github(goes: Goes) -> Script {
                     body.as_object_mut().unwrap().remove("repositories");
                 }
                 Goes::Every => body["repository_selection"] = json!("all"),
+                Goes::Two => {
+                    let repos = body["repositories"].as_array_mut().unwrap();
+                    let second = repos.first().cloned().unwrap();
+                    repos.push(second);
+                }
+                Goes::NoId => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    only.remove("id");
+                }
+                Goes::NoFullName => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    only.remove("full_name");
+                }
+                Goes::OtherOwner => {
+                    let only = body["repositories"][0].as_object_mut().unwrap();
+                    let name = only["name"].as_str().unwrap().to_owned();
+                    only["full_name"] = json!(format!("other/{name}"));
+                }
                 _ => {}
             }
             let mut headers = json_headers(&format!("MINT:{n}"));
