@@ -4666,8 +4666,9 @@ impl Pty {
 
     /// `start`, with the run's SIGINT ignored at its entry, as a `cmd &`
     /// from a shell that is not interactive does: what the child on the
-    /// terminal inherits then is what the law named below checks the
-    /// child does not depend on.
+    /// terminal inherits then is what
+    /// [`a_child_on_a_terminal_hears_its_ctrl_c_when_the_run_ignores_sigint`]
+    /// checks the child does not depend on.
     fn start_ignoring_sigint(mode: &str, env: &[(&str, &str)]) -> Pty {
         let line = again()
             .iter()
