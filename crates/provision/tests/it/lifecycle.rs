@@ -3376,6 +3376,49 @@ fn beside_a_listener(d: &mut Dirs, name: Option<&str>) {
     files.give(d.settings.factories.get_mut("a").unwrap());
 }
 
+/// The gateway, the repository's `models.json` and the factory's client
+/// lines on disk as `beside_a_listener` set them in memory: a `--tag`
+/// upgrade loads the settings again after its bump, so a refusal that
+/// is to come from the release or an App is met on the way, not by that
+/// load of a half-written settings file.
+fn on_disk_upstream(d: &mut Dirs) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../settings/tests/fixtures/adapter-upstream");
+    let cert = d.repo.join("adapter-cert.pem");
+    std::fs::copy(fixtures.join("current.pem"), &cert).unwrap();
+    let mut industry = std::fs::read_to_string(d.repo.join("industry.toml")).unwrap();
+    industry.push_str(&format!(
+        "\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
+         adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+         adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        cert.display()
+    ));
+    std::fs::write(d.repo.join("industry.toml"), industry).unwrap();
+    std::fs::write(
+        d.repo.join("models.json"),
+        r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"unused","models":[{"id":"m"}]}}}"#,
+    )
+    .unwrap();
+    let client = common::ClientFiles::at(&d.root.join("client"));
+    let pin = client
+        .pin
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let file = d.repo.join("factories/a/factory.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "{}adapter_spki = [\"{pin}\"]\nadapter_client_cert = \"{}\"\n\
+             adapter_client_key = \"{}\"\n",
+            std::fs::read_to_string(&file).unwrap(),
+            client.cert.display(),
+            client.key.display()
+        ),
+    )
+    .unwrap();
+}
+
 /// Every instance.env the upgrade pushed, in order.
 fn pushed_envs(f: &Fake) -> Vec<String> {
     f.port()
@@ -3714,13 +3757,14 @@ async fn a_happy_upgrade_asks_github_for_the_login_exactly_once() {
     );
 }
 
-/// An upgrade of a factory that acts as an App of its own writes the
-/// fifth line from the one answer asked before the bump: both pushes
-/// carry industry's App's login, never the factory's own App's. The
-/// factory is still asked its App's login and industry's in each of the
-/// two pushes, as before: those asks belong to its App files
-/// (`create::FactoryApp::of`), not to the line, and the line's answer is
-/// the one the pre-bump check took.
+/// An upgrade of a factory that acts as an App of its own asks both
+/// logins exactly once, before the bump: its own App's login and
+/// industry's App's, the fake counting two asks and no more. Both
+/// pushes take the answers from the bump: neither the push before
+/// `tehas update` nor the install after it asks GitHub again, and the
+/// fifth line carries industry's App's login, never the factory's own
+/// App's (`create::FactoryApp::of` answers, and the upgrade carries
+/// them).
 #[tokio::test]
 async fn an_upgrade_of_a_factory_with_an_app_of_its_own_writes_the_line_from_the_pre_bump_answer() {
     let mut d = Dirs::release("v2.31.0");
@@ -3753,8 +3797,58 @@ async fn an_upgrade_of_a_factory_with_an_app_of_its_own_writes_the_line_from_the
     let logins = f.logins.lock().unwrap().clone();
     assert_eq!(
         logins,
-        [1, OWN_APP_ID, 1, OWN_APP_ID, 1],
-        "the line's one ask before the bump, then the two App asks of each push: {logins:?}"
+        [OWN_APP_ID, 1],
+        "both App logins asked once, before the bump, and carried to both pushes: {logins:?}"
+    );
+}
+
+/// A login of a factory's own App that GitHub will not answer stops the
+/// upgrade before the drain: the App's asks join the pre-bump checks,
+/// so `factory.toml` is left byte for byte as it was and nothing is
+/// drained, updated or pushed. Meeting the same refusal in the install,
+/// after the drain, would leave the factory drained with its files
+/// half-changed.
+#[tokio::test]
+async fn a_refused_app_login_stops_the_upgrade_before_the_bump_and_the_drain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    on_disk_upstream(&mut d);
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+        app_id: OWN_APP_ID,
+        slug: "acme-a-app".to_owned(),
+    });
+    let own = d.secrets.join("a.env");
+    let mut text = std::fs::read_to_string(&own).unwrap();
+    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", key_b64()));
+    std::fs::write(&own, text).unwrap();
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    *f.login_fails.lock().unwrap() = true;
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(
+        code, 1,
+        "the login ask fails, and stops it: {e}\nsaid: {said:#?}\ncalls: {calls:#?}"
+    );
+    assert!(e.contains("does not answer for the app"), "{e}");
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(&update_head_to())),
+        "never updated: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml is left byte for byte as it was"
     );
 }
 
@@ -5074,46 +5168,10 @@ async fn a_refused_tarball_of_an_upgrade_runs_no_installer() {
         publish(&f, "v2.31.0", &tarball);
         let mut d = Dirs::release("v2.30.0");
         beside_a_listener(&mut d, Some("gw.example.org"));
+        on_disk_upstream(&mut d);
         *f.words.lock().unwrap() = Some(upstream_open());
         runs_on(&f, &upstream_block());
-        // The gateway and the factory's client lines on disk as in memory:
-        // a `--tag` upgrade loads the settings again after its bump, and
-        // the release's check is what must stop it before that.
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../settings/tests/fixtures/adapter-upstream");
-        let cert = d.repo.join("adapter-cert.pem");
-        std::fs::copy(fixtures.join("current.pem"), &cert).unwrap();
-        let mut industry = std::fs::read_to_string(d.repo.join("industry.toml")).unwrap();
-        industry.push_str(&format!(
-            "\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
-             adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
-             adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
-            cert.display()
-        ));
-        std::fs::write(d.repo.join("industry.toml"), industry).unwrap();
-        std::fs::write(
-            d.repo.join("models.json"),
-            r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"unused","models":[{"id":"m"}]}}}"#,
-        )
-        .unwrap();
-        let client = common::ClientFiles::at(&d.root.join("client"));
-        let pin = client
-            .pin
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
         let file = d.repo.join("factories/a/factory.toml");
-        std::fs::write(
-            &file,
-            format!(
-                "{}adapter_spki = [\"{pin}\"]\nadapter_client_cert = \"{}\"\n\
-                 adapter_client_key = \"{}\"\n",
-                std::fs::read_to_string(&file).unwrap(),
-                client.cert.display(),
-                client.key.display()
-            ),
-        )
-        .unwrap();
         let before = std::fs::read(&file).unwrap();
         let (r, said) = run_tag(&f, &d, "v2.31.0").await;
         let (code, e) = outcome(r);
