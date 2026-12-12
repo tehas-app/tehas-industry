@@ -3934,10 +3934,11 @@ fn restart_user_manager<R: Runner>(
     if !restart {
         return Ok(());
     }
+    let words = argv_owners::systemd_argv("restart", &[], &unit);
     let step = root_step(
         m,
         &format!("restart {unit}, the factory user's systemd manager"),
-        &["systemctl", "restart", &unit],
+        &words,
     )?;
     run_steps(runner, &[step], say)
 }
@@ -3947,10 +3948,11 @@ fn restart_user_manager<R: Runner>(
 /// code with it, and a manager that does not run is none to restart.
 fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<bool, String> {
     let asked = format!("ask whether {unit} is active");
+    let words = argv_owners::systemd_argv("is-active", &[], unit);
     let ran = m
-        .ask_root(runner, "systemctl", &["is-active", unit])
+        .ask_root(runner, words[0], &words[1..])
         .map_err(|e| format!("{asked}: {e}"))?;
-    Ok(String::from_utf8_lossy(&ran.stdout).trim() == "active")
+    Ok(ran.stdout.trim_ascii() == b"active")
 }
 
 /// Whether the factory user's manager runs and does not hold the group of
@@ -3965,24 +3967,24 @@ fn manager_lacks_the_group<R: Runner>(
     unit: &str,
 ) -> Result<bool, String> {
     let asked = format!("ask the main pid of {unit}");
+    let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
     let ran = m
-        .ask_root(
-            runner,
-            "systemctl",
-            &["show", "-p", "MainPID", "--value", unit],
-        )
+        .ask_root(runner, words[0], &words[1..])
         .map_err(|e| format!("{asked}: {e}"))?;
     if !ran.ended.ok() {
         return Err(format!("{asked}: {}", ran.failure()));
     }
-    let pid = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+    let pid = ran.stdout.trim_ascii();
     // An inactive unit answers `0`, and a unit the machine does not know
     // answers nothing: either way no manager runs. An answer that is
     // neither is not a machine industry knows, and the command stops.
-    match pid.as_str() {
-        "" | "0" => return Ok(false),
-        _ if pid.bytes().all(|b| b.is_ascii_digit()) => {}
-        _ => return Err(format!("{asked}: {unit} answered {pid:?}")),
+    if pid.is_empty() || pid == b"0" {
+        return Ok(false);
+    }
+    let pid = std::str::from_utf8(pid)
+        .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
+    if !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("{asked}: {unit} answered {pid:?}"));
     }
     let status = format!("/proc/{pid}/status");
     let asked = format!("read the groups of the manager of {unit}");
@@ -4010,11 +4012,12 @@ fn manager_lacks_the_group<R: Runner>(
 /// file. A file with no such line is not an answer, and the caller says
 /// so naming the file.
 fn process_groups(status: &[u8]) -> Option<Vec<u32>> {
-    let text = String::from_utf8_lossy(status);
-    let line = text.lines().find(|l| l.starts_with("Groups:"))?;
-    line["Groups:".len()..]
-        .split_whitespace()
-        .map(|n| n.parse::<u32>().ok())
+    let line = status
+        .split(|b| *b == b'\n')
+        .find(|l| l.starts_with(b"Groups:"))?;
+    line[b"Groups:".len()..]
+        .split_ascii_whitespace()
+        .map(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok())
         .collect()
 }
 
@@ -4031,16 +4034,21 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
     if !ran.ended.ok() {
         return Err(format!("{asked}: {}", ran.failure()));
     }
-    String::from_utf8_lossy(&ran.stdout)
-        .lines()
+    ran.stdout
+        .split(|b| *b == b'\n')
         .filter(|name| !name.is_empty())
         .map(|name| {
             let id = name.len() == 8
                 && name
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-            id.then(|| name.to_owned())
-                .ok_or_else(|| format!("{asked}: {INSTANCE_RECORDS} holds {name:?}"))
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+            match (id, std::str::from_utf8(name)) {
+                (true, Ok(name)) => Ok(name.to_owned()),
+                _ => Err(format!(
+                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
+                    String::from_utf8_lossy(name)
+                )),
+            }
         })
         .collect()
 }
@@ -4063,7 +4071,8 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<Opti
             _ => Err(format!("{asked}: {}", ran.failure())),
         };
     }
-    let line = String::from_utf8_lossy(&ran.stdout);
+    let line = std::str::from_utf8(&ran.stdout)
+        .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
         Some(Ok(gid)) => Ok(Some(gid)),
         _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
