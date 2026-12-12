@@ -8244,22 +8244,376 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
     );
 }
 
-/// The installer the create runs prepares the host with the release's own
-/// `bootstrap.sh root <user>`, on every run and so again on a host the
-/// first run already prepared: no state-changing step of that root part
-/// may take twice. The proof is the vendored bytes of the real script at
-/// the pinned tag, no stub: the user is made only when `id` says it is
-/// missing, the packages are the one list whose install apt ends the same
-/// way for a second time, the docker group is added with the append flag
-/// so a member stays, lingering and Docker are enabled by the commands
-/// that change nothing when they already are, the cgroup-driver step
-/// returns at once when Docker already uses the systemd driver, the slice
-/// is skipped whole when its three files equal what is installed and
-/// systemd has read them, and the plugin part makes each group, user,
-/// directory, unit, rule and drop in only when that result is not yet in
-/// place (tehas-app/tehas-industry#2701).
+// Every function of the vendored bootstrap.sh that the root part runs
+// and that changes the host, read whole at the pinned tag: the header
+// line to the line that closes it, a `}` at column 0. The law below
+// holds the vendored bytes of each to these, so a later tag pull cannot
+// move a guard, deaden one, or set a state-changing step down beside one
+// without a new reading that changes the bytes here too.
+
+/// `do_root` as read at the tag: the users block, the packages, the
+/// docker group, lingering, Docker's enablement, and the calls to the
+/// functions below.
+const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
+  local user=${1:-} only="" move=() repo=() rc
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>] $up_usage"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --root-only) only=$1; shift ;;
+      --repo) [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
+        if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+        shift 2 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
+  upstream_given
+  [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
+  [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
+  supported
+  upstream_sources
+  # The plugin part is checked whole before the first package is installed,
+  # and again just before it is made, after the slice.
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
+  if ! id "$user" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$user" || die "could not make the user $user"
+    echo "bootstrap: made the user $user"
+  fi
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq "${packages[@]}"
+  usermod -aG docker "$user"
+  loginctl enable-linger "$user"
+  systemctl enable --now docker >/dev/null
+  docker_systemd_driver || exit 1
+  # A Docker that is not on the systemd driver yet does not fail this part.
+  rc=0
+  slice_install || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "bootstrap: run sudo ./bootstrap.sh slice once Docker uses the systemd driver" ;;
+    *) exit 1 ;;
+  esac
+  plugin_plan "$user"
+  plugin_apply "$user"
+  if [ "$only" = --root-only ]; then
+    echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    return 0
+  fi
+  echo "bootstrap: root part done. Running the user part as $user"
+  # A new login session reads the groups again, so the user part has the
+  # docker group now. A session of $user that was already open does not.
+  runuser -l "$user" -c "$(printf '%q' "$root/bootstrap.sh") user" ||
+    die "the user part failed; run it again as $user: $root/bootstrap.sh user"
+  echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+}"##;
+
+/// `docker_systemd_driver` as read at the tag.
+const BOOTSTRAP_DOCKER_SYSTEMD_DRIVER: &str = r##"docker_systemd_driver() {
+  local answer driver version tmp kept
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  read -r driver version _ <<<"$answer" || true
+  [ "$driver" != systemd ] && [ "$version" = 2 ] || return 0
+  if [ -e "$daemon_json" ] && ! jq -e . "$daemon_json" >/dev/null 2>&1; then
+    echo "bootstrap: $daemon_json is not JSON; it was left as it is. Add \"exec-opts\": [\"native.cgroupdriver=systemd\"] by hand and run this again" >&2
+    return 1
+  fi
+  tmp=$(mktemp)
+  { if [ -e "$daemon_json" ]; then cat "$daemon_json"; else echo '{}'; fi; } |
+    jq '.["exec-opts"] = ([(.["exec-opts"] // [])[] | select(startswith("native.cgroupdriver=") | not)] + ["native.cgroupdriver=systemd"])' >"$tmp" ||
+    { rm -f "$tmp"; echo "bootstrap: could not write the systemd driver into $daemon_json" >&2; return 1; }
+  install -d -m 755 "$(dirname "$daemon_json")"
+  kept=""
+  if [ -e "$daemon_json" ]; then
+    cp -p "$daemon_json" "$daemon_json.prev"
+    kept=", the file before is $daemon_json.prev"
+  fi
+  install -m 644 "$tmp" "$daemon_json"
+  rm -f "$tmp"
+  systemctl restart docker || { echo "bootstrap: systemctl restart docker failed" >&2; return 1; }
+  echo "bootstrap: Docker uses the systemd cgroup driver now ($daemon_json$kept)"
+}"##;
+
+/// `slice_install` as read at the tag.
+const BOOTSTRAP_SLICE_INSTALL: &str = r##"slice_install() {
+  local answer driver version oomd part f to all_equal
+  for part in "${slice_parts[@]}"; do
+    f=${part%% *}
+    [ -f "$f" ] || { echo "bootstrap: $f is missing from this checkout" >&2; return 1; }
+  done
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  if [ "$answer" != "systemd 2" ]; then
+    read -r driver version _ <<<"$answer" || true
+    if [ -z "$driver" ] || [ -z "$version" ]; then
+      echo "bootstrap: Docker gave no answer about its cgroup driver; the slice was not written" >&2
+    else
+      echo "bootstrap: Docker runs containers with the $driver cgroup driver on cgroup v$version, tehas needs systemd on v2." \
+        "Set \"exec-opts\": [\"native.cgroupdriver=systemd\"] in /etc/docker/daemon.json and restart Docker; the slice was not written" >&2
+    fi
+    return 3
+  fi
+  # All three equal is what "in place" means, and an equal slice file is not
+  # enough on its own: it is in force only once systemd has read it. Comparing
+  # one pair only would let a run that wrote two of the three report success
+  # forever after, with the rule on the host pointing at a unit that is not there.
+  all_equal=yes
+  for part in "${slice_parts[@]}"; do
+    to=${part##* }
+    if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi
+  done
+  if [ "$all_equal" = yes ] && slice_loaded; then
+    echo "bootstrap: slice part already in place"
+    return 0
+  fi
+  # The unit the rule names is first in the table and the slice last, so one
+  # daemon-reload reads all three: the manager that sees the rule has the unit to
+  # start, and the slice has it beside its own file.
+  for part in "${slice_parts[@]}"; do
+    install -D -m 644 "${part%% *}" "${part##* }" ||
+      { echo "bootstrap: could not write ${part##* }" >&2; return 1; }
+  done
+  systemctl daemon-reload || { echo "bootstrap: systemctl daemon-reload failed" >&2; return 1; }
+  # The rule is read by udevd, not by the system manager: without this reload
+  # the file sits in /etc/udev/rules.d until udevd next restarts. A host with no
+  # udevadm has nothing to reload, so the line is a warning, not a failed step:
+  # the slice itself is written, reloaded and started either way.
+  if command -v udevadm >/dev/null 2>&1; then
+    timeout 30 udevadm control --reload-rules ||
+      echo "bootstrap: warning: udevadm control --reload-rules failed; memory added to the host will not reach the slice until udevd next reloads its rules" >&2
+  else
+    echo "bootstrap: warning: no udevadm on this host; the memory-online rule takes effect only at udevd's next restart" >&2
+  fi
+  systemctl start tehas.slice || { echo "bootstrap: systemctl start tehas.slice failed" >&2; return 1; }
+  slice_loaded || {
+    echo "bootstrap: tehas.slice has no memory limit after it was started (FragmentPath=${slice_path:-none}, MemoryMax=${slice_max:-none})" >&2
+    return 1
+  }
+  # Information only: tehas neither uses nor needs systemd-oomd.
+  oomd=inactive
+  [ "$(systemctl is-active systemd-oomd 2>/dev/null || true)" != active ] || oomd=active
+  # Only what the step proved: check is what reports the rule and the unit.
+  echo "bootstrap: slice part done. tehas.slice is loaded from $slice_path, MemoryMax $slice_max bytes. systemd-oomd: $oomd"
+}"##;
+
+/// `plugin_apply` as read at the tag.
+const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
+  local user=$1 id=$plug_id role d owner group mode o uid gid home want tmp unit changed=0 restart=() units members=()
+  if [ -z "$id" ]; then
+    [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
+    return 0
+  fi
+  if [ -n "$plug_move_id" ]; then
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: the instance $id is at $plug_path now"
+  fi
+  if [ "$plug_new" = 1 ]; then
+    install -d -m 755 "$plugin_records" || die "could not make $plugin_records"
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: recorded the instance $id at $plug_path"
+  fi
+  [ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id" || die "could not make the group tehas-$id"
+  for role in "${plugin_roles[@]}"; do
+    [ -n "$(passwd_of "tehas-$role-$id")" ] ||
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+        --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  # The group is the login user's alone: every other member leaves it, such as
+  # a user the instance was made for before it moved to this one. The members
+  # are split on commas only, so none is a pattern, and an empty one is skipped.
+  mapfile -t members < <(plugin_others "$id" "$user")
+  # Every member leaves before anything runs as one of them.
+  for o in "${members[@]}"; do
+    gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+  done
+  for o in "${members[@]}"; do
+    IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$o")"
+    if [ -n "$uid" ]; then
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
+    else
+      echo "bootstrap: $o is no longer in the group tehas-$id"
+    fi
+    [ -z "$uid" ] || plugin_dropins_clear "$o" "$home" "$id"
+  done
+  case ",$(group_of "tehas-$id" | cut -d: -f4)," in
+    *",$user,"*) ;;
+    *)
+      usermod -aG "tehas-$id" "$user" || die "could not add $user to the group tehas-$id"
+      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager, user@${plug_login_ids% *}.service, starts again (a reboot does it)"
+      ;;
+  esac
+  install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
+  while read -r d owner group mode; do
+    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    o=$(owner_of "$d")
+    [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
+    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+  done < <(plugin_dirs "$id" "$user")
+  tmp=$(mktemp)
+  for unit in "${plugin_unit_names[@]}"; do
+    want=$(plugin_unit_path "$unit" "$id")
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+      { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
+    cmp -s "$tmp" "$want" && continue
+    # A unit that was there with other text is restarted, if it runs, once
+    # the new text is loaded.
+    [ ! -e "$want" ] || restart+=("${want##*/}")
+    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+    changed=1
+  done
+  plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
+  want=$plugin_sudoers/tehas-$id
+  if ! cmp -s "$tmp" "$want"; then
+    visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo does not accept the rule for the instance $id"; }
+    install -D -m 440 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+  fi
+  rm -f "$tmp"
+  # Loaded and enabled when a text changed or a unit is not enabled, so a run
+  # after a failed enable, or after a unit was disabled by hand, mends it.
+  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  # A unit the system manager has not read since its file changed, as after a
+  # daemon-reload that failed, is read again and restarted, as a changed one is.
+  for unit in "${units[@]}"; do
+    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    changed=1
+    case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
+  done
+  for unit in "${units[@]}"; do
+    [ "$changed" = 0 ] || break
+    plugin_units_do is-enabled --quiet "$unit" || changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    systemctl daemon-reload || die "the system manager's daemon-reload failed"
+    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
+  fi
+  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
+    die "could not restart the changed units ${restart[*]} of the instance $id"
+  plugin_dropins_write "$user"
+  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+}"##;
+
+/// `plugin_record` as read at the tag, the record `plugin_apply`
+/// writes outside the plans.
+const BOOTSTRAP_PLUGIN_RECORD: &str = r##"plugin_record() { # <id> <path>
+  local new=$plugin_records/.$1.new
+  printf '%s\n' "$2" >"$new" || die "could not write $new"
+  chmod 644 "$new" || die "could not set the mode of $new"
+  mv -f "$new" "$plugin_records/$1" || die "could not write $plugin_records/$1"
+}"##;
+
+/// `plugin_units_do` as read at the tag: the one door through
+/// which `plugin_apply` reaches the system manager.
+const BOOTSTRAP_PLUGIN_UNITS_DO: &str = r##"plugin_units_do() {
+  local words=1 unit name
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  # The id has the shape every instance id has, so no glob or empty id makes
+  # a unit name that matches units of other instances.
+  [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
+  for unit in "${@:words+1}"; do
+    for name in "${plugin_unit_names[@]}"; do
+      [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
+    done
+    return 2
+  done
+  systemctl "$@" >/dev/null 2>&1
+}"##;
+
+/// `plugin_dropins_write` as read at the tag.
+const BOOTSTRAP_PLUGIN_DROPINS_WRITE: &str = r##"plugin_dropins_write() { # <user>
+  local user=$1 u files=() script mark out
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+umask 022
+t=$1
+g=$2
+shift 2
+for f; do
+  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) ;;
+      *) echo "$f"; exit 3 ;;
+    esac
+  fi
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+done
+EOF
+  )
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
+    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
+}"##;
+
+/// `plugin_dropins_clear` as read at the tag.
+const BOOTSTRAP_PLUGIN_DROPINS_CLEAR: &str = r##"plugin_dropins_clear() { # <user> <home> <id>
+  local user=$1 u files=() out mark script line removed=0
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+m=$1
+g=$2
+shift 2
+for f; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$m"*) rm -f -- "$f" 2>/dev/null && echo "- $f" && continue ;;
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) continue ;;
+    esac
+  fi
+  echo "+ $f"
+done
+EOF
+  )
+  if ! out=$(plugin_as "$user" "$script" "$(plugin_mark "$3")" "$mark" "${files[@]}"); then
+    echo "bootstrap: could not clear the drop ins of $user as $user; remove by hand, as $user, each tehas-adapter.conf in ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user that names $plugin_var/$3/sock, then a daemon-reload of $user's user manager"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case $line in
+      "- "*) removed=1 ;;
+      "+ "*) echo "bootstrap: left ${line#+ } of $user: bootstrap.sh did not write it for the instance $3, or $user cannot remove it; remove it as $user if it names $plugin_var/$3/sock" ;;
+    esac
+  done <<<"$out"
+  [ "$removed" = 0 ] ||
+    echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+}"##;
+
+/// The installer the create runs prepares the host with the release's
+/// own `bootstrap.sh root <user>`, on every run and so again on a host
+/// the first run already prepared: a rerun at its tag converges to the
+/// same state. Each state-changing step of that root part is either
+/// skipped by its guard or redone to the same end. The redo steps run
+/// on every rerun and end where the first run ended: `apt-get update`
+/// and `apt-get install` of the one package list, `usermod -aG docker`,
+/// which keeps a member a member, `loginctl enable-linger` and
+/// `systemctl enable --now docker`, each the command that leaves an
+/// already-ready host as it was. The skipped steps are the proof of the
+/// vendored bytes of the real script at the pinned tag, no stub: the
+/// user is made only when `id` says it is missing, the cgroup-driver
+/// step returns at once when Docker already uses the systemd driver,
+/// the slice is skipped whole when its three files equal what is
+/// installed and systemd has read them, and the plugin part makes each
+/// group, user, directory, unit, rule and drop in only when that result
+/// is not yet in place, each guard read inside the function that owns
+/// the step it guards and standing before it. Every function the root
+/// part runs that changes the host is pinned whole below, header to
+/// closing brace, so a later tag cannot move a guard unread
+/// (tehas-app/tehas-industry#2701).
 #[test]
-fn the_vendored_bootstrap_root_part_run_again_at_its_tag_takes_no_step_twice() {
+fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     let tag = pinned_tag();
     let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
     assert!(
@@ -8273,114 +8627,239 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_takes_no_step_twice() {
         "the manifest names this file, so the vendored bytes are the tag's"
     );
     let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
+    // Every function the root part runs that changes the host, pinned
+    // whole: a later pull that moves a guard, deadens one, or sets a
+    // step down beside one changes these bytes and must be read again
+    // before the claims below are made of the root part.
+    for (name, read) in [
+        ("do_root", BOOTSTRAP_DO_ROOT),
+        ("docker_systemd_driver", BOOTSTRAP_DOCKER_SYSTEMD_DRIVER),
+        ("slice_install", BOOTSTRAP_SLICE_INSTALL),
+        ("plugin_apply", BOOTSTRAP_PLUGIN_APPLY),
+        ("plugin_record", BOOTSTRAP_PLUGIN_RECORD),
+        ("plugin_units_do", BOOTSTRAP_PLUGIN_UNITS_DO),
+        ("plugin_dropins_write", BOOTSTRAP_PLUGIN_DROPINS_WRITE),
+        ("plugin_dropins_clear", BOOTSTRAP_PLUGIN_DROPINS_CLEAR),
+    ] {
+        let span = bootstrap_fn(bootstrap, name);
+        assert!(
+            span == read,
+            "the root part of the vendored bootstrap changed at {tag}: \
+             {name} differs from the bytes read at the tag and must be \
+             read again for a rerun to converge"
+        );
+    }
+    let root = bootstrap_fn(bootstrap, "do_root");
+    let driver = bootstrap_fn(bootstrap, "docker_systemd_driver");
+    let slice = bootstrap_fn(bootstrap, "slice_install");
+    let apply = bootstrap_fn(bootstrap, "plugin_apply");
+    let dropins = bootstrap_fn(bootstrap, "plugin_dropins_write");
     // The user is made only when `id` says it is missing: a rerun takes
     // the account as it is.
-    assert!(
-        bootstrap.contains(
-            r#"if ! id "$user" >/dev/null 2>&1; then
-    useradd -m -s /bin/bash "$user""#
-        ),
-        "the root part would make the user again on a rerun: {tag}"
+    guarded(
+        root,
+        r#"if ! id "$user" >/dev/null 2>&1; then"#,
+        r#"useradd -m -s /bin/bash "$user""#,
+        "the root part would make the user again on a rerun",
     );
-    // The packages: one list, installed by the command that ends with the
-    // same set present when they already are: a redo to the same end.
-    assert!(
-        bootstrap.contains(
-            r#"  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}""#
-        ),
-        "the root part installs its packages by another word: {tag}"
+    // The packages: one list, installed by the command that ends with
+    // the same set present when they already are, and the four other
+    // steps of the root part that a rerun takes again to the same end.
+    for step in [
+        "apt-get update -qq",
+        r#"apt-get install -y -qq "${packages[@]}""#,
+        r#"usermod -aG docker "$user""#,
+        r#"loginctl enable-linger "$user""#,
+        "systemctl enable --now docker",
+    ] {
+        within(
+            root,
+            step,
+            &format!("the root part no longer redoes {step} to the same end"),
+        );
+    }
+    // The plugin part plans before anything changes and then applies,
+    // inside the root part.
+    let (planned, applied) = (
+        root.find(r#"plugin_plan "$user""#)
+            .expect("the root part plans"),
+        root.find(r#"plugin_apply "$user""#)
+            .expect("the root part applies"),
     );
-    // The docker group goes in with the append flag, so a member of the
-    // group stays one, and the group holds the same accounts after two
-    // runs as after one.
     assert!(
-        bootstrap.contains(r#"usermod -aG docker "$user""#),
-        "the docker group is not added by an append: {tag}"
-    );
-    // Lingering and Docker's enablement, each by the command that changes
-    // nothing when it is already on: a redo to the same end.
-    assert!(
-        bootstrap.contains(r#"loginctl enable-linger "$user""#)
-            && bootstrap.contains("systemctl enable --now docker"),
-        "the root part enables something by another word: {tag}"
+        planned < applied,
+        "the root part applies before it plans: {tag}"
     );
     // The cgroup driver: the step returns at once when Docker already
     // runs on the systemd driver, so daemon.json is written and Docker
     // restarted only by a run that still owes the change.
-    assert!(
-        bootstrap.contains(r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#),
-        "the cgroup driver step has no answer for a host already on systemd: {tag}"
+    guarded(
+        driver,
+        r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#,
+        r#"install -m 644 "$tmp" "$daemon_json""#,
+        "the cgroup-driver step writes daemon.json before it asks",
     );
-    // The slice: all three files are compared with what is installed, and
-    // when all equal and systemd has read them the part returns without
-    // writing, reloading or starting anything.
-    assert!(
-        bootstrap.contains(
-            r#"if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi"#
-        ) && bootstrap.contains(
-            r#"if [ "$all_equal" = yes ] && slice_loaded; then
-    echo "bootstrap: slice part already in place"
-    return 0"#
+    guarded(
+        driver,
+        r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#,
+        "systemctl restart docker",
+        "the cgroup-driver step restarts Docker before it asks",
+    );
+    // The slice: all three files are compared with what is installed,
+    // and when all equal and systemd has read them the part returns
+    // without writing, reloading or starting anything.
+    within(
+        slice,
+        r#"if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi"#,
+        "the slice part no longer compares its three files with what is installed",
+    );
+    for (step, why) in [
+        (
+            r#"install -D -m 644 "${part%% *}" "${part##* }""#,
+            "the slice writes a file again before it asks whether it is in place",
         ),
-        "the slice part is written again without asking whether it is in place: {tag}"
-    );
-    // The plugin part plans before anything changes and then applies,
-    // where every step is skipped when its result is in place.
-    assert!(
-        bootstrap.contains(
-            r#"  plugin_plan "$user"
-  plugin_apply "$user""#
-        ) && bootstrap.contains("Each step is skipped when its result is"),
-        "the plugin part does not claim its steps skip when in place: {tag}"
-    );
+        (
+            "systemctl daemon-reload",
+            "the slice reloads the manager again before it asks whether it is in place",
+        ),
+        (
+            "systemctl start tehas.slice",
+            "the slice starts the slice again before it asks whether it is in place",
+        ),
+    ] {
+        guarded(
+            slice,
+            r#"if [ "$all_equal" = yes ] && slice_loaded; then"#,
+            step,
+            why,
+        );
+    }
     // The instance's group and its two system users: made only when the
-    // account or the group is not there yet.
-    assert!(
-        bootstrap.contains(r#"[ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id""#),
-        "the plugin group is made without asking whether it is there: {tag}"
+    // account or the group is not there yet, and the login user joins
+    // the group only when it is not already one of its members.
+    guarded(
+        apply,
+        r#"[ -n "$(group_of "tehas-$id")" ] ||"#,
+        r#"groupadd --system "tehas-$id""#,
+        "the instance's group is made without asking whether it is there",
     );
-    assert!(
-        bootstrap.contains(
-            r#"[ -n "$(passwd_of "tehas-$role-$id")" ] ||
-      useradd --system"#
-        ),
-        "a plugin user is made without asking whether it is there: {tag}"
+    guarded(
+        apply,
+        r#"[ -n "$(passwd_of "tehas-$role-$id")" ] ||"#,
+        "useradd --system",
+        "a plugin user is made without asking whether it is there",
+    );
+    guarded(
+        apply,
+        r#"*",$user,"*) ;;"#,
+        r#"usermod -aG "tehas-$id" "$user""#,
+        "the login user is added to the instance's group again without asking",
     );
     // The instance's folders: made once, and given their owner and mode
     // only when what stands there differs from the plan.
-    assert!(
-        bootstrap.contains(r#"[ -d "$d" ] || mkdir "$d""#)
-            && bootstrap.contains(r#"[ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d""#)
-            && bootstrap.contains(r#"[ "${o##* }" = "$mode" ] || chmod "$mode" "$d""#),
-        "a plugin folder is changed again without asking what it is: {tag}"
+    guarded(
+        apply,
+        r#"[ -d "$d" ] ||"#,
+        r#"mkdir "$d""#,
+        "a plugin folder is made without asking whether it is there",
+    );
+    guarded(
+        apply,
+        r#"[ "${o% *}" = "$uid $gid" ] ||"#,
+        r#"chown "$owner:$group" "$d""#,
+        "a plugin folder is owned again without asking what it is",
+    );
+    guarded(
+        apply,
+        r#"[ "${o##* }" = "$mode" ] ||"#,
+        r#"chmod "$mode" "$d""#,
+        "a plugin folder is set again without asking what it is",
     );
     // The units and the sudoers rule: each written only when its text
     // differs from what the template renders, the manager reloaded and
     // the units enabled only by a run that wrote something or finds a
     // unit not enabled.
-    assert!(
-        bootstrap.contains(r#"cmp -s "$tmp" "$want" && continue"#)
-            && bootstrap.contains(r#"if ! cmp -s "$tmp" "$want"; then"#)
-            && bootstrap.contains(r#"plugin_units_do is-enabled --quiet "$unit" || changed=1"#)
-            && bootstrap.contains(r#"if [ "$changed" = 1 ]; then"#),
-        "a unit or the rule is written and enabled again without asking: {tag}"
+    guarded(
+        apply,
+        r#"cmp -s "$tmp" "$want" && continue"#,
+        r#"install -D -m 644 "$tmp" "$want""#,
+        "a unit is written without asking whether its text differs",
     );
-    // The login user joins the instance's group only when it is not
-    // already one of its members.
-    assert!(
-        bootstrap.contains(
-            r#"case ",$(group_of "tehas-$id" | cut -d: -f4)," in
-    *",$user,"*) ;;"#
-        ),
-        "the login user is added to the instance's group again without asking: {tag}"
+    guarded(
+        apply,
+        r#"if ! cmp -s "$tmp" "$want"; then"#,
+        r#"install -D -m 440 "$tmp" "$want""#,
+        "the sudoers rule is written without asking whether it says this",
     );
-    // The caller drop ins: written only when the text differs, and put in
-    // place by one rename, so a rerun leaves each file standing untouched.
+    guarded(
+        apply,
+        r#"plugin_units_do is-enabled --quiet "$unit" || changed=1"#,
+        r#"if [ "$changed" = 1 ]; then"#,
+        "the manager is reloaded and the units enabled without asking what is enabled",
+    );
+    // The caller drop ins: written only when the text differs, and put
+    // in place by one rename, so a rerun leaves each file standing
+    // untouched.
+    guarded(
+        dropins,
+        r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#,
+        r#"mv -f -- "$f.new" "$f""#,
+        "a drop in is written again without asking whether it says this",
+    );
+}
+
+/// The span of the shell function `name` in `script`: its `name() {`
+/// header line to the first line that closes it, a `}` at column 0. The
+/// bytes of the function, found by its header and never by a line
+/// number, so the pins read wherever the function stands in the file.
+fn bootstrap_fn<'t>(script: &'t str, name: &str) -> &'t str {
+    let header = format!("{name}() {{");
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut offset = 0;
+    for line in script.split_inclusive('\n') {
+        match start {
+            None => {
+                if line.starts_with(&header) {
+                    start = Some(offset);
+                }
+            }
+            Some(_) => {
+                if line == "}" || line == "}\n" {
+                    end = Some(offset + line.len());
+                    break;
+                }
+            }
+        }
+        offset += line.len();
+    }
+    let (Some(start), Some(end)) = (start, end) else {
+        panic!("the vendored bootstrap.sh holds no function {name}() closed by a }} at column 0");
+    };
+    // The closing line's own newline is not part of the span.
+    script[start..end]
+        .strip_suffix('\n')
+        .unwrap_or(&script[start..end])
+}
+
+/// The step lies in `span`, and its guard lies in the same span before
+/// it: the guard holds the step, it does not merely share the file
+/// with it.
+fn guarded(span: &str, guard: &str, step: &str, why: &str) {
+    let (Some(guard), Some(step)) = (span.find(guard), span.find(step)) else {
+        panic!(
+            "{why}: guard {guard:?} and step {step:?} do not both lie in the function that owns them"
+        );
+    };
+    assert!(guard < step, "{why}: the step stands before its guard");
+}
+
+/// The step lies in `span`: a redo the law reads inside its own
+/// function.
+fn within(span: &str, step: &str, why: &str) {
     assert!(
-        bootstrap.contains(r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#)
-            && bootstrap.contains(r#"mv -f -- "$f.new" "$f""#),
-        "a drop in is written again without asking whether it says this: {tag}"
+        span.contains(step),
+        "{why}: {step:?} is not in the function that owns it"
     );
 }
 
