@@ -1368,3 +1368,64 @@ fn a_store_from_before_the_claim_time_gains_the_column() {
         "the old row reads as aged and the press may go"
     );
 }
+
+/// A claim on a loaded machine waits for the write lock instead of
+/// failing. A second connection takes the write lock with BEGIN
+/// IMMEDIATE and holds it for six seconds, past the few seconds the
+/// store waited by, while the main thread's claim of a fresh key waits
+/// on the first connection: the claim must answer Claimed once the
+/// writer lets go, and it must have waited, so the law also asks that
+/// it took over five seconds. A claim that never comes back is a
+/// failure, never a hang: a watchdog ends the whole run sixty seconds
+/// after the claim began.
+#[test]
+fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
+    let d = dir();
+    let p = d.join("chat.db");
+    let s = open(&p);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let p2 = p.clone();
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        let w = rusqlite::Connection::open(&p2).map_err(|e| format!("writer open: {e}"))?;
+        w.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("writer begin: {e}"))?;
+        locked_tx
+            .send(())
+            .map_err(|_| "the writer lost the main thread".to_owned())?;
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        w.execute_batch("COMMIT")
+            .map_err(|e| format!("writer commit: {e}"))?;
+        Ok(())
+    });
+    locked_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the second connection took the write lock");
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_err()
+        {
+            eprintln!("the claim did not return within sixty seconds");
+            std::process::abort();
+        }
+    });
+    let started = std::time::Instant::now();
+    let got = s.claim("alpha", 7, "ann", "chat-held", 1_000_000, false);
+    let waited = started.elapsed();
+    let _ = done_tx.send(());
+    watchdog.join().unwrap();
+    writer
+        .join()
+        .unwrap()
+        .expect("the writer held the lock and committed");
+    match got {
+        Ok(CommentKey::Claimed) => {}
+        Ok(other) => panic!("the claim of a fresh key answered {other:?}, not Claimed"),
+        Err(e) => panic!("the claim failed while a writer held the lock: {e}"),
+    }
+    assert!(
+        waited > std::time::Duration::from_secs(5),
+        "the claim answered after {waited:?}: it did not wait for the writer"
+    );
+}
