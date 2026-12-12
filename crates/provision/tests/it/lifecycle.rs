@@ -5498,6 +5498,44 @@ async fn an_upgrade_stops_naming_a_label_the_read_does_not_hold() {
     );
 }
 
+/// A repository that spells one of tehas's labels differently from the
+/// table, `Epic` where the table says `epic`, holds the row all the same:
+/// the site compares a label name ignoring ASCII case, and `prepare`
+/// leaves the case the project's label has and sends nothing for it. The
+/// read back agrees, so the upgrade the port's own check allowed stands:
+/// the factory is undrained at its end.
+#[tokio::test]
+async fn an_upstream_upgrade_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone()
+{
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epic").expect("Epic is a mark name"),
+    ));
+    f.labels.hold(held);
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "the factory was undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once: {:#?}",
+        f.labels.asks()
+    );
+}
+
 /// On the direct path, with no upstream named, an upgrade asks nothing of
 /// the labels: neither the write nor the read, not even a site on the
 /// factory's repository.

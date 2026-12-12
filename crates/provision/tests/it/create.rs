@@ -7853,6 +7853,66 @@ fn a_create_stops_naming_a_label_the_read_does_not_hold() {
     );
 }
 
+/// A repository that spells one of tehas's labels differently from the
+/// table, `Epic` where the table says `epic`, holds the row all the same:
+/// the site compares a label name ignoring ASCII case, and `prepare`
+/// leaves the case the project's label has and sends nothing for it. The
+/// read back agrees, so the create the port's own check allowed stands:
+/// the factory is set up and reaches its end.
+#[test]
+fn an_upstream_create_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epic").expect("Epic is a mark name"),
+    ));
+    fake.labels.hold(held);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    assert_eq!(fake.labels.prepares(), 1, "the write is asked once");
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "the create set the factory up: {calls:#?}"
+    );
+}
+
+/// A label that differs in more than case is no row of the table: where
+/// the read holds `Epick` and no `epic`, the create still stops naming
+/// `epic`, as it does for a row that is absent outright.
+#[test]
+fn a_create_stops_naming_a_label_that_differs_in_more_than_case() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epick").expect("Epick is a mark name"),
+    ));
+    fake.labels.hold(held);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("epic"), "the lacking row is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
 /// A create of a fresh machine from a checkout, beside a named listener,
 /// the kit's words open, with the factory's client files: the adapter
 /// upstream's path from a checkout.
