@@ -1002,9 +1002,7 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
     let started = std::time::Instant::now();
     let outcome = racing_reclaims(&d.join("chat.db"), Some((3, 1)));
     let ended = started.elapsed();
-    let e = outcome
-        .err()
-        .expect("the racer made to fail ends the race with an error");
+    let e = outcome.expect_err("the racer made to fail ends the race with an error");
     assert!(e.contains("made to fail"), "{e}");
     assert!(
         ended < std::time::Duration::from_secs(60),
