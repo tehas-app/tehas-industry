@@ -3890,6 +3890,53 @@ fn plugins_step<R: Runner>(
     }
 }
 
+/// The unit of the factory user's own systemd manager: the dispatcher,
+/// the cycles, the MCP server and the plugin gate are user units of it,
+/// and they take their groups when it starts them.
+fn user_manager_unit(uid: u32) -> String {
+    format!("user@{uid}.service")
+}
+
+/// Restart the factory user's systemd manager after the root step of a
+/// create on the adapter upstream's path (#2682). The root step has just
+/// put the factory's user in the instance group, which a step run with
+/// `runuser` takes fresh but the manager keeps from its own start: a
+/// manager that started before the root step leaves every user unit of
+/// the factory outside the group, unable to reach the adapter host. A
+/// create restarts the manager whenever it runs: on a machine the create
+/// has just made this stops nothing of value, and it is the same whether
+/// linger is on or off. A manager that does not run is left alone: a unit
+/// takes its groups when it starts, and nothing here starts a manager. A
+/// restart that fails stops the create, naming the unit.
+fn restart_user_manager<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let ids = ids(runner, m)?;
+    let unit = user_manager_unit(ids.uid);
+    if !manager_is_running(runner, m, &unit)? {
+        return Ok(());
+    }
+    let step = root_step(
+        m,
+        &format!("restart {unit}, the factory user's systemd manager"),
+        &["systemctl", "restart", &unit],
+    )?;
+    run_steps(runner, &[step], say)
+}
+
+/// Whether the machine says the factory user's manager runs now. The word
+/// decides, not the exit: `is-active` says `inactive` and answers its own
+/// code with it, and a manager that does not run is none to restart.
+fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<bool, String> {
+    let asked = format!("ask whether {unit} is active");
+    let ran = m
+        .ask_root(runner, "systemctl", &["is-active", unit])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    Ok(String::from_utf8_lossy(&ran.stdout).trim() == "active")
+}
+
 /// Whether tehas `release` takes what the vendored kit's words open: it is
 /// at or past the kit's tag. The words are the kit's, not the live
 /// factory's `tehas api`, so an older release is taken not to, and a tag
@@ -4302,6 +4349,17 @@ pub fn install<R: Runner>(
                         &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
                         say,
                     )?;
+                }
+                if first && !upgrade {
+                    // The root step has just put the factory's user in the
+                    // instance group, which alone may open the adapter
+                    // host's sockets of the instance. The user's own
+                    // systemd manager keeps the groups it started with,
+                    // so its units (the dispatcher, the cycles, the MCP
+                    // server and the plugin gate) reach none of them
+                    // until it runs again (#2682). It runs before the ids
+                    // are asked and before any step runs as the user.
+                    restart_user_manager(runner, &m, say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)
