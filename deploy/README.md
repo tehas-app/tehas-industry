@@ -1092,9 +1092,10 @@ a resumed upgrade runs that update again first, and an upgrade whose own
 update failed stops there, drained and named by the update, running no
 step of the release. A create always runs the
 release's installer, which renders the unit itself, so a create runs no
-root step. What `~/tehas/current` points at decides nothing: the link is
-a link under the factory's own home, and nothing a login user can write
-decides what root runs. This holds whether the factory is on the path,
+root step. What `~/tehas/current` points at decides nothing of what root
+runs: the link is under the factory's own home, and the update its tehas
+runs tells only when root runs the checked step. Nothing a login user
+can write decides what root runs. This holds whether the factory is on the path,
 moves onto it, changes its address, pins or client paths, leaves it, or
 was never on it. With the word listed `factory upgrade
 --no-drain` is refused with 64 before anything is asked or touched, since
