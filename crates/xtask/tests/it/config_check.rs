@@ -173,6 +173,37 @@ fn an_instance_that_does_not_load_fails_with_its_reason() {
     );
 }
 
+/// The load refuses a factory's own `instance.env` that holds the login
+/// line, the fifth of the adapter upstream's block and industry's to
+/// write, and the config check fails the instance with the load's
+/// reason: a hand written `TEHAS_BOT_LOGIN` stops the check by name,
+/// never by value, before a render would write anything.
+#[test]
+fn an_instance_holding_the_login_line_fails_with_the_load_s_reason() {
+    let dir = checkout(&["example-org"]);
+    let env = dir.join("example-org/factories/web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, format!("{text}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
+    assert!(checked.failed);
+    assert!(
+        checked.lines.iter().any(|l| {
+            l.starts_with("fail example-org:")
+                && l.contains("factories/web/instance.env")
+                && l.contains("TEHAS_BOT_LOGIN is industry's to write")
+                && l.contains("take it out")
+        }),
+        "{:#?}",
+        checked.lines
+    );
+    assert!(
+        !checked.lines.iter().any(|l| l.contains("hand[bot]")),
+        "{:#?}",
+        checked.lines
+    );
+}
+
 /// Each factory loaded has its own line, in name order, before its
 /// instance's, so the lines show what the check covered.
 #[test]

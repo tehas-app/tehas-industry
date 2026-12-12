@@ -9262,6 +9262,45 @@ fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
     }
 }
 
+/// The login the gateway's minted tokens act as is industry's to write
+/// too, as the fifth line of the adapter upstream's block: a factory's
+/// own `instance.env` that sets `TEHAS_BOT_LOGIN` is refused by the load
+/// and by the push alike, by name and never by value, in every plain
+/// spelling the four are refused in: an assignment, an `export` with or
+/// without quotes, and a comment holding the name.
+#[test]
+fn a_hand_written_bot_login_line_is_refused_by_name() {
+    refused_by_the_load_and_the_push(&[
+        ("TEHAS_BOT_LOGIN=hand[bot]".to_owned(), &["TEHAS_BOT_LOGIN"]),
+        (
+            "export TEHAS_BOT_LOGIN=hand[bot]".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "export \"TEHAS_BOT_LOGIN=hand[bot]\"".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "# TEHAS_BOT_LOGIN is industry's fifth line".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+    ]);
+}
+
+/// The refusal reads the factory's own text, never what the push writes:
+/// with the line open for industry and a factory text that holds no
+/// `TEHAS_BOT_LOGIN` of its own, the pushed file still carries industry's
+/// fifth line, byte for byte as before, and no refusal stops that push.
+#[test]
+fn industry_writes_the_fifth_line_its_own_refusal_never_reads() {
+    let out = push_upstream(ENV, Some(&industry_pair()), Some("acme-industry[bot]")).unwrap();
+    assert!(
+        out.contains("\nTEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n"),
+        "{out}"
+    );
+    assert!(!out.contains("take it out"), "{out}");
+}
+
 /// What the refusal of a line the push would join to another says after
 /// its number.
 const JOINED: &str = "ends in a backslash, and the push, which takes out carriage returns and the lines industry sets, would join it to a line it does not go on to here; take the backslash out";

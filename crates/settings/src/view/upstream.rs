@@ -735,6 +735,9 @@ fn private_key_labelled(pem: &[u8]) -> Result<bool, String> {
 
 /// The upstream names a factory may not set, the longest first, so a
 /// refusal names the longest of them the text holds where it matched.
+/// The fifth refused name, [`BOT_LOGIN`], shares no prefix with these,
+/// so the scan of the shared prefix below never reaches it and
+/// [`upstream_in_env`] looks for it whole in the plain text.
 const REFUSED_NAMES: [&str; 4] = [
     "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
     "TEHAS_ADAPTER_UPSTREAM_CERT",
@@ -744,10 +747,14 @@ const REFUSED_NAMES: [&str; 4] = [
 
 /// Why a factory's own `instance.env` may not carry what it sets of the
 /// adapter upstream's settings, `TEHAS_ADAPTER_UPSTREAM` and every name
-/// that begins so, one reason a name, naming it and never its value:
-/// industry writes the upstream from `[gateway]` ([`adapter_upstream`]),
-/// and the client certificate's are not a factory's to set by hand
-/// either.
+/// that begins so, and `TEHAS_BOT_LOGIN`, the fifth line of that block,
+/// one reason a name, naming it and never its value: industry writes the
+/// upstream from `[gateway]` ([`adapter_upstream`]), the client
+/// certificate's are not a factory's to set by hand either, and the
+/// login the gateway's minted tokens act as is industry's to write too,
+/// beside the four and only when the kit opens the word that loads it
+/// ([`bot_login_line`]). The refusal reads the factory's own text, never
+/// what the push appends: the line industry writes itself passes.
 ///
 /// The threat model is the factory's own for this file (tehas-factory
 /// `console/ops/src/config.rs`): instance.env is the operator's own code,
@@ -756,9 +763,10 @@ const REFUSED_NAMES: [&str; 4] = [
 /// grammar to do so: once quotes, backslash newlines and carriage returns
 /// are taken out, any text that holds `TEHAS_ADAPTER_UPSTREAM` is refused,
 /// an assignment, an `export`, a `declare` or a `readonly` naming it, an
-/// `eval`, a value, a comment and a here document alike. A name the shell
-/// builds from pieces the text does not hold whole (a backslash inside it,
-/// an ANSI-C string, a variable) is a crafted file, and passes. The
+/// `eval`, a value, a comment and a here document alike, and any text
+/// that holds `TEHAS_BOT_LOGIN` the same. A name the shell builds from
+/// pieces the text does not hold whole (a backslash inside it, an ANSI-C
+/// string, a variable) is a crafted file, and passes. The
 /// refusal names the longest of [`REFUSED_NAMES`] the text holds where it
 /// matched, and nothing after it. The load refuses the factory for any,
 /// and so does the push ([`instance_env`](crate::view::instance_env)).
@@ -768,7 +776,7 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
         .filter(|c| !matches!(c, '\'' | '"' | '\r'))
         .collect();
     let plain = plain.replace("\\\n", "");
-    let names: std::collections::BTreeSet<&str> = plain
+    let mut names: std::collections::BTreeSet<&str> = plain
         .match_indices(UPSTREAM)
         .map(|(at, _)| {
             REFUSED_NAMES
@@ -777,6 +785,11 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
                 .unwrap_or(UPSTREAM)
         })
         .collect();
+    // The fifth name shares no prefix with the four, so the scan above
+    // never reaches it: the plain text holds it whole, or does not.
+    if plain.contains(BOT_LOGIN) {
+        names.insert(BOT_LOGIN);
+    }
     names
         .into_iter()
         .map(|name| {
