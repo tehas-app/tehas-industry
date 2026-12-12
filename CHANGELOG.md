@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- `industry factory upgrade --tag` on a host no longer stops at its check of the settings checkout (#2710): the check asked runuser of the machine for every caller, and util-linux's runuser refuses every caller that is not root, its own user among them, so the elevated run of the command, which is the industry user, stopped there. As the industry user the check runs git itself, root still checks through runuser and is decided before any question to the host, and any other user is refused by name, told who it runs as, who the user is, its uid where the host answers it, and to run the command with sudo or as that user.
+
 - An x86_64 host with no tehas now gets the tehas front v2.1.0-beta.2 as `/usr/local/bin/tehas` (was v2.0.0), put in place by `init` and every upgrade, so a fresh host has a `tehas` to type; a host on another architecture still gets none, and init says tehas has no front for it (#2594).
 
 - A press on a busy machine waits for the workshop store instead of failing with database is locked, and pages keep answering while it waits (#2699).
