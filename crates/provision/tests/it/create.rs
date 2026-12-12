@@ -4785,17 +4785,29 @@ fn in_a_session_of_its_own() {
             // a loaded host delivers late, and no waiting by the test could
             // bring the mark back then.
             // The ready line carries whether the shell entered with its
-            // SIGINT ignored, from bit 2 of its own SigIgn mask: the wait
-            // names that in its failure, so a child that never heard the
-            // key says why it could not have heard it.
+            // SIGINT ignored, from the SIGINT bit of its SigIgn mask
+            // (value 2: signal N sits at bit N minus 1): the wait names
+            // that in its failure, so a child that never heard the key
+            // says why it could not have heard it. Only the last hex
+            // digit of the mask is read, since signal 2 is value 2 of the
+            // lowest hex digit: a mask with bit 63 set cannot saturate
+            // dash's 64 bit arithmetic then. A mask that is not hex
+            // digits leaves ign=unknown, rather than killing the shell
+            // before its ready line.
             let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; \
                           echo heard >/dev/tty; exit 0' INT; \
                           trap '' HUP; \
                           ign=unknown; \
                           mask=$(grep SigIgn /proc/$$/status 2>/dev/null | awk '{print $2}'); \
-                          if [ \"$mask\" != \"\" ]; then \
-                            if [ $((0x$mask & 2)) = 0 ]; then ign=no; else ign=yes; fi; \
-                          fi; \
+                          case \"$mask\" in \
+                            '' | *[!0-9a-fA-F]*) : ;; \
+                            *) \
+                              d=${mask#\"${mask%?}\"}; \
+                              case \"$d\" in \
+                                2|3|6|7|a|b|e|f|A|B|E|F) ign=yes ;; \
+                                *) ign=no ;; \
+                              esac ;; \
+                          esac; \
                           echo \"ready sigint=$ign\" >/dev/tty; \
                           while :; do sleep 0.1; done";
             // `env --default-signal` (GNU coreutils 8.31 and later)
