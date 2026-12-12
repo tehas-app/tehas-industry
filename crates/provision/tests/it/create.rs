@@ -8217,9 +8217,10 @@ fn a_refused_prepare_stops_an_upstream_create_from_a_checkout_before_the_install
 const MANAGER: &str = "user@1001.service";
 
 /// With the word open, a create on the path whose manager runs restarts
-/// it after the root step and before `tehas setup`: the user units take
-/// their groups when the manager starts them, and a manager that started
-/// before the root step put the factory's user in the instance group
+/// it after the release's installer and before `tehas setup`: the user
+/// units take their groups when the manager starts them, and a manager
+/// that started before the installer put the factory's user in the
+/// instance group
 /// leaves them all outside it. The question and the restart each name
 /// the unit of the factory user's own manager, and one restart runs.
 #[test]
@@ -8234,12 +8235,12 @@ fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step()
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
     let at = |part: &str| call_at(&calls, part);
-    let plugins = at("/bootstrap.sh plugins tehas");
+    let installed = at(&installer());
     let asked = at(&format!("systemctl is-active {MANAGER}"));
     let restart = at(&format!("systemctl restart {MANAGER}"));
     let setup = at("/bin/tehas setup ");
     assert!(
-        plugins < asked && asked < restart && restart < setup,
+        installed < asked && asked < restart && restart < setup,
         "{calls:#?}"
     );
     assert_eq!(
@@ -8287,7 +8288,7 @@ fn on_the_path_a_create_leaves_a_manager_that_does_not_run_alone() {
 /// not take it), a create runs no question of the manager at all: neither
 /// the question of its state nor of its main pid, and no restart, even
 /// where the very same machine would answer that the manager runs. The
-/// plain root step it does get runs as before. The on-path arm of the
+/// release's installer it does get runs as before. The on-path arm of the
 /// same question shows what the off-path one is held from: with the
 /// upstream named and the manager answering `active`, the restart runs.
 #[test]
@@ -8305,10 +8306,8 @@ fn with_no_upstream_named_a_create_asks_nothing_of_the_manager() {
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
     assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
-        "the root step still runs: {calls:#?}"
+        calls.iter().any(|c| c.contains(&installer())),
+        "the release's installer still runs: {calls:#?}"
     );
     for part in [
         "systemctl is-active",
