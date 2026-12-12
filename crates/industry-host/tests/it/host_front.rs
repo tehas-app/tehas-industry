@@ -44,6 +44,39 @@ fn the_pin_this_program_carries_reads() {
     assert_eq!(p.file, format!("tehas-front-{}-linux-x86_64", p.tag));
 }
 
+/// A fresh host install goes through the pin this program carries, as
+/// `init` does, so the version a host gets is the one `cargo xtask tehas
+/// front` pinned. The tag is named here once on purpose: moving the pin
+/// without looking at what the host will install turns this red.
+#[test]
+fn a_fresh_host_install_takes_the_version_the_pin_names() {
+    let d = testing::TestDir::new("industry-front-carried");
+    let l = Layout::under(d.path());
+    let carried = pinned().unwrap();
+    assert_eq!(
+        carried.tag, "v2.1.0-beta.2",
+        "the front industry puts on a host"
+    );
+    // The tag and the file name come from the carried pin. Its hash is
+    // this test's own, since the fake release holds the bytes below and
+    // not the real front; `init` passes `pinned()` unchanged.
+    let pin = Pin {
+        sha256: sha(BODY),
+        ..carried
+    };
+    let h = host(&pin.tag, BODY);
+    let said = install(&h, &l, &pin, "x86_64").unwrap();
+    assert!(
+        said.unwrap()
+            .contains(&format!("the front of tehas {}", pin.tag))
+    );
+    assert_eq!(link(&l), Path::new("../lib/industry").join(&pin.file));
+    assert_eq!(
+        std::fs::read_to_string(dir(&l).join(&pin.file)).unwrap(),
+        BODY
+    );
+}
+
 #[test]
 fn a_pin_of_another_shape_is_refused() {
     let good = format!(
