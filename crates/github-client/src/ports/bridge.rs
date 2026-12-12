@@ -147,7 +147,15 @@ impl Handles {
 /// One host command's check of tehas's labels on `h`'s project: every one
 /// of them made or put back as the table gives it, by the tickets port's
 /// `prepare` under the App's agent, and then the marks read of the same
-/// handle held row by row against the table. Ok: the table's labels the
+/// handle held row by row against the table. A row is held when the read
+/// names it, its name compared ignoring ASCII case: the table's names and
+/// every mark name are ASCII, so ASCII case is the whole fold here. The
+/// site compares a label name that way, and `prepare` keeps the case the
+/// project's label has, putting right only the colour and the text that
+/// differ, so the read back and `prepare` must agree on case or a
+/// repository that spells a row differently passes `prepare` and then
+/// stops the pass that reads
+/// it back. Ok: the table's labels the
 /// read does not hold, each by its name, empty when it holds every row.
 /// Err: the step's own outcome, the write's or the read's. Nothing is
 /// sent twice by this: `prepare` makes or puts back only what differs, so
@@ -163,7 +171,7 @@ pub fn prepare_labels(h: &Handles) -> Got<Vec<String>> {
         .collect();
     Ok(words::label_colours()
         .map(|(name, _)| name)
-        .filter(|name| !have.iter().any(|have| have.as_str() == *name))
+        .filter(|name| !have.iter().any(|have| have.eq_ignore_ascii_case(name)))
         .map(str::to_owned)
         .collect())
 }

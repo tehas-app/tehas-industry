@@ -319,6 +319,69 @@ fn an_unmark_github_answers_404_is_done_as_one_zero_read_it() {
     all_played(&player);
 }
 
+// A repository may spell a row of the table as `Epic`, which the reads
+// know as its mark. The writes must agree on case with them: the
+// presence checks fold, the DELETE names the label as the ticket holds
+// it, and a mark the read names held sends nothing.
+
+#[test]
+fn an_unmark_of_a_row_held_in_another_case_deletes_the_name_the_ticket_holds() {
+    let (site, player) = played(vec![
+        labels_step(7, open_with(7, &["Epic".to_owned()])),
+        rest(
+            "DELETE",
+            format!("{}/labels/{}", issue_path(7), crate::encoded("Epic")),
+            None,
+            labels_answer(&["bug".to_owned()]),
+        ),
+    ]);
+    assert_eq!(writer(&site).unmark(&key(7), &Mark::Epic), Ok(()));
+    all_played(&player);
+    assert_eq!(writes(&site), 1);
+}
+
+#[test]
+fn a_mark_of_a_row_held_in_another_case_is_done_with_nothing_sent() {
+    let (site, player) = played(vec![labels_step(7, open_with(7, &["Epic".to_owned()]))]);
+    assert_eq!(writer(&site).mark(&key(7), &Mark::Epic), Ok(()));
+    all_played(&player);
+    assert_eq!(writes(&site), 0);
+}
+
+#[test]
+fn a_mark_of_a_row_answered_in_the_repositories_own_case_is_applied() {
+    let label = mark_name(&Mark::Epic);
+    let (site, player) = played(vec![
+        labels_step(7, open(7)),
+        rest(
+            "POST",
+            format!("{}/labels", issue_path(7)),
+            Some(json!({ "labels": [label] }).to_string()),
+            labels_answer(&["Epic".to_owned()]),
+        ),
+    ]);
+    assert_eq!(writer(&site).mark(&key(7), &Mark::Epic), Ok(()));
+    all_played(&player);
+}
+
+#[test]
+fn an_unmark_whose_answer_still_holds_the_row_in_another_case_is_not_applied() {
+    let (site, player) = played(vec![
+        labels_step(7, open_with(7, &["Epic".to_owned()])),
+        rest(
+            "DELETE",
+            format!("{}/labels/{}", issue_path(7), crate::encoded("Epic")),
+            None,
+            labels_answer(&["EPIC".to_owned()]),
+        ),
+    ]);
+    assert_eq!(
+        writer(&site).unmark(&key(7), &Mark::Epic),
+        Err(Outcome::Forbidden)
+    );
+    all_played(&player);
+}
+
 fn close_body(word: &str) -> Option<String> {
     Some(json!({ "state": "closed", "state_reason": word }).to_string())
 }

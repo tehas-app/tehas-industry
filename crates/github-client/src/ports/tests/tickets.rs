@@ -171,6 +171,79 @@ fn ticket_and_history_come_from_one_mapping() {
     assert_eq!(by.kind, tehas_ports::AccountKind::Bot);
 }
 
+/// A label that equals a row of tehas's table ignoring ASCII case is read
+/// as that row's mark, as the site holds one label per name whatever the
+/// case: `Epic` reads as tehas's epic mark, while `epic ` and `epics`,
+/// which no row names, stay the project's own marks by their names.
+#[test]
+fn a_ticket_holding_a_table_label_in_another_case_reads_its_mark() {
+    let mut i = Issue::new(7);
+    i.labels = vec![
+        ("LA_epic".to_owned(), "Epic".to_owned()),
+        ("LA_spaced".to_owned(), "epic ".to_owned()),
+        ("LA_plural".to_owned(), "epics".to_owned()),
+    ];
+    let (site, player) = played(vec![step(ticket_ask(7, None), ok(one(i.json())))]);
+    let t = items(&site)
+        .ticket(&key(7), Depth::Cut { notes: 0 }, None)
+        .expect("the ticket");
+    all_played(&player);
+    assert_eq!(
+        t.digest.marks,
+        [
+            Mark::Epic,
+            Mark::Project(tehas_ports::MarkName::new("epic ").unwrap()),
+            Mark::Project(tehas_ports::MarkName::new("epics").unwrap()),
+        ]
+    );
+}
+
+/// The same read of a timeline: a label event naming a row of the table
+/// in another case is that row's mark, and a name no row names stays a
+/// project's mark by its own name.
+#[test]
+fn a_timeline_event_of_a_table_label_in_another_case_reads_its_mark() {
+    let mut i = Issue::new(7);
+    let alice = user("alice", 101);
+    i.events = vec![
+        event("LabeledEvent", T0, Some(&alice), &label("LA_epic", "Epic")),
+        event(
+            "LabeledEvent",
+            T1,
+            Some(&alice),
+            &label("LA_spaced", "epic "),
+        ),
+        event(
+            "LabeledEvent",
+            T2,
+            Some(&alice),
+            &label("LA_plural", "epics"),
+        ),
+    ];
+    let whole = Window::Whole(ALL_MAX);
+    let answer = one(i.json());
+    let (site, player) = played(vec![
+        step(ticket_ask(7, Some(whole)), ok(answer.clone())),
+        step(
+            body(&history_question(None, whole), &vars(Some(7), Some(None))),
+            ok(answer),
+        ),
+    ]);
+    let mut h = items(&site);
+    h.ticket(&key(7), Depth::All, None).expect("the ticket");
+    let history = h.history(&key(7), whole, None).expect("the history");
+    all_played(&player);
+    let whats: Vec<Happened> = history.items.iter().map(|e| e.what.clone()).collect();
+    assert_eq!(
+        whats,
+        [
+            Happened::Marked(Mark::Epic),
+            Happened::Marked(Mark::Project(tehas_ports::MarkName::new("epic ").unwrap())),
+            Happened::Marked(Mark::Project(tehas_ports::MarkName::new("epics").unwrap())),
+        ]
+    );
+}
+
 #[test]
 fn a_ticket_at_every_depth_holds_the_same_parts_and_blockers() {
     let last = Window::Last(n(2));
