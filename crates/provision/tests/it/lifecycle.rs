@@ -5115,80 +5115,75 @@ async fn a_refused_tarball_of_an_upgrade_runs_no_installer() {
     }
 }
 
-/// The upgrade reaches the same download as `factory create`: when the
-/// install after `tehas update` finds the machine not at the tag, the
-/// release is fetched as the three tarball files only, checked in process
-/// against the vendored key, and the bytes root runs as the installer are
-/// the tarball's member pushed beside the files. No minisign runs.
+/// What `~/tehas/current` points at is a link under the factory's own
+/// home: on an upgrade nothing a login user can write decides what root
+/// runs (tehas-app/tehas-industry#2667). Whether the link claims the tag
+/// or not, the install after `tehas update` runs no installer and fetches
+/// no release of its own: the root step from the release this run checked
+/// runs, byte for byte the same either way.
 #[tokio::test]
-async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone() {
+async fn an_upgrade_runs_the_root_step_whichever_way_the_current_link_points() {
+    for claims in [true, false] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        publish(&f, "v2.31.0");
+        // The link answers for itself: it claims the tag, or it does not.
+        f.port().guest(move |_, run, _, _| {
+            let read = run.who == Who::Root
+                && run.cmd.program() == "sh"
+                && run
+                    .cmd
+                    .args()
+                    .last()
+                    .is_some_and(|a| a.starts_with("test \"$(readlink"));
+            read.then(|| ran(if claims { 0 } else { 1 }, b""))
+        });
+        let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+        assert_eq!(u.code, 0, "{claims}: {}", u.e);
+        assert_eq!(
+            root_step_calls(&u.calls),
+            root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+            "the root step runs whichever way the link points: {claims}"
+        );
+        assert!(
+            !u.calls.iter().any(|c| c.contains("/install --version")),
+            "no installer of the release runs on an upgrade: {:#?}",
+            u.calls
+        );
+        assert!(
+            !u.calls
+                .iter()
+                .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+            "the install fetches and pushes no release of its own: {:#?}",
+            u.calls
+        );
+    }
+}
+
+/// An upgrade whose own `tehas update` fails runs neither the release's
+/// installer nor the root step, and says so by the failed command's own
+/// words: what root runs is decided by the exit of this run's update, and
+/// a run that did not see it succeed runs neither.
+#[tokio::test]
+async fn an_upgrade_whose_update_fails_runs_neither_installer_nor_root_step() {
     let f = upgradable("v2.30.0", "v2.31.0");
-    // Bytes of this law alone: no other fixture packs them, so a folder
-    // of another run, live or stale, cannot answer for this one.
-    let installer =
-        b"#!/bin/sh\n# the installer of the upgrade tarball law, bytes of this law alone\n";
-    let (files, _key) = provision::layout::signed_tehas_release(
-        "v2.31.0",
-        &[(provision::layout::TEHAS_INSTALLER, installer)],
-    );
-    give(&f, "v2.31.0", &files);
-    // The update did not move the machine to the tag: the readlink
-    // question says no, and the install runs the release in.
-    f.port().guest(|_, run, _, _| {
-        let at_tag = run.who == Who::Root
-            && run.cmd.program() == "sh"
-            && run
-                .cmd
-                .args()
-                .last()
-                .is_some_and(|a| a.starts_with("test \"$(readlink"));
-        at_tag.then(|| ran(1, b""))
-    });
+    publish(&f, "v2.31.0");
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
     let mut d = Dirs::release("v2.31.0");
     beside_a_listener(&mut d, Some("gw.example.org"));
     *f.words.lock().unwrap() = Some(upstream_open());
     runs_on(&f, &upstream_block());
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap();
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains(&update_cmd("v2.31.0")), "{e}");
     let calls = f.calls();
     assert!(
-        !calls.iter().any(|c| c.starts_with("minisign")),
-        "{calls:#?}"
+        !calls.iter().any(|c| c.contains("bootstrap.sh plugins")),
+        "no root step after a failed update: {calls:#?}"
     );
     assert!(
-        said.iter()
-            .any(|l| l == "check the tarball of tehas v2.31.0"),
-        "{said:#?}"
-    );
-    assert!(
-        calls.iter().any(|c| {
-            c.contains(&format!(
-                "sh {RELEASE_WORK}/tehas-release/install --version v2.31.0 \
-                 --from {RELEASE_WORK}/tehas-release"
-            )) && c.ends_with(" tehas")
-        }),
-        "root runs the installer: {calls:#?}"
-    );
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
-        "the release is pushed in: {calls:#?}"
-    );
-    // What this run's own port received as `install` of the release
-    // folder: its bytes are that run's checked tarball's member, byte
-    // for byte. Nothing outside the port answers here.
-    let pushes = f.port().pushed();
-    let install_path = format!("{RELEASE_WORK}/tehas-release/install");
-    let got: Vec<&[u8]> = pushes
-        .iter()
-        .filter(|(to, path, _)| to.name() == "a" && path.as_str() == install_path.as_str())
-        .map(|(_, _, bytes)| bytes.as_slice())
-        .collect();
-    assert_eq!(
-        got,
-        vec![installer.as_slice()],
-        "the installer pushed as install is the tarball's member",
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "no installer after a failed update: {calls:#?}"
     );
 }
 

@@ -2426,11 +2426,21 @@ fn a_tarball_without_the_installer_stops_before_any_machine_step() {
     untouched_machine(&fake);
 }
 
+/// What `~/tehas/current` points at is a link under the factory's own
+/// home: a create does not read it to decide whether to install, because
+/// nothing a login user can write decides what root runs
+/// (tehas-app/tehas-industry#2667). A link that claims the tag changes
+/// nothing: the release is fetched, checked, pushed into the fresh
+/// directory root made, and its installer run from there, as on any other
+/// create.
 #[test]
-fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
+fn the_create_runs_the_installer_whatever_the_current_link_claims() {
     let d = Dirs::new();
+    // A machine that is entirely there, tehas at the tag among it: each
+    // question about the machine answers as a machine in place does, the
+    // link of the release among them.
     let fake = Fake::default();
-    // Everything is there, tehas at the tag among it: each check exits 0.
+    publish_signed(&fake, "v2.0.0");
     let said = run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     assert!(
@@ -2438,11 +2448,22 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
             .iter()
             .any(|c| c.starts_with("gh ") || c.starts_with("minisign "))
     );
-    assert!(!calls.iter().any(|c| c.contains("/install --version")));
-    assert!(said.contains(&"make the container: already done".to_owned()));
     assert!(
-        said.contains(&"tehas v2.0.0 is installed".to_owned()),
+        calls.iter().any(|c| {
+            c.contains(&format!(
+                "sh {RELEASE_FOLDER}/install --version v2.0.0 --from {RELEASE_FOLDER} tehas"
+            ))
+        }),
+        "the installer runs over the link's claim of the tag: {calls:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l == "check the tarball of tehas v2.0.0"),
         "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|l| l == "tehas v2.0.0 is installed"),
+        "the link decides nothing: {said:?}"
     );
     assert!(
         calls.iter().any(|c| c.contains("instance/instance.env")),
