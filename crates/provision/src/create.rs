@@ -4457,15 +4457,60 @@ fn is_plain_path(v: &str) -> bool {
         })
 }
 
+/// The keys a shipped build trusts for a tehas release: the vendored key
+/// the binary carries, [`RELEASE_KEY`], and nothing else. A constant so
+/// the law under it holds at compile time, in every build that ships.
+const SHIPPED_TEHAS_KEYS: &[&str] = &[RELEASE_KEY];
+
+/// Whether two texts hold the same bytes, written for the law under it:
+/// `==` on `&str` does not run in a constant.
+#[cfg(not(feature = "fakes"))]
+const fn same_text(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The law of the shipped key list, checked by the compiler in every
+/// build without `fakes`: the list holds exactly one key, and that key is
+/// [`RELEASE_KEY`]. A second key added to it, or the vendored key dropped
+/// from it, stops a release build. A test could not hold this law: the
+/// crate's own dev-dependency turns `fakes` on for every test build, so
+/// only a build that ships ever sees the list without the fixture key.
+#[cfg(not(feature = "fakes"))]
+const _: () = {
+    assert!(
+        SHIPPED_TEHAS_KEYS.len() == 1,
+        "a shipped build trusts one key, the vendored one"
+    );
+    assert!(
+        same_text(SHIPPED_TEHAS_KEYS[0], RELEASE_KEY),
+        "the key a shipped build trusts is the vendored one"
+    );
+};
+
 /// The keys [`fetch_release`] trusts for a tehas release, in the order it
 /// tries them: [`RELEASE_KEY`], the vendored key the binary carries, is
 /// first. Under the `fakes` feature the seeded fixture key of the tests is
 /// second, so a test can build a release without tehas's private key; a
 /// shipped binary builds without the feature and the vendored key is the
-/// only one that holds. Crate private, and read nowhere else: the list is
-/// the single place the trusted keys live.
+/// only one that holds, as the law under [`SHIPPED_TEHAS_KEYS`] proves at
+/// compile time. Crate private, and read nowhere else: the list is the
+/// single place the trusted keys live.
 fn trusted_tehas_keys() -> Vec<String> {
-    let mut keys = vec![RELEASE_KEY.to_owned()];
+    let mut keys: Vec<String> = Vec::new();
+    for key in SHIPPED_TEHAS_KEYS {
+        keys.push((*key).to_owned());
+    }
     #[cfg(feature = "fakes")]
     keys.push(crate::layout::tehas_fixture_key());
     keys
@@ -4784,11 +4829,12 @@ mod tests {
         }
     }
 
-    /// The fetch trusts the vendored key first and, in a shipped build,
-    /// that key alone: the first trusted key is [`RELEASE_KEY`], and with
-    /// the `fakes` feature closed there is exactly one. With `fakes` the
-    /// seeded fixture key of the tests may stand second, and never in
-    /// place of the vendored key.
+    /// The fetch trusts the vendored key first. Under `fakes` the seeded
+    /// fixture key of the tests stands second, and never in place of the
+    /// vendored key. That a shipped build trusts the vendored key alone
+    /// is no test's work: this module can only run with `fakes`, so the
+    /// law lives beside [`trusted_tehas_keys`] as a const check the
+    /// compiler makes of every build that ships.
     #[test]
     fn the_fetch_trusts_the_vendored_key_and_no_other_shipped() {
         let keys = trusted_tehas_keys();
@@ -4797,22 +4843,14 @@ mod tests {
             Some(RELEASE_KEY),
             "the vendored key the binary carries is the one the fetch checks against first"
         );
-        if cfg!(feature = "fakes") {
-            assert_eq!(
-                keys.len(),
-                2,
-                "under `fakes` the fixture key stands beside it"
-            );
-            assert_ne!(
-                keys[0], keys[1],
-                "the fixture key never stands in place of the vendored"
-            );
-        } else {
-            assert_eq!(
-                keys.len(),
-                1,
-                "a shipped build trusts the vendored key alone"
-            );
-        }
+        assert_eq!(
+            keys.len(),
+            2,
+            "under `fakes` the fixture key stands beside it"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "the fixture key never stands in place of the vendored"
+        );
     }
 }
