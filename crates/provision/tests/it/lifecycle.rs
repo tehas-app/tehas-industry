@@ -5612,7 +5612,21 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
 /// `header`: that line to the first line that closes it, a `}` at column
 /// 0. The bytes of the function, found by its header and never by a line
 /// number, so the pin reads wherever the function stands in the file.
-fn rust_fn<'t>(source: &'t str, header: &str) -> &'t str {
+/// `name` is the function's name, and the source must define it exactly
+/// once: a second header would be pinned in place of the function the law
+/// reads, so the law fails by name instead.
+fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
+    let definition = format!("fn {name}(");
+    let definitions = source
+        .lines()
+        .filter(|line| line.contains(definition.as_str()))
+        .count();
+    if definitions != 1 {
+        panic!(
+            "the vendored update source defines {name} {definitions} times: the law pins one \
+             function, so a helper or a second definition of it fails the reading by name"
+        );
+    }
     let mut start: Option<usize> = None;
     let mut end: Option<usize> = None;
     let mut offset = 0;
@@ -5643,15 +5657,38 @@ fn rust_fn<'t>(source: &'t str, header: &str) -> &'t str {
         .unwrap_or(&source[start..end])
 }
 
+/// The SHA-256 of the whole of vendor/tehas/console/ops/src/update/
+/// release.rs, read from the bytes vendored at v2.1.0-beta.3. The same-tag
+/// answer is not only `go`: it compares the tag against `installed`, asks
+/// `target` which release to move to, and both of those, with the `list`
+/// `target` consults, the early-return unpack, the `switch` and the
+/// `last_three`, live in this file. One changed byte anywhere in it, most
+/// of them outside the pinned `go`, can send a same-tag update on to the
+/// switch, so the whole file is pinned.
+const UPDATE_RELEASE_SHA256: &str =
+    "b1a7430356800e5bd16c1dc25fc774911e4938dd19eca651679fd7ffe5f7f941";
+
+/// The SHA-256 of the whole of vendor/tehas/console/ops/src/update/
+/// mod.rs, read from the bytes vendored at v2.1.0-beta.3. The release
+/// half calls into this file: `installed` and the unpack read its
+/// `first_line`, the same-tag answer speaks through its `say`, and both
+/// follow the `current` of its `Host`.
+const UPDATE_MOD_SHA256: &str = "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55";
+
 /// A resumed upgrade updates to the tag the machine already runs, so a
 /// same-tag update must keep the running release. The proof is the
 /// factory's own update module at the pinned tag, which the pull step
-/// vendored beside the kit: the whole of `go`, header to closing brace,
-/// is pinned above byte for byte, so a later tag cannot nest the answer
-/// unread or reach the switch ahead of it; the whole of `go`'s same-tag
-/// answer, one block of bytes, stands before its own calls to the
+/// vendored beside the kit. The whole of `release.rs` is pinned below by
+/// its SHA-256, because the answer reads `installed` and `target` beside
+/// `go`, and the whole of `mod.rs` beside it, because the answer calls its
+/// `first_line`, `say` and the `current` of its `Host`: a later tag that
+/// changed either file fails here and asks for a new reading, wherever in
+/// them the change sits. The whole of `go` is still read, header to
+/// closing brace, so the law says what the answer is and where it stands:
+/// the same-tag answer, one block of bytes, stands before the calls to the
 /// download and unpack and to the switch, so a rerun at the tag answers
-/// where it is before it could move anything; the unpack returns at once when
+/// where it is before it could move anything, and a second `fn go(` header
+/// fails the law by name. The unpack returns at once when
 /// `versions/<tag>/VERSION` already names the tag, so nothing is fetched
 /// or unpacked again; the switch links `current` at `versions/<tag>` of
 /// that same tag; and the prune's `last_three` reads the history from the
@@ -5666,11 +5703,51 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
         "the vendored update source is the pinned tag's"
     );
     let update = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
+    // The whole function, header to closing brace, pinned byte for byte:
+    // a rerun of the pull at another tag that nests the answer under
+    // another condition, or calls the switch ahead of it, changes these
+    // bytes and fails here first, asking for a new reading of `go`. A
+    // second header for it fails by name, so a helper of the same name
+    // cannot be pinned in the real function's place.
+    let go = rust_fn(update, "pub(crate) fn go(", "go");
+    assert!(
+        go == UPDATE_GO,
+        "the vendored update module changed at {tag}: go differs from the \
+         bytes read at the tag and must be read again for a same-tag \
+         update to keep the running release"
+    );
+    // The whole files the answer runs on, hashed as the pull hashed them:
+    // `installed` and `target` stand beside `go` in release.rs, and the
+    // helpers it calls live in mod.rs, so pinning `go` alone would leave
+    // a later tag free to deaden the answer outside it.
+    let release_sha = common::sha256_hex(update.as_bytes());
     assert!(
         manifest
             .lines()
-            .any(|l| l.split_whitespace().nth(2) == Some("console/ops/src/update/release.rs")),
-        "the manifest names this file, so the vendored bytes are the tag's"
+            .any(|l| l == format!("file {release_sha} console/ops/src/update/release.rs")),
+        "the vendored release.rs differs from its MANIFEST line, which \
+         hashed it {release_sha}: the folder was edited by hand or the pull went wrong"
+    );
+    assert!(
+        release_sha == UPDATE_RELEASE_SHA256,
+        "vendor/tehas/console/ops/src/update/release.rs changed at {tag}: the whole \
+         file differs from the bytes read at the tag and must be read again for a \
+         same-tag update to keep the running release"
+    );
+    let update_mod = include_str!("../../../../vendor/tehas/console/ops/src/update/mod.rs");
+    let mod_sha = common::sha256_hex(update_mod.as_bytes());
+    assert!(
+        manifest
+            .lines()
+            .any(|l| l == format!("file {mod_sha} console/ops/src/update/mod.rs")),
+        "the vendored mod.rs differs from its MANIFEST line, which hashed \
+         it {mod_sha}: the folder was edited by hand or the pull went wrong"
+    );
+    assert!(
+        mod_sha == UPDATE_MOD_SHA256,
+        "vendor/tehas/console/ops/src/update/mod.rs changed at {tag}: the whole \
+         file differs from the bytes read at the tag and must be read again for a \
+         same-tag update to keep the running release"
     );
     // The whole same-tag answer of `go`, one contiguous block: its test,
     // its say, its plan tree, its return, none of them separable.
@@ -5678,17 +5755,6 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
                   say(&format!(\"release: {installed} is the version installed\"));\n        \
                   plan.tree = current.display().to_string();\n        \
                   return 0;\n    }";
-    // The whole function, header to closing brace, pinned byte for byte:
-    // a rerun of the pull at another tag that nests the answer under
-    // another condition, or calls the switch ahead of it, changes these
-    // bytes and fails here first, asking for a new reading of `go`.
-    let go = rust_fn(update, "pub(crate) fn go(");
-    assert!(
-        go == UPDATE_GO,
-        "the vendored update module changed at {tag}: go differs from the \
-         bytes read at the tag and must be read again for a same-tag \
-         update to keep the running release"
-    );
     assert!(
         go.contains(answer),
         "the same-tag answer is no whole block before its return: {tag}"
