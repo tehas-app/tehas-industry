@@ -8591,15 +8591,59 @@ EOF
     echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
 }"##;
 
-/// The SHA-256 of the whole of vendor/tehas/bootstrap.sh, read from the
-/// bytes vendored at v2.1.0-beta.3. The law below pins eight functions of
-/// the root part, but the script runs more than those spans: a top level
-/// definition can shadow `id`, the `case` dispatch can run steps beside
-/// `do_root`, and helpers the pinned guards call, like `group_of`,
-/// `passwd_of`, `slice_loaded` and `plugin_plan`, stand outside them. One
-/// changed byte anywhere in the file can make a rerun converge elsewhere,
-/// so the whole file is pinned and the spans only explain the reading.
-const BOOTSTRAP_SHA256: &str = "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e";
+/// Every vendored file the vendored bootstrap.sh sources or runs, by path
+/// beside the tag and SHA-256 read from the bytes vendored at
+/// v2.1.0-beta.3. The law below pins eight functions of the root part,
+/// but the script runs more than those spans: a top level definition can
+/// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
+/// helpers the pinned guards call, like `group_of`, `passwd_of`,
+/// `slice_loaded` and `plugin_plan`, stand outside them. The script also
+/// sources host/versions.env at top level before the dispatch, root mode
+/// included, so a shell function put there runs beside the root part too:
+/// the pin reaches past the script itself to every vendored file it
+/// sources or runs, one digest per file. The law checks each digest
+/// against the file's MANIFEST line and against this table, and its scan
+/// fails on any line of the script that sources or runs a file under the
+/// script's root which is named in neither this table nor the outside
+/// list below, so the set cannot be widened quietly at a later tag.
+const BOOTSTRAP_PINS: &[(&str, &str)] = &[
+    (
+        "bootstrap.sh",
+        "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e",
+    ),
+    (
+        "host/versions.env",
+        "8ee7a19c52783e1b27abed5c0a3762d4068ae29ac078c6a544490e85cff38d3f",
+    ),
+];
+
+/// The files the scan finds sourced or run under the script's root that
+/// the pull does not vendor, so no digest can pin them: `lib/paths.sh`,
+/// sourced by the user part's `home_paths`, and `lib/config.sh`, sourced
+/// by `instance_rukas`, both read from the release tree the installer
+/// unpacked; and pi-rukas's own `install.sh`, run from its clone under
+/// the tehas home. What else the script reads or runs from outside the
+/// vendored files stays outside this law too, named in its doc: the
+/// release tree's own `install.sh`, which runs the script, the release's
+/// `libexec/console`, the slice and plugin unit files and
+/// `host/login/tehas` the root part copies from the release tree, the
+/// `host/npm` pin trees, the fetched installers of the user part, and
+/// `/etc/os-release`, which the script sources under the name the
+/// environment or `/etc` gives it. None of it is pinned by a byte here;
+/// all of it is left to the rc chain run on a real host
+/// (tehas-app/tehas-industry#2505). A scanned file that is named in
+/// neither this list nor the pins above fails the law by its line.
+const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
+    (
+        "lib/paths.sh",
+        "sourced by home_paths, from the release tree",
+    ),
+    (
+        "lib/config.sh",
+        "sourced by instance_rukas, from the release tree",
+    ),
+    ("install.sh", "pi-rukas's installer, run from its clone"),
+];
 
 /// The installer the create runs prepares the host with the release's
 /// own `bootstrap.sh root <user>`, on every run and so again on a host
@@ -8620,13 +8664,18 @@ const BOOTSTRAP_SHA256: &str = "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8
 /// `usermod -aG docker` keeps a member a member; `loginctl enable-linger`
 /// and `systemctl enable --now docker` are the same commands again. They
 /// are the same end the first run reaches at that moment, so the rerun
-/// converges on the state the claim names. The whole of
-/// the file is pinned below by its SHA-256, because the script runs code
-/// outside every function span a rerun answers in, and each function span
-/// is still read, header to closing brace, so the law says which guard
-/// holds which step and in what order. A second definition of a pinned
-/// function fails the law by name, because bash runs the last definition
-/// and not the first (tehas-app/tehas-industry#2701).
+/// converges on the state the claim names. The script is pinned below
+/// with every vendored file it sources or runs, by SHA-256, the whole
+/// file each, because the script runs code outside every function span a
+/// rerun answers in and beside every file it sources; the table of those
+/// files and the scan that keeps it closed stand with the pins. The rest
+/// of what the script sources or runs is not vendored, named in the
+/// outside list, and left to the rc chain run on a real host
+/// (tehas-app/tehas-industry#2505). Each function span is still read,
+/// header to closing brace, so the law says which guard holds which step
+/// and in what order. A second definition of a pinned function fails the
+/// law by name, because bash runs the last definition and not the first
+/// (tehas-app/tehas-industry#2701).
 #[test]
 fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     let tag = pinned_tag();
@@ -8660,25 +8709,55 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
              read again for a rerun to converge"
         );
     }
-    // The whole file, hashed as the pull hashed it: the code outside the
-    // spans above, the top level definitions, the helpers the guards call
-    // and the dispatch that runs the root part, is one pin here. Any byte
-    // of it changed at a new tag fails and asks for a new reading, not
+    // Every vendored file the script sources or runs, hashed as the pull
+    // hashed it: the code outside the spans above, the top level
+    // definitions, the helpers the guards call, the dispatch that runs
+    // the root part, and the shell that host/versions.env can put beside
+    // them at top level, is one digest per file here. Any byte of any of
+    // them changed at a new tag fails and asks for a new reading, not
     // only a change inside a pinned function.
-    let digest = common::sha256_hex(bootstrap.as_bytes());
-    assert!(
-        manifest
-            .lines()
-            .any(|l| l == format!("file {digest} bootstrap.sh")),
-        "the vendored bootstrap.sh differs from its MANIFEST line, which \
-         hashed it {digest}: the folder was edited by hand or the pull went wrong"
-    );
-    assert!(
-        digest == BOOTSTRAP_SHA256,
-        "vendor/tehas/bootstrap.sh changed at {tag}: the whole file differs \
-         from the bytes read at the tag and must be read again for a rerun \
-         to converge"
-    );
+    for (path, bytes) in [
+        ("bootstrap.sh", bootstrap.as_bytes()),
+        (
+            "host/versions.env",
+            include_bytes!("../../../../vendor/tehas/host/versions.env").as_slice(),
+        ),
+    ] {
+        let digest = common::sha256_hex(bytes);
+        assert!(
+            manifest
+                .lines()
+                .any(|l| l == format!("file {digest} {path}")),
+            "the vendored {path} differs from its MANIFEST line, which \
+             hashed it {digest}: the folder was edited by hand or the pull went wrong"
+        );
+        let pinned = BOOTSTRAP_PINS
+            .iter()
+            .find(|(pinned_path, _)| *pinned_path == path)
+            .unwrap_or_else(|| panic!("the law holds no digest for vendor/tehas/{path}"));
+        assert!(
+            digest == pinned.1,
+            "vendor/tehas/{path} changed at {tag}: the whole file differs \
+             from the bytes read at the tag and must be read again for a \
+             rerun to converge"
+        );
+    }
+    // The closure check: no line of the script may source or run a file
+    // under its root that the law neither pins above nor leaves outside
+    // by name. A later tag that moves code the root part runs into a
+    // file the table does not reach fails here, by that line, until the
+    // file is read and pinned or named outside.
+    for (line, text, file) in bootstrap_sourced(bootstrap) {
+        let pinned = BOOTSTRAP_PINS.iter().any(|(p, _)| p == &file);
+        let outside = BOOTSTRAP_OUTSIDE.iter().any(|(p, _)| p == &file);
+        assert!(
+            pinned || outside,
+            "the vendored bootstrap.sh sources or runs {file} on line \
+             {line}: {text:?} names a file that is in neither the pinned \
+             files nor the outside list, so the root part runs code the \
+             law has not read"
+        );
+    }
     let root = bootstrap_fn(bootstrap, "do_root");
     let driver = bootstrap_fn(bootstrap, "docker_systemd_driver");
     let slice = bootstrap_fn(bootstrap, "slice_install");
@@ -8883,6 +8962,57 @@ fn bootstrap_fn<'t>(script: &'t str, name: &str) -> &'t str {
     script[start..end]
         .strip_suffix('\n')
         .unwrap_or(&script[start..end])
+}
+
+/// The files the vendored script sources or runs under its own root, as
+/// the closure check reads them. A line is scanned when it uses `.`,
+/// `source`, `bash` or `sh` as a command word, when `runuser` carries a
+/// root path, or when it runs a path by its relative name (`./...`);
+/// comment lines are not scanned. Each finding is the 1-based line
+/// number, the line's text, and the file it names, made relative to the
+/// root and stripped of its quotes and redirections. A path held in a
+/// variable other than `root`, like `$os_release` or `$dl`, names the
+/// host's own file or a download, not a file under the root, and is no
+/// finding here. Each file is reported once, at its first line.
+fn bootstrap_sourced(script: &str) -> Vec<(usize, String, String)> {
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    for (number, raw) in script.lines().enumerate() {
+        let text = raw.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let command_word = words.iter().any(|w| {
+            matches!(*w, "." | "source" | "bash" | "sh")
+                || ["$(.", "$(source", "$(bash", "$(sh"].contains(w)
+        });
+        let runs_under_root =
+            words.contains(&"runuser") && (text.contains("$root/") || text.contains("${root}/"));
+        let runs_relative = words.iter().any(|w| {
+            w.trim_start_matches(['>', '<', '"', '\''])
+                .starts_with("./")
+        });
+        if !(command_word || runs_under_root || runs_relative) {
+            continue;
+        }
+        for word in &words {
+            let word = word.trim_start_matches(['>', '<', '"', '\'']);
+            let named = ["$root/", "${root}/"]
+                .iter()
+                .find_map(|prefix| word.strip_prefix(*prefix))
+                .or_else(|| word.strip_prefix("./").filter(|rest| !rest.contains('$')));
+            if let Some(named) = named {
+                let file: String = named
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+                    .collect();
+                if !file.is_empty() && !found.iter().any(|(_, _, f)| f == &file) {
+                    found.push((number + 1, text.to_string(), file));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The step lies in `span`, and its guard lies in the same span before
