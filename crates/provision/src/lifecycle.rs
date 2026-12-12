@@ -692,15 +692,22 @@ pub fn create_factory<R: Runner>(
 /// takes a release source only. A failure adds no drain.
 ///
 /// `clock` is read at most once, and only for the archive job.
-/// The release of an upgrade's tag, fetched and checked into a folder of
-/// the run's own before the bump: the install after `tehas update` works
-/// from these bytes and downloads no release of its own
-/// (tehas-app/tehas-industry#2664). The folder is the run's and goes with
-/// it, removed whatever the upgrade did next.
+/// What the upgrade read before its bump: the Apps the factory's files
+/// name, their logins asked once, the tokens they mint from, and the
+/// release of the tag the machine will follow, fetched and checked into a
+/// folder of the run's own. The pushes after the bump take the answers
+/// and the bytes and ask or download no more (tehas-app/tehas-industry
+/// #2664 and #2667). The folder and the guard that removes it are the
+/// run's, and go with it whatever the upgrade did next.
 struct PreBump {
-    /// The guard that removes the folder; the path is inside it.
-    _work: create::Scratch,
-    dir: std::path::PathBuf,
+    /// The guard that removes the release folder; its path is inside it.
+    _work: Option<create::Scratch>,
+    /// The checked release, when the install's root step is to work from
+    /// it; `None` when nothing of the release runs.
+    dir: Option<std::path::PathBuf>,
+    apps: create::FactoryApp,
+    /// The tokens the pushes and the fetch read.
+    tokens: String,
 }
 
 pub async fn upgrade<R: Runner, B: Backend>(
@@ -842,11 +849,85 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         None => None,
     };
+    // What both pushes after the bump will need, read here with the
+    // other pre-bump checks: the Apps the factory's files name, both
+    // their logins asked once, the tokens they mint from, and the
+    // release of the tag the machine will follow, fetched and checked
+    // into a folder of this run's own. A login GitHub does not answer,
+    // a key that is not its App's, and a release whose sum, signature
+    // or installer is refused all stop the upgrade here, with
+    // `factory.toml` as it was and the factory undrained; the pushes
+    // take the answers and the bytes from the bump and ask GitHub or
+    // download no more (tehas-app/tehas-industry#2664 and #2667).
+    // Without a drain there is no install and no pre-update push, and
+    // nothing to read or fetch.
+    let pre = if !target.no_drain
+        && matches!(
+            &settings.backend,
+            settings::Backend::Incus {
+                source: settings::Source::Release { .. },
+                ..
+            }
+        ) {
+        let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
+        let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        // Only what the install is to use: its root step of the
+        // release, which is due when the upstream is given or the kit's
+        // words open the adapter upstream.
+        let (work, dir) = if runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
+            || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+                .map_err(Stop::Settings)?
+                .is_some()
+        {
+            let release_repo = match &settings.backend {
+                settings::Backend::Incus {
+                    source: settings::Source::Release { repo },
+                    ..
+                } => repo,
+                _ => unreachable!("the match above names the release source"),
+            };
+            let guard = create::Scratch::new(name)
+                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
+            let made = guard.0.join(create::RELEASE_FOLDER);
+            std::fs::create_dir(&made)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
+            // Read-only, and with no credential for a public repository:
+            // the release is only downloaded, by industry's own App, and
+            // its login is not asked: the fetch reads, it does not mint.
+            let id = settings::app_id(settings).map_err(Stop::Settings)?;
+            let key = settings::app_key(&all).map_err(Stop::Settings)?;
+            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
+            let reach = crate::github::Reach::App(app);
+            create::fetch_release(
+                runner,
+                release_repo,
+                tag.unwrap_or(&f.tag),
+                &made,
+                &reach,
+                say,
+            )
+            .map_err(Stop::Failed)?;
+            (Some(guard), Some(made))
+        } else {
+            (None, None)
+        };
+        Some(PreBump {
+            _work: work,
+            dir,
+            apps,
+            tokens: all,
+        })
+    } else {
+        None
+    };
     // The login the tokens the gateway mints act as, the fifth line of
     // the adapter upstream's block, asked here with the other pre-bump
     // checks: a login industry cannot read stops the upgrade with
     // factory.toml as it was and the factory not drained. It is due only
-    // when a push is to write it ([`bot_login_of`]).
+    // when a push is to write it ([`bot_login_of`]), and it is the
+    // industry App's login, which the Apps above asked with the
+    // factory's own: the line takes that answer and asks GitHub for it
+    // no second time (tehas-app/tehas-industry#2667).
     let bot_login = bot_login_of(
         runner,
         settings,
@@ -854,62 +935,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         &target,
         tag.unwrap_or(&f.tag),
         running.as_ref().and_then(|from| from.as_deref()),
+        pre.as_ref().and_then(|p| p.apps.millwright.as_deref()),
     )?;
-    // The release of the tag the machine will follow, fetched and
-    // checked into a folder of this run's own before the bump and the
-    // drain: a release whose sum, signature or installer is refused
-    // stops the upgrade with `factory.toml` as it was and the factory
-    // undrained, and the install after `tehas update` works from these
-    // bytes and fetches none of its own
-    // (tehas-app/tehas-industry#2664). Only what the install is to use:
-    // its root step of the release, which is due when the upstream is
-    // given or the kit's words open the adapter upstream. Without a
-    // drain there is no install, and nothing to fetch.
-    let checked = if !target.no_drain
-        && matches!(
-            &settings.backend,
-            settings::Backend::Incus {
-                source: settings::Source::Release { .. },
-                ..
-            }
-        )
-        && (runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
-            || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
-                .map_err(Stop::Settings)?
-                .is_some())
-    {
-        let release_repo = match &settings.backend {
-            settings::Backend::Incus {
-                source: settings::Source::Release { repo },
-                ..
-            } => repo,
-            _ => unreachable!("the match above names the release source"),
-        };
-        let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        let work = create::Scratch::new(name)
-            .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
-        let dir = work.0.join(create::RELEASE_FOLDER);
-        std::fs::create_dir(&dir).map_err(|e| Stop::Failed(format!("{}: {e}", dir.display())))?;
-        // Read-only, and with no credential for a public repository: the
-        // release is only downloaded, by industry's own App, and its
-        // login is not asked: the fetch reads, it does not mint.
-        let id = settings::app_id(settings).map_err(Stop::Settings)?;
-        let key = settings::app_key(&all).map_err(Stop::Settings)?;
-        let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-        let reach = crate::github::Reach::App(app);
-        create::fetch_release(
-            runner,
-            release_repo,
-            tag.unwrap_or(&f.tag),
-            &dir,
-            &reach,
-            say,
-        )
-        .map_err(Stop::Failed)?;
-        Some(PreBump { _work: work, dir })
-    } else {
-        None
-    };
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -939,7 +966,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to, bot_login.as_deref(), checked.as_ref()),
+        (running, to, bot_login.as_deref(), pre.as_ref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -984,6 +1011,11 @@ fn bot_login_of<R: Runner>(
     target: &Upgrade<'_>,
     follow: &str,
     running: Option<&str>,
+    // The industry App's login this run asked already, with the factory's
+    // own App's, before the bump: `Some` and the line takes that answer,
+    // and GitHub is asked no second time
+    // (tehas-app/tehas-industry#2667).
+    asked: Option<&str>,
 ) -> Result<Option<String>, Stop> {
     let words = runner.kit_words();
     if !words.contains(&create::ADAPTER_UPSTREAM_LOGIN) {
@@ -1001,11 +1033,19 @@ fn bot_login_of<R: Runner>(
     if !on_path {
         return Ok(None);
     }
-    let all = create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
-    let id = settings::app_id(settings).map_err(Stop::Settings)?;
-    let key = settings::app_key(&all).map_err(Stop::Settings)?;
-    let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-    let login = crate::github::login(runner, &app).map_err(Stop::Failed)?;
+    // The answer the App's own read gave, or the one ask this check makes
+    // when the factory runs no App of its own.
+    let login = match asked {
+        Some(asked) => asked.to_owned(),
+        None => {
+            let all =
+                create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
+            let id = settings::app_id(settings).map_err(Stop::Settings)?;
+            let key = settings::app_key(&all).map_err(Stop::Settings)?;
+            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
+            crate::github::login(runner, &app).map_err(Stop::Failed)?
+        }
+    };
     // The check the line itself carries when it is written
     // (`settings::view::upstream::bot_login_line`), run on the looked up
     // login here too: a login of a refused shape stops the upgrade
@@ -1090,12 +1130,7 @@ async fn move_at<R: Runner, B: Backend>(
     // App of its own is still asked its App's login and industry's in
     // both pushes, as before: those asks belong to its App files
     // (`create::FactoryApp::of`), not to the line.
-    (running, to, bot_login, checked): (
-        Option<Option<String>>,
-        &str,
-        Option<&str>,
-        Option<&PreBump>,
-    ),
+    (running, to, bot_login, pre): (Option<Option<String>>, &str, Option<&str>, Option<&PreBump>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1153,11 +1188,12 @@ async fn move_at<R: Runner, B: Backend>(
     // touched (AGENTS.md rule 2).
     let pushed = match (no_drain, source) {
         (false, settings::Source::Release { .. }) => {
-            let all = create::tokens(secrets, repo, name)?;
-            Some((
-                create::upgrade_tokens(settings, f, &all, industry_version)?,
-                all,
-            ))
+            // The tokens read once, before the bump, with the Apps that
+            // mint from them (tehas-app/tehas-industry#2667).
+            let all = pre
+                .map(|p| p.tokens.clone())
+                .ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
+            Some(create::upgrade_tokens(settings, f, &all, industry_version)?)
         }
         _ => None,
     };
@@ -1256,13 +1292,17 @@ async fn move_at<R: Runner, B: Backend>(
         // The tokens go too: the factory's env from an older industry can
         // hold a name the new tag refuses, and `tehas update` reads it
         // (issue 972).
-        if let Some((tokens, all)) = &pushed {
+        if let Some(tokens) = &pushed {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
             // The machine's tehas, at the tag it is upgraded from, runs
-            // `tehas update` on the pushed file.
-            let apps = create::FactoryApp::of(runner, settings, f, all)
-                .map_err(|e| format!("{e}{stays}"))?;
+            // `tehas update` on the pushed file. The Apps and their
+            // logins came from before the bump, asked once with the
+            // tokens (tehas-app/tehas-industry#2667): this push asks
+            // GitHub nothing.
+            let apps = pre
+                .map(|p| &p.apps)
+                .ok_or_else(|| format!("{name}: the upgrade carried no Apps: {stays}"))?;
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // The record's store read joins the edge with the page (#1759).
@@ -1338,7 +1378,11 @@ async fn move_at<R: Runner, B: Backend>(
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
             // release of its own (tehas-app/tehas-industry#2664).
-            checked.map(|c| c.dir.as_path()),
+            pre.and_then(|p| p.dir.as_deref()),
+            // The Apps with their logins, asked once before the bump:
+            // the install asks GitHub theirs no more
+            // (tehas-app/tehas-industry#2667).
+            pre.map(|p| &p.apps),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;

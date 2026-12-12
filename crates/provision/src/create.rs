@@ -3509,6 +3509,9 @@ pub fn create<R: Runner>(
         // The create fetches and checks the release itself, below, before
         // anything of the machine is touched.
         None,
+        // The create reads its Apps itself, below, before anything is
+        // touched.
+        None,
         say,
     )
 }
@@ -4084,6 +4087,12 @@ pub fn install<R: Runner>(
     // it refuses rather than fetching after the drain
     // (tehas-app/tehas-industry#2664).
     checked: Option<&Path>,
+    // The Apps the upgrade read before its bump, their logins asked with
+    // them: the upgrade asks both logins once, before the bump, and both
+    // pushes take the answers from it, so the install asks GitHub their
+    // logins no more (tehas-app/tehas-industry#2667). `None` is the
+    // create's own: it reads the Apps here, before anything is touched.
+    apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -4141,7 +4150,14 @@ pub fn install<R: Runner>(
     }
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
-    let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
+    let borrowed;
+    let apps = match apps {
+        Some(a) => a,
+        None => {
+            borrowed = FactoryApp::of(runner, settings, f, &all_tokens)?;
+            &borrowed
+        }
+    };
     let app = apps.app.clone();
     // The login the tokens the gateway mints act as, the fifth line of
     // the adapter upstream's block: written only when the four are
