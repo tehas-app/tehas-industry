@@ -897,7 +897,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// check is asked: a refusal stops the upgrade with factory.toml as it
 /// was and the factory not drained. Once the bump stands the answer
 /// serves both pushes, the one before `tehas update` and the install
-/// after it: an upgrade asks GitHub for the login at most once.
+/// after it: the line's login is not asked of GitHub again. The ask is of
+/// the line alone: a factory that acts as an App of its own is still
+/// asked its App's login and industry's in each of the two pushes, as it
+/// was before the line existed, when a push reads its App files
+/// (`create::FactoryApp::of`).
 fn bot_login_of<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
@@ -993,7 +997,10 @@ async fn move_at<R: Runner, B: Backend>(
     // with the tags: the caller asked it before the bump, and it joins
     // the upstream's block alone with the four lines. Both pushes read
     // it, the one before `tehas update` and the install after it, so
-    // the upgrade asks GitHub for the login no more than once.
+    // neither asks GitHub for this line's login again. A factory with an
+    // App of its own is still asked its App's login and industry's in
+    // both pushes, as before: those asks belong to its App files
+    // (`create::FactoryApp::of`), not to the line.
     (running, to, bot_login): (Option<Option<String>>, &str, Option<&str>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
@@ -1223,7 +1230,9 @@ async fn move_at<R: Runner, B: Backend>(
             industry_version,
             // The same login the push before `tehas update` carried: the
             // upgrade asked it before the bump, so the install asks
-            // GitHub for it no more.
+            // GitHub for this line's login no more. A factory with an
+            // App of its own is still asked its App's and industry's
+            // logins here, as reading its App files always did.
             Some(bot_login),
             say,
         )

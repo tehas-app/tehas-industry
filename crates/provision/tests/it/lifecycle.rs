@@ -29,6 +29,11 @@ use tehas_ports::fake::{FakeSite, World};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
+/// The ID of factory `a`'s own App when a test gives it one, and the
+/// login GitHub answers of it: only the ID tells the two Apps apart here.
+const OWN_APP_ID: u64 = 77;
+const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
+
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     Output {
         status: Some(status),
@@ -240,7 +245,11 @@ impl Runner for Fake {
         {
             return Err("GitHub does not answer for the app".to_owned());
         }
-        Ok("acme-industry[bot]".to_owned())
+        Ok(if app.id == OWN_APP_ID {
+            OWN_APP_LOGIN.to_owned()
+        } else {
+            "acme-industry[bot]".to_owned()
+        })
     }
 
     fn kit_words(&self) -> Vec<&'static str> {
@@ -1277,14 +1286,17 @@ fn destroy_deletes_only_a_stopped_machine() {
 
 // --- Upgrade ----------------------------------------------------------------
 
-/// The industry's app key as its secrets hold it.
-fn key_line() -> String {
+/// The App key as the secrets hold it: the fixture, in the base64 an
+/// env line takes.
+fn key_b64() -> String {
     use base64::Engine;
     let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-    format!(
-        "INDUSTRY_GITHUB_APP_KEY={}\n",
-        base64::engine::general_purpose::STANDARD.encode(pem)
-    )
+    base64::engine::general_purpose::STANDARD.encode(pem)
+}
+
+/// The industry's app key as its secrets hold it.
+fn key_line() -> String {
+    format!("INDUSTRY_GITHUB_APP_KEY={}\n", key_b64())
 }
 
 /// A repository with one factory at `tag`, and its tokens outside it.
@@ -3594,6 +3606,50 @@ async fn a_happy_upgrade_asks_github_for_the_login_exactly_once() {
         envs[1].contains("TEHAS_BOT_LOGIN=\"acme-industry[bot]\""),
         "the push after the update carries that login: {}",
         envs[1]
+    );
+}
+
+/// An upgrade of a factory that acts as an App of its own writes the
+/// fifth line from the one answer asked before the bump: both pushes
+/// carry industry's App's login, never the factory's own App's. The
+/// factory is still asked its App's login and industry's in each of the
+/// two pushes, as before: those asks belong to its App files
+/// (`create::FactoryApp::of`), not to the line, and the line's answer is
+/// the one the pre-bump check took.
+#[tokio::test]
+async fn an_upgrade_of_a_factory_with_an_app_of_its_own_writes_the_line_from_the_pre_bump_answer() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    // Factory `a` acts as an App of its own: the slug joins its settings
+    // and its own key joins its secrets layer beside industry's.
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+        app_id: OWN_APP_ID,
+        slug: "acme-a-app".to_owned(),
+    });
+    let own = d.secrets.join("a.env");
+    let mut text = std::fs::read_to_string(&own).unwrap();
+    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", key_b64()));
+    std::fs::write(&own, text).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "{envs:#?}");
+    for env in &envs {
+        assert!(env.ends_with(&login_block()), "{env}");
+        assert!(
+            !env.contains(OWN_APP_LOGIN),
+            "the line carries the pre-bump answer, never the factory's own App: {env}"
+        );
+    }
+    let logins = f.logins.lock().unwrap().clone();
+    assert_eq!(
+        logins,
+        [1, OWN_APP_ID, 1, OWN_APP_ID, 1],
+        "the line's one ask before the bump, then the two App asks of each push: {logins:?}"
     );
 }
 
