@@ -345,10 +345,11 @@ line of each factory in the settings that has no machine yet.
 (the settings' `[backend]`): it asks the release for its tarball, the
 tarball's `.sha256` and its `.minisig`, checks the tarball against the
 vendored tehas key before anything is touched, takes the installer out of
-the checked tarball, pushes it with the files into the machine, and root
-runs it (which prepares the machine and places the release), pushes the
-instance directory and the tokens, then runs `tehas setup` as the
-factory's user with the values of `instance.env` and `install.sh --check`.
+the checked tarball, and pushes it with the files into the machine. Root
+runs the installer there (which prepares the machine and places the
+release). `create` then pushes the instance directory and the tokens,
+and runs `tehas setup` as the factory's user with the values of
+`instance.env` and `install.sh --check`.
 Before it starts the enabled timers and paths, it enables
 `tehas-clean.timer`, which tehas installs and leaves off. The cleaner runs
 every hour and makes the state store's daily backup in `state/backup/`.
