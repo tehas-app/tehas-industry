@@ -4650,8 +4650,16 @@ async fn a_release_that_fails_its_check_stops_before_any_change() {
 #[tokio::test]
 async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone() {
     let f = upgradable("v2.30.0", "v2.31.0");
-    publish(&f, "v2.31.0");
-    let got = common::watch_installer(f.port());
+    // Bytes of this law alone: no other fixture packs them, so a folder
+    // of another run, live or stale, cannot answer for this one.
+    let installer =
+        b"#!/bin/sh\n# the installer of the upgrade tarball law, bytes of this law alone\n";
+    let (files, _key) = provision::layout::signed_tehas_release(
+        "v2.31.0",
+        &[(provision::layout::TEHAS_INSTALLER, installer)],
+    );
+    give(&f, "v2.31.0", &files);
+    let got = common::watch_installer(f.port(), installer);
     // The update did not move the machine to the tag: the readlink
     // question says no, and the install runs the release in.
     f.port().guest(|_, run, _, _| {
@@ -4696,7 +4704,7 @@ async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone(
     );
     assert_eq!(
         got.lock().unwrap().as_slice(),
-        common::INSTALLER_BYTES,
+        installer.as_slice(),
         "the installer pushed as install is the tarball's member",
     );
 }

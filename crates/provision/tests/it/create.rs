@@ -2247,8 +2247,22 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
 #[test]
 fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
     let d = Dirs::new();
-    let fake = fresh_release_machine();
-    let got = common::watch_installer(&fake.port);
+    // Bytes of this law alone: no other fixture packs them, so a folder
+    // of another run, live or stale, cannot answer for this one.
+    let installer =
+        b"#!/bin/sh\n# the installer of the three tarball files law, bytes of this law alone\n";
+    let fake = fresh_machine();
+    fake.exits("sh -c test", 1, "");
+    let (files, _key) = provision::layout::signed_tehas_release(
+        "v2.0.0",
+        &[(provision::layout::TEHAS_INSTALLER, installer)],
+    );
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = fake.code.world.clone().release("v2.0.0", &files);
+    let got = common::watch_installer(&fake.port, installer);
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     assert!(
@@ -2263,7 +2277,7 @@ fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
     );
     assert_eq!(
         got.lock().unwrap().as_slice(),
-        common::INSTALLER_BYTES,
+        installer.as_slice(),
         "the installer pushed as install is the tarball's member",
     );
 }

@@ -327,28 +327,52 @@ impl ClientFiles {
 pub const INSTALLER_BYTES: &[u8] =
     b"#!/bin/sh\n# tehas's release installer, a fixture of these tests\n";
 
-/// A hook on the machine port's fake that copies the installer of the
-/// pushed release out of the host's work folder while the create or
-/// upgrade that pushed it still holds the folder open: the hook fires when
-/// root runs `sh .../install --version ... --from ...`, and reads the
-/// `install` file of every live `industry-create-*` folder that holds one.
+/// A hook on the machine port's fake that copies the installer pushed by
+/// the run under test out of that run's own work folder, while the create
+/// or upgrade that pushed it still holds the folder open: the hook fires
+/// when root runs `sh .../install --version ... --from <dir>`, takes the
+/// name of `<dir>`, the folder the fetch wrote on the host, and reads the
+/// `install` file held under that name in every live `industry-create-*`
+/// folder of this host's temp directory. It records only bytes equal to
+/// `expect`, so a folder of another run, live or stale, holds other bytes
+/// and cannot answer for this one. A test packs `expect` into the
+/// installer member of its own fixture tarball, so bytes recorded here
+/// are that run's checked tarball's member, byte for byte; if the run
+/// pushed other bytes or none, the copy stays empty and the test says so.
 /// The work folder is removed when the run returns, so a test cannot read
-/// it afterwards; every fixture release packs the same installer bytes, so
-/// the copy is the tarball's member. A test asserts on the copy after the
-/// run. The hook answers nothing and leaves every run to the answers that
-/// were given it.
-pub fn watch_installer(port: &provision::FakeMachines) -> Arc<Mutex<Vec<u8>>> {
+/// it afterwards. The hook answers nothing and leaves every run to the
+/// answers that were given it.
+pub fn watch_installer(port: &provision::FakeMachines, expect: &[u8]) -> Arc<Mutex<Vec<u8>>> {
     let got = Arc::new(Mutex::new(Vec::new()));
     let store = Arc::clone(&got);
+    let want = expect.to_owned();
     port.guest(move |_, run, _, _| {
         if run.who == provision::Who::Root
             && run.cmd.program() == "sh"
-            && run.cmd.args().iter().any(|a| a == "--from")
+            && let Some(at) = run
+                .cmd
+                .args()
+                .windows(2)
+                .find(|w| w[0] == "--from")
+                .map(|w| w[1].clone())
+            && let Some(name) = std::path::Path::new(&at)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
             && let Ok(dirs) = std::fs::read_dir(std::env::temp_dir())
         {
             for entry in dirs.flatten() {
-                let at = entry.path().join("tehas-release").join("install");
-                if let Ok(bytes) = std::fs::read(&at) {
+                let path = entry.path();
+                if !path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("industry-create-"))
+                {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(path.join(&name).join("install"))
+                    && bytes == want
+                {
                     let mut held = store.lock().unwrap_or_else(|e| e.into_inner());
                     if held.is_empty() {
                         *held = bytes;
