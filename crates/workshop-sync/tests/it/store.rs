@@ -1234,7 +1234,8 @@ fn a_broken_meeting_turns_loose_nothing_at_all() {
     meeting.break_it(Some("a racer was made to fail".to_owned()));
     meeting.turn_around(0);
     assert_eq!(
-        meeting.state().released, 0,
+        meeting.state().released,
+        0,
         "turn_around turned step 0 loose on a broken meeting"
     );
     assert!(
