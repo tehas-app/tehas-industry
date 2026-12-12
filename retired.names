@@ -1654,3 +1654,9 @@ x-industry-obeya	#2263
 \bobeya_requires\b	#2527
 \bverify_obeya\b	#2527
 \bissue_search\b	#2618
+
+# (#ISSUE): a release is asked for the three tarball files only and
+# industry checks the tarball in process, so the loose installer check
+# steps are retired.
+\bcheck_step\b	(#ISSUE)
+\bcheck_tarball\b	(#ISSUE)

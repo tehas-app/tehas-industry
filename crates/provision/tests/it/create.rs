@@ -21,10 +21,10 @@ use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
     RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
-    boot_state, check_step, create, cycles_behind, endpoint, factory_tokens, factory_trees,
-    forget_steps, grow, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
-    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    boot_state, create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow,
+    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
+    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
+    run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
@@ -497,7 +497,12 @@ impl Fake {
         self.port
             .files(&target())
             .into_iter()
-            .map(|(p, b)| (p.as_str().to_owned(), String::from_utf8(b).unwrap()))
+            .map(|(p, b)| {
+                (
+                    p.as_str().to_owned(),
+                    String::from_utf8_lossy(&b).into_owned(),
+                )
+            })
             .filter(|(p, _)| p.starts_with(&prefix))
             .collect()
     }
@@ -511,7 +516,7 @@ impl Fake {
             .map(|(t, p, b)| {
                 (
                     format!("{}{}", t.name(), p.as_str()),
-                    String::from_utf8(b).unwrap(),
+                    String::from_utf8_lossy(&b).into_owned(),
                 )
             })
             .collect()
@@ -1274,18 +1279,21 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
     );
 }
 
+/// A release is asked for the three tarball files alone: the installer is
+/// no loose file of the release, so neither it nor its own signature is
+/// ever named among the wanted files.
 #[test]
-fn the_installer_is_checked_against_the_pinned_key() {
-    let step = check_step(
-        Path::new("/tmp/x/tehas-release"),
-        Path::new("/tmp/x/minisign.pub"),
-    );
+fn a_release_is_asked_for_the_three_tarball_files_only() {
+    let tarball = provision::layout::tehas_tarball("v2.1.0");
     assert_eq!(
-        args(&step),
-        "minisign -q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
-         -x /tmp/x/tehas-release/install.minisig"
+        release_files("v2.1.0").to_vec(),
+        [
+            tarball.clone(),
+            format!("{tarball}.sha256"),
+            format!("{tarball}.minisig")
+        ]
+        .to_vec(),
     );
-    assert!(step.env.is_empty());
 }
 
 /// The key comes from the pull step, so a pull that brings another key fails
@@ -2066,12 +2074,43 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
 // --- From a release ---------------------------------------------------------
 
 /// A machine that is not there, and tehas not installed: the release path's
-/// fresh machine.
+/// fresh machine, with tehas v2.0.0 on the fake code host as the three
+/// tarball files only, signed with the fixture key.
 fn fresh_release_machine() -> Fake {
     let fake = fresh_machine();
     fake.exits("sh -c test", 1, "");
-    publish(&fake, &release_files("v2.0.0"));
+    publish_signed(&fake, "v2.0.0");
     fake
+}
+
+/// The release `tag` of tehas-app/tehas-factory on the fake code host as
+/// the three tarball files only, a real gzip tar signed with the fixture
+/// key holding the installer, and that key as the answer of the reader of
+/// the vendored key file, so the in-process check holds.
+fn publish_signed(fake: &Fake, tag: &str) {
+    let (files, key) = common::signed_release(tag);
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = fake.code.world.clone().release(tag, &files);
+    fake.answer("ask: cat -- ", 0, &key);
+}
+
+/// The release `tag`, its three files signed by the seeded key of `seed`:
+/// good under the key it returns and refused under another.
+fn publish_signed_of_key(fake: &Fake, tag: &str, seed: u8) -> String {
+    let (files, key) = provision::layout::signed_tehas_release_of_key(
+        seed,
+        tag,
+        &[(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)],
+    );
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = fake.code.world.clone().release(tag, &files);
+    key
 }
 
 /// The release v2.0.0 of tehas-app/tehas-factory on the fake code host, carrying
@@ -2079,6 +2118,22 @@ fn fresh_release_machine() -> Fake {
 fn publish(fake: &Fake, files: &[String]) {
     let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
     let _ = fake.code.world.clone().release("v2.0.0", &files);
+}
+
+/// The calls of `fake` that a create stopping before the machine never
+/// makes: no launch, no push, no run of the installer.
+fn untouched_machine(fake: &Fake) {
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("port launch") || c.starts_with("port push")),
+        "{calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "{calls:#?}"
+    );
 }
 
 /// How many of the code host's answers went to the App with a token that
@@ -2116,7 +2171,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
-    let check = find("minisign -q -V -p ");
+    let check = find("ask: cat -- ");
     let launch = find("port launch");
     let push = find("port push --recursive ");
     let install = find(&format!(
@@ -2142,12 +2197,13 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         .expect("the download said");
     assert!(
         said.iter()
-            .position(|l| l == "check the installer's signature")
+            .position(|l| l == "check the tarball of tehas v2.0.0")
             .is_some_and(|c| download < c)
     );
+    assert!(calls[check].ends_with("/minisign.pub"), "{}", calls[check]);
     assert!(
-        calls[check].contains("/minisign.pub -m ")
-            && calls[check].ends_with("/tehas-release/install.minisig")
+        !calls.iter().any(|c| c.starts_with("minisign")),
+        "industry checks the tarball in process: {calls:#?}"
     );
     assert!(
         calls[push].ends_with("/tehas-release acme-web/var/tmp/"),
@@ -2172,6 +2228,129 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     let check = calls.iter().rev().nth(1).unwrap();
     assert!(check.ends_with("as tehas: ./install.sh --check"), "{check}");
     assert_eq!(said[said.len() - 2], "install.sh --check");
+}
+
+/// A release publishing the three tarball files alone makes a factory:
+/// the installer root runs is the member `host/release/install` of the
+/// checked tarball, and the bytes pushed as `install` are its bytes, byte
+/// for byte. No minisign of a loose installer runs.
+#[test]
+fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    let got = common::watch_installer(&fake.port);
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("minisign")),
+        "{calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+        "the release is pushed in: {calls:#?}"
+    );
+    assert_eq!(
+        got.lock().unwrap().as_slice(),
+        common::INSTALLER_BYTES,
+        "the installer pushed as install is the tarball's member",
+    );
+}
+
+/// A tarball whose SHA-256 is not the one its `.sha256` names stops the
+/// create before any machine step runs and before anything is pushed.
+#[test]
+fn a_tarball_whose_sum_does_not_match_stops_before_any_machine_step() {
+    let d = Dirs::new();
+    let fake = fresh_machine();
+    fake.exits("sh -c test", 1, "");
+    let tarball = provision::layout::tehas_tarball("v2.0.0");
+    let (files, key) = provision::layout::signed_tehas_release_with_sum(
+        format!("{}  {tarball}\n", "0".repeat(64)).as_bytes(),
+        "v2.0.0",
+        &[(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)],
+    );
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = fake.code.world.clone().release("v2.0.0", &files);
+    fake.answer("ask: cat -- ", 0, &key);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("SHA-256") && e.contains(&tarball), "{e}");
+    untouched_machine(&fake);
+}
+
+/// A signature by another key stops the create before any machine step
+/// runs and before anything is pushed: the vendored key is the only one
+/// that holds.
+#[test]
+fn a_release_signed_by_another_key_stops_before_any_machine_step() {
+    let d = Dirs::new();
+    let fake = fresh_machine();
+    fake.exits("sh -c test", 1, "");
+    let _other = publish_signed_of_key(&fake, "v2.0.0", 23);
+    // The reader of the vendored key file answers with the key the
+    // fixtures of the other laws sign with: the other key does not hold.
+    let (_files, key) = common::signed_release("v2.0.0");
+    fake.answer("ask: cat -- ", 0, &key);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("the signature does not hold"), "{e}");
+    untouched_machine(&fake);
+}
+
+/// A trusted comment naming another tag, or another file, stops the create
+/// before any machine step runs and before anything is pushed: the
+/// signature holds only as the tarball of this tag.
+#[test]
+fn a_trusted_comment_of_another_tag_or_file_stops_before_any_machine_step() {
+    let tarball = provision::layout::tehas_tarball("v2.0.0");
+    for comment in [
+        format!("tehas v2.0.1 {tarball}"),
+        "tehas v2.0.0 other-file".to_string(),
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_machine();
+        fake.exits("sh -c test", 1, "");
+        let (files, key) = provision::layout::signed_tehas_release_under_comment(
+            &comment,
+            "v2.0.0",
+            &[(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)],
+        );
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let _ = fake.code.world.clone().release("v2.0.0", &files);
+        fake.answer("ask: cat -- ", 0, &key);
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(e.contains("signed as") && e.contains(&comment), "{e}");
+        untouched_machine(&fake);
+    }
+}
+
+/// A checked tarball with no `host/release/install` stops the create
+/// before any machine step runs and before anything is pushed: the refusal
+/// names the member that is not there.
+#[test]
+fn a_tarball_without_the_installer_stops_before_any_machine_step() {
+    let d = Dirs::new();
+    let fake = fresh_machine();
+    fake.exits("sh -c test", 1, "");
+    let (files, key) = provision::layout::signed_tehas_release("v2.0.0", &[]);
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = fake.code.world.clone().release("v2.0.0", &files);
+    fake.answer("ask: cat -- ", 0, &key);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains(provision::layout::TEHAS_INSTALLER),
+        "{e} names the member",
+    );
+    untouched_machine(&fake);
 }
 
 #[test]
@@ -2588,38 +2767,49 @@ fn a_console_that_will_not_say_its_rules_stops_the_create() {
     assert!(!the_instance_env_was_pushed(&fake));
 }
 
+/// A release lacking one of the three tarball files stops the create with
+/// that file named, and nothing is touched: industry installs from a
+/// release tarball with its sum and signature, and never asks again for a
+/// loose installer or its signature.
 #[test]
-fn a_release_without_an_installer_touches_no_machine() {
-    let d = Dirs::new();
-    let fake = fresh_machine();
-    fake.exits("sh -c test", 1, "");
-    let without: Vec<String> = release_files("v2.0.0")
-        .into_iter()
-        .filter(|f| !f.starts_with("install"))
-        .collect();
-    publish(&fake, &without);
-    let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(
-        e.contains("lacks install, install.minisig") && e.contains("v0.10.0"),
-        "{e}"
-    );
-    let calls = fake.calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|c| c.starts_with("minisign") || c.starts_with("port launch")),
-        "{calls:#?}"
-    );
+fn a_release_lacking_a_tarball_file_names_it_and_touches_no_machine() {
+    let tarball = provision::layout::tehas_tarball("v2.0.0");
+    let three = [
+        tarball.clone(),
+        format!("{tarball}.sha256"),
+        format!("{tarball}.minisig"),
+    ];
+    for missing in &three {
+        let d = Dirs::new();
+        let fake = fresh_machine();
+        fake.exits("sh -c test", 1, "");
+        let present: Vec<String> = three.iter().filter(|f| *f != missing).cloned().collect();
+        publish(&fake, &present);
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains(&format!("lacks {missing};"))
+                && e.contains("industry installs from a release tarball"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("install.minisig") && !e.contains("lacks install"),
+            "never a loose installer: {e}"
+        );
+        untouched_machine(&fake);
+    }
 }
 
+/// A create that cannot read the vendored key file stops before any
+/// machine step runs: without the key there is nothing to check the
+/// tarball against, and nothing is pushed.
 #[test]
-fn a_failed_signature_check_touches_no_machine() {
+fn a_release_key_that_cannot_be_read_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.answer("minisign", 1, "");
+    fake.answer("ask: cat -- ", 1, "no such file");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert_eq!(e, "check the installer's signature: exit 1");
-    assert!(!fake.calls().iter().any(|c| c.starts_with("port launch")));
+    assert!(e.contains("read the release key"), "{e}");
+    untouched_machine(&fake);
 }
 
 #[test]
@@ -4714,7 +4904,7 @@ fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
     // A stopped machine cannot say which tehas it has, so the release is
     // installed again.
     fake.port.machine(&target(), Presence::Stopped);
-    publish(&fake, &release_files("v2.0.0"));
+    publish_signed(&fake, "v2.0.0");
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     let set = calls.iter().position(|c| c == RESIZED).unwrap();
@@ -5508,11 +5698,10 @@ fn create_held_to(
     words: Option<Vec<&'static str>>,
 ) -> (Fake, Result<Vec<String>, String>) {
     let fake = fresh_release_machine();
-    // The factory's own tag is published beside the fixture's.
+    // The factory's own tag is published beside the fixture's, signed
+    // with the same fixture key.
     let tag = &s.factories["acme-web"].tag;
-    let files = release_files(tag);
-    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
-    let _ = fake.code.world.clone().release(tag, &files);
+    publish_signed(&fake, tag);
     *fake.words.borrow_mut() = words;
     let r = run_create(&fake, d, s);
     (fake, r)
@@ -5658,35 +5847,12 @@ fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
 const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
 
 /// The releases [`PAST_THE_KIT`] and v2.0.0 on the fake code host, each
-/// tarball with the sum its `.sha256` names: the root step a create runs
-/// at the machine's tag checks it on this side.
+/// the three tarball files signed with the fixture key, the installer
+/// inside the tarball: the check of the fetch holds before the root step
+/// a create runs at the machine's tag takes the tarball to root.
 fn publish_checked(fake: &Fake) {
-    use sha2::Digest;
     for tag in [PAST_THE_KIT, "v2.0.0"] {
-        let tarball = provision::layout::tehas_tarball(tag);
-        let bytes = format!("the tarball of tehas {tag}\n").into_bytes();
-        let hex: String = sha2::Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let files: Vec<(String, Vec<u8>)> = release_files(tag)
-            .into_iter()
-            .map(|n| {
-                let b = if n == tarball {
-                    bytes.clone()
-                } else if n == format!("{tarball}.sha256") {
-                    format!("{hex}  {tarball}\n").into_bytes()
-                } else {
-                    n.clone().into_bytes()
-                };
-                (n, b)
-            })
-            .collect();
-        let files: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(n, b)| (n.as_str(), b.as_slice()))
-            .collect();
-        let _ = fake.code.world.clone().release(tag, &files);
+        publish_signed(fake, tag);
     }
 }
 
@@ -7078,7 +7244,9 @@ fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values(
     let calls = fake.calls();
     let at = |part: &str| call_at(&calls, part);
     let tarball = provision::layout::tehas_tarball(PAST_THE_KIT);
-    let checked = at(&format!("{tarball}.minisig"));
+    // The reader of the vendored key file: the release is checked in
+    // process with it, and nothing of it is touched before that.
+    let checked = at("ask: cat -- ");
     let made = at("mktemp -d /root/tehas-plugins.XXXXXXXXXX");
     let pushed = at(&format!(" acme-web{WORK}/{tarball} as 0:0 mode 0600"));
     let plugins = at("/bootstrap.sh plugins tehas");

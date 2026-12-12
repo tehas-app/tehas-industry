@@ -5,9 +5,10 @@
 //! Where tehas comes from is the backend's [`settings::Source`]:
 //!
 //! - A **release** (the default): industry downloads the tag's signed release
-//!   and its installer here, checks the installer's signature with the key
-//!   every tehas release is signed with, pushes the files in and runs the
-//!   installer as root (tehas `host/release/install`: it checks the tarball,
+//!   tarball with its sum and its signature, checks the tarball itself in
+//!   process with the key every tehas release is signed with, takes the
+//!   installer out of it, pushes the files in and runs the installer as root
+//!   (tehas `host/release/install`: it checks the tarball,
 //!   makes the user and prepares the machine with that release's
 //!   `bootstrap.sh`). Then `tehas setup`, as the factory's user, with the
 //!   values of the factory's `instance.env` (tehas `host/docs/new-project.md`,
@@ -1448,46 +1449,34 @@ pub fn machine_extra_steps(
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
 /// the one its installer carries, as the pull step took it from the pinned
 /// release (`cargo xtask tehas pull`). The installer checks the tarball with
-/// it; industry checks the installer. Never a key from the download.
+/// it on the machine; industry checks the same bytes itself, in process,
+/// before anything is touched, and takes the installer out of them. Never a
+/// key from the download.
 pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
 
 /// The files of a release industry needs: the tarball with its checksum and
-/// signature, which the installer checks, and the installer with its own
-/// signature, which industry checks.
-pub fn release_files(tag: &str) -> [String; 5] {
+/// signature, which industry checks in process before anything is touched.
+/// The installer is not one of them: industry takes it out of the checked
+/// tarball, so a release is never asked for a loose installer or its own
+/// signature.
+pub fn release_files(tag: &str) -> [String; 3] {
     let tarball = crate::layout::tehas_tarball(tag);
     [
         tarball.clone(),
         format!("{tarball}.sha256"),
         format!("{tarball}.minisig"),
-        "install".to_owned(),
-        "install.minisig".to_owned(),
     ]
 }
 
-/// The step that checks the installer's signature, in `dir`, against `key`,
-/// a file holding [`RELEASE_KEY`].
-pub fn check_step(dir: &Path, key: &Path) -> Step {
-    Step::new(
-        "check the installer's signature",
-        "minisign",
-        [
-            "-q",
-            "-V",
-            "-p",
-            &key.display().to_string(),
-            "-m",
-            &dir.join("install").display().to_string(),
-            "-x",
-            &dir.join("install.minisig").display().to_string(),
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    )
-}
+/// The most bytes [`fetch_release`] takes for the installer member of a
+/// checked tarball. The installer is one shell script: tehas packs far
+/// under this. A release holding a bigger member is refused, so a packed
+/// bomb ends in a refusal at the member rather than in memory or on a
+/// machine.
+const INSTALLER_MAX: u64 = 1 << 20;
 
 /// Put the release's files on the machine and run its installer as root: it
 /// checks the tarball, makes the user and prepares the machine with that
@@ -3755,44 +3744,6 @@ fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> 
     argv
 }
 
-/// Check the tarball of `tag` in `dir`, as [`fetch_release`] left it, on
-/// this side: its SHA-256 is the one its `.sha256` names, and its signature
-/// holds against `key`, a file holding [`RELEASE_KEY`]. Root unpacks it
-/// and runs what it holds, so it is checked before anything is touched.
-fn check_tarball<R: Runner>(
-    runner: &R,
-    dir: &Path,
-    key: &Path,
-    tag: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    let tarball = crate::layout::tehas_tarball(tag);
-    let read = |name: &str| {
-        let path = dir.join(name);
-        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    crate::layout::sum_matches(
-        &read(&format!("{tarball}.sha256"))?,
-        &tarball,
-        &read(&tarball)?,
-    )?;
-    let check = Step::new(
-        "check the release's signature",
-        "minisign",
-        strings(&[
-            "-q",
-            "-V",
-            "-p",
-            &key.display().to_string(),
-            "-m",
-            &dir.join(&tarball).display().to_string(),
-            "-x",
-            &dir.join(format!("{tarball}.minisig")).display().to_string(),
-        ]),
-    );
-    run_steps(runner, &[check], say)
-}
-
 /// The upgrade's root step (decision 1311): root makes a fresh work
 /// directory, checks it and its parents are root's alone, takes the
 /// checked tarball of `tag` from `dir` into it as root's, unpacks it there
@@ -4210,13 +4161,12 @@ pub fn install<R: Runner>(
                 // Read-only, and with no credential for a public repository:
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
+                // The one check of the tarball, in process, over the bytes
+                // as they were downloaded: its sum, its signature and the
+                // installer taken out of it. The root step unpacks, and
+                // the installer checks, the same file; no second read of
+                // another one.
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
-                // Root runs what the tarball holds in the root step, so it
-                // is checked here too, before anything is touched; the
-                // installer checks it itself.
-                if plugins.is_some() {
-                    check_tarball(runner, &dir, &key, &f.tag, say)?;
-                }
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -4441,12 +4391,18 @@ fn is_plain_path(v: &str) -> bool {
         })
 }
 
-/// Download the release and check its installer, stopping before any
-/// machine is touched when the release lacks a file: a tag from before the
-/// installer existed cannot make a factory this way. It is read as `reach`
-/// says, by the reader's rule (`crate::github`): with no credential for a
-/// public repository, else the App's token over that repository alone,
-/// which goes in a request's header, never on a command line.
+/// Download the release and check it in process, stopping before any
+/// machine is touched when the release lacks one of the three tarball
+/// files, when its SHA-256 is not the one its `.sha256` names, when its
+/// signature does not hold against `key`, a file holding [`RELEASE_KEY`],
+/// or when the checked tarball holds no installer: a release of that shape
+/// cannot make a factory this way, and nothing is pushed. The installer
+/// root later runs is the member `host/release/install` of the checked
+/// tarball, written beside the downloaded files: never a loose file from
+/// the download. The release is read as `reach` says, by the reader's rule
+/// (`crate::github`): with no credential for a public repository, else the
+/// App's token over that repository alone, which goes in a request's
+/// header, never on a command line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
@@ -4468,13 +4424,46 @@ fn fetch_release<R: Runner>(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "the release {tag} of {repo} lacks {}; industry installs from a release with an installer (tehas v0.10.0 or later)",
+            "the release {tag} of {repo} lacks {}; industry installs from a release tarball with its sum and signature",
             missing.join(", ")
         ));
     }
     crate::github::download_release(runner, repo, tag, &wanted, dir, reach)
         .map_err(|e| format!("{what}: {e}"))?;
-    run_steps(runner, &[check_step(dir, key)], say)
+    // The key is industry's own: the vendored one the create wrote beside
+    // the download. It is read like every other host file here, through
+    // the runner; never a file from the download.
+    say(&format!("check the tarball of tehas {tag}"));
+    let read = runner
+        .ask("cat", &["--".to_owned(), key.display().to_string()])
+        .map_err(|e| format!("read the release key {}: {e}", key.display()))?;
+    if !read.ok() {
+        return Err(format!(
+            "read the release key {}: {}",
+            key.display(),
+            read.failure()
+        ));
+    }
+    let bytes = read.stdout;
+    let key = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("the release key {}: not UTF-8", key.display()))?;
+    let tarball = crate::layout::checked_tehas_tarball(dir, key, tag)
+        .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    let installer = crate::layout::tehas_member(
+        &tarball[..],
+        tag,
+        crate::layout::TEHAS_INSTALLER,
+        INSTALLER_MAX,
+    )
+    .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    // 0644 is enough: root runs it as `sh install`, never through its own
+    // name, and the push keeps the file off every path the factory's user
+    // can write.
+    let install = dir.join("install");
+    std::fs::write(&install, &installer).map_err(|e| format!("{}: {e}", install.display()))?;
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("{}: {e}", install.display()))?;
+    Ok(())
 }
 
 /// A directory of this run's own, removed when dropped: the copy of

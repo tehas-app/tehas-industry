@@ -7,6 +7,7 @@
 
 use std::io;
 use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use provision::Output;
@@ -318,6 +319,60 @@ impl ClientFiles {
         f.adapter_client_cert = Some(self.cert.clone());
         f.adapter_client_key = Some(self.key.clone());
     }
+}
+
+/// The bytes of the installer member of the fixture releases: what
+/// [`signed_release`] writes at `host/release/install` of the tarball, and
+/// what a create is held to push as `install` and root to run.
+pub const INSTALLER_BYTES: &[u8] =
+    b"#!/bin/sh\n# tehas's release installer, a fixture of these tests\n";
+
+/// A hook on the machine port's fake that copies the installer of the
+/// pushed release out of the host's work folder while the create or
+/// upgrade that pushed it still holds the folder open: the hook fires when
+/// root runs `sh .../install --version ... --from ...`, and reads the
+/// `install` file of every live `industry-create-*` folder that holds one.
+/// The work folder is removed when the run returns, so a test cannot read
+/// it afterwards; every fixture release packs the same installer bytes, so
+/// the copy is the tarball's member. A test asserts on the copy after the
+/// run. The hook answers nothing and leaves every run to the answers that
+/// were given it.
+pub fn watch_installer(port: &provision::FakeMachines) -> Arc<Mutex<Vec<u8>>> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&got);
+    port.guest(move |_, run, _, _| {
+        if run.who == provision::Who::Root
+            && run.cmd.program() == "sh"
+            && run.cmd.args().iter().any(|a| a == "--from")
+            && let Ok(dirs) = std::fs::read_dir(std::env::temp_dir())
+        {
+            for entry in dirs.flatten() {
+                let at = entry.path().join("tehas-release").join("install");
+                if let Ok(bytes) = std::fs::read(&at) {
+                    let mut held = store.lock().unwrap_or_else(|e| e.into_inner());
+                    if held.is_empty() {
+                        *held = bytes;
+                    }
+                    break;
+                }
+            }
+        }
+        None
+    });
+    got
+}
+
+/// tehas's release `tag` as the fake code host takes it: the three tarball
+/// files only, a real gzip tar signed with the seeded test key and holding
+/// the installer at [`provision::layout::TEHAS_INSTALLER`], with the public
+/// half of the key that holds them. A law publishes these and answers the
+/// reader of the vendored key file with the key, so the in-process check
+/// holds on fixture bytes.
+pub fn signed_release(tag: &str) -> (Vec<(String, Vec<u8>)>, String) {
+    provision::layout::signed_tehas_release(
+        tag,
+        &[(provision::layout::TEHAS_INSTALLER, INSTALLER_BYTES)],
+    )
 }
 
 /// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
