@@ -453,23 +453,32 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
     Ok(())
 }
 
-/// `--tag`: write the new tag into the factory's `factory.toml`. `settings::set`
-/// loads the settings again, so a change that leaves them malformed is put
-/// back and the machine is never touched for it.
-fn bump_tag<R: Runner>(
-    runner: &R,
-    repo: &Path,
-    name: &str,
-    tag: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
+/// `--tag`, refused before the bump and before the machine is asked for the
+/// release it runs: the tag must be a release tag, and
+/// `factories/<name>/factory.toml` must hold no change that is not
+/// committed. A refused bump asks the machine nothing and leaves the file
+/// as it was.
+fn refuse_bump<R: Runner>(runner: &R, repo: &Path, name: &str, tag: &str) -> Result<(), Stop> {
     if !queue::milestone::is_tag(tag) {
         return Err(Stop::Settings(format!(
             "--tag {tag:?} is not a release tag like v0.9.0"
         )));
     }
+    checkout_is_clean(runner, repo, &settings::factory_file(name))
+}
+
+/// `--tag`: write the new tag into the factory's `factory.toml`.
+/// `settings::set` loads the settings again, so a change that leaves them
+/// malformed is put back and the machine is never moved for it. The tag's
+/// shape and the checkout's cleanliness are refused first, before the
+/// machine is asked anything ([`refuse_bump`]).
+fn bump_tag(
+    repo: &Path,
+    name: &str,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
     let file = settings::factory_file(name);
-    checkout_is_clean(runner, repo, &file)?;
     settings::set(
         repo,
         name,
@@ -776,8 +785,46 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         None
     };
+    // A tag that is not a release, and a `factory.toml` holding a change
+    // that is not committed, are refused here, before the machine is asked
+    // for the release it runs: a refused bump asks the machine nothing and
+    // leaves the file as it was.
     if let Some(tag) = tag {
-        bump_tag(runner, repo, name, tag, say)?;
+        refuse_bump(runner, repo, name, tag)?;
+    }
+    // The release the machine runs now is checked too, exactly as the push
+    // before `tehas update` will need it (`on_machine` gives its four lines
+    // back byte for byte): a factory whose `factory.toml` has moved off the
+    // path while the machine still runs on it, with no client certificate
+    // and key to read, stops with 78 naming the setting and the path here,
+    // before the bump, the drain, the archive, every push and `tehas
+    // update`, so the file is left as it was and the factory is not
+    // drained at that push. An installed release that cannot be read stops
+    // here too, before the bump. The settings and the factory are those
+    // before the bump: the client pair settings do not change with the tag.
+    // The tag is read once, here, and given to `move_at`, which then asks
+    // the machine for it no more.
+    let running = match running {
+        Some(from) => Some(from),
+        None if matches!(
+            &settings.backend,
+            settings::Backend::Incus {
+                source: settings::Source::Release { .. },
+                ..
+            }
+        ) =>
+        {
+            let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+            if let Some(running) = from.as_deref() {
+                create::upstream_push(settings, f, &runner.kit_words(), running)
+                    .map_err(Stop::Settings)?;
+            }
+            Some(from)
+        }
+        None => None,
+    };
+    if let Some(tag) = tag {
+        bump_tag(repo, name, tag, say)?;
     }
     // The machine follows factory.toml, so the settings are read again after
     // a bump: `install` takes the tag from them too.
@@ -799,34 +846,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
             })?
             .tag
             .as_str(),
-    };
-    // The release the machine runs now is checked too, exactly as the push
-    // before `tehas update` will need it (`on_machine` gives its four lines
-    // back byte for byte): a factory whose `factory.toml` has moved off the
-    // path while the machine still runs on it, with no client certificate
-    // and key to read, stops with 78 naming the setting and the path here,
-    // before the drain, the archive, every push and `tehas update`, and not
-    // drained at that push. The bump stands before this: a refused bump
-    // asks the machine nothing. The tag is read once, here, and given to
-    // `move_at`, which then asks the machine for it no more.
-    let running = match running {
-        Some(from) => Some(from),
-        None if matches!(
-            &settings.backend,
-            settings::Backend::Incus {
-                source: settings::Source::Release { .. },
-                ..
-            }
-        ) =>
-        {
-            let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
-            if let (Some(f), Some(running)) = (current.factories.get(name), from.as_deref()) {
-                create::upstream_push(current, f, &runner.kit_words(), running)
-                    .map_err(Stop::Settings)?;
-            }
-            Some(from)
-        }
-        None => None,
     };
     let done = move_at(
         runner,

@@ -3920,6 +3920,85 @@ async fn an_upgrade_back_off_the_path_with_the_client_files_proceeds() {
     );
 }
 
+/// The same rollback given as `--tag`, which bumps: the check of the
+/// release the machine runs now stops it with 78 before the bump, so
+/// `factory.toml` is left byte for byte as it was and the command says no
+/// bump. Nothing is drained, updated or pushed. A refused rollback leaves
+/// no uncommitted bump for the owner to find later in `git diff`.
+#[tokio::test]
+async fn a_tagged_upgrade_back_off_the_path_checks_the_client_files_of_the_running_release_before_the_bump()
+ {
+    let (d, _pin) = tagged_onto_the_path(false);
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.2");
+    publish(&f, "v2.1.0-beta.2");
+    *f.words.lock().unwrap() = None; // the vendored kit's own words: open
+    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(code, 78, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
+    assert!(
+        e.contains("factories/a/factory.toml: adapter_client_cert is not set"),
+        "the refusal names the setting and its file, never a byte: {e}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(&update_head_to())),
+        "never updated: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml is left byte for byte as it was"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("now says")),
+        "the refusal comes before the bump, so no bump is said: {said:?}"
+    );
+}
+
+/// A `--tag` upgrade whose machine cannot say the release it runs: the read
+/// fails before the bump, so the file is left as it was and nothing is
+/// drained, updated or pushed; the owner is not left with a bumped
+/// `factory.toml` and no machine change.
+#[tokio::test]
+async fn a_tagged_upgrade_whose_running_release_cannot_be_read_leaves_factory_toml_as_it_was() {
+    let (d, _pin) = tagged_onto_the_path(false);
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.2");
+    publish(&f, "v2.1.0-beta.2");
+    *f.words.lock().unwrap() = None; // the vendored kit's own words: open
+    f.answer("tehas@a api --json", &[out(1, "", "boom")]);
+    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(code, 1, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(&update_head_to())),
+        "never updated: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml is left as it was"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("now says")),
+        "the read fails before the bump, so no bump is said: {said:?}"
+    );
+}
+
 /// A plain upgrade, with no `--tag`, that the factory says moves onto the
 /// path: the client certificate and key are asked for the release it moves
 /// to, before the drain, before any push and before `tehas update`, as
