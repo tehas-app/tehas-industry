@@ -3447,6 +3447,9 @@ pub fn create<R: Runner>(
         name,
         false,
         industry_version,
+        // The create asks GitHub for the login itself, here, before
+        // anything is touched.
+        None,
         say,
     )
 }
@@ -3988,6 +3991,12 @@ pub fn install<R: Runner>(
     name: &str,
     upgrade: bool,
     industry_version: &str,
+    // The login the gateway's minted tokens act as, when the upgrade
+    // asked it before its bump: `Some` with the answer GitHub gave, or
+    // `Some(None)` when the upgrade found that no push was to write the
+    // line. `None` is the create's own: it asks GitHub for the login
+    // here, before anything is touched, as the read below shows.
+    bot_login: Option<Option<&str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -4054,10 +4063,13 @@ pub fn install<R: Runner>(
     // app's, asked here, before anything is touched, as every other read
     // of the create is.
     let bot_login = if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) {
-        Some(match &apps.millwright {
-            Some(login) => login.clone(),
-            None => crate::github::login(runner, &apps.industry)?,
-        })
+        match bot_login {
+            Some(asked) => asked.map(str::to_owned),
+            None => Some(match &apps.millwright {
+                Some(login) => login.clone(),
+                None => crate::github::login(runner, &apps.industry)?,
+            }),
+        }
     } else {
         None
     };

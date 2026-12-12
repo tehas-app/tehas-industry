@@ -56,6 +56,11 @@ struct Fake {
     /// Whether the answer of a login ask is GitHub's refusal: a law of
     /// the login's line sets it to see the upgrade stop before the bump.
     login_fails: Mutex<bool>,
+    /// After how many answered asks a login ask is GitHub's refusal,
+    /// whatever `login_fails` says: a law of the single ask sets it to
+    /// one to see that the upgrade never makes a second ask. `None`
+    /// leaves the asks to `login_fails` alone.
+    login_refused_after: Mutex<Option<usize>>,
     /// The kit's feature words the push is held to: the kit's own with the
     /// upstream's word closed when a test names no list of its own, the
     /// kit's own alone when it names None, and its own list when a law of
@@ -88,6 +93,7 @@ impl Default for Fake {
             seen: Mutex::new(Vec::new()),
             logins: Mutex::new(Vec::new()),
             login_fails: Mutex::new(false),
+            login_refused_after: Mutex::new(None),
             // The everyday run: the push is held to the kit's words with
             // the upstream's closed, as on a kit that does not list it.
             // The laws of the upstream path name their own words.
@@ -223,8 +229,15 @@ impl Runner for Fake {
     }
 
     fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
+        let asks = self.logins.lock().unwrap().len();
         self.logins.lock().unwrap().push(app.id);
-        if *self.login_fails.lock().unwrap() {
+        if *self.login_fails.lock().unwrap()
+            || self
+                .login_refused_after
+                .lock()
+                .unwrap()
+                .is_some_and(|k| asks >= k)
+        {
             return Err("GitHub does not answer for the app".to_owned());
         }
         Ok("acme-industry[bot]".to_owned())
@@ -3552,6 +3565,94 @@ async fn an_upgrade_that_cannot_read_the_login_stops_before_the_bump_and_the_dra
         !said.iter().any(|l| l.contains("now says")),
         "the refusal comes before the bump, so no bump is said: {said:?}"
     );
+}
+
+/// A happy upgrade with the login's word open asks GitHub for the login
+/// exactly once, before the bump: the fake counts the asks, and the
+/// pushed `instance.env` after the update carries that one answered
+/// login. The install after the update asks nothing more of GitHub for
+/// it: the upgrade carries the looked up login all the way to its push.
+#[tokio::test]
+async fn a_happy_upgrade_asks_github_for_the_login_exactly_once() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let logins = f.logins.lock().unwrap().clone();
+    assert_eq!(
+        logins,
+        [1],
+        "the upgrade asks the App's login once: {logins:?}"
+    );
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "{envs:#?}");
+    assert!(
+        envs[1].contains("TEHAS_BOT_LOGIN=\"acme-industry[bot]\""),
+        "the push after the update carries that login: {}",
+        envs[1]
+    );
+}
+
+/// A login GitHub answers once and refuses from the second ask on: the
+/// upgrade asks its login once, before the bump, so the refusal is
+/// never met. The upgrade succeeds, no second ask was made, and nothing
+/// is left drained. A second ask would stop the upgrade with the
+/// factory drained and updated, between the bump and the undrain.
+#[tokio::test]
+async fn an_upgrade_never_makes_a_second_login_ask() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    *f.login_refused_after.lock().unwrap() = Some(1);
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(
+        code, 0,
+        "the single ask is answered, so the refusal is never met: {e}\nsaid: {said:#?}"
+    );
+    let logins = f.logins.lock().unwrap().clone();
+    assert_eq!(logins.len(), 1, "one ask, before the bump: {logins:?}");
+    assert_eq!(f.held("a"), None, "nothing is left drained");
+}
+
+/// With the login's word closed no login is asked of GitHub at all, not
+/// even one that would be refused the moment it is asked: the block
+/// stays the four lines, byte for byte, on both pushes, and the upgrade
+/// stands whatever a login would have answered.
+#[tokio::test]
+async fn with_the_login_word_closed_no_login_is_asked_even_one_that_would_refuse() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    // Any ask at all would stop the upgrade on the spot: its success is
+    // the proof that none was made.
+    *f.login_fails.lock().unwrap() = true;
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(
+        code, 0,
+        "the word is closed, so no ask happens: {e}\nsaid: {said:#?}"
+    );
+    assert!(
+        f.logins.lock().unwrap().is_empty(),
+        "no login asked of GitHub"
+    );
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
+    for env in &envs {
+        assert!(env.ends_with(&upstream_block()), "{env}");
+        assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    }
 }
 
 /// With the word open, to a release before the vendored kit's (a rollback):

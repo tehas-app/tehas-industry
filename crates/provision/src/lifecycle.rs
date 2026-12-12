@@ -895,7 +895,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// takes no upstream gets no fifth line whatever its words. The login of
 /// industry's app is asked here, before the bump, as every other pre-bump
 /// check is asked: a refusal stops the upgrade with factory.toml as it
-/// was and the factory not drained.
+/// was and the factory not drained. Once the bump stands the answer
+/// serves both pushes, the one before `tehas update` and the install
+/// after it: an upgrade asks GitHub for the login at most once.
 fn bot_login_of<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
@@ -989,7 +991,9 @@ async fn move_at<R: Runner, B: Backend>(
     target: Upgrade<'_>,
     // `bot_login`, the login the gateway's minted tokens act as, comes
     // with the tags: the caller asked it before the bump, and it joins
-    // the upstream's block alone with the four lines.
+    // the upstream's block alone with the four lines. Both pushes read
+    // it, the one before `tehas update` and the install after it, so
+    // the upgrade asks GitHub for the login no more than once.
     (running, to, bot_login): (Option<Option<String>>, &str, Option<&str>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
@@ -1217,6 +1221,10 @@ async fn move_at<R: Runner, B: Backend>(
             name,
             true,
             industry_version,
+            // The same login the push before `tehas update` carried: the
+            // upgrade asked it before the bump, so the install asks
+            // GitHub for it no more.
+            Some(bot_login),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;
