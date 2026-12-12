@@ -2071,7 +2071,8 @@ fn a_client_setting_left_out_is_refused_by_name() {
 }
 
 /// A file that is not a regular file, a directory, a link or one that is
-/// not there, is refused by setting and path.
+/// not there, is refused by setting and path: the link is refused as the
+/// link it is, by the walk of the read, which names the part.
 #[test]
 fn a_client_file_that_is_not_a_regular_file_is_refused() {
     let c = client();
@@ -2082,7 +2083,7 @@ fn a_client_file_that_is_not_a_regular_file_is_refused() {
     for (key, path, says) in [
         ("adapter_client_cert", &dir, "is not a regular file"),
         ("adapter_client_key", &dir, "is not a regular file"),
-        ("adapter_client_key", &link, "is not a regular file"),
+        ("adapter_client_key", &link, "is a link"),
         (
             "adapter_client_cert",
             &gone,
@@ -8932,6 +8933,21 @@ const UPSTREAM_LINES: [(&str, &str); 4] = [
 const UPSTREAM_REFUSED: &str =
     "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
 
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str = "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
+/// The refusal of one refused name of the adapter upstream's five.
+fn refused_says(name: &str) -> String {
+    let tail = if name == "TEHAS_BOT_LOGIN" {
+        BOT_LOGIN_REFUSED
+    } else {
+        UPSTREAM_REFUSED
+    };
+    format!("{name} {tail}")
+}
+
 /// A factory's own instance.env may not set any of the adapter upstream's
 /// names, exported or not: the load refuses it, naming the line and never
 /// its value, so every command stops with 78 before it touches a machine,
@@ -9035,13 +9051,10 @@ fn refused_by_the_load_and_the_push(lines: &[(String, &[&str])]) {
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &text);
         let problems = repo.load().err().unwrap_or_default();
-        let says: Vec<String> = names
-            .iter()
-            .map(|name| format!("{name} {UPSTREAM_REFUSED}"))
-            .collect();
+        let says: Vec<String> = names.iter().map(|name| refused_says(name)).collect();
         let said: Vec<&String> = problems
             .iter()
-            .filter(|p| p.contains(UPSTREAM_REFUSED))
+            .filter(|p| p.contains(UPSTREAM_REFUSED) || p.contains(BOT_LOGIN_REFUSED))
             .collect();
         let want: Vec<String> = says
             .iter()
@@ -9259,6 +9272,45 @@ fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
         assert!(repo.load().is_ok(), "{line:?}");
         assert!(push_upstream(&text, Some(&pair), None).is_ok(), "{line:?}");
     }
+}
+
+/// The login the gateway's minted tokens act as is industry's to write
+/// too, as the fifth line of the adapter upstream's block: a factory's
+/// own `instance.env` that sets `TEHAS_BOT_LOGIN` is refused by the load
+/// and by the push alike, by name and never by value, in every plain
+/// spelling the four are refused in: an assignment, an `export` with or
+/// without quotes, and a comment holding the name.
+#[test]
+fn a_hand_written_bot_login_line_is_refused_by_name() {
+    refused_by_the_load_and_the_push(&[
+        ("TEHAS_BOT_LOGIN=hand[bot]".to_owned(), &["TEHAS_BOT_LOGIN"]),
+        (
+            "export TEHAS_BOT_LOGIN=hand[bot]".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "export \"TEHAS_BOT_LOGIN=hand[bot]\"".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "# TEHAS_BOT_LOGIN is industry's fifth line".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+    ]);
+}
+
+/// The refusal reads the factory's own text, never what the push writes:
+/// with the line open for industry and a factory text that holds no
+/// `TEHAS_BOT_LOGIN` of its own, the pushed file still carries industry's
+/// fifth line, byte for byte as before, and no refusal stops that push.
+#[test]
+fn industry_writes_the_fifth_line_its_own_refusal_never_reads() {
+    let out = push_upstream(ENV, Some(&industry_pair()), Some("acme-industry[bot]")).unwrap();
+    assert!(
+        out.contains("\nTEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n"),
+        "{out}"
+    );
+    assert!(!out.contains("take it out"), "{out}");
 }
 
 /// What the refusal of a line the push would join to another says after

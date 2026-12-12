@@ -981,7 +981,10 @@ generator's `NOT_PUBLIC` as building.
   is touched.
   `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
-  the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them. The check
+  the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them, nor
+  `TEHAS_BOT_LOGIN`, whose line is industry's to write beside the four:
+  the refusal reads the factory's own text alone, so the line industry
+  writes itself passes. The check
   guards against a mistake, not against a file crafted to pass it, as
   the factory's own checks of this file do: the file is the operator's
   own code. It reads no shell grammar: once quotes, backslash newlines
@@ -1086,7 +1089,17 @@ generator's `NOT_PUBLIC` as building.
   refusal names the setting, the path part refused and why, or the path
   and the expected folder, never a byte of the file, and a process whose
   effective uid cannot be read takes this stricter rule too. A process
-  that is not root keeps the checks as they were. The config check's
+  that is not root has no owner rule, and none is added: it reads files
+  under folders of its own. Its read walks the path the same way, one
+  part at a time from `/` with no link followed, opening each folder
+  `O_PATH | O_DIRECTORY | O_NOFOLLOW` so a folder the user may pass but
+  not list is walked, and refuses a link anywhere on the way by name,
+  naming the part that is a link; a path that is not absolute, one
+  holding a `.` or a `..` part, one holding a doubled slash and one
+  ending in a slash or in `/.` are each refused naming the path as
+  written and what is wrong with the part (an empty part, a `.` part,
+  a `..` part, a part that is not UTF-8 text). The checks after the
+  open stay as they were. The config check's
   render reads and refuses alike. An upgrade reads and checks both files
   again in its install, after `tehas update`, and the bytes staged and
   pushed are that read's: a file changed between the reads is pushed as
@@ -1916,7 +1929,8 @@ refusals (#1598).
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[workshop]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint (`[concierge]`'s too, until 2.0 ignored that table whole: "The concierge is gone") | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
-| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_BOT_LOGIN` in a factory's `instance.env`: refused again from 2.1, by name and with a fix, as the four adapter upstream names are: the line is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; a 2.0 tree that holds a hand written line now fails to load with 78, naming it, until the line is taken out by hand | `instance.env` refusal | The same, the create, the upgrade, `industry settings check` beside the load, and the config check the laws run (`cargo xtask config-check`), which stop before anything is pushed or any machine is touched |
 | `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
 | The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and a pool's `token_env` naming one is refused with 78 (and `[mcp] key_env`, until the MCP server went) | secret refusals | Operators, and `industry settings check --secrets` |
 

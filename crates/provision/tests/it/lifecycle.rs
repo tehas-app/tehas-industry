@@ -1664,6 +1664,38 @@ async fn upgrade_of_an_instance_env_that_leaves_out_a_required_setting_stops_bef
     }
 }
 
+/// A factory's own instance.env that sets the login line, the fifth of
+/// the adapter upstream's block and industry's to write, stops the
+/// upgrade before the bump and the drain, with the push's own refusal
+/// naming the line: the machine is not drained, limited or updated, and
+/// nothing is pushed.
+#[tokio::test]
+async fn an_upgrade_refuses_a_hand_written_bot_login_line_before_the_bump_and_the_drain() {
+    let d = Dirs::new("v2.31.0");
+    std::fs::write(
+        d.repo.join("factories/a/instance.env"),
+        "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+         PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n\
+         TEHAS_BOT_LOGIN=hand[bot]\n",
+    )
+    .unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("TEHAS_BOT_LOGIN is industry's to write"), "{e}");
+    assert!(e.contains("take it out"), "{e}");
+    assert!(!e.contains("hand[bot]"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("drain")
+            || c.contains("limit")
+            || c.contains("archive")
+            || c.contains("update")),
+        "{calls:#?}"
+    );
+}
+
 /// The factory's instance.env is read as the shell reads it: a required
 /// setting only a line of a here document names is not set.
 #[test]

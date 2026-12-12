@@ -1660,3 +1660,9 @@ x-industry-obeya	#2263
 # steps are retired.
 \bcheck_step\b	#2679
 \bcheck_tarball\b	#2679
+
+# #2668 The read by a process that is not root walks the client file from
+# `/` as root's does, so the open that followed a parent link is gone:
+# root's read walks through open_under and the non root read through
+# open_unowned, both over the same walk.
+\bopen_unfollowed\b	#2668
