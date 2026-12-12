@@ -888,12 +888,12 @@ impl Meeting {
     }
 
     /// Ends the meeting at once: every waiter leaves, the main thread
-    /// stops claiming, and no further step is turned loose. `failure`
-    /// names what broke it: the meeting keeps the first one handed here,
-    /// so the race names the failure that came first in time, whatever
-    /// order the racers are joined in. The meeting also marks how many
-    /// steps it had turned loose at that first break, for the laws to
-    /// judge the claims made after it.
+    /// stops claiming once it has seen the break, and no further step is
+    /// turned loose. `failure` names what broke it: the meeting keeps the
+    /// first one handed here, so the race names the failure that came
+    /// first in time, whatever order the racers are joined in. The meeting
+    /// also marks how many steps it had turned loose at that first break,
+    /// for the laws to judge the claims made after it.
     fn break_it(&self, failure: Option<String>) {
         let mut st = self.state();
         if !st.broken {
@@ -1228,9 +1228,10 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
 /// The same hold seen with no threads at all: a meeting that has already
 /// broken turns loose nothing, not even for a step its racers never came
 /// to. The guard inside turn_around is what holds this: a law with
-/// threads catches its removal only when a racer happens to win the late
-/// step's claim, so this one, needing no racers, must fail on every run
-/// once the guard goes.
+/// threads catches its removal only when the main thread or a racer
+/// reaches the late step before the race ends, which most runs do but
+/// not all, so this one, needing no racers, must fail on every run once
+/// the guard goes.
 #[test]
 fn a_broken_meeting_turns_loose_nothing_at_all() {
     let meeting = Meeting::new();
