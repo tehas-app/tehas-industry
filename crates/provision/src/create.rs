@@ -4499,19 +4499,29 @@ const _: () = {
 };
 
 /// The keys [`fetch_release`] trusts for a tehas release, in the order it
-/// tries them: [`RELEASE_KEY`], the vendored key the binary carries, is
-/// first. Under the `fakes` feature the seeded fixture key of the tests is
-/// second, so a test can build a release without tehas's private key; a
-/// shipped binary builds without the feature and the vendored key is the
-/// only one that holds, as the law under [`SHIPPED_TEHAS_KEYS`] proves at
-/// compile time. Crate private, and read nowhere else: the list is the
-/// single place the trusted keys live.
+/// tries them. The compile time law above holds [`SHIPPED_TEHAS_KEYS`] to
+/// exactly [`RELEASE_KEY`], and the shipped body returns that constant
+/// mapped and nothing else, one expression with no list to grow: the body
+/// a shipped build runs cannot differ from what the law holds, because it
+/// is the constant. Under the `fakes` feature the seeded fixture key of
+/// the tests stands beside the constant, so a test can build a release
+/// without tehas's private key; that body exists only under the feature
+/// and compiles into no shipped binary. Crate private, and read nowhere
+/// else.
+#[cfg(not(feature = "fakes"))]
 fn trusted_tehas_keys() -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for key in SHIPPED_TEHAS_KEYS {
-        keys.push((*key).to_owned());
-    }
-    #[cfg(feature = "fakes")]
+    SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect()
+}
+
+#[cfg(feature = "fakes")]
+fn trusted_tehas_keys() -> Vec<String> {
+    let mut keys: Vec<String> = SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect();
     keys.push(crate::layout::tehas_fixture_key());
     keys
 }
