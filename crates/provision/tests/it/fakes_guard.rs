@@ -21,7 +21,10 @@
 //!   provision --target <t>` for every target a release ships and the
 //!   host must hold no `provision feature "fakes"` line. The edges are
 //!   normal and build, so no dev edge, where the feature belongs, is
-//!   taken. `--prefix none` prints no branch marks, so a line is
+//!   taken. Cargo reads each member with its default features, the way
+//!   the release workflow builds it: a non default `[features]` entry
+//!   that forwards provision/fakes is not read here. `--prefix none`
+//!   prints no branch marks, so a line is
 //!   matched whole: the whole output line, trimmed of trailing space,
 //!   must read `provision feature "fakes"`, and no terminal setting
 //!   can hide one. The format is held closed too: a tree that printed
