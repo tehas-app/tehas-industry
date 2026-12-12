@@ -464,8 +464,7 @@ fn checkout_is_clean<R: Runner>(
             .ask(uid_line.program, &uid_line.args)
             .ok()
             .filter(|out| out.ok())
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|text| text.trim().parse::<u32>().ok())
+            .and_then(|out| crate::incus::argv::uid_of_answer(&out.stdout))
     };
     let (program, args) = crate::host_as_user_from(me, crate::layout::USER, user_uid, &words)
         .map_err(Stop::Failed)?;

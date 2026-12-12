@@ -380,15 +380,26 @@ pub fn host_as_user(user: &str, cmd: &[String]) -> HostLine {
 }
 
 /// The line that asks the host for the uid of `user`: `id -u <user>`,
-/// whose trimmed answer is one number. A caller of
+/// whose answer [`uid_of_answer`] reads. A caller of
 /// [`host_as_user_from`] asks it through its runner when the process is
-/// neither root nor that user, and takes an answer that is not one
-/// number, or no answer, as no answer.
+/// neither root nor that user.
 pub(crate) fn uid_of_line(user: &str) -> HostLine {
     HostLine {
         program: "id",
         args: words(&["-u", user]),
     }
+}
+
+/// The uid in the answer of [`uid_of_line`]: its standard output,
+/// trimmed, as one number. No answer, and an answer that is not one
+/// number, is no answer: the caller then treats the user as one this
+/// host does not say. The read sits with the owner of the line, as the
+/// answer is the line's, not a factory's.
+pub(crate) fn uid_of_answer(stdout: &[u8]) -> Option<u32> {
+    std::str::from_utf8(stdout)
+        .ok()
+        .map(str::trim)
+        .and_then(|text| text.parse().ok())
 }
 
 /// The line for a run on the host as `user`, chosen by who this process
