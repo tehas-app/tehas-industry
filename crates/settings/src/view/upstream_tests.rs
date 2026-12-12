@@ -481,20 +481,75 @@ fn a_non_root_read_refuses_a_link_in_the_last_part() {
 /// does not read, while one whole open of the path needed only search.
 #[test]
 fn a_non_root_read_walks_a_folder_it_cannot_list() {
-    use std::os::unix::fs::PermissionsExt;
     for mode in [0o711u32, 0o311] {
-        let (dir, _owner) = walk_fixture(&format!("settings-user-walk-nolist-{mode:o}"));
-        let inner = dir.path().join("upstream");
-        std::fs::create_dir(&inner).unwrap();
-        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).unwrap();
+        let fx = nolist_fixture(&format!("settings-user-walk-nolist-{mode:o}"), mode);
+        let inner = fx.path().join("upstream");
         let cert = user_cert(&inner.join("client.pem"), "the cert\n");
-        let why = user_read(cert.clone(), user_key(dir.path(), "client.key")).unwrap_err();
+        let why = user_read(cert.clone(), user_key(fx.path(), "client.key")).unwrap_err();
         assert_eq!(
             why,
             user_refusal(&cert, "does not read as a PEM certificate"),
             "mode {mode:o}"
         );
         assert!(!why.contains("PermissionDenied"), "mode {mode:o}: {why}");
+    }
+}
+
+/// (w5, the leaving behind) The run of the law above leaves nothing in the
+/// temporary folder: once its fixture drops, the folder is gone, even for
+/// the mode that leaves the owner without list permission. The guard of
+/// [`NoListFixture`] is what makes this so: without it a failing assert
+/// keeps the mode as set, and `remove_dir_all` cannot list a folder its
+/// owner cannot read, so the folder and its key stand in the temporary
+/// folder after every run.
+#[test]
+fn the_nolist_fixture_goes_with_its_folder() {
+    let fx = nolist_fixture("settings-user-walk-nolist-gone", 0o311);
+    let at = fx.path().to_path_buf();
+    user_cert(&at.join("upstream/client.pem"), "the cert\n");
+    user_key(&at, "client.key");
+    assert!(at.exists(), "the fixture stands during the run");
+    drop(fx);
+    assert!(!at.exists(), "{at:?} stood after the fixture dropped");
+}
+
+/// The folder of (w5): the law's [`walk_fixture`] with an `upstream` folder
+/// at `mode`, holding nothing yet. The mode comes back to 0700 when this
+/// value drops, before the test's own folder does, so the whole folder is
+/// removable even when an assert inside the law fails and unwinds through
+/// here: `remove_dir_all` cannot list a folder its owner cannot read.
+struct NoListFixture {
+    /// Declared first so it drops first and the mode is restored before
+    /// [`testing::TestDir`] tries to remove the folder.
+    _restore: RestoreMode,
+    dir: testing::TestDir,
+}
+
+impl NoListFixture {
+    fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
+/// Restores its folder to 0700 when it drops.
+struct RestoreMode(std::path::PathBuf);
+
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn nolist_fixture(tag: &str, mode: u32) -> NoListFixture {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _owner) = walk_fixture(tag);
+    let inner = dir.path().join("upstream");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).unwrap();
+    NoListFixture {
+        _restore: RestoreMode(inner),
+        dir,
     }
 }
 
