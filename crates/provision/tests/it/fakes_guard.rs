@@ -61,6 +61,11 @@ const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknow
 /// answer, so the law fails with it.
 const NO_PROVISION: &str = "error: package ID specification `provision` did not match any packages";
 
+/// Cargo's whole notice while another cargo holds the package cache. It
+/// says only that this call waited, so the refused arm passes over it;
+/// every other word still fails the law.
+const WAITING: &str = "Blocking waiting for file lock on package cache";
+
 /// Run cargo with `args` from the workspace root `root`, giving its
 /// stdout, or its stderr as the error.
 fn cargo(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -261,9 +266,10 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
             }
             Err(stderr) => {
                 let believed = stderr.lines().any(|line| line.trim() == NO_PROVISION);
-                let other = stderr
-                    .lines()
-                    .any(|line| !line.trim().is_empty() && line.trim() != NO_PROVISION);
+                let other = stderr.lines().any(|line| {
+                    let line = line.trim();
+                    !line.is_empty() && line != NO_PROVISION && line != WAITING
+                });
                 assert!(
                     believed && !other,
                     "cargo refused the tree of {member} with other words: {stderr}"
