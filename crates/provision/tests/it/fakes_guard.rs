@@ -28,9 +28,10 @@
 //!   must hold a line starting `provision v`, the root of an inverse
 //!   tree, and a tree that printed nothing must say so with cargo's
 //!   own `warning: nothing to print.` line, or the law fails with the
-//!   output. A member whose tree holds no provision is fine, and
-//!   cargo's own answer that the package did not match is believed,
-//!   while any other cargo failure fails the law with its stderr.
+//!   output. A member whose tree holds no provision is fine only on
+//!   cargo's whole line saying the package specification did not
+//!   match: a stderr holding any other non empty line, a help line
+//!   included, fails the law with that stderr.
 //! - For provision itself, the same tree asked with
 //!   `--no-default-features` must hold no such line either. That tree
 //!   drops the default features, so the one hand rule the resolver does
@@ -50,6 +51,12 @@ use std::process::Command;
 /// follow the build step of `.github/workflows/release.yml`, which
 /// builds each shipped program for both of them.
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
+
+/// Cargo's whole line for an inverse tree whose member holds no
+/// provision, the only answer such a member may give. A stderr with
+/// this line and any other non empty line is not cargo's plain
+/// answer, so the law fails with it.
+const NO_PROVISION: &str = "error: package ID specification `provision` did not match any packages";
 
 /// Run cargo with `args` from the workspace root `root`, giving its
 /// stdout, or its stderr as the error.
@@ -250,9 +257,14 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
                 }
             }
             Err(stderr) => {
-                let not_in_tree =
-                    stderr.contains("did not match any packages") && stderr.contains("provision");
-                assert!(not_in_tree, "cargo refused the tree of {member}: {stderr}");
+                let believed = stderr.lines().any(|line| line.trim() == NO_PROVISION);
+                let other = stderr
+                    .lines()
+                    .any(|line| !line.trim().is_empty() && line.trim() != NO_PROVISION);
+                assert!(
+                    believed && !other,
+                    "cargo refused the tree of {member} with other words: {stderr}"
+                );
             }
         }
     }
