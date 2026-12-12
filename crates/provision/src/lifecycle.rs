@@ -472,12 +472,7 @@ fn refuse_bump<R: Runner>(runner: &R, repo: &Path, name: &str, tag: &str) -> Res
 /// malformed is put back and the machine is never moved for it. The tag's
 /// shape and the checkout's cleanliness are refused first, before the
 /// machine is asked anything ([`refuse_bump`]).
-fn bump_tag(
-    repo: &Path,
-    name: &str,
-    tag: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
+fn bump_tag(repo: &Path, name: &str, tag: &str, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
     let file = settings::factory_file(name);
     settings::set(
         repo,
