@@ -7824,6 +7824,193 @@ fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
     );
 }
 
+// --- The create's rerun at its tag, on the factory's own installer (#2701) --
+
+/// tehas's release tag as the pull step pinned it: what the factory's own
+/// scripts are vendored at, named here from the vendored file and never
+/// as a literal.
+fn pinned_tag() -> &'static str {
+    include_str!("../../../../vendor/tehas/PIN").trim()
+}
+
+/// The installer the create runs on every run, as the pull step vendored
+/// it from the pinned release's tarball. The laws of this section read the
+/// factory's own bytes: a comment or a fixture of these tests would pin
+/// nothing, since it is the script on the machine that a rerun must pass.
+const VENDORED_INSTALLER: &str = include_str!("../../../../vendor/tehas/host/release/install");
+
+/// What the vendored installer's argument loop accepts: every long option
+/// its `case` names, the ones among them that read a second argument as
+/// their value, and whether its one positional arm assigns the user.
+fn installer_parses(script: &str) -> (Vec<String>, Vec<String>, bool) {
+    let start = script
+        .lines()
+        .position(|l| l.trim() == "while [ \"$#\" -gt 0 ]; do")
+        .expect("the installer parses its arguments in a loop");
+    let mut parsed = Vec::new();
+    let mut takes_value = Vec::new();
+    let mut user_last = false;
+    for line in script.lines().skip(start + 1) {
+        let line = line.trim();
+        if line == "done" {
+            break;
+        }
+        let Some((labels, rest)) = line.split_once(')') else {
+            continue;
+        };
+        for label in labels.split('|').map(|l| l.trim()) {
+            if label.starts_with("--") {
+                parsed.push(label.to_owned());
+                if rest.contains("$2") {
+                    takes_value.push(label.to_owned());
+                }
+            }
+        }
+        if labels.trim() == "*" && rest.contains("user=$1") {
+            user_last = true;
+        }
+    }
+    (parsed, takes_value, user_last)
+}
+
+/// The argv the create gives its installer is one the vendored installer
+/// parses: `sh`, the installer, `--version` and `--from` with their
+/// values, then any further option the script's loop names with its
+/// value, and the user last and once.
+fn holds_the_create_argv(
+    argv: &[String],
+    tag: &str,
+    user: &str,
+    parsed: &[String],
+    takes_value: &[String],
+) {
+    assert!(argv.len() >= 7, "{argv:?}");
+    assert_eq!(
+        argv[0], "sh",
+        "the create runs the installer with sh: {argv:?}"
+    );
+    assert!(
+        argv[1].ends_with("/install"),
+        "the create runs the release's own installer: {argv:?}"
+    );
+    assert_eq!(argv[2], "--version", "{argv:?}");
+    assert_eq!(
+        argv[3], tag,
+        "the create names the tag it installs: {argv:?}"
+    );
+    assert_eq!(argv[4], "--from", "{argv:?}");
+    assert!(!argv[5].starts_with('-'), "--from takes a value: {argv:?}");
+    for name in ["--version", "--from"] {
+        assert!(
+            takes_value.iter().any(|o| o == name),
+            "the vendored installer reads no value for {name}"
+        );
+    }
+    let mut at = 6;
+    while at < argv.len() && argv[at] != user {
+        let word = &argv[at];
+        assert!(
+            word.starts_with("--") && parsed.iter().any(|o| o == word),
+            "{word} is no option of the vendored installer: {argv:?}"
+        );
+        if takes_value.iter().any(|o| o == word) {
+            assert!(at + 2 <= argv.len(), "{word} is given no value: {argv:?}");
+            assert!(
+                !argv[at + 1].starts_with('-'),
+                "{word} takes a value: {argv:?}"
+            );
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    assert_eq!(
+        &argv[at..],
+        &[user.to_owned()],
+        "the user is last: {argv:?}"
+    );
+    assert!(
+        argv[..at].iter().all(|w| w != user),
+        "the user comes once, at the end: {argv:?}"
+    );
+}
+
+/// The argv the create gives the installer of a machine already at `tag`,
+/// on the adapter upstream's path: the installer step the create really
+/// ran, its four values byte for byte the values of the pushed
+/// instance.env, as the at_its_tag laws hold them.
+fn on_the_path_installer_argv(tag: &str) -> Vec<String> {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+    publish_signed(&fake, tag);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    run_create(&fake, &d, &s).unwrap();
+    let install = format!("{RELEASE_FOLDER}/install");
+    let mut argv = argv_of(&fake, &install);
+    assert_eq!(argv.len(), 1, "the create ran the installer once");
+    argv.pop().unwrap()
+}
+
+/// The same argv off the path: the create's own steps with no upstream to
+/// give, plain before the user.
+fn plain_installer_argv(tag: &str) -> Vec<String> {
+    let steps = release_steps(
+        &machine(),
+        Path::new(RELEASE_FOLDER),
+        tag,
+        None,
+        RELEASE_WORK,
+    )
+    .unwrap();
+    let run = run_of(&steps[3]);
+    std::iter::once(run.cmd.program().to_owned())
+        .chain(run.cmd.args().iter().cloned())
+        .collect()
+}
+
+/// A create installs the release on every run, so a machine already at
+/// the tag takes the installer's argument list again: every option the
+/// create gives must be one the factory's own installer parses at the
+/// pinned tag, `--version` and `--from` must take values there, and the
+/// user must stand last, which is where that script reads its one
+/// positional word. The proof is the vendored bytes: the create builds the
+/// argv on the path with the four values and off it plain, and the loop of
+/// the script names exactly the options these two call.
+#[test]
+fn the_vendored_installer_takes_every_word_the_create_gives_it() {
+    let tag = pinned_tag();
+    let (parsed, takes_value, user_last) = installer_parses(VENDORED_INSTALLER);
+    assert!(
+        user_last,
+        "the vendored installer reads its one positional word as the user"
+    );
+    let on_the_path = on_the_path_installer_argv(tag);
+    let plain = plain_installer_argv(tag);
+    holds_the_create_argv(&on_the_path, tag, "tehas", &parsed, &takes_value);
+    holds_the_create_argv(&plain, tag, "tehas", &parsed, &takes_value);
+    for option in [
+        "--upstream",
+        "--upstream-spki",
+        "--upstream-cert",
+        "--upstream-cert-key",
+    ] {
+        assert!(
+            on_the_path.iter().any(|w| w == option),
+            "a create on the path gives no {option}: {on_the_path:?}"
+        );
+        assert!(
+            parsed.iter().any(|o| o == option) && takes_value.iter().any(|o| o == option),
+            "the vendored installer does not read {option} as an option with a value"
+        );
+        assert!(
+            !plain.iter().any(|w| w == option),
+            "a create off the path gives {option}: {plain:?}"
+        );
+    }
+}
+
 // --- The create's release directory (#2664) ---------------------------------
 
 /// The fresh release directory the machine's `mktemp` makes for the
