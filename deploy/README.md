@@ -1104,9 +1104,10 @@ it runs `tehas update` alone and so no root step: run the upgrade without
 the release's installer needs no root step, since the installer renders
 the unit itself, given the four options on the path. On the path a
 create puts on the client files, runs the installer with the four
-options, then writes the new four lines. Off the path it runs the
-installer plain, then pushes `instance.env` with none of the four
-lines, then removes the client files if they are there. An
+options, then restarts the factory user's systemd manager when the
+machine says it runs, then writes the new four lines. Off the path
+it runs the installer plain, then pushes `instance.env` with none
+of the four lines, then removes the client files if they are there. An
 upgrade from a release
 runs in this order:
 

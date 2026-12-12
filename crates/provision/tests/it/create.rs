@@ -8210,7 +8210,7 @@ fn a_refused_prepare_stops_an_upstream_create_from_a_checkout_before_the_install
     );
 }
 
-// --- The manager restart after the root step (#2682) -------------------------
+// --- The manager restart after the installer on a create (#2682) -------------
 
 /// The machine's answer to the question of its factory user's systemd
 /// manager, as the unit of the tests' user names it.
@@ -8220,9 +8220,9 @@ const MANAGER: &str = "user@1001.service";
 /// it after the release's installer and before `tehas setup`: the user
 /// units take their groups when the manager starts them, and a manager
 /// that started before the installer put the factory's user in the
-/// instance group
-/// leaves them all outside it. The question and the restart each name
-/// the unit of the factory user's own manager, and one restart runs.
+/// instance group leaves them all outside it. The question and the
+/// restart each name the unit of the factory user's own manager, and
+/// one restart runs.
 #[test]
 fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step() {
     let d = Dirs::new();
