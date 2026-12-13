@@ -65,7 +65,7 @@ scenario("sign-in draws its card, and Sign in leads to it", async (p, check) => 
   check("it says what signing in is for", !!p.byText(".signin-card p", "Sign in to see the factories and their work."));
   check("it has one button, Sign in with GitHub", p.all(".signin-card a").length === 1 && !!p.byText(".signin-button", "Sign in with GitHub"));
   check("signed out, the top bar names no factory", !texts(p, ".shell-nav a").some((t) => t.startsWith("acme-")));
-  check("signed out, the top bar has no Releases and no New ticket", !texts(p, ".shell-nav a").some((t) => t === "Releases" || t === "New ticket"));
+  check("signed out, the top bar has no Releases", !texts(p, ".shell-nav a").some((t) => t === "Releases"));
 });
 
 scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it", async (p, check) => {
@@ -169,17 +169,6 @@ scenario("the releases are read only, and Releases leads to them", async (p, che
   check("it has no presses", p.all("main button").length === 0);
 });
 
-designed("the wizard draws its dock, and New ticket leads to it", "the built wizard talks to the wizard server: the fixture stands in for its answers, #2095", async (p, check) => {
-  await byNav(p, check, "/", "New ticket", "/wizard/acme-web");
-  await p.find("#wizard #title", "New ticket");
-  check("it greets with the drafts", !!p.byText("#log .b.bot", "Hi snap-person. You have 1 draft here."));
-  check("the drafts are listed", !!p.byText("#log h2.sub", "Your drafts") && !!p.byText("#log .card-head b", "Dark mode for the dashboard"));
-  check("a draft can be carried on or discarded", !!p.byText("#log button", "Carry on") && !!p.byText("#log button", "Discard"));
-  check("the file bar waits for a review", p.d.getElementById("filebar").hidden);
-  await p.press("#close", "Close");
-  check("Close with no ticket asks nothing to keep", !!p.byText("#modal h2", "No ticket is open"));
-});
-
 scenario("the room's stub names Obeya's room, and Room leads to it", async (p, check) => {
   await byNav(p, check, "/", "Room", "/room");
   await p.find("main h2", "Obeya's room");
@@ -197,11 +186,11 @@ designed("a part's view at 350 sits between Chat and acme-web", "the fixture's p
   const bar = texts(p, ".shell-nav a");
   check("the part's view is drawn", bar.includes("Plant view"));
   check("it stands after Chat and before acme-web", bar.indexOf("Chat") < bar.indexOf("Plant view") && bar.indexOf("Plant view") < bar.indexOf("acme-web"));
-  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Room, Releases, New ticket", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Room,Releases,New ticket");
+  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Room, Releases", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Room,Releases");
   // Today's world, with no view at 350, keeps today's order.
   await p.goto("/");
   await p.find("main h2", "Pool main");
-  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Room,Releases,New ticket");
+  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Room,Releases");
 });
 
 scenario("walk: the landing page, a factory, its milestones, and back", async (p, check) => {
@@ -284,20 +273,6 @@ scenario("walk: industry's status not read yet", async (p, check) => {
   check("the landing page says it waits for the status", !!p.byText(".lede", "Industry's status has not been read yet. It is read every 30 seconds."));
   check("the activity says it waits", !!p.byText(".activity .lede", "Millwright's memory has not been read yet."));
   check("the achievements say they wait", !!p.byText(".achievements .lede", "The achievements have not been read yet."));
-});
-
-designed("walk: a new ticket in the wizard, from the kind to filed", "the built wizard talks to the wizard server: the fixture stands in for its answers, #2095", async (p, check) => {
-  await p.goto("/wizard/acme-web");
-  await p.press("#log button", "Start a new ticket");
-  await p.press("#log .chip", "Something new or better");
-  check("the talk asks the first question", !!(await p.find("#log .b.bot", "What would you like it to do?")) && p.d.getElementById("pill").textContent === "Draft saved");
-  p.type("#text", "Export the queue as CSV");
-  await p.press("#send", "Send");
-  check("the card names the ticket", !!(await p.find("#log .card-title", "Export the queue as CSV")));
-  await p.press("#log .chip", "Review ticket");
-  check("the review shows what would be filed", !!(await p.find("#log .b.bot", "This is exactly what would be filed.")) && !p.d.getElementById("filebar").hidden);
-  await p.press("#file", "File it on GitHub");
-  check("filed, it names the issue", !!(await p.find("#log .b.bot", "Filed as #42. Nothing is being worked on yet.")));
 });
 
 // The person scenarios below run on the prototype and on the built pages:
