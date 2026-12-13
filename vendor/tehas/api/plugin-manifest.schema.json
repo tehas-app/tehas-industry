@@ -165,9 +165,10 @@
             "type": "string",
             "allOf": [
               {"pattern": "^dist/view(?:/[A-Za-z0-9._-]+)+$"},
-              {"not": {"pattern": "(^|/)\\.\\.(/|$)"}}
+              {"not": {"pattern": "(^|/)\\.\\.(/|$)"}},
+              {"pattern": "[^/.][^/]*\\.html$"}
             ],
-            "description": "The view's entry in dist/view/ (spec 2.2 table :425; floating spec 2, :189). SPEC GAP: only 'its entry in dist/view/' is said; this pins the prefix and forbids dot-segments, the reader owns the rest."
+            "description": "The view's entry: an HTML page in dist/view/, a file whose name ends .html, that the host frames as it is (spec 2.2 table :484; floating spec 6, the H8 frame). A browser shows a script framed this way as source text, so the entry is the page and the page loads the view's scripts. The prefix and the absence of dot-segments are pinned here, and the last name must carry a stem beyond the .html ending; the reader owns the rest."
           },
           "open": {
             "enum": ["dock", "page", "full"],

@@ -27,7 +27,7 @@
       "additionalProperties": false,
       "description": "Only on a press by a person, with the grant viewer:login: who pressed, from the session the host checked.",
       "properties": {
-        "login": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The login of the person who pressed, and nothing else of the account."}
+        "login": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\u0000-\u001F\u007F-\u009F]*$", "description": "The login of the person who pressed, and nothing else of the account."}
       }
     },
     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The plugin's own commit, its pin's."},

@@ -39,12 +39,12 @@
   "views": [
     {
       "id": "map",
-      "entry": "dist/view/map.js",
+      "entry": "dist/view/map.html",
       "open": "dock"
     },
     {
       "id": "health",
-      "entry": "dist/view/health.js",
+      "entry": "dist/view/health.html",
       "open": "page"
     }
   ],

@@ -3227,6 +3227,9 @@ interface site {
   /// window last of n, the open changes past n make the item `unread` of
   /// `cut`;
   /// the merged and closed ones are the newest that fit in n, with `more`.
+  /// An item past a window the ask names is `unread` of `cut` whether or not
+  /// it reads; an item within every window that does not read is `unread` of
+  /// `malformed`.
   resource board {
     /// The joined reads. A site that serves all three ports answers it with
     /// one question and owns its cost; a site that does not answers
