@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
-"""The architecture test: the mechanical checks of tehas-standard v2 and v3.
+"""The architecture test: the mechanical checks of tehas-standard v2, v3 and std4.
 
     scripts/architecture.py [--config FILE] [--base REF] [--summary FILE] [--root DIR] [--force]
 
 The rules are tehas-standard's coding standard
 (https://github.com/tehas-app/tehas-standard: `v2/coding.md` sections 4
-and 5, `v3/coding.md` sections 4 and 5, `v3/architecture-script.md`). This
+and 5, `v3/coding.md` and `std4/coding.md` sections 4 and 5,
+`std4/architecture-script.md`). This
 script is one file, the same in every repository that follows v2 or later:
 tehas-standard's `tools/architecture.py`, copied byte for byte to
 `scripts/architecture.py`, its sha256 the one in
@@ -85,19 +86,25 @@ and a symlink are refused. `[platform]` names the toolchains, each at a
 major the standard allows; the other tables of `tehas.toml` have other
 owners. Both files are read once.
 
-The versions this script knows are the majors `v1`, `v2` and `v3`, and
-every minor of v2 and v3: `vN.M`, M a whole number with no leading
-zero, from 1 for v2 (`v2.1`) and from 0 for the living line v3, whose
-first stamp is `v3.0` (`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has
-no minors. They are ordered by number (`v2.9` < `v2.10` < `v3`). A later
-major (`v4`, `v4.1`) is refused by name: this script is tehas-standard v3,
-and v4 brings its own. A minor is enforced as its major, with what each
+The versions this script knows are the majors `v1`, `v2`, `v3` and
+`std4`, and every minor of v2, v3 and std4: `vN.M` or `stdN.M`, M a whole
+number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for the
+living lines v3 and std4, whose first stamps are `v3.0` and `std4.0`
+(`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has no minors. From std4
+a major is named `stdN`, never `vN`, so a version of the standard is not
+read as a product's release: `v4` is refused, naming `std4`. `std2` and
+`std3` are read as `v2` and `v3`, the same lines, and `AGENTS.md` may
+name either spelling. They are ordered by number (`v2.9` < `v2.10` <
+`v3` < `std4`). A later major (`std5`, `std5.1`) is refused by name:
+this script is tehas-standard std4, and std5 brings its own. std4 adds
+no mechanical check: its rules run in the release gate and in review, so
+a repository at std4 is checked as one at v3. A minor is enforced as its major, with what each
 version up to it adds (`REQUIRED`); a minor that adds a check comes with
 the script of its tag, which the `architecture` job holds by its sha256.
 The checks run at `v2` and every later version, in order:
 
 - from v2, a check's `rule` is one of its version's rules: R1 to R10 at
-  v2 and its minors, R1 to R14 at v3 and its minors. A rule the version
+  v2 and its minors, R1 to R14 at v3, std4 and their minors. A rule the version
   does not have is refused by name.
 - from v3, `architecture.toml` holds R11 to R14's checks where they apply
   (`REQUIRED`), each a `[[check]]` under its rule, at any `max` with a
@@ -182,7 +189,7 @@ Exit codes: 0 every check holds or the test is skipped, 1 a check fails, 2 the c
 the repository cannot be read. Needs python3 (3.11 or later) and git. No
 network.
 """
-# tehas-standard v3
+# tehas-standard std4
 
 import argparse
 import datetime
@@ -229,13 +236,16 @@ PROFILE = re.compile(r"[a-z][a-z0-9-]*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STANDARD_KEYS = {"url", "version", "stamp"}
 STANDARD_URL = "https://github.com/tehas-app/tehas-standard"  # the standard this script checks
-PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 and v3
-SCRIPT = "v3"  # this script's tag: the highest major it knows
-STANDARDS = ("v1", "v2", "v3")  # the majors it knows, in order
-MINORED = ("v2", "v3")  # the majors whose minors (v2.1, v3.1, ...) it knows
-RULES = {"v2": 10, "v3": 14}  # the last rule of each major: R1 to R10, R1 to R14
+PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std4
+SCRIPT = "std4"  # this script's tag: the highest major it knows
+STANDARDS = ("v1", "v2", "v3", "std4")  # the majors it knows, in order
+MINORED = ("v2", "v3", "std4")  # the majors whose minors (v2.1, v3.1, std4.1, ...) it knows
+RULES = {"v2": 10, "v3": 14, "std4": 14}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule)
 ENFORCED = "v2"  # the lowest standard whose checks run; every later one runs them too
-VERSION = re.compile(r"v([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")
+VERSION = re.compile(r"(v|std)([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")  # vN before std4, stdN from it
+STD_FROM = 4  # majors from here are named stdN, never vN, so a version of the
+              # standard is not read as a product's release; std2 and std3
+              # are read as v2 and v3, the same lines
 LIVING_FROM = 3  # majors from here are born living lines: `vN` names the
                  # line, `vN.M` a stamp, `vN.0` the first, and a line pointer
                  # records the stamp it resolved to (proposals/v4-living-line.md
@@ -292,7 +302,7 @@ APPLIES = {
 PLUGIN_FILE = "tehas-plugin.json"  # a plugin's manifest, at the root
 PLUGIN_RULES = {"R11", "R12", "R13", "R14"}  # in a plugin, these read src/ only
 AGENTS_FILE = "AGENTS.md"
-AGENTS_NAMES = re.compile(r"tehas-standard (v[0-9]+(?:\.[0-9]+)?)")
+AGENTS_NAMES = re.compile(r"tehas-standard ((?:v|std)[0-9]+(?:\.[0-9]+)?)")
 
 # Where a repository pins a toolchain exactly: (toolchain, the tracked
 # files, as globs, the regular expression whose group 1 is the version).
@@ -1320,7 +1330,7 @@ def agents_named(root, level, named=None):
     if not m:
         return [f"{AGENTS_FILE}: names no tehas-standard version; write "
                 f"\"This repository follows tehas-standard {level} (`{STANDARD_FILE}`)\" in its first section."]
-    if m.group(1) != level:
+    if same_name(m.group(1)) != same_name(level):
         return [f"{AGENTS_FILE}: names tehas-standard {m.group(1)}, and {STANDARD_FILE} says {level}; "
                 f"name the same version in both."]
     return []
@@ -1642,9 +1652,10 @@ def follows(doc):
     if not isinstance(table, dict) or table.get("stamp") is not None:
         return None
     version = table.get("version")
-    if isinstance(version, str) and VERSION.fullmatch(version) and "." not in version \
-            and int(version[1:]) >= LIVING_FROM:
-        return version
+    if isinstance(version, str) and VERSION.fullmatch(version) and "." not in version:
+        version = same_name(version)
+        if rank(version)[0] >= LIVING_FROM:
+            return version
     return None
 
 
@@ -1868,16 +1879,26 @@ def platform_kept(base, before, platform):
 def living(version):
     """Whether a version belongs to a living line: a major from LIVING_FROM,
     or one of LIVING_SINCE."""
-    return int(major(version)[1:]) >= LIVING_FROM or major(version) in LIVING_SINCE
+    return rank(version)[0] >= LIVING_FROM or major(version) in LIVING_SINCE
 
 
 def rank(version):
-    """A version's place in the order: v2 < v2.1 < v2.10 < v3."""
-    return tuple(int(n) for n in version[1:].split("."))
+    """A version's place in the order: v2 < v2.1 < v2.10 < v3 < std4."""
+    return tuple(int(n) for n in version.removeprefix("std").removeprefix("v").split("."))
+
+
+def same_name(value):
+    """The name a version is kept under: `std2` and `std3` are `v2` and
+    `v3`, the same lines spelled as the majors from std4 are. Anything
+    else is returned as it is."""
+    m = VERSION.fullmatch(value) if isinstance(value, str) else None
+    if m and m.group(1) == "std" and int(m.group(2)) in (2, 3):
+        return "v" + value[3:]
+    return value
 
 
 def major(version):
-    """`v3` for `v3` and `v3.1`."""
+    """`v3` for `v3` and `v3.1`, `std4` for `std4.1`."""
     return version.split(".")[0]
 
 
@@ -1942,7 +1963,7 @@ def known():
     def spelled(v):
         if v not in MINORED:
             return v
-        if int(v[1:]) >= LIVING_FROM:
+        if rank(v)[0] >= LIVING_FROM:
             return f"{v} with its stamp, {v}.0, {v}.1, ..."
         return f"{v}, {v}.1, {v}.2, ..."
     return ", ".join(spelled(v) for v in STANDARDS)
@@ -1955,13 +1976,21 @@ def checked_version(value, name):
     if not isinstance(value, str):
         raise Unreadable(f"{name}: the version must be a string such as \"v2\"")
     m = VERSION.fullmatch(value)
-    if m and int(m.group(1)) > rank(SCRIPT)[0]:
+    if m and m.group(1) == "v" and int(m.group(2)) >= STD_FROM:
+        raise Unreadable(f"{name}: {value!r} is not a standard; from std{STD_FROM} a major is named stdN, "
+                         f"write \"std{value[1:]}\"")
+    if m and m.group(1) == "std" and int(m.group(2)) < STD_FROM:
+        if int(m.group(2)) not in (2, 3):
+            raise Unreadable(f"{name}: {value!r} is not a standard; write one of {known()}")
+        value = same_name(value)
+        m = VERSION.fullmatch(value)
+    if m and int(m.group(2)) > rank(SCRIPT)[0]:
         # Not Unreadable: a base at a later standard is no repair to make,
         # it asks for that standard's script.
         raise ConfigError(f"{name}: standard {value} is newer than this script; this script is tehas-standard "
                           f"{SCRIPT}, take the script of {value} for {value}")
-    if not m or (m.group(2) and major(value) not in MINORED) or \
-            (m.group(2) == "0" and int(m.group(1)) < LIVING_FROM):
+    if not m or (m.group(3) and major(value) not in MINORED) or \
+            (m.group(3) == "0" and int(m.group(2)) < LIVING_FROM):
         raise Unreadable(f"{name}: {value!r} is not a standard; write one of {known()}")
     return value
 
