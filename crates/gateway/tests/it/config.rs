@@ -231,7 +231,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
-            wizard: None,
             milestones: None,
             release: None,
             alerts: settings::Alerts::default(),
@@ -297,7 +296,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.notes = Vec::new();
     s.refused = BTreeMap::new();
     s.github = Some(settings::Github { app_id: 1 });
-    s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();
@@ -455,7 +453,6 @@ fn chat_alone_is_a_gateway_caller() {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

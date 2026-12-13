@@ -524,7 +524,7 @@ fn each_gone_field_is_in_its_structs_table_and_back() {
     for (held, table) in tables {
         let keys: BTreeSet<String> = table
             .iter()
-            .map(|(k, _)| k.trim_matches(['[', ']']).to_owned())
+            .map(|(k, _, _)| k.trim_matches(['[', ']']).to_owned())
             .collect();
         assert_eq!(keys.len(), table.len(), "{held}: a key twice");
         assert_eq!(fields[held], keys, "{held}");
@@ -558,7 +558,7 @@ fn each_ignored_key_alone_gives_its_note_whatever_it_holds() {
     ];
     for (file, tables) in files {
         for (section, keys) in tables {
-            for (key, why) in keys.iter() {
+            for (key, why, tail) in keys.iter() {
                 let name = key.trim_matches(['[', ']']);
                 for value in ["1", "\"x\"", "[]", "{ held = true }"] {
                     let text = if section.is_empty() {
@@ -573,9 +573,10 @@ fn each_ignored_key_alone_gives_its_note_whatever_it_holds() {
                         format!("[{section}] {key}")
                     };
                     assert_eq!(notes.len(), 1, "{text}: {notes:#?}");
-                    assert!(
-                        notes[0].starts_with(&format!("{file}: {label} is ignored, since {why}; ")),
-                        "{text}: {notes:#?}"
+                    assert_eq!(
+                        notes[0],
+                        format!("{file}: {label} is ignored, since {why}; {tail}"),
+                        "{text}"
                     );
                     if let Err(e) = parse(file, &text) {
                         assert!(e.contains("missing field"), "{text}: {e}");

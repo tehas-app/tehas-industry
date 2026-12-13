@@ -26,7 +26,7 @@ mod workshop;
 pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
 pub use disk::{Line, Section as DiskSection};
 pub use fleet::{Fleet, Industry, NO_FLEET};
-pub use names::{ObeyaNames, Sites, WizardNames, WorkshopNames};
+pub use names::{ObeyaNames, Sites, WorkshopNames};
 pub use obeya::{Gateway, Memory, Obeya, Section as ObeyaSection, Workshop};
 pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
