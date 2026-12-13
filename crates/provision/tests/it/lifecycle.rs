@@ -3704,7 +3704,7 @@ fn upstream_open() -> Vec<&'static str> {
 
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit did before v2.1.0-beta.3.
+/// kit's own words stood before the tag its PIN names.
 fn closed_words() -> Vec<&'static str> {
     factory_api::kit_words()
         .into_iter()
@@ -4254,8 +4254,9 @@ async fn with_the_upstream_word_open_a_no_drain_upgrade_stops_with_64() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), `--no-drain` runs as
-/// it did: `tehas update` and nothing pushed, beside a named listener too.
+/// word taken out, as they stood before the tag its PIN names), `--no-drain`
+/// runs as it did: `tehas update` and nothing pushed, beside a named
+/// listener too.
 #[tokio::test]
 async fn with_the_upstream_word_closed_a_no_drain_upgrade_runs() {
     for (from, to) in [("v2.30.0", "v2.31.0"), ("v2.30.0", "v2.0.0")] {
@@ -5913,7 +5914,8 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 
 /// Every file of the vendored update module, by name under
 /// vendor/tehas/console/ops/src/update/ and SHA-256 read from the bytes
-/// vendored at v2.1.0-beta.3, the whole folder in one table. The same-tag
+/// vendored at the kit's tag, the one `kit_tag()` reads from the PIN, the
+/// whole folder in one table. The same-tag
 /// answer is `go` in release.rs, and `installed`, `target`, the early
 /// return of the unpack, the `switch` and the `last_three` beside it live
 /// in that file too; the update enters the module through mod.rs, whose

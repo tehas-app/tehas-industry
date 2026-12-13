@@ -5934,7 +5934,7 @@ fn upstream_open() -> Vec<&'static str> {
 
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit did before v2.1.0-beta.3.
+/// kit's own words stood before the tag its PIN names.
 fn closed_words() -> Vec<&'static str> {
     factory_api::kit_words()
         .into_iter()
@@ -6795,8 +6795,8 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
 
 /// With the word closed, and with the word open for a release before the
 /// kit's (the closed reading on the fixture: the vendored kit's words with
-/// the word taken out, as they were before v2.1.0-beta.3), a create touches
-/// nothing under `/etc/tehas`.
+/// the word taken out, as they stood before the tag its PIN names), a
+/// create touches nothing under `/etc/tehas`.
 #[test]
 fn off_the_upstream_path_a_create_pushes_no_client_file() {
     for (closed, words, tag) in [
@@ -7184,9 +7184,9 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), and with the word
-/// open for a release before the kit's, the installer's arguments are
-/// today's, byte for byte.
+/// word taken out, as they stood before the tag its PIN names), and with
+/// the word open for a release before the kit's, the installer's arguments
+/// are today's, byte for byte.
 #[test]
 fn off_the_upstream_path_the_installer_is_given_no_option() {
     for (words, tag) in [(closed_words(), PAST_THE_KIT), (upstream_open(), "v2.0.0")] {
@@ -7253,8 +7253,8 @@ fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), `bootstrap.sh root`
-/// is given the user alone, as today.
+/// word taken out, as they stood before the tag its PIN names),
+/// `bootstrap.sh root` is given the user alone, as today.
 #[test]
 fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
     let d = Dirs::new();
@@ -8615,8 +8615,9 @@ EOF
 }"##;
 
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
-/// beside the tag and SHA-256 read from the bytes vendored at
-/// v2.1.0-beta.3. The law below pins eight functions of the root part,
+/// beside the tag and SHA-256 read from the bytes vendored at the kit's
+/// tag, the one `pinned_tag()` reads from the PIN. The law below pins
+/// eight functions of the root part,
 /// but the script runs more than those spans: a top level definition can
 /// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
 /// helpers the pinned guards call, like `group_of`, `passwd_of`,
