@@ -5917,10 +5917,18 @@ impl Dirs {
     }
 }
 
-/// The vendored kit's words with the adapter upstream's word opened.
+/// The kit word that opens the fifth line of the upstream's block, the
+/// login the gateway's minted tokens act as. Industry holds no list of
+/// it, so the laws below open and close it by its spelled out name.
+const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
+/// The vendored kit's words with the adapter upstream's word opened and
+/// the login's word held closed: at the kit's pin the kit lists the
+/// login's word too, and these laws hold the four-line path with it shut.
 fn upstream_open() -> Vec<&'static str> {
     let mut words = factory_api::kit_words();
     words.push(factory_api::ADAPTER_UPSTREAM);
+    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
@@ -6052,11 +6060,11 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
 }
 
 /// The vendored kit's words with the adapter upstream's word opened and
-/// the word that loads the login's line opened with it, as the release
-/// that reads the line will name it.
+/// the word that loads the login's line opened with it: at the kit's pin
+/// the kit lists both words, so these are the kit's own words.
 fn login_open() -> Vec<&'static str> {
     let mut words = upstream_open();
-    words.push("adapter-upstream-login");
+    words.push(ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
@@ -6111,7 +6119,7 @@ fn a_create_without_the_login_word_writes_no_fifth_line_and_asks_none() {
     // upstream's word closed nothing is written and nothing is asked,
     // whatever the other word says.
     let mut closed = closed_words();
-    closed.push("adapter-upstream-login");
+    closed.push(ADAPTER_UPSTREAM_LOGIN);
     assert!(!closed.contains(&factory_api::ADAPTER_UPSTREAM));
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed));
     r.unwrap();
@@ -6443,25 +6451,32 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
     }
 }
 
-/// The vendored kit's own words open the upstream, so a create held to no
-/// list of its own writes all four lines beside [`named_listener`], after
-/// the app's line and before the size's, pushes the factory's client
-/// certificate and key as root's to root's place for them, and setup is
-/// given no key and no app.
+/// The vendored kit's own words open the upstream and the login, so a
+/// create held to no list of its own writes all five lines beside
+/// [`named_listener`], after the app's line and before the size's, asks
+/// the login of industry's App, pushes the factory's client certificate
+/// and key as root's to root's place for them, and setup is given no key
+/// and no app.
 #[test]
-fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_the_client_files() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let d = Dirs::new();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
     assert_eq!(
         env.lines()
             .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
             .count(),
         4,
         "{env}"
+    );
+    assert!(
+        fake.logins.borrow().contains(&APP_ID),
+        "the login of industry's App was asked: {:?}",
+        fake.logins.borrow()
     );
     let calls = fake.calls();
     assert_eq!(
