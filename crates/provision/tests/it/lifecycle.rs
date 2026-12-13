@@ -5941,15 +5941,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "c1c0bbb23d46572ca3d4edb818054770d23a48b24b44420d258afc775a7a579d",
+        "9858f3c34a78a5b558c3444c1e0328d86a71e502dbef3ee7b4c292b0a3c0facd",
     ),
     (
         "finish.rs",
-        "8487fdc61e555c69660ac65ee9a84f72e2078128aa33888ed8e39f2dbad1ece2",
+        "c5697d2aeb16a1dd14313bd0e2a9d21b8c7456015eed5b9b819add51ed691c8a",
     ),
     (
         "host.rs",
-        "ad916f03486c111a40e07ed322729d7ea29a38bedc8c26b0138f4b44f13cad0d",
+        "4932cfd795e6be34e75fab3a50d537347582b208bdcc950a554cd82b527c95d7",
     ),
     (
         "kit.rs",
@@ -5965,7 +5965,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55",
+        "b7575d2896c00d064e2c4969f4b37b54c8786b81422ceb8afa3117f85b214c03",
     ),
     (
         "pages.rs",
@@ -5981,7 +5981,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "03cd92175605ab848af9011b1b55cf001a3a15bd862d2fcd570f8b9b9c151bb4",
+        "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
     ),
     (
         "release.rs",
@@ -5989,7 +5989,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "report.rs",
-        "74920ab65540e36d04b701368f55e04a4e95efbe7d8bedf1e515bcd7f2094858",
+        "dec04650d7988ceedcf0bfc7445ea9bdf513da8c171d40bc3a8ced265ef9e8b1",
     ),
     (
         "retired.list",

@@ -8544,16 +8544,23 @@ const BOOTSTRAP_PLUGIN_UNITS_DO: &str = r##"plugin_units_do() {
 const BOOTSTRAP_PLUGIN_DROPINS_WRITE: &str = r##"plugin_dropins_write() { # <user>
   local user=$1 u files=() script mark out
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  files+=("$(plugin_login_file "$plug_home")")
   mark=$(plugin_mark 0)
   mark=${mark%0 }
   script=$(
     cat <<'EOF'
 umask 022
 t=$1
-g=$2
-shift 2
+lt=$2
+g=$3
+shift 3
+n=$#
+i=0
 for f; do
-  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  i=$((i + 1))
+  # The last file is the login user's, written from its own text.
+  if [ "$i" = "$n" ]; then text=$lt; else text=$t; fi
+  printf "%s\n" "$text" | cmp -s - "$f" 2>/dev/null && continue
   if [ -e "$f" ] || [ -L "$f" ]; then
     [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
     case $(head -c 4097 -- "$f" | head -n 1) in
@@ -8561,11 +8568,11 @@ for f; do
       *) echo "$f"; exit 3 ;;
     esac
   fi
-  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$text" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
 done
 EOF
   )
-  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$(plugin_login_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
     die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
 }"##;
 
@@ -8573,6 +8580,7 @@ EOF
 const BOOTSTRAP_PLUGIN_DROPINS_CLEAR: &str = r##"plugin_dropins_clear() { # <user> <home> <id>
   local user=$1 u files=() out mark script line removed=0
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  files+=("$(plugin_login_file "$2")")
   mark=$(plugin_mark 0)
   mark=${mark%0 }
   script=$(
@@ -8603,7 +8611,7 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
 }"##;
 
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
@@ -8624,11 +8632,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e",
+        "f7fe0208143765afe73480a8bf0da54955ba4e6cff7f2a63721f9e174fff51b5",
     ),
     (
         "host/versions.env",
-        "8ee7a19c52783e1b27abed5c0a3762d4068ae29ac078c6a544490e85cff38d3f",
+        "3f6036aec848ae3b0023711fd174aa0ef903c9ec02e4c50eb1db1ea57d0e57d3",
     ),
 ];
 
@@ -8921,12 +8929,13 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
         r#"if [ "$changed" = 1 ]; then"#,
         "the manager is reloaded and the units enabled without asking what is enabled",
     );
-    // The caller drop ins: written only when the text differs, and put
-    // in place by one rename, so a rerun leaves each file standing
-    // untouched.
+    // The caller drop ins and the login user's socket file: each written
+    // only when its own text differs (the last file of the list is the
+    // login user's, written from its own text), and put in place by one
+    // rename, so a rerun leaves each file standing untouched.
     guarded(
         dropins,
-        r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#,
+        r#"printf "%s\n" "$text" | cmp -s - "$f" 2>/dev/null && continue"#,
         r#"mv -f -- "$f.new" "$f""#,
         "a drop in is written again without asking whether it says this",
     );
