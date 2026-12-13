@@ -2579,9 +2579,9 @@ mod vouched_tests {
         let files = [
             "dist/view/index.html",
             "dist/view/room.js",
-            "dist/view/map.js",
-            "dist/view/health.js",
-            "dist/view/notes.js",
+            "dist/view/map.html",
+            "dist/view/health.html",
+            "dist/view/notes.html",
             "dist/view/a/b-c_d.1.js",
         ];
         let read = |manifest: &str| {
