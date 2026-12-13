@@ -63,3 +63,39 @@ command industry obeya	#2263
 command industry obeya create	#2263
 flag industry obeya create --repo	#2263
 flag industry obeya create --secrets	#2263
+
+# Changed in 2.1: the ticket wizard is removed (#2745), the one exception
+# to the add only rule its issue names: its command and flags, its menu
+# item, its key header and key variable, its routes and its settings.
+# docs/contract.md, "The ticket wizard is removed", says each one's readers.
+# Two leftovers stay, each deprecated for removal in v3.0: industry wizard
+# create answers that the wizard was removed and exits 1, and a 2.0
+# [wizard], [wizard.limits] or [workshop] wizard loads ignored with a note.
+bridge-menu-item ticket	#2745
+command industry wizard	#2745
+command industry wizard create	#2745
+flag industry wizard create --repo	#2745
+flag industry wizard create --secrets	#2745
+header x-industry-wizard	#2745
+route GET /wizard/serves	#2745
+route GET /wizard/who	#2745
+route POST /wizard/change	#2745
+route POST /wizard/file	#2745
+route POST /wizard/take	#2745
+route POST /wizard/token	#2745
+route POST /wizard/withdraw	#2745
+secret INDUSTRY_WIZARD_KEY	#2745
+section industry.toml [wizard.limits]	#2745
+section industry.toml [wizard]	#2745
+setting factory.toml [workshop] wizard	#2745
+setting industry.toml [wizard.limits] drafts_per_person	#2745
+setting industry.toml [wizard.limits] filed_per_person_per_day	#2745
+setting industry.toml [wizard.limits] messages_per_10_minutes	#2745
+setting industry.toml [wizard.limits] messages_per_draft	#2745
+setting industry.toml [wizard.limits] tokens_per_draft	#2745
+setting industry.toml [wizard.limits] tokens_per_factory_per_day	#2745
+setting industry.toml [wizard] listen	#2745
+setting industry.toml [wizard] model	#2745
+setting industry.toml [wizard] pool	#2745
+setting industry.toml [wizard] url	#2745
+setting industry.toml [workshop] wizard	#2745

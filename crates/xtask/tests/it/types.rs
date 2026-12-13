@@ -11,7 +11,7 @@ use xtask::types::{
     OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, held_errors,
     parse_version, scripts,
 };
-use xtask::web::{TARGETS, WIZARD, WORKSHOP};
+use xtask::web::{TARGETS, WORKSHOP};
 
 /// The pinned `tsc`, or `None` after saying the check did not run: on
 /// stderr past cargo's capture, and in the GitHub Actions job summary.
@@ -122,25 +122,6 @@ fn each_crate_checks_the_scripts_it_serves() {
         !workshop.iter().any(|n| n.ends_with(".css")),
         "no styles: {workshop:?}"
     );
-    // The wizard checks its own scripts, the workshop's helpers it imports
-    // and the kit's it serves.
-    let wizard = names(&scripts(&root(), &WIZARD).unwrap());
-    for want in [
-        "wizard.js",
-        "industry-wizard.js",
-        "industry-wizard.model.js",
-        "industry-wizard.render.js",
-        "industry-wizard.state.js",
-        "industry-wizard.wire.js",
-        "kit.js",
-        "industry-ask.render.js",
-        "feed.js",
-        "stream.js",
-        "press.js",
-    ] {
-        assert!(wizard.iter().any(|n| n == want), "{want}: {wizard:?}");
-    }
-    assert!(!wizard.iter().any(|n| n.contains(".test.")), "{wizard:?}");
 }
 
 #[test]

@@ -93,7 +93,7 @@ const OBEYA_TITLE_WORDS: [(&str, u64, &str); 5] = [
 /// The site crate's own code, whose `TYPE_PREFIX` const heads a refusal's
 /// `type`. Obeya reads a body's title only under that prefix (#2497), so
 /// the record names it; the const is private to site, so it is read from
-/// its source the way the wizard's header and the shell's table are.
+/// its source the way the shell's table is.
 const SITE: &str = "crates/site/src/lib.rs";
 
 /// The gateway's own answers per route arm, `{status, headers, body}`.
@@ -105,23 +105,17 @@ const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples-routes";
 /// body the test writes as a digest.
 const GATEWAY_NOT_OWN: [&str; 4] = ["relayed", "fallthrough", "passthrough", "gateway.head."];
 
-/// The wizard's own code, whose key header is in the surface and is not
-/// Obeya's. The wizard's module is private to its crate, so the header is
-/// read from its const the way the surface reads the annex module's.
-const WIZARD: &str = "crates/wizard/src/workshop.rs";
-
 /// The shell's code, whose `CORE_MENU` holds the core's menu numbers (spec
 /// 7.2.1, N2). They are part of the `view-list` record, so they change only
 /// in its major. The table is private to the workshop crate, so it is read
-/// from the source the way the wizard's header is.
+/// from the source.
 const SHELL: &str = "crates/workshop/src/web.rs";
 
 /// The workshop's own code, where `KEY_ON_WAY` holds the sentence a keyed
 /// comment post answers with at 409 while its first press may still be on
 /// its way. Obeya decides that answer by its exact text, so the record
 /// names it; the module is private to the workshop crate, so the sentence
-/// is read from its source the way the wizard's header and the shell's
-/// table are.
+/// is read from its source the way the shell's table is.
 const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
 /// A served API's version.
@@ -550,13 +544,11 @@ fn file_name(path: &Path) -> String {
 /// names), the recorded samples and the schemas.
 fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let surface = xtask::surface::generate(root)?.names;
-    let wizard = xtask::surface::Code::load(root, &[WIZARD])?.str_const(WIZARD, "KEY_HEADER")?;
-    let not_obeya = format!("header {wizard}");
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || (n.starts_with("header ") && **n != not_obeya)
+                || n.starts_with("header ")
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -1541,13 +1533,6 @@ mod tests {
         has(
             "gateway",
             "shape 503 application/json .error.message string",
-        );
-        let wizard = xtask::surface::Code::load(&root(), &[WIZARD])
-            .and_then(|code| code.str_const(WIZARD, "KEY_HEADER"))
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert!(
-            !made[door].contains(&format!("header {wizard}")),
-            "the wizard's header is not Obeya's"
         );
     }
 
