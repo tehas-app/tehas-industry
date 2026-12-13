@@ -263,3 +263,38 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         assert_eq!(push_for(&named, &closed(), release), Ok(None));
     }
 }
+
+/// The kit's tag minus one of its last dotted number, read from the PIN:
+/// the prerelease one before the kit's own tag. `beta.3` answers with
+/// `beta.2`. A tag whose number is `0`, a final tag and a kit pinned by a
+/// commit have no prerelease one before to name: the answer is then a tag
+/// that is no release, which opens nothing either.
+fn one_before_the_kit() -> String {
+    let kit = kit_tag();
+    match kit.rsplit_once('.') {
+        Some((base, n))
+            if base.contains('-') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let below = n.parse::<u32>().unwrap_or_default().saturating_sub(1);
+            format!("{base}.{below}")
+        }
+        _ => format!("{kit}-below"),
+    }
+}
+
+/// The floor's lower edge, built from the PIN rather than named: the
+/// prerelease one before the kit's own tag is a release below the floor,
+/// so it gets no upstream, and a push with nothing to give still stops
+/// with why. Built from the PIN, it keeps the edge when the kit moves
+/// (tehas-app/tehas-industry#2734).
+#[test]
+fn the_prerelease_one_before_the_kit_s_tag_gives_no_upstream() {
+    let [named, none, ..] = every_gateway();
+    let release = one_before_the_kit();
+    assert_eq!(push_for(&named, &open(), &release), Ok(None), "{release}");
+    assert!(
+        push_for(&none, &open(), &release).is_err(),
+        "{release}: a push with nothing to give stops whatever the release"
+    );
+    assert_eq!(push_for(&named, &closed(), &release), Ok(None), "{release}");
+}
