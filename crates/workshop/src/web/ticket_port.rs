@@ -63,7 +63,7 @@ pub async fn work_item(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>,
     work_item_as(site, APP, WORKSHOP_PAGE, n).await
 }
 
-/// [`work_item`], read as `by` under `caller`: the wizard reads a ticket
+/// [`work_item`], read as `by` under `caller`: Obeya's acts read a ticket
 /// as the person who presses (I4 slice 20b).
 pub async fn work_item_as(
     site: &Arc<dyn Site>,

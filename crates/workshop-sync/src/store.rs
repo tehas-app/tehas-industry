@@ -205,7 +205,7 @@ pub struct ChatRow {
 /// The most rows of a chat one read gives: the newest of them.
 pub const CHAT_MAX: u32 = 500;
 
-/// What the wizard did for one draft of one person.
+/// What a filing did for one draft of one person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(into = "FiledRow")]
 pub enum Filed {
@@ -267,7 +267,8 @@ impl From<Filed> for FiledRow {
     }
 }
 
-/// One change the wizard made to an issue: who, and when.
+/// One change a person made to an issue through the workshop: who, and
+/// when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRow {
     pub login: String,
@@ -574,7 +575,7 @@ impl Store {
         self.set(COLOURS.0, COLOURS.1, &json)
     }
 
-    /// What the wizard did for `draft` of `login` on `factory`: the issue it
+    /// What a filing did for `draft` of `login` on `factory`: the issue it
     /// filed, or a press that began and recorded no issue. A retry returns
     /// the first and checks GitHub for the second.
     pub fn filed(&self, factory: &str, login: &str, draft: &str) -> Result<Option<Filed>, String> {
@@ -1202,6 +1203,8 @@ impl Store {
             .map_err(sqlerr)
     }
 
+    // The keys keep the words 2.0 stored them under, so the drafts and the
+    // changes noted before 2.1 are still found.
     fn draft_key(login: &str, draft: &str) -> String {
         format!("wizard-draft:{}:{draft}", login.to_ascii_lowercase())
     }

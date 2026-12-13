@@ -72,8 +72,10 @@ pub fn host_programs() -> Result<Vec<&'static str>, String> {
 
 /// The programs an earlier release put on a host that a later one dropped:
 /// the 1.x concierge's, which runs nowhere once its container is gone, and
-/// `industry upgrade` goes ahead only then ([`crate::upgrade::container_left`]).
-const DROPPED: [&str; 1] = ["industry-concierge"];
+/// `industry upgrade` goes ahead only then ([`crate::upgrade::container_left`]);
+/// and the 2.0 ticket wizard's (#2745), which the host never runs: it was
+/// only copied into the wizard's container from here.
+const DROPPED: [&str; 2] = ["industry-concierge", "industry-wizard"];
 
 /// Of [`DROPPED`], each program `listed`, a release's host programs, does
 /// not name: what `init --units-only` takes away.

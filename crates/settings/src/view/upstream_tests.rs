@@ -1131,7 +1131,6 @@ fn factory_with_cert(cert: std::path::PathBuf) -> crate::Factory {
         machine: crate::FactoryMachine::default(),
         budget: crate::Budget::default(),
         tickets: None,
-        wizard: None,
         annexes: None,
         milestones: None,
         release: None,

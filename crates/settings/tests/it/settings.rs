@@ -3527,7 +3527,6 @@ fn workshop_loads() {
             vision_model: None,
             url: None,
             tickets: settings::Tickets::Labels,
-            wizard: false,
             senders: Default::default(),
         })
     );
@@ -4403,29 +4402,6 @@ fn workshop_and_millwright_refuse_two_pools() {
     );
 }
 
-#[test]
-fn the_wizard_shares_millwrights_pool() {
-    // The wizard calls the gateway with millwright's key, as workshop does.
-    let repo = workshop_and_millwright_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("pool = \"main\"", "pool = \"slow\"")
-        ),
-    );
-    let problems = repo.load().unwrap_err();
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.contains("wizard pool \"slow\" is not millwright's pool \"main\"")),
-        "{problems:#?}"
-    );
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    assert!(repo.load().unwrap().wizard.is_some());
-}
-
 // --- The 1.x concierge, which 2.0 ignores --------------------------------------
 
 /// A 1.0.x `[concierge]`, with its limits, `filed_per_day` among them, and
@@ -4491,6 +4467,59 @@ fn a_malformed_1_0_concierge_loads_too() {
         let s = repo.load().unwrap_or_else(|p| panic!("{table:?}: {p:#?}"));
         assert!(s.notes.iter().any(|n| n == CONCIERGE_NOTE), "{table:?}");
     }
+}
+
+// --- The 2.0 ticket wizard, which 2.1 ignores (#2745) -------------------------
+
+/// A 2.0 `[wizard]` with its limits, one of them a value 2.0 refused, so
+/// nothing in the table is checked.
+const WIZARD_2_0: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
+model = \"qwen3.8-flash-next\"\npool = \"main\"\n\n[wizard.limits]\ndrafts_per_person = 0\n";
+
+/// An upgrade from 2.0 keeps the settings repository as it was: its
+/// `[wizard]`, `[wizard.limits]` and `[workshop] wizard` load, each with
+/// one note that says it is ignored. Deprecated: this tolerance is for
+/// removal in v3.0, when the keys are refused as unknown.
+#[test]
+fn a_2_0_wizard_loads_ignored_with_a_note() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nwizard = true\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD_2_0}"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
+    );
+    let s = repo.load().unwrap_or_else(|p| panic!("{p:#?}"));
+    let tail = "take it out of the settings repository once no host that shares it runs \
+        industry 2.0.x";
+    let notes: Vec<String> = s
+        .notes
+        .iter()
+        .filter(|n| n.contains("wizard"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            format!("industry.toml: [wizard] is ignored, since 2.1 has no ticket wizard; {tail}"),
+            format!(
+                "industry.toml: [workshop] wizard is ignored, since 2.1 has no ticket wizard; \
+                 {tail}"
+            ),
+            format!(
+                "factories/acme-web/factory.toml: [workshop] wizard is ignored, since 2.1 has no \
+                 ticket wizard; {tail}"
+            ),
+        ],
+        "{:#?}",
+        s.notes
+    );
+    assert!(!s.features().contains(&"wizard"), "{:?}", s.features());
 }
 
 #[test]
@@ -5102,11 +5131,16 @@ fn no_factory_may_be_called_obeya() {
     refused(&repo, "obeya.<domain> is industry's own name");
 }
 
+/// The 2.0 ticket wizard's container may still be on a host upgraded from
+/// 2.0, so its name stays held. Deprecated: for removal in v3.0 (#2745).
 #[test]
 fn no_factory_may_be_called_wizard() {
     let repo = Repo::new();
     repo.factory("wizard");
-    refused(&repo, "wizard.<domain> is industry's own name");
+    refused(
+        &repo,
+        "wizard was the 2.0 ticket wizard's name, and its container may still hold it",
+    );
 }
 
 #[test]
@@ -5330,58 +5364,6 @@ fn milestones_kept_by_industry_need_managed_tickets() {
     );
 }
 
-// --- Ticket wizard: `wizard` (spec 2026-11-06-ticket-wizard.md) --------------
-
-const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
-model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-
-/// `workshop_repo` with `[wizard]` and the wizard on for every factory.
-fn wizard_repo() -> Repo {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = true\n",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    repo
-}
-
-#[test]
-fn wizard_is_off_when_unset() {
-    let s = workshop_repo().load().unwrap();
-    assert!(!s.workshop.as_ref().unwrap().wizard);
-    assert!(!s.wizard("acme-web"));
-    assert_eq!(s.wizard, None);
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    assert!(!repo.load().unwrap().wizard("acme-web"));
-}
-
-#[test]
-fn wizard_loads_with_the_default_limits() {
-    let s = wizard_repo().load().unwrap();
-    assert!(s.wizard("acme-web"));
-    assert_eq!(
-        s.wizard,
-        Some(settings::Wizard {
-            listen: "0.0.0.0:8492".parse().unwrap(),
-            url: "http://wizard.tehas".to_owned(),
-            model: "qwen3.8-flash-next".to_owned(),
-            pool: "main".to_owned(),
-            limits: settings::WizardLimits {
-                messages_per_10_minutes: 20,
-                drafts_per_person: 10,
-                filed_per_person_per_day: 5,
-                tokens_per_factory_per_day: 2_000_000,
-                messages_per_draft: 80,
-                tokens_per_draft: 200_000,
-            },
-        })
-    );
-}
-
 // --- Obeya: annex `obeya` (tehas-obeya's spec 2026-11-18-obeya.md, #2263) ----
 
 /// Obeya's entry: the registry's url and listen, then its plant table, last
@@ -5451,7 +5433,6 @@ fn obeya_is_off_when_unset() {
 fn obeya_loads_with_the_defaults() {
     let s = obeya_repo().load().unwrap();
     assert!(s.obeya("acme-web"));
-    assert!(!s.wizard("acme-web"));
     assert!(s.obeya_on());
     assert!(s.features().contains(&"obeya"));
     assert_eq!(
@@ -6094,38 +6075,6 @@ fn obeya_shares_millwrights_pool() {
     assert!(repo.load().unwrap().obeya_on());
 }
 
-#[test]
-fn obeya_and_the_wizard_need_their_own_origins() {
-    let repo = obeya_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas")
-        ),
-    );
-    refused(
-        &repo,
-        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is the wizard's",
-    );
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    let s = repo.load().unwrap();
-    assert!(s.obeya_on() && s.wizard.is_some());
-    // The wizard's host on another port is still the wizard's host.
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas:8080")
-        ),
-    );
-    refused(
-        &repo,
-        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
-    );
-}
-
 /// `obeya_repo` with Obeya's entry written as `obeya`.
 fn obeya_repo_with(obeya: &str) -> Repo {
     let repo = obeya_repo();
@@ -6376,149 +6325,6 @@ fn a_bad_roll_value_stops_loading_and_names_the_fix() {
 }
 
 #[test]
-fn a_wizard_section_sets_its_limits() {
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[wizard.limits]\nmessages_per_draft = 40\ntokens_per_draft = 100000\n"),
-    );
-    let limits = repo.load().unwrap().wizard.unwrap().limits;
-    assert_eq!(limits.messages_per_draft, 40);
-    assert_eq!(limits.tokens_per_draft, 100_000);
-    assert_eq!(limits.drafts_per_person, 10);
-}
-
-#[test]
-fn a_wizard_value_of_yes_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = \"yes\"\n",
-    );
-    refused(&repo, "expected a boolean");
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = \"yes\"\n"),
-    );
-    refused(&repo, "expected a boolean");
-}
-
-#[test]
-fn a_factory_turns_its_wizard_off() {
-    let repo = wizard_repo();
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = false\n"),
-    );
-    let s = repo.load().unwrap();
-    assert!(!s.wizard("acme-web"));
-    assert!(s.wizard("acme-api"));
-}
-
-#[test]
-fn a_factory_turns_its_wizard_on_alone() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
-    );
-    let s = repo.load().unwrap();
-    assert!(s.wizard("acme-web"));
-    assert!(!s.wizard("acme-api"));
-}
-
-#[test]
-fn wizard_on_without_a_wizard_section_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = true\n",
-    );
-    refused(
-        &repo,
-        "wizard is on for acme-web, and industry.toml has no [wizard]",
-    );
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
-    );
-    refused(
-        &repo,
-        "wizard is on for acme-web, and industry.toml has no [wizard]",
-    );
-}
-
-#[test]
-fn a_wizard_without_workshop_stops_loading() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.write("models.json", WORKSHOP_MODELS);
-    repo.factory("acme-web");
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    refused(&repo, "industry.toml: [wizard] needs a [workshop]");
-}
-
-#[test]
-fn a_bad_wizard_section_stops_loading() {
-    for (from, to, says) in [
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"http://wizard.tehas/\"",
-            "industry.toml: wizard url \"http://wizard.tehas/\" is not an origin",
-        ),
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"http://wizard.tehas:80\"",
-            "industry.toml: wizard url \"http://wizard.tehas:80\" names its scheme's default port",
-        ),
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"https://wizard.tehas:443\"",
-            "industry.toml: wizard url \"https://wizard.tehas:443\" names its scheme's default port",
-        ),
-        (
-            "listen = \"0.0.0.0:8492\"",
-            "listen = \"wizard\"",
-            "industry.toml: wizard listen \"wizard\" is not an address and port",
-        ),
-    ] {
-        let repo = wizard_repo();
-        rewrite_industry(&repo, from, to);
-        refused(&repo, says);
-    }
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let at = text.rfind("model = \"qwen3.8-flash-next\"").unwrap();
-    let mut text = text;
-    text.replace_range(at.., "model = \"nope\"\npool = \"main\"\n");
-    repo.write("industry.toml", &text);
-    refused(
-        &repo,
-        "industry.toml: wizard model \"nope\" is not a model in models.json",
-    );
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[wizard.limits]\ndrafts_per_person = 0\n"),
-    );
-    refused(
-        &repo,
-        "industry.toml: wizard limit drafts_per_person 0 lets no one in",
-    );
-}
-
-#[test]
 fn a_bad_release_setting_stops_loading() {
     for (release, why) in [
         (
@@ -6689,13 +6495,6 @@ fn workshop_is_on_while_the_workshop_field_is_some() {
     feature_follows_its_field(workshop_repo().load().unwrap(), "workshop", |s| {
         s.workshop = None
     });
-}
-
-#[test]
-fn wizard_is_on_while_the_wizard_field_is_some() {
-    let s = wizard_repo().load().unwrap();
-    assert!(s.features().contains(&"workshop"), "{:?}", s.features());
-    feature_follows_its_field(s, "wizard", |s| s.wizard = None);
 }
 
 #[test]
@@ -8526,7 +8325,7 @@ fn a_factory_may_turn_its_sandbox_off() {
 #[test]
 fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
     // Off where nothing is on says nothing wrong; on where industry has
-    // no [sandbox] is a sandbox no one runs, refused as the wizard's is.
+    // no [sandbox] is a sandbox no one runs, refused.
     let repo = Repo::new();
     repo.factory("acme-web");
     factory_sandbox(&repo, "acme-web", "enabled = false");

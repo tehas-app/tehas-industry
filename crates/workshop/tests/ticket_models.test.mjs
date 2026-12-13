@@ -4,14 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isOrigin, refusal, size, takeFiles, took, when } from "../assets/industry-ticket.model.js";
+import { refusal, size, takeFiles, took, when } from "../assets/industry-ticket.model.js";
 
 // A press's data reads in the wire module (industry-ticket.wire.js), the
-// page's one client. That module loads the kit's press and the frame's
-// session store, whose vendored solid asks for a document as its module
-// loads, so the test answers those two calls with empty objects before
-// taking the module in. pressBody itself is pure: the document never
-// reaches it.
+// page's one client. That module loads the kit's press; the test answers
+// the two calls a vendored module may make of a document as it loads with
+// empty objects before taking the module in. pressBody itself is pure:
+// the document never reaches it.
 globalThis.document ??= { createTreeWalker: () => ({}), createElement: () => ({}) };
 const { pressBody } = await import("../assets/industry-ticket.wire.js");
 
@@ -47,18 +46,6 @@ test("files are taken as the server will take them", () => {
   assert.equal(two.said, "At most 2 files on one message.");
   assert.equal(takeFiles([f("a.md", 10)], [f("b.md", 6)], rules).said, "The files of one message are at most 15 B.");
   assert.equal(takeFiles([], [f("a.md", 1)], rules).said, "");
-});
-
-test("only a plain origin frames the page", () => {
-  assert.ok(isOrigin("https://wizard.example.org"));
-  assert.ok(isOrigin("http://127.0.0.1:8080"));
-  // A string is a plain origin only when the browser keeps it as it is:
-  // a default port, a shorthand host and an empty port all read as
-  // something else. And only http and https frame: a scheme the page
-  // never runs under is refused whatever the parser makes of its origin.
-  for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b", "http://a.example.org:80", "https://a.example.org:443", "http://0", "http://a.example.org:", "ws://a.test", "wss://a.test", "ftp://a.test"]) {
-    assert.ok(!isOrigin(no), no);
-  }
 });
 
 test("a press's data reads as its body, and one that does not is refused", () => {

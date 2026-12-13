@@ -1,7 +1,7 @@
 //! `Keyring`: the credentials a caller holds for the adapter, in memory.
 //! A person's is the user token of their workshop session, kept under the
 //! session's key with their login; a given token is the factory's, narrowed
-//! and minted elsewhere (the wizard's), kept with its scope; a deploy
+//! and minted elsewhere, kept with its scope; a deploy
 //! credential is a project's key or token.
 //!
 //! When GitHub no longer takes a credential, `signed_out` drops it and

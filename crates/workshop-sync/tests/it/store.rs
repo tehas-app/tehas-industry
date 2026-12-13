@@ -512,8 +512,8 @@ fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
     assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
 }
 
-/// A wizard draft's row, as `Store` and as the store kept it before the
-/// rows were typed: the JSON text is the same, so a kept row still reads.
+/// A filed draft's row, under the key 2.0 kept it by, as `Store` and as
+/// the store kept it before the rows were typed: the JSON text is the same, so a kept row still reads.
 #[test]
 fn a_filed_draft_keeps_its_row_as_before() {
     let d = dir();

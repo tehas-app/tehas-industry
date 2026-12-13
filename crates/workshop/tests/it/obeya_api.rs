@@ -1,7 +1,7 @@
 //! Obeya's sign-in and its first routes on the landing site (tehas-obeya's
 //! spec `2026-11-18-obeya.md`, "Sign-in" and "What Obeya asks industry"):
 //! `/auth/frame` for Obeya's origin, and `/annex/obeya/take`, `/annex/obeya/serves`,
-//! `/annex/obeya/who` and `/annex/obeya/signout`, gated like the wizard's routes.
+//! `/annex/obeya/who` and `/annex/obeya/signout`, gated by Obeya's key.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -18,15 +18,13 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
+use workshop_auth::{Auth, Person, Sites, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake::USER_TOKEN;
@@ -34,14 +32,13 @@ const PERSON_TOKEN: &str = fake::USER_TOKEN;
 struct Rig {
     _dir: TestDir,
     addr: SocketAddr,
-    auth: Arc<Auth>,
     cookie: String,
 }
 
-/// The workshop with the sign-in, the wizard's access and Obeya's as asked, on
-/// for `FACTORY` alone, `markers` the accounts tehas takes work from there,
+/// The workshop with the sign-in and Obeya's access as asked, on for
+/// `FACTORY` alone, `markers` the accounts tehas takes work from there,
 /// and jules's landing cookie.
-async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
+async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
     let dir = TestDir::new("obeya-api");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -51,12 +48,6 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         origin: format!("http://{LANDING}"),
     }));
     app.sign_in_with(Arc::clone(&auth));
-    if wizard {
-        app.wizard_with(
-            WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-                .with_factories([FACTORY.to_string()]),
-        );
-    }
     if obeya {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
@@ -102,13 +93,12 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     Rig {
         _dir: dir,
         addr,
-        auth,
         cookie: format!("industry_session={id}"),
     }
 }
 
 async fn rig() -> Rig {
-    rig_with(true, true, &["jules"]).await
+    rig_with(true, &["jules"]).await
 }
 
 impl Rig {
@@ -205,7 +195,7 @@ impl Rig {
 }
 
 #[tokio::test]
-async fn the_frame_page_posts_to_obeyas_origin_too() {
+async fn the_frame_page_posts_to_obeyas_origin_alone() {
     let r = rig().await;
     let (status, page) = r
         .send(
@@ -223,18 +213,6 @@ async fn the_frame_page_posts_to_obeyas_origin_too() {
         )),
         "{page}"
     );
-    assert!(!page.contains(WIZARD), "{page}");
-    // The wizard's origin still gets its own.
-    let (status, page) = r
-        .send(
-            "GET",
-            &frame_path(WIZARD, &challenge(VERIFIER)),
-            &[("cookie", &r.cookie)],
-            None,
-        )
-        .await;
-    assert_eq!(status, 200, "{page}");
-    assert!(page.contains(&format!("}},\"{WIZARD}\")")), "{page}");
     for other in [
         "http://obeya.tehas/",
         "http://obeya.tehas:8080",
@@ -255,39 +233,24 @@ async fn the_frame_page_posts_to_obeyas_origin_too() {
 }
 
 #[tokio::test]
-async fn a_code_is_taken_only_by_the_program_it_was_made_for() {
+async fn a_code_is_taken_once_and_with_its_verifier() {
     let r = rig().await;
-    // A code posted to Obeya's origin is no code to the wizard, and is spent.
+    // A code is used once.
     let code = r.code_for(OBEYA).await;
-    let (status, _) = r
-        .send(
-            "POST",
-            "/wizard/take",
-            &[("x-industry-wizard", WIZARD_KEY)],
-            Some(json!({"code": code, "verifier": VERIFIER})),
-        )
-        .await;
-    assert_eq!(status, 401);
-    let (status, _) = r
-        .send(
-            "POST",
-            "/annex/obeya/take",
-            &[("x-industry-annex-key", OBEYA_KEY)],
-            Some(json!({"code": code, "verifier": VERIFIER})),
-        )
-        .await;
-    assert_eq!(status, 401, "a code is used once, right or wrong");
-    // And the other way round.
-    let code = r.code_for(WIZARD).await;
-    let (status, _) = r
-        .send(
-            "POST",
-            "/annex/obeya/take",
-            &[("x-industry-annex-key", OBEYA_KEY)],
-            Some(json!({"code": code, "verifier": VERIFIER})),
-        )
-        .await;
-    assert_eq!(status, 401);
+    for want in [200, 401] {
+        let (status, _) = r
+            .send(
+                "POST",
+                "/annex/obeya/take",
+                &[
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-annex-key", OBEYA_KEY),
+                ],
+                Some(json!({"code": code, "verifier": VERIFIER})),
+            )
+            .await;
+        assert_eq!(status, want, "a code is used once");
+    }
     // A wrong verifier is refused.
     let code = r.code_for(OBEYA).await;
     let (status, _) = r
@@ -299,39 +262,6 @@ async fn a_code_is_taken_only_by_the_program_it_was_made_for() {
         )
         .await;
     assert_eq!(status, 401);
-}
-
-#[tokio::test]
-async fn a_wizard_session_is_no_obeya_session() {
-    let r = rig().await;
-    let code = r
-        .auth
-        .frame_code(
-            Seat::Wizard,
-            &Person::new("jules".into(), PERSON_TOKEN.into()),
-            &challenge(VERIFIER),
-            now(),
-        )
-        .unwrap();
-    let wizard = r
-        .auth
-        .frame_take(Seat::Wizard, &code, VERIFIER, now())
-        .unwrap();
-    let (status, _) = r.obeya("GET", "/annex/obeya/who", &wizard).await;
-    assert_eq!(status, 401);
-    let obeya = r.session().await;
-    let (status, body) = r
-        .send(
-            "GET",
-            "/wizard/who",
-            &[
-                ("x-industry-wizard", WIZARD_KEY),
-                ("x-industry-session", &obeya),
-            ],
-            None,
-        )
-        .await;
-    assert_eq!(status, 401, "{body}");
 }
 
 #[tokio::test]
@@ -348,15 +278,6 @@ async fn obeya_routes_without_its_key_are_401() {
         ],
         vec![
             ("x-industry-annex-key", ""),
-            ("x-industry-session", session.as_str()),
-        ],
-        // The wizard's key opens only the wizard's routes.
-        vec![
-            ("x-industry-annex-key", WIZARD_KEY),
-            ("x-industry-session", session.as_str()),
-        ],
-        vec![
-            ("x-industry-wizard", WIZARD_KEY),
             ("x-industry-session", session.as_str()),
         ],
         vec![
@@ -456,7 +377,7 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
 
 #[tokio::test]
 async fn who_says_when_tehas_takes_no_work_from_the_person() {
-    let r = rig_with(true, true, &["teammate"]).await;
+    let r = rig_with(true, &["teammate"]).await;
     let session = r.session().await;
     let (status, v) = r
         .obeya(
@@ -526,7 +447,8 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
 
 #[tokio::test]
 async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
-    let r = rig_with(true, false, &["jules"]).await;
+    let r = rig_with(false, &["jules"]).await;
+    // With no program to sign in, there is no frame page at all.
     let (status, body) = r
         .send(
             "GET",
@@ -535,7 +457,7 @@ async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
             None,
         )
         .await;
-    assert_eq!(status, 400, "{body}");
+    assert_eq!(status, 404, "{body}");
     assert!(!body.contains("postMessage"));
     for (method, path) in [
         ("POST", "/annex/obeya/take"),
@@ -548,37 +470,6 @@ async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
             .await;
         assert_eq!(status, 401, "{method} {path}");
     }
-}
-
-#[tokio::test]
-async fn obeya_signs_in_without_the_wizard() {
-    let r = rig_with(false, true, &["jules"]).await;
-    let (status, body) = r
-        .send(
-            "GET",
-            &frame_path(WIZARD, &challenge(VERIFIER)),
-            &[("cookie", &r.cookie)],
-            None,
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(!body.contains("postMessage"));
-    let session = r.session().await;
-    let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
-    assert_eq!((status, v), (200, json!({"login": "jules"})));
-    // The wizard's routes stay shut, to Obeya's key and session too.
-    let (status, _) = r
-        .send(
-            "GET",
-            "/wizard/who",
-            &[
-                ("x-industry-wizard", OBEYA_KEY),
-                ("x-industry-session", &session),
-            ],
-            None,
-        )
-        .await;
-    assert_eq!(status, 401);
 }
 
 #[tokio::test]

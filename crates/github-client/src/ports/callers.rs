@@ -30,20 +30,17 @@ pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
 /// A person's sign-in to the workshop. Public because the workshop's
 /// sign-in names it (slice 20a).
 pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
-/// The tokens the workshop keeps for pi, the settings pull and the ticket
-/// wizard (slice 20a).
+/// The tokens the workshop keeps for pi and the settings pull (slice 20a).
 pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
-/// The ticket wizard's and Obeya's calls as a person: who they are to a
-/// factory's repository, a ticket filed, withdrawn or changed, a filing's
-/// parts and its problem mark, and who may answer the millwright. Public
-/// because the workshop's wizard routes name it (I4 slice 20b).
-pub const WORKSHOP_WIZARD: Caller = Caller::new("workshop.wizard");
+/// Obeya's calls as a person: who they are to a factory's repository, a
+/// ticket filed, withdrawn or changed, a filing's parts and its problem
+/// mark, and who may answer the millwright. Public because the workshop's
+/// person acts name it (I4 slice 20b).
+pub const WORKSHOP_PERSON: Caller = Caller::new("workshop.person");
 /// A debug output filed as an issue by a person, in Obeya's repository, and
 /// the ticket history read for it. Public because the workshop's report
 /// route names it (I4 slice 20b).
 pub const WORKSHOP_REPORT: Caller = Caller::new("workshop.report");
-/// The ticket wizard, as its given token.
-pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
 /// industry-loop's poll of the factories' queues and reviews. Public
 /// because the loop names no adapter: main.rs hands it this name, so the
 /// meter's rows keep one spelling.
@@ -71,9 +68,8 @@ pub(crate) const ALL: &[Caller] = &[
     WORKSHOP_PAGE,
     WORKSHOP_SIGN_IN,
     WORKSHOP_TOKENS,
-    WORKSHOP_WIZARD,
+    WORKSHOP_PERSON,
     WORKSHOP_REPORT,
-    WIZARD,
     LOOP,
     OM,
     HOST,

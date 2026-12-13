@@ -210,12 +210,12 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop and the wizard are served by names
-that hold a hash of their bytes, from the generated
-`src/assets.rs` in each of those crates. After changing a file in their
-`assets/` folders, run `cargo xtask web`; the gate fails while a generated
-file is stale. Pages name a script or style by its constant
-there, never by a fixed path. The servers send those files gzip,
+The scripts and styles of the workshop are served by names that hold a
+hash of their bytes, from the generated `src/assets.rs` of the crate.
+After changing a file in its `assets/` folder, run `cargo xtask web`; the
+gate fails while the generated file is stale. Pages name a script or
+style by its constant there, never by a fixed path. The server sends
+those files gzip,
 compressed once, through `site::gzip`.
 
 Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks

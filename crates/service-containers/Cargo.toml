@@ -1,7 +1,7 @@
 [package]
 name = "service-containers"
 version = "0.1.0"
-description = "The services' containers on the host: the workshop, the wizard and Obeya, the toolchain they pin, and the host's names"
+description = "The services' containers on the host: the workshop and Obeya, the toolchain they pin, and the host's names"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -41,8 +41,6 @@ ring.workspace = true
 # The tests' fake ports.
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
-# The config `wizard create` writes is checked against the one the wizard reads.
-wizard_service = { package = "wizard", path = "../wizard" }
 
 [lints]
 workspace = true

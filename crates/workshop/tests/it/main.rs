@@ -40,4 +40,3 @@ mod ticket_parts;
 mod usage;
 mod watch;
 mod web;
-mod wizard_api;

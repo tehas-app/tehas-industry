@@ -3444,7 +3444,6 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     let js = concat!(
         include_str!("../../assets/industry-ticket.render.js"),
         include_str!("../../assets/industry-ticket.wire.js"),
-        include_str!("../../assets/industry-ticket.state.js"),
         include_str!("../../assets/ticket.js"),
     );
     assert!(!js.contains(".EventSource"), "a second way to follow");
@@ -3452,7 +3451,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(!js.contains("getReader("), "a stream reader of its own");
     assert!(!js.contains("fetch("), "a request of its own");
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
-    assert!(js.contains("stream(base + \"/events\" + q, { ...events(frame), on: onEvent })"));
+    assert!(js.contains("stream(base + \"/events\", { ...events(), on: onEvent })"));
     // It imports the kit's stream and press and the shared helpers, and its
     // page preloads them; the page keeps no copy.
     assert!(
@@ -3640,7 +3639,6 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         "/host/bridge.json",
         "/host/ticket/398",
         "/acme-web/ticket/398",
-        "/ticket/398?frame=1",
         "/auth/pass?state=x",
     ] {
         let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
@@ -4796,16 +4794,6 @@ async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
     }
     let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
     assert!(rows.iter().all(|r| r.text != "From elsewhere."), "{rows:?}");
-    // The shell has no frame form: the frame's session header signs in
-    // nothing there.
-    for path in [
-        format!("/f/{MANAGED}/t/398?frame=1"),
-        format!("{api}?frame=1"),
-        format!("{api}/events?frame=1"),
-    ] {
-        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
-        assert_eq!(status, 404, "{path}: {body}");
-    }
 }
 
 /// The factory's name in the address is a factory of `[workshop]` with

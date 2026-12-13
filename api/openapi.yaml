@@ -17,11 +17,10 @@ info:
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
     The contract decides public the senders' messages under /api/, the
-    routes under /host/, /annex/obeya/ and /wizard/, /health and
+    routes under /host/ and /annex/obeya/, /health and
     /auth/frame (docs/contract.md). Public means reachable from outside: the /api/
-    routes answer under a named sender's bearer key, and the wizard's and
-    Obeya's routes under their service keys, as named in the security
-    schemes.
+    routes answer under a named sender's bearer key, and Obeya's routes
+    under its service key, as named in the security schemes.
 paths:
   /api/{factory}/messages:
     parameters:
@@ -90,7 +89,7 @@ paths:
         "400":
           description: The origin or the challenge is wrong.
         "404":
-          description: Neither the wizard nor Obeya is configured.
+          description: Obeya is not configured.
         "503":
           description: No code can be made.
   /health:
@@ -1085,177 +1084,6 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /wizard/change:
-    post:
-      operationId: postWizardChange
-      summary: Change a field of a filed issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The issue, after the change.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "500":
-          description: The store failed.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/file:
-    post:
-      operationId: postWizardFile
-      summary: File the draft as a new issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The new issue's reference.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: No such factory or draft.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "500":
-          description: The store failed.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/take:
-    post:
-      operationId: postWizardTake
-      summary: Trade the frame's code for the wizard session.
-      security:
-        - wizardKey: []
-      responses:
-        "200":
-          description: Signed in.
-        "400":
-          description: The body is not JSON, or it lacks a code and a verifier.
-        "401":
-          description: The wizard's key is missing or wrong, or the code is
-            not the one the workshop gave for this verifier, or it took too long.
-        "413":
-          description: The body is over the limit.
-  /wizard/token:
-    post:
-      operationId: postWizardToken
-      summary: The wizard's token press.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The token state.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "429":
-          description: Too many of these presses an hour.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/withdraw:
-    post:
-      operationId: postWizardWithdraw
-      summary: Withdraw a filed issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The issue, after the withdrawal.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/serves:
-    get:
-      operationId: getWizardServes
-      summary: What this host serves for the wizard.
-      security:
-        - wizardKey: []
-      responses:
-        "200":
-          description: The served list.
-        "401":
-          description: The wizard's key is missing or wrong.
-  /wizard/who:
-    get:
-      operationId: getWizardWho
-      summary: Whose wizard session is this.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The login.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "422":
-          description: Refused, the reason said.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
 components:
   securitySchemes:
     senderKey:
@@ -1265,11 +1093,6 @@ components:
         [workshop.senders.<name>] with the factories it may reach, and held
         in that sender's variable of the secrets (docs/contract.md, the
         senders' messages).
-    wizardKey:
-      type: apiKey
-      in: header
-      name: x-industry-wizard
-      description: The wizard's service key.
     obeyaKey:
       type: apiKey
       in: header

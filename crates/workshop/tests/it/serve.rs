@@ -1035,27 +1035,6 @@ async fn sign_in_uses_client_secrets() {
 }
 
 #[tokio::test]
-async fn a_wizard_without_its_key_is_78_before_pi_starts() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    s.fakes();
-    let secrets = s.secrets();
-    append(
-        &s.repo.join("industry.toml"),
-        "\n[wizard]\nlisten = \"127.0.0.1:8492\"\nurl = \"http://wizard.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-    );
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(out.status.code(), Some(78));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_WIZARD_KEY"), "{err}");
-    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
-}
-
-#[tokio::test]
 async fn obeya_without_its_key_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();

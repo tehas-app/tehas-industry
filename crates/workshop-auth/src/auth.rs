@@ -24,20 +24,17 @@
 //! `/auth/take`. A factory's own site, `<factory>.<suffix>`, holds no
 //! session at all: a script of the factory's could read it there (#816).
 //!
-//! The ticket wizard is shown in a frame on each factory's dashboard, on a
-//! name of its own, where neither site's cookie reaches (spec
-//! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
-//! the landing site's `/auth/frame` in a pop-up with the challenge of a
-//! verifier it made and keeps, as PKCE does. The pop-up, signed in, hands
-//! the frame a one-use code by `postMessage` to the wizard's origin alone.
-//! The wizard trades the code and the verifier for a frame session, which
-//! the frame sends as a header, never as a cookie. A frame session lives in
-//! memory beside the others and ends when its person signs out.
-//!
-//! Obeya signs in the same way, through its own origin and key (tehas-obeya's
-//! spec `2026-11-18-obeya.md`, "Sign-in"). Each code and frame session
-//! belongs to the program it was made for, its [`Seat`], and only that
-//! program's routes take it.
+//! Obeya is shown in a frame on each factory's dashboard, on a name of its
+//! own, where neither site's cookie reaches (tehas-obeya's spec
+//! `2026-11-18-obeya.md`, "Sign-in"). The frame opens the landing site's
+//! `/auth/frame` in a pop-up with the challenge of a verifier it made and
+//! keeps, as PKCE does. The pop-up, signed in, hands the frame a one-use
+//! code by `postMessage` to Obeya's origin alone. Obeya trades the code and
+//! the verifier, with its key, for a frame session, which the frame sends
+//! as a header, never as a cookie. A frame session lives in memory beside
+//! the others and ends when its person signs out. Each code and frame
+//! session belongs to the program it was made for, its [`Seat`], and only
+//! that program's routes take it.
 //!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser. GitHub's side of
@@ -148,7 +145,6 @@ struct Handoff {
 /// The program a frame's code and session are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seat {
-    Wizard,
     Obeya,
 }
 
@@ -894,74 +890,10 @@ pub fn is_challenge(v: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-/// What a program's access tells the routes both programs share.
+/// What a program's access tells the routes it shares with the workshop.
 pub trait Served: Send + Sync {
     /// Whether the program is on for `factory`.
     fn serves(&self, factory: &str) -> bool;
     /// The sentence that says it is not.
     fn not_on(&self) -> &'static str;
-}
-
-/// What lets the wizard's service call the workshop's `/wizard/` routes, and the
-/// one origin the frame's code may be posted to. Its `Debug` shows the key
-/// as `Secret(..)`.
-pub struct WizardAccess {
-    /// `[wizard] url`.
-    pub origin: String,
-    key: Secret,
-    /// The factories whose dashboard shows the wizard. None given, none
-    /// served: a factory not named here is not filed to.
-    on: BTreeSet<String>,
-}
-
-impl WizardAccess {
-    pub fn new(origin: String, key: String) -> WizardAccess {
-        WizardAccess {
-            origin,
-            key: Secret::new(key),
-            on: BTreeSet::new(),
-        }
-    }
-
-    /// The same access for these factories.
-    pub fn with_factories(mut self, on: impl IntoIterator<Item = String>) -> WizardAccess {
-        self.on = on.into_iter().collect();
-        self
-    }
-
-    /// The factories the wizard is on for, as this run of the workshop read
-    /// them when it started.
-    pub fn served(&self) -> impl Iterator<Item = &str> {
-        self.on.iter().map(String::as_str)
-    }
-
-    /// Whether the wizard is on for `factory`.
-    pub fn serves(&self, factory: &str) -> bool {
-        self.on.contains(factory)
-    }
-
-    /// Whether an `X-Industry-Wizard` header holds the wizard's key.
-    pub fn admits(&self, header: Option<&str>) -> bool {
-        let key = self.key.expose();
-        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
-    }
-}
-
-impl Served for WizardAccess {
-    fn serves(&self, factory: &str) -> bool {
-        WizardAccess::serves(self, factory)
-    }
-    fn not_on(&self) -> &'static str {
-        "the wizard is not on for that factory"
-    }
-}
-
-// The key shows as `Secret(..)` (rule 5).
-impl fmt::Debug for WizardAccess {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WizardAccess")
-            .field("origin", &self.origin)
-            .field("key", &self.key)
-            .finish_non_exhaustive()
-    }
 }

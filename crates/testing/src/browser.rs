@@ -2,8 +2,8 @@
 //! headless Chrome or Chromium, from `cargo test`, so the gate runs it.
 //!
 //! The pages run their own checks against stand-in servers and end by setting
-//! the document title to `PASS` or `FAIL` (the wizard's page adds its state
-//! and reasons). The runner serves the workspace over HTTP on 127.0.0.1, so
+//! the document title to `PASS` or `FAIL`, which may carry more words after
+//! it. The runner serves the workspace over HTTP on 127.0.0.1, so
 //! the pages' relative links to other crates and to `vendor/` resolve, and
 //! adds one small script to the head of each test page as it serves it. That script waits
 //! for the verdict in the title and posts it, with the page's report, back to
@@ -80,9 +80,9 @@ const REPORTER: &str = r#"<script>
 /// What a page said.
 #[derive(Debug)]
 pub struct Verdict {
-    /// The document title: `PASS`, `FAIL` or the wizard's `PASS <state>`.
+    /// The document title: `PASS` or `FAIL`, with any words a page adds.
     pub title: String,
-    /// The page's report: one line per check, or the wizard's reasons.
+    /// The page's report: one line per check.
     pub report: String,
 }
 

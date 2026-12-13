@@ -14,13 +14,13 @@
      is Obeya's and stays in Obeya's prototype; a link into it here leads to
      a stub that names it.
 
-     The eight views copy what the industry's templates and scripts draw
+     The seven views copy what the industry's templates and scripts draw
      today, with their headings, panels, buttons, labels and texts: the
-     landing page, sign-in, the chat, a ticket, a factory, its milestones,
-     its releases and the ticket wizard. Their styles are the build's own
-     files, inlined below as they are, and each view turns on the sheets its
-     template links, so the views do not fight. Pages with no top bar today
-     (sign-in, a factory, milestones, releases, the wizard) are framed by
+     landing page, sign-in, the chat, a ticket, a factory, its milestones
+     and its releases. Their styles are the build's own files, inlined
+     below as they are, and each view turns on the sheets its template
+     links, so the views do not fight. Pages with no top bar today
+     (sign-in, a factory, milestones, releases) are framed by
      the shell here, which is the target of the one-shell work. Each page's
      own foot is the shell's here: they all say the same.
 
@@ -82,8 +82,6 @@ body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 /* The room's stub: a pointer to Obeya's prototype, nothing of the room. */
 .room-stub { max-width: 720px; }
 .room-stub a { color: var(--text-cool); }
-/* The wizard is a dock on a factory's dashboard, about 420px wide. */
-.wizard-frame { height: 100%; max-width: 420px; margin: 0 auto; border-inline: var(--frame); background: var(--surface); }
 </style>
 <style id="css-theme">
 /* Beesknees26: the business look as redrawn in 2026. Ink and one muted green
@@ -1036,363 +1034,6 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }
 .tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }
 </style>
-<style id="css-wizard">
-/* The ticket wizard, as the dock on a factory's dashboard shows it: about
-   420px wide, or a phone's width, never wider than the frame. */
-
-/* Every colour and typeface is a token of the factory's theme, which the
-   page loads first (vendor/tehas/host/fun/theme-beesknees26.css), and the
-   busy signs are industry's additions to it (theme-industry.css). */
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html,
-body {
-  margin: 0;
-  height: 100%;
-  background: var(--surface);
-  color: var(--text);
-  font: var(--type-body)/1.4 var(--font);
-  overflow-x: hidden;
-}
-
-[hidden] {
-  display: none !important;
-}
-
-.dock {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  width: 100%;
-  min-width: 0;
-}
-
-.top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-
-.top h1 {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pill {
-  flex: none;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--surface-quiet);
-  color: var(--text-quiet);
-  white-space: nowrap;
-}
-
-.log,
-.modal {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-}
-
-.modal {
-  flex: none;
-  margin: 12px;
-  border: 2px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-quiet);
-}
-
-.modal > * {
-  margin: 0;
-}
-
-.modal-title {
-  font-size: 15px;
-}
-
-.b {
-  max-width: 85%;
-  padding: 8px 10px;
-  border-radius: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.bot {
-  background: var(--surface-quiet);
-  align-self: flex-start;
-}
-
-.me {
-  background: var(--good);
-  color: var(--text-on-good);
-  align-self: flex-end;
-}
-
-.thinking {
-  color: var(--text-quiet);
-}
-
-.chg {
-  display: block;
-  margin: 2px 0 0 auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  cursor: pointer;
-  opacity: 0.9;
-}
-
-.note {
-  margin: 0;
-  align-self: center;
-  max-width: 100%;
-  font-size: 12px;
-  color: var(--text-quiet);
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.sub {
-  margin: 4px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-quiet);
-}
-
-.chips {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.chip {
-  border: 1px solid var(--text-cool);
-  color: var(--text-cool);
-  background: transparent;
-  border-radius: 16px;
-  padding: 6px 12px;
-  min-height: 32px;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-/* An open issue to go to instead: a link drawn as the first chip. */
-.chip.go {
-  display: inline-flex;
-  align-items: center;
-  text-decoration: none;
-  border-color: var(--good);
-  color: var(--good);
-}
-
-.card {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  overflow-wrap: anywhere;
-}
-
-.card > p {
-  margin: 0;
-}
-
-.card.small {
-  gap: 2px;
-}
-
-.card-body {
-  white-space: pre-wrap;
-}
-
-.muted {
-  font-size: 12px;
-  color: var(--text-quiet);
-}
-
-.row {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-}
-
-.row.spread {
-  justify-content: space-between;
-}
-
-.btn {
-  font: inherit;
-  font-size: 13px;
-  padding: 6px 12px;
-  min-height: 32px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-}
-
-.btn.p {
-  background: var(--good);
-  border-color: var(--good);
-  color: var(--text-on-good);
-}
-
-.btn.d {
-  border-color: var(--bad);
-  color: var(--bad);
-}
-
-/* Send belongs to the chat; filing is the page's one weighty press, so the
-   two never look alike. */
-.btn.send {
-  border-color: var(--text-cool);
-  color: var(--text-cool);
-  background: transparent;
-}
-
-.btn.file-it {
-  background: var(--good);
-  border-color: var(--good);
-  color: var(--text-on-good);
-  font-weight: 600;
-  font-size: 14px;
-  padding: 8px 16px;
-  min-height: 40px;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.x {
-  flex: none;
-  font: inherit;
-  font-size: 12px;
-  padding: 4px 10px;
-  min-height: 28px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-}
-
-.foot {
-  margin-top: auto;
-  border-top: 1px solid var(--line);
-  padding: 8px 12px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.said {
-  margin: 0;
-  font-size: 13px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--surface-quiet);
-  overflow-wrap: anywhere;
-}
-
-/* "File it on GitHub" sits in a bar of its own, under the typing box and
-   apart from the chat. */
-.file {
-  border-top: 1px dashed var(--line);
-  padding-top: 8px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.box {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-}
-
-.box textarea {
-  flex: 1;
-  min-width: 0;
-  resize: none;
-  font: inherit;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.box textarea::placeholder {
-  color: var(--text-quiet);
-}
-
-.sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-button:focus-visible,
-a:focus-visible,
-textarea:focus-visible {
-  outline: var(--focus);
-  outline-offset: 2px;
-}
-
-/* After filing, the log holds the ticket's page and nothing else. */
-.log.framed {
-  padding: 0;
-}
-
-.ticket-frame {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  border: 0;
-  display: block;
-}
-
-.thinking { display: inline-flex; align-items: center; gap: 8px; }
-</style>
 </head>
 <body>
 <header class="shell-bar">
@@ -1495,7 +1136,6 @@ function world(sample) {
       ],
       liveness: [
         { name: "chat", failing_since: null },
-        { name: "wizard", failing_since: null },
         { name: "obeya", failing_since: NOW - 300, why: "no answer on /health" },
       ],
       features: ["workshop", "obeya", "archive"],
@@ -1593,8 +1233,6 @@ function world(sample) {
       { order: 450, part: "obeya", id: "milestones", label: "Milestones", href: "/factory/acme-web/milestones", view: "milestones" },
       { order: 460, part: "obeya", id: "releases", label: "Releases", href: "/factory/acme-web/releases", view: "releases" },
     ],
-    // The wizard: who is signed in, what they may do, their drafts.
-    wizard: { can_file: true, drafts: [{ id: 7, title: "Dark mode for the dashboard", kind: "feature", touched: NOW - 2 * 86400, expiry: { state: "soon", days_left: 3 } }] },
   };
   if (sample === "signed-out") w.login = null;
   if (sample === "empty-chat") {
@@ -1612,7 +1250,6 @@ function world(sample) {
     w.status = null;
     w.activity = null;
     w.achievements = null;
-    w.wizard.drafts = [];
   }
   return w;
 }
@@ -2278,155 +1915,6 @@ ${frame ? `<h1 class="factory-name">${e} · Releases</h1>
   else epics.append(el("ul", { class: "ms-list" }, ...view.epics.map((x) => { const li = link(x.number, x.title); li.append(mover(x.number, 0, "Pull in")); return li; })));
 }
 
-// ---- Wizard ----
-// The ticket wizard's dock (wizard.html, industry-wizard.render.js and its
-// model): sign-in, the start, the talk, the review and filed. The wizard's
-// answers are canned here.
-const wiz = { factory: null, view: "start", blocks: [], draft: null, lines: [], modal: null, said: "", filed: null, next: 42 };
-const KIND_WORDS = { feature: "Something new or better", bug: "Something is broken" };
-const FIRST_QUESTION = { feature: "What would you like it to do?", bug: "What went wrong?" };
-const ASK_KIND = "Is this something new or better, or is something broken?";
-const PLACEHOLDER = { start: "Type a message…", talk: "Or type anything, like \"actually it's a bug\"…", review: "Tell me what to change…" };
-const drafts = (n) => (n === 1 ? "draft" : "drafts");
-function kindBlocks(greet) {
-  return [{ t: "bot", text: greet ? `Hi ${W.login}. ${ASK_KIND}` : ASK_KIND },
-    { t: "chips", presses: [{ label: "Something new or better", act: "start", arg: "feature" }, { label: "Something is broken", act: "start", arg: "bug" }] }];
-}
-function startBlocks() {
-  const me = W.wizard, out = [], n = me.drafts.length;
-  if (!me.can_file) out.push({ t: "bot", text: "You can't open issues on this project, so a ticket can't be filed from here." });
-  if (n > 0) {
-    const hi = `Hi ${W.login}. You have ${n} ${drafts(n)} here.`;
-    out.push({ t: "bot", text: me.can_file ? hi + " Carry on with one, or start a new ticket." : hi });
-    out.push({ t: "sub", text: "Your drafts" });
-    for (const d of me.drafts) {
-      const soon = d.expiry && d.expiry.state === "soon" ? `Untouched drafts go after 30 days. This one goes in ${d.expiry.days_left} ${d.expiry.days_left === 1 ? "day" : "days"}.` : "";
-      out.push({ t: "draft", id: d.id, title: d.title || "(not named yet)", meta: `${d.kind} · ${ago(NOW - d.touched)}`, soon });
-    }
-    const presses = [{ label: "Discard all", cls: "d", act: "askDiscardAll" }];
-    if (me.can_file) presses.push({ label: "Start a new ticket", cls: "p", act: "kindChoice" });
-    out.push({ t: "row", presses, spread: true });
-  } else if (me.can_file) out.push(...kindBlocks(true));
-  return out;
-}
-function talkBlocks() {
-  const d = wiz.draft;
-  const out = [{ t: "mine", text: KIND_WORDS[d.kind] }, { t: "bot", text: FIRST_QUESTION[d.kind] }];
-  for (const l of wiz.lines) out.push(l.who === "person" ? { t: "mine", text: l.text } : l.who === "card" ? { t: "cardline", text: l.text } : { t: "bot", text: l.text });
-  if (d.title) out.push({ t: "chips", presses: [{ label: "Review ticket", act: "review" }] });
-  return out;
-}
-function reviewBlocks() {
-  const d = wiz.draft;
-  return [{ t: "bot", text: "This is exactly what would be filed. Change anything by telling me." },
-    { t: "ticket", title: d.title || "(not named yet)", kind: d.kind === "bug" ? "Bug" : "Feature", shaped: "Shaped with the ticket wizard.", body: d.body || "" }];
-}
-function wizardBlocks() {
-  if (!W.login) return [{ t: "bot", text: "Sign in with GitHub to start a ticket." }, { t: "row", presses: [{ label: "Sign in", cls: "p", act: "signIn" }] }];
-  if (wiz.view === "talk") return talkBlocks();
-  if (wiz.view === "review") return reviewBlocks();
-  if (wiz.view === "filed") return [{ t: "bot", text: `Filed as #${wiz.filed}. Nothing is being worked on yet.` },
-    { t: "row", link: { href: `https://github.com/${W.repos[wiz.factory] || "acme/" + wiz.factory}/issues/${wiz.filed}`, text: `Open #${wiz.filed} on GitHub` }, presses: [{ label: "Start a new ticket", cls: "p", act: "openList" }] }];
-  return wiz.blocks.length ? wiz.blocks : startBlocks();
-}
-function wizardAct(act, arg) {
-  if (act === "signIn") { W.login = "snap-person"; }
-  else if (act === "kindChoice") { wiz.view = "start"; wiz.blocks = kindBlocks(false); }
-  else if (act === "start") { wiz.view = "talk"; wiz.draft = { kind: arg, title: "", body: "" }; wiz.lines = []; }
-  else if (act === "openDraft") {
-    const d = W.wizard.drafts.find((x) => x.id === arg);
-    wiz.view = "talk";
-    wiz.draft = { kind: d.kind, title: d.title, body: "The dashboard follows the system's dark mode." };
-    wiz.lines = [{ who: "person", text: "A dark mode for the dashboard." }, { who: "wizard", text: "Should it follow the system setting, or have its own switch?" }, { who: "person", text: "Follow the system." }, { who: "card", text: d.title }];
-  }
-  else if (act === "review") wiz.view = "review";
-  else if (act === "openList") { wiz.view = "start"; wiz.blocks = []; wiz.draft = null; }
-  else if (act === "askDiscardAll") { const n = W.wizard.drafts.length; wiz.modal = { title: `Discard all ${n} ${drafts(n)}?`, text: "They were never filed, so nothing changes on GitHub. This can't be undone.", presses: [{ label: "Keep them", act: "closeModal" }, { label: `Discard all ${n}`, cls: "d", act: "discardAll" }] }; }
-  else if (act === "discardAll" || act === "discard") { W.wizard.drafts = act === "discard" ? W.wizard.drafts.filter((d) => d.id !== arg) : []; wiz.modal = null; wiz.blocks = []; }
-  else if (act === "closeModal") wiz.modal = null;
-  else if (act === "throwAway" || act === "keep") { wiz.modal = null; wiz.view = "start"; wiz.blocks = []; wiz.draft = null; }
-  drawWizardDock();
-}
-function drawWizard(root, route) {
-  if (wiz.factory !== route.factory) Object.assign(wiz, { factory: route.factory, view: "start", blocks: [], draft: null, lines: [], modal: null, said: "", filed: null });
-  document.title = "New ticket";
-  root.innerHTML = `<div class="wizard-frame"><industry-wizard data-tehas-island="contents" factory="${esc(route.factory)}">
-<main id="wizard" class="dock">
-  <header class="top">
-    <h1 id="title">New ticket</h1>
-    <span id="pill" class="pill" hidden></span>
-    <button id="close" class="x" type="button">Close</button>
-  </header>
-  <section id="log" class="log" aria-live="polite"></section>
-  <section id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden></section>
-  <footer class="foot">
-    <p id="said" class="said" role="status" hidden></p>
-    <form id="box" class="box">
-      <label for="text" class="sr">Your message</label>
-      <textarea id="text" rows="2" placeholder="Type a message…"></textarea>
-      <button id="send" class="btn send" type="submit">Send</button>
-    </form>
-    <div id="filebar" class="file" hidden>
-      <button id="back" class="btn" type="button">Back to the talk</button>
-      <button id="file" class="btn file-it" type="button">File it on GitHub</button>
-    </div>
-  </footer>
-</main>
-</industry-wizard></div>`;
-  drawWizardDock();
-}
-function drawWizardDock() {
-  const log = $("log");
-  if (!log) return;
-  const btn = (p, base) => el("button", { class: base + (p.cls ? " " + p.cls : ""), type: "button", "data-act": p.act, "data-arg": p.arg ?? null, text: p.label });
-  const draw = (b) => {
-    if (b.t === "bot") return el("div", { class: "b bot", text: b.text });
-    if (b.t === "me") return el("div", { class: "b me", text: b.text });
-    if (b.t === "mine") return el("div", { class: "b me" }, el("span", { text: b.text }), el("button", { class: "chg", type: "button", text: "change" }));
-    if (b.t === "sub") return el("h2", { class: "sub", text: b.text });
-    if (b.t === "cardline") return el("div", { class: "card small" }, el("span", { class: "muted", text: "The ticket so far" }), el("b", { class: "card-title", text: b.text }));
-    if (b.t === "ticket") return el("div", { class: "card" }, el("b", { class: "card-title", text: b.title }), el("p", { class: "muted", text: b.kind }), el("p", { class: "muted", text: b.shaped }), el("p", { class: "card-body", text: b.body }));
-    if (b.t === "draft") return el("div", { class: "card" }, el("p", { class: "card-head" }, el("b", { text: b.title }), " ", el("span", { class: "muted", text: b.meta })),
-      b.soon ? el("p", { class: "muted", text: b.soon }) : null,
-      el("div", { class: "row" }, btn({ label: "Carry on", cls: "p", act: "openDraft", arg: b.id }, "btn"), btn({ label: "Discard", cls: "d", act: "discard", arg: b.id }, "btn")));
-    if (b.t === "row") return el("div", { class: b.spread ? "row spread" : "row" }, b.link ? el("a", { class: "btn", href: b.link.href, target: "_blank", rel: "noopener noreferrer", text: b.link.text }) : null, ...b.presses.map((p) => btn(p, "btn")));
-    if (b.t === "chips") return el("div", { class: "chips" }, ...b.presses.map((p) => btn(p, "chip")));
-    return null;
-  };
-  log.replaceChildren(...wizardBlocks().map(draw));
-  const head = wiz.view === "talk" ? { title: "New ticket", pill: "Draft saved" } : wiz.view === "review" ? { title: "New ticket", pill: "Not filed yet" } : { title: "New ticket", pill: "" };
-  $("title").textContent = head.title;
-  $("pill").textContent = head.pill;
-  $("pill").hidden = !head.pill;
-  const modal = $("modal");
-  modal.hidden = !wiz.modal;
-  log.hidden = !!wiz.modal;
-  modal.replaceChildren(...(wiz.modal ? [el("h2", { class: "modal-title", id: "modal-title", text: wiz.modal.title }), el("p", { class: "muted", text: wiz.modal.text }),
-    el("div", { class: "row" }, ...wiz.modal.presses.map((p) => btn(p, "btn"))), wiz.modal.foot ? el("p", { class: "muted", text: wiz.modal.foot }) : null] : []));
-  $("said").hidden = !wiz.said;
-  $("said").textContent = wiz.said;
-  $("text").placeholder = PLACEHOLDER[wiz.view === "filed" ? "start" : wiz.view] || PLACEHOLDER.start;
-  $("filebar").hidden = wiz.view !== "review";
-}
-// What the wizard answers a message with, canned: the second message names
-// the ticket, and the card shows it.
-function wizardSay(text) {
-  if (!W.login) { wiz.said = "Sign in to carry on. What you typed stays in the box."; return drawWizardDock(); }
-  if (wiz.view === "review") { wiz.draft.body += (wiz.draft.body ? "\n\n" : "") + text; wiz.said = ""; return drawWizardDock(); }
-  if (wiz.view !== "talk") { wizardAct("start", "feature"); }
-  const d = wiz.draft;
-  wiz.lines.push({ who: "person", text });
-  if (!d.title) {
-    d.title = text.length > 60 ? text.slice(0, 60).replace(/\s+\S*$/, "") : text;
-    d.body = text;
-    wiz.lines.push({ who: "wizard", text: "Who is it for, and what do they do with it?" }, { who: "card", text: d.title });
-  } else {
-    d.body += "\n\n" + text;
-    wiz.lines.push({ who: "wizard", text: "Thanks. Review the ticket when it reads right." });
-  }
-  drawWizardDock();
-}
-
 // ---- The room's stub ----
 // The room is Obeya's (one owner). Where an industry page leads into it,
 // this names the room and links to Obeya's prototype. No room here.
@@ -2448,12 +1936,12 @@ function drawMissing(root) {
 // As in Obeya's prototype: the address always names the view on screen, so
 // a copied link, a reload or the back button lands on the same view. On the
 // real sites each view is a path (industry's /factory/<name>, the chat
-// site's /<factory>/ticket/<n>, the wizard's own site). This file is served
+// site's /<factory>/ticket/<n>). This file is served
 // as it is, so it carries the route after its "#": index.html#/chat.
 // parseRoute and hrefRoute are pure and read and write that route.
 //
 // A route: view (landing, signin, chat, ticket, factory, milestones,
-// releases, wizard, room, missing), factory, n (a ticket) and seq (a line
+// releases, room, missing), factory, n (a ticket) and seq (a line
 // of the chat). Dialogs and notes have no address.
 function parseRoute(text) {
   const r = { view: "missing", factory: null, n: null, seq: null };
@@ -2467,7 +1955,6 @@ function parseRoute(text) {
   else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
   else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
   else if ((m = path.match(/^\/factory\/([^/]+)\/?$/))) { r.view = "factory"; r.factory = name(m[1]); }
-  else if ((m = path.match(/^\/wizard\/([^/]+)\/?$/))) { r.view = "wizard"; r.factory = name(m[1]); }
   return r;
 }
 function hrefRoute(r) {
@@ -2480,33 +1967,31 @@ function hrefRoute(r) {
     case "ticket": return "/f/" + f + "/t/" + r.n;
     case "factory": return "/factory/" + f;
     case "milestones": case "releases": return "/factory/" + f + "/" + r.view;
-    case "wizard": return "/wizard/" + f;
     default: return null;
   }
 }
 function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") ? location.hash.slice(1) : "/"); }
 // The core's items of the shell's top bar, each with its number (spec
 // 7.2.1, N2): the hundreds, the factories as one run at 400, and the core
-// sorting as the part "industry" in a tie. Releases (600) and New ticket
-// (700) stand after the room, each for a factory that offers its page:
-// Releases for one with milestones, New ticket for one the wizard serves
-// (#2104); like the factories, they are signed-in content. The sheets
+// sorting as the part "industry" in a tie. Releases (600) stands after the
+// room, for a factory with milestones (#2104); like the factories, it is
+// signed-in content. The sheets
 // each view's template links follow (beside the theme, always on).
 const CORE = "industry";
 const NAV = [
   [100, "industry", "Industry", "/", "landing"], [200, "signin", "Sign in", "/signin", "signin"], [300, "chat", "Chat", "/chat", "chat"],
   [400, "factories", "acme-web", "/factory/acme-web", "factory"], [500, "room", "Room", "/room", "room"],
-  [600, "releases", "Releases", "/factory/acme-web/releases", "releases"], [700, "new-ticket", "New ticket", "/wizard/acme-web", "wizard"],
+  [600, "releases", "Releases", "/factory/acme-web/releases", "releases"],
 ].map(([order, id, label, href, view]) => ({ order, part: CORE, id, label, href, view }));
 // The core's items drawn only once someone is signed in: those of a factory.
-const PER_FACTORY = ["factory", "releases", "wizard"];
+const PER_FACTORY = ["factory", "releases"];
 const SHEETS = {
   landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
   ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
-  releases: ["pages", "industry", "chat"], wizard: ["kit", "industry", "wizard"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"],
+  releases: ["pages", "industry", "chat"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"],
 };
 const DRAW = { landing: drawLanding, signin: drawSignin, chat: drawChat, ticket: drawTicket, factory: drawFactory,
-  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), wizard: drawWizard, room: drawRoom, missing: drawMissing };
+  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), room: drawRoom, missing: drawMissing };
 // A new view is a step in the history.
 function go(href) {
   try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
@@ -2524,7 +2009,7 @@ function drawShell(r) {
   document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
   const nav = $("shell-nav");
   // The factories are signed-in content: signed out, the bar names none,
-  // nor their Releases and New ticket.
+  // nor their Releases.
   const core = NAV.filter((e) => !(e.id === "signin" && W.login) && !(PER_FACTORY.includes(e.view) && !W.login));
   const parts = !W.login || r.view === "signin" ? [] :
     W.views.filter((v) => !core.some((e) => e.label === v.label && e.href === v.href));
@@ -2545,7 +2030,7 @@ function applyRoute(r) {
   const root = $("view");
   // The chat opens the tab it had open, else the first: its address names it.
   if (r.view === "chat" && !r.factory && W.chat.length) r.factory = chatState.current || W.chat[0].name;
-  const shown = !W.login && r.view !== "room" && r.view !== "wizard" ? "signin" : r.view;
+  const shown = !W.login && r.view !== "room" ? "signin" : r.view;
   root.dataset.view = shown;
   drawShell(r);
   DRAW[shown](root, r);
@@ -2607,19 +2092,6 @@ document.addEventListener("click", (e) => {
       return;
     }
   }
-  if (view === "wizard") {
-    if (b.id === "close") {
-      wiz.modal = wiz.view === "talk" || wiz.view === "review"
-        ? { title: "Leave this ticket?", text: "Nothing has been filed. Nothing goes to GitHub.", presses: [{ label: "Throw it away", cls: "d", act: "throwAway" }, { label: "Keep it for later", act: "keep" }, { label: "Stay", cls: "p", act: "closeModal" }], foot: "Kept drafts show under \"Your drafts\" next time you open New ticket." }
-        : { title: "No ticket is open", text: "Nothing has been filed. Nothing goes to GitHub.", presses: [{ label: "Stay", cls: "p", act: "closeModal" }], foot: "The dock's own close hides the wizard." };
-      return drawWizardDock();
-    }
-    if (b.id === "back") { wiz.view = "talk"; return drawWizardDock(); }
-    if (b.id === "file") { wiz.filed = wiz.next++; wiz.view = "filed"; return drawWizardDock(); }
-    if (b.dataset.act) {
-      const arg = b.dataset.arg;
-      return wizardAct(b.dataset.act, arg != null && /^\d+$/.test(arg) ? +arg : arg);
-    }
   }
 });
 document.addEventListener("submit", (e) => {
@@ -2633,12 +2105,6 @@ document.addEventListener("submit", (e) => {
     const name = chatState.current;
     (chatState.sent[name] = chatState.sent[name] || []).push(text);
     return applyRoute(routeFromLocation());
-  }
-  if (f.id === "box") {
-    const box = $("text"), text = box.value.trim();
-    if (!text) return;
-    box.value = "";
-    wizardSay(text);
   }
 });
 

@@ -45,7 +45,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
-       industry wizard create --repo DIR --secrets DIR
        industry annex apply [NAME] --repo DIR --secrets DIR
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
        industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
@@ -247,25 +246,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-  wizard create   make the ticket wizard's container, or bring it up to date:
-                  the container at its fixed address on the bridge, git,
-                  industry-wizard from /usr/local/bin, its config.json, the
-                  secrets as root's files of mode 640 that it reads through
-                  its group, INDUSTRY_WIZARD_KEY in a file only root reads for
-                  its unit's environment, and its unit; then Caddy's names.
-                  \"New ticket\" reaches each dashboard where [workshop]
-                  wizard is on through the host bridge, so no factory is
-                  touched; a factory the running workshop does not serve the
-                  wizard for yet is named and makes the exit 1. With it off
-                  everywhere the container is turned off. Settings or
-                  secrets it needs missing or malformed exit 78 before any
-                  machine is touched, a missing program exits 1. Safe to run
-                  again
   annex apply     make an annex's container, or bring it up to date: the
                   annex NAME names, or with none every annex industry
                   knows. A name the registry does not hold exits 78. For
-                  obeya, as wizard create does: tehas-obeya from the
-                  release [annex.obeya.release] pins, downloaded once into
+                  obeya: tehas-obeya from the release
+                  [annex.obeya.release] pins, downloaded once into
                   industry's home and checked against the public key it
                   names on every run, its config.json,
                   INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of mode 640,
@@ -460,10 +445,6 @@ enum Args {
         secrets: PathBuf,
         skills: PathBuf,
     },
-    WizardCreate {
-        repo: PathBuf,
-        secrets: PathBuf,
-    },
     AnnexApply {
         names: Vec<&'static str>,
         repo: PathBuf,
@@ -613,20 +594,6 @@ fn args() -> Option<Args> {
                 repo: repo?,
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| provision::layout::Layout::system().skills()),
-            });
-        }
-        "wizard" if it.next().as_deref() == Some("create") => {
-            let (mut repo, mut secrets) = (None, None);
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
-                    "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
-                    _ => return None,
-                }
-            }
-            return Some(Args::WizardCreate {
-                repo: repo?,
-                secrets: credentials(secrets)?,
             });
         }
         "annex" if it.next().as_deref() == Some("apply") => {
@@ -961,7 +928,6 @@ async fn main() -> ExitCode {
             secrets,
             skills,
         } => workshop_create(&repo, &secrets, &skills),
-        Args::WizardCreate { repo, secrets } => wizard_create(&repo, &secrets),
         Args::AnnexApply {
             names,
             repo,
@@ -1729,32 +1695,6 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     ) {
         Ok(()) => {
             say("workshop's container is up to date");
-            ExitCode::SUCCESS
-        }
-        Err(service_containers::workshop::Stop::Settings(e)) => {
-            e.lines().for_each(&mut say);
-            ExitCode::from(EX_CONFIG)
-        }
-        Err(service_containers::workshop::Stop::Failed(e)) => {
-            say(&format!("stopped: {e}"));
-            ExitCode::from(EX_FAILED)
-        }
-    }
-}
-
-/// `wizard create`: 78 for a setting or secret, before any machine.
-fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    let l = host();
-    let runner = provision::create::System;
-    let mut say = |line: &str| log(&format!("wizard: {line}"));
-    match service_containers::wizard::create(&runner, &l, s, repo, secrets, &mut say) {
-        Ok(()) => {
-            say("the wizard and its panels are up to date");
             ExitCode::SUCCESS
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {
@@ -3148,11 +3088,6 @@ mod tests {
     #[test]
     fn workshop_create_loads_the_settings_as_root() {
         refused(|repo, other| workshop_create(repo, other, other));
-    }
-
-    #[test]
-    fn wizard_create_loads_the_settings_as_root() {
-        refused(wizard_create);
     }
 
     #[test]

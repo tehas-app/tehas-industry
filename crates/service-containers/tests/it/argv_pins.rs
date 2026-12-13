@@ -1,5 +1,5 @@
-//! The full pins of each service container's steps: every step of the
-//! wizard's and Obeya's `container_steps`, `steps` and `start_steps`, and
+//! The full pins of each service container's steps: every step of
+//! Obeya's `container_steps`, `steps` and `start_steps`, and
 //! of the workshop's container, pi-rukas, clone and workshop steps, run
 //! in order on the machine port's fake world and compared whole, not by
 //! substring. Nothing else pins the state modes, the useradd lines, the
@@ -30,9 +30,7 @@ use provision::{
 };
 use service_containers::toolchain;
 use service_containers::workshop::{self, Found, Put, WorkshopMachine};
-use service_containers::{
-    AnnexMachine, annex_container_steps, annex_start_steps, annex_steps, wizard,
-};
+use service_containers::{AnnexMachine, annex_container_steps, annex_start_steps, annex_steps};
 
 use crate::common::fake::told;
 
@@ -226,19 +224,6 @@ fn puts(secrets: &str, config: &str, key_file: &str, unit: &str) -> Vec<Put> {
     ]
 }
 
-fn wizard_machine() -> wizard::WizardMachine<'static> {
-    wizard::WizardMachine {
-        image: IMAGE,
-        bin: Path::new("/opt/industry/wizard/industry-wizard"),
-        puts: puts(
-            "/etc/industry-wizard/secrets",
-            "/etc/industry-wizard/config.json",
-            "/etc/industry-wizard/key.env",
-            "/etc/systemd/system/industry-wizard.service",
-        ),
-    }
-}
-
 fn obeya_machine() -> AnnexMachine<'static> {
     AnnexMachine {
         image: IMAGE,
@@ -318,97 +303,6 @@ fn pin(name: &str, actual: &str, expected: &str) {
         return;
     }
     assert_eq!(actual, expected, "{name}");
-}
-
-#[test]
-fn the_wizard_container_is_made_by_these_steps() {
-    pin(
-        "wizard-container",
-        &Pins::of(&wizard::container_steps(IMAGE, address()).unwrap()),
-        r##"launch wizard images:ubuntu/24.04 cpus=1 memory=1024MiB isolated at 192.0.2.5 filtered apparmor "signal (send) peer=**,\nptrace (read) peer=**," Service
-say make the container wizard
-exec wizard: true [ask, within 25s]
-say start it
-start wizard
-say wait for systemd
-wait for wizard to boot [within 300s]
-nic wizard
-say give the container its own network device: already done
-nic wizard
-say isolate it from the factories: already done
-nic wizard
-say fix its address on the bridge: already done
-say wait for the boot to end
-exec wizard: timeout 180 sh -c until s="$(systemctl is-system-running 2>/dev/null)"; [ "$s" = running ] || [ "$s" = degraded ]; do sleep 1; done [stream, within 1800s, limit 1710s]
-exec wizard: sh -c command -v git [ask, within 25s]
-say refresh the package index
-exec wizard: apt-get update -q [stream, within 1800s, limit 1710s]
-exec wizard: sh -c command -v git [ask, within 25s]
-say install git
-exec wizard with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git ca-certificates [stream, within 1800s, limit 1710s]
-say leave no setuid file in the container
-exec wizard: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
-exec wizard: id -u wizard [ask, within 25s]
-say make the wizard's user
-exec wizard: useradd --system --home-dir /var/lib/industry-wizard --no-create-home --shell /usr/sbin/nologin wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /var/lib/industry-wizard [ask, within 25s]
-say make /var/lib/industry-wizard
-exec wizard: install -d -m 0750 -o wizard -g wizard /var/lib/industry-wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /etc/industry-wizard [ask, within 25s]
-say make /etc/industry-wizard
-exec wizard: install -d -m 0750 -o root -g wizard /etc/industry-wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /etc/industry-wizard/secrets [ask, within 25s]
-say make /etc/industry-wizard/secrets
-exec wizard: install -d -m 0750 -o root -g wizard /etc/industry-wizard/secrets [stream, within 1800s, limit 1710s]
-"##,
-    );
-}
-
-#[test]
-fn the_wizard_files_and_program_are_put_by_these_steps() {
-    pin(
-        "wizard-files",
-        &Pins::there(Service::Wizard, &wizard::steps(&wizard_machine()).unwrap()),
-        r##"say forget what the last run applied
-exec wizard: rm -f /var/lib/industry-wizard.applied [stream, within 1800s, limit 1710s]
-say write /etc/industry-wizard/secrets/TOKEN
-put wizard:/etc/industry-wizard/secrets/TOKEN root:wizard 0640 <<< "a-secret"
-say write /etc/industry-wizard/config.json
-put wizard:/etc/industry-wizard/config.json root:wizard 0644 <<< "{\"a\":1}"
-say write /etc/industry-wizard/key.env
-put wizard:/etc/industry-wizard/key.env root:wizard 0600 <<< "KEY=a-secret\n"
-say push industry-wizard
-install /opt/industry/wizard/industry-wizard/industry-wizard as wizard:/usr/local/bin/industry-wizard
-say put industry-wizard in place
-exec wizard: test -d /etc/systemd/system/industry-wizard.service.d [ask, within 25s]
-say make /etc/systemd/system/industry-wizard.service.d
-exec wizard: install -d -m 0755 -o root -g root /etc/systemd/system/industry-wizard.service.d [stream, within 1800s, limit 1710s]
-say write /etc/systemd/system/industry-wizard.service
-put wizard:/etc/systemd/system/industry-wizard.service root:root 0644 <<< "[Service]\n"
-say systemd: read the unit
-exec wizard: systemctl daemon-reload [stream, within 1800s, limit 1710s]
-"##,
-    );
-}
-
-#[test]
-fn the_wizard_is_started_by_these_steps() {
-    pin(
-        "wizard-start",
-        &Pins::there(
-            Service::Wizard,
-            &wizard::start_steps(&wizard_machine(), address(), PORT).unwrap(),
-        ),
-        r##"say start the wizard at boot
-exec wizard: systemctl enable industry-wizard.service [stream, within 1800s, limit 1710s]
-say start the wizard with what was written
-exec wizard: systemctl restart industry-wizard.service [stream, within 1800s, limit 1710s]
-say see the wizard answer
-host run: sh -c test "$(curl -q -sS --max-time 5 --retry 15 --retry-connrefused --retry-delay 2 -o /dev/null -w '%{http_code}' http://192.0.2.5:8137/)" != 000
-say remove the secrets the settings dropped
-exec wizard: find /etc/industry-wizard/secrets -mindepth 1 -maxdepth 1 ! -name TOKEN -delete [stream, within 1800s, limit 1710s]
-"##,
-    );
 }
 
 #[test]
@@ -758,53 +652,6 @@ say take away what 1.x's patrol left in the container
 exec workshop: sh -c rm -rf -- /etc/sudoers.d/industry-patrol /etc/sudoers.d/.industry-patrol.new /usr/local/bin/industry-patrol /var/lib/industry-patrol /var/lib/industry-workshop/patrol-gh /var/lib/patrol-scan && if id -u patrol-scan >/dev/null 2>&1; then userdel patrol-scan; fi && if getent group patrol-scan >/dev/null; then groupdel patrol-scan; fi [stream, within 1800s, limit 1710s]
 say write /var/lib/industry-workshop/applied
 put workshop:/var/lib/industry-workshop/applied root:root 0600 <<< "d1\n"
-"##,
-    );
-}
-
-#[test]
-fn the_wizard_container_made_by_hand_is_kept_by_these_steps() {
-    let steps = wizard::container_steps(IMAGE, address()).unwrap();
-    pin(
-        "wizard-by-hand",
-        &Pins::there(Service::Wizard, &steps),
-        r##"launch wizard images:ubuntu/24.04 cpus=1 memory=1024MiB isolated at 192.0.2.5 filtered apparmor "signal (send) peer=**,\nptrace (read) peer=**," Service
-say make the container wizard: already done
-exec wizard: true [ask, within 25s]
-say start it
-start wizard
-say wait for systemd
-wait for wizard to boot [within 300s]
-nic wizard
-say give the container its own network device
-set nic wizard isolated
-nic wizard
-say isolate it from the factories: already done
-nic wizard
-say fix its address on the bridge
-set nic wizard isolated at 192.0.2.5 filtered
-say wait for the boot to end
-exec wizard: timeout 180 sh -c until s="$(systemctl is-system-running 2>/dev/null)"; [ "$s" = running ] || [ "$s" = degraded ]; do sleep 1; done [stream, within 1800s, limit 1710s]
-exec wizard: sh -c command -v git [ask, within 25s]
-say refresh the package index
-exec wizard: apt-get update -q [stream, within 1800s, limit 1710s]
-exec wizard: sh -c command -v git [ask, within 25s]
-say install git
-exec wizard with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git ca-certificates [stream, within 1800s, limit 1710s]
-say leave no setuid file in the container
-exec wizard: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
-exec wizard: id -u wizard [ask, within 25s]
-say make the wizard's user
-exec wizard: useradd --system --home-dir /var/lib/industry-wizard --no-create-home --shell /usr/sbin/nologin wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /var/lib/industry-wizard [ask, within 25s]
-say make /var/lib/industry-wizard
-exec wizard: install -d -m 0750 -o wizard -g wizard /var/lib/industry-wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /etc/industry-wizard [ask, within 25s]
-say make /etc/industry-wizard
-exec wizard: install -d -m 0750 -o root -g wizard /etc/industry-wizard [stream, within 1800s, limit 1710s]
-exec wizard: test -d /etc/industry-wizard/secrets [ask, within 25s]
-say make /etc/industry-wizard/secrets
-exec wizard: install -d -m 0750 -o root -g wizard /etc/industry-wizard/secrets [stream, within 1800s, limit 1710s]
 "##,
     );
 }

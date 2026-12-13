@@ -267,7 +267,6 @@ fn settings_with(
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
-                    wizard: None,
                     milestones: None,
                     release: None,
                     alerts: settings::Alerts::default(),
@@ -304,7 +303,6 @@ fn settings_with(
     s.notes = Vec::new();
     s.refused = Default::default();
     s.github = Some(settings::Github { app_id: 1 });
-    s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();

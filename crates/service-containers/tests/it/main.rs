@@ -7,5 +7,4 @@ mod common;
 
 mod names;
 mod obeya;
-mod wizard;
 mod workshop;

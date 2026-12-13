@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Host, Script, gateway};
 use industry_host::Never;
-use industry_host::creds::{elevate, elevate_annex, elevate_wizard, elevate_workshop};
+use industry_host::creds::{elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
@@ -616,6 +616,29 @@ fn units_only_takes_away_the_program_left_out_with_its_prev() {
     );
 }
 
+/// A host upgraded from 2.0 holds the ticket wizard's program, which 2.1
+/// carries no more (#2745): the next `init --units-only` takes it away.
+#[test]
+fn units_only_takes_away_the_2_0_wizard_program() {
+    let (_r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-wizard"), "x").unwrap();
+    let mut said = Vec::new();
+    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    assert!(
+        !industry_host::host_programs()
+            .unwrap()
+            .contains(&"industry-wizard")
+    );
+    assert!(!l.bin().join("industry-wizard").exists());
+    assert!(
+        said.iter()
+            .any(|m| m.contains("/industry-wizard: taken away")),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
     let (_r, l, h) = ready();
@@ -690,31 +713,8 @@ fn elevate_workshop_loads_millwrights_layer_when_there() {
     );
 }
 
-#[test]
-fn elevate_wizard_runs_as_root_with_millwrights_layer_when_there() {
-    let l = Layout::system();
-    let line = elevate_wizard(&l, &l.settings(), true).join(" ");
-    assert!(
-        line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
-        "Caddy's names are root's: {line}"
-    );
-    assert!(line.contains("-p LoadCredentialEncrypted=industry.env"));
-    assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
-    assert!(
-        line.ends_with(
-            "-- /usr/local/bin/industry wizard create --repo /var/lib/industry/settings"
-        ),
-        "{line}"
-    );
-    assert!(
-        !elevate_wizard(&l, &l.settings(), false)
-            .join(" ")
-            .contains("millwright.env")
-    );
-}
-
 /// `annex apply` on a host runs as root with millwright's layer when it is
-/// there, as `wizard create` does: Caddy's names are root's, and Obeya
+/// there, as `workshop create` does: Caddy's names are root's, and Obeya
 /// shares millwright's gateway key. The name the person gave, or none, is
 /// passed on as given.
 #[test]

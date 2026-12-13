@@ -10,9 +10,8 @@
 //!   (which wires the dispatcher) and the workshop (whose `/annex/obeya` stream
 //!   relays the envelopes the status view carries), share one copy below
 //!   them all.
-//! - The words the workshop's wizard routes and the wizard's client of
-//!   them share: the pair is industry answering industry, so its
-//!   vocabulary has one owner here, below both, [`Visibility`] above.
+//! - The words of the workshop's `who` answer, [`Visibility`] above, with
+//!   one owner here.
 //! - The parts' view lists, in `view_list`: the typed shape and the
 //!   poll's file name, which the workshop's list poll (which writes the
 //!   file) and the industry binary (whose status command reads it) share.
@@ -29,7 +28,7 @@ pub mod refreshes;
 mod status;
 mod usage;
 pub mod view_list;
-mod wizard;
+mod who;
 
 /// The served APIs and the version of each, `(api, "major.minor")`, read
 /// from `api/versions.toml` at build time: the one table of what industry
@@ -54,7 +53,7 @@ pub use usage::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON,
     Seconds as UsageSeconds, SecondsRow,
 };
-pub use wizard::Visibility;
+pub use who::Visibility;
 
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.
 pub type Seconds = i64;

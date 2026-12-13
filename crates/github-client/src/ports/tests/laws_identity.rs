@@ -47,9 +47,9 @@ async fn a_token_of_a_set_with_another_owners_project_asks_nothing() {
 async fn a_given_token_is_never_minted() {
     let r = rig(|_| {});
     let now = net::now();
-    let given = Token::new(Secret::new("ghs_givenbythewizard"), At::new(now + 3600));
+    let given = Token::new(Secret::new("ghs_givenbyanother"), At::new(now + 3600));
     r.keyring
-        .give(PersonKey::new("wizard"), given.clone(), Scope::Read);
+        .give(PersonKey::new("given"), given.clone(), Scope::Read);
     r.keyring.give(
         PersonKey::new("late"),
         Token::new(Secret::new("ghs_pastitstime"), At::new(now - 10)),
@@ -59,7 +59,7 @@ async fn a_given_token_is_never_minted() {
     let fake = Arc::clone(&r.fake);
     let told = Arc::clone(&r.told);
     let law = blocking(&r.site, C, move |h| {
-        let mut id = h.identity(&Actor::Given(PersonKey::new("wizard")))?;
+        let mut id = h.identity(&Actor::Given(PersonKey::new("given")))?;
         Ok(laws::identity::a_given_token_is_never_minted(
             &mut *id,
             &*tokens,
