@@ -265,11 +265,11 @@ fn login_fix(root: &Path, bin: &Path, marker: &Path) -> Result<Option<String>, P
 /// Where root runs bootstrap.sh from, in a printed command: a copy of the
 /// platform at this version that only root can write. The manual's bootstrap
 /// page says how to make one.
-const ROOT_COPY: &str = "<root-owned copy>";
+pub(crate) const ROOT_COPY: &str = "<root-owned copy>";
 
 /// The shape of an account name bootstrap.sh dev accepts. Anything else is left
 /// for the person to fill in, since the name goes into a printed command.
-fn login_name(name: &str) -> bool {
+pub(crate) fn login_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()

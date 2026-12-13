@@ -65,7 +65,7 @@ remote stopped --cycle --json --outcome --reason building=remote-runner
 remote take --blueprint --json building=remote-runner
 remote token --cycle --json building=remote-runner
 resume
-setup --app-client-id:building=plugins --app-id --app-key-file --app-name --app-owner --app-secret-file:building=plugins --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo
+setup --app-client-id:building=plugins --app-id --app-key-file --app-name --app-owner --app-secret-file:building=plugins --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo --upstream --upstream-cert --upstream-cert-key --upstream-spki
 start --clear --json
 state
 state check --json

@@ -264,7 +264,7 @@ declare module 'tehas:plugin/types@2.0.0' {
     val: string,
   }
   /**
-   * The run's read, token or module budget is spent.
+   * The run's read, token, module or host-call budget is spent.
    */
   export interface ErrorBudget {
     tag: 'budget',

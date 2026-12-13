@@ -933,7 +933,7 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.3 kit's do, so it writes
+  list `adapter-upstream`; the v2.1.0-beta.4 kit's do, so it writes
   them: with no upstream to give, create and upgrade stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
   only to a release at or past the vendored kit's tag,
@@ -1238,7 +1238,8 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3), and an older one refuses them with `64`, so a release
+  v2.1.0-beta.3, and the vendored kit is v2.1.0-beta.4), and an older
+  one refuses them with `64`, so a release
   before the vendored kit's tag is never given one: a factory off the
   path at it, whether it leaves the path or was never on it, gets the
   plain `bootstrap.sh plugins <user>`, which renders no upstream line.

@@ -190,8 +190,8 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// 10.4; #1773). Industry's push writes the four lines, the paths of
 /// the factory's client certificate and key beside the two named here,
 /// only when the vendored kit's words ([`kit_words`]) list this word,
-/// never the live factory's `tehas api`: the vendored v2.1.0-beta.3
-/// kit's do. The listener comes from the host's `[gateway]`, a factory
+/// never the live factory's `tehas api`: the vendored kit's do, at the
+/// tag its PIN names. The listener comes from the host's `[gateway]`, a factory
 /// names no upstream of its own, and the lines go only to a factory on
 /// a release at or past the kit's tag. It is
 /// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
@@ -1360,7 +1360,7 @@ impl AdapterState {
 /// The factory's adapter row: the plugin of kind `adapter` in the answer
 /// of `tehas plugin --json`, the adapter this release pins, with its tag,
 /// its commit and the two digests of its package (tehas
-/// `api/plugin.schema.json`, shipped by the v2.1.0-beta.3 kit). The shape
+/// `api/plugin.schema.json`, shipped by the vendored kit). The shape
 /// is closed as that schema is, so a field tehas adds must be added here
 /// too; the row is read whole or it does not read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

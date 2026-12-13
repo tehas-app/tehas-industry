@@ -122,20 +122,39 @@ fn push(tree: &Path, token: &str) -> Command {
 
 /// Make the cycle token and push with it once.
 pub(crate) fn prove(home: &Path, tree: &Path, sh: &mut impl Shell) -> Proof {
-    prove_of(home, tree, sh, tehas_core::read_only::on())
+    prove_of(
+        home,
+        tree,
+        sh,
+        tehas_core::read_only::on(),
+        crate::github::names_upstream(),
+    )
 }
 
-/// [`prove`] with the read-only setting given, not read, so a test asks for
-/// each without changing the process's environment. A read-only instance's
-/// token is still made, and then not pushed with.
-fn prove_of(home: &Path, tree: &Path, sh: &mut impl Shell, read_only: bool) -> Proof {
+/// [`prove`] with the read-only setting and the path given, not read, so a
+/// test asks for each without changing the process's environment. A
+/// read-only instance's token is still made, and then not pushed with.
+fn prove_of(
+    home: &Path,
+    tree: &Path,
+    sh: &mut impl Shell,
+    read_only: bool,
+    upstream: bool,
+) -> Proof {
     let bot = tehasbot(home);
-    let (rc, login, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["github-token", "--login"]));
-    let login = login.trim();
-    let account = if rc == 0 && !login.is_empty() {
-        login.to_string()
+    // The login ask is an App ask: with an upstream named it refuses
+    // with 78, so nothing is asked of it and the account is named by
+    // the path the token came along.
+    let account = if upstream {
+        "the cycle token through the upstream".to_string()
     } else {
-        "the app (its login could not be read)".to_string()
+        let (rc, login, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["github-token", "--login"]));
+        let login = login.trim();
+        if rc == 0 && !login.is_empty() {
+            login.to_string()
+        } else {
+            "the app (its login could not be read)".to_string()
+        }
     };
     let (rc, token, said) = sh.run(timed(TOKEN_LIMIT, &bot).args(["github-token", "--cycle"]));
     let token = token.trim();
@@ -163,8 +182,21 @@ fn prove_of(home: &Path, tree: &Path, sh: &mut impl Shell, read_only: bool) -> P
     )
 }
 
-/// What the app has to be given for the token to push.
-fn fix(repo: &str) -> Vec<String> {
+/// What the app has to be given for the token to push. `upstream` is
+/// what [`crate::github::names_upstream`] says: with an upstream named
+/// the cycle token comes from the adapter host and the `--check` ask
+/// has no route, so those words name the path instead (#4421 G2b).
+fn fix(repo: &str, upstream: bool) -> Vec<String> {
+    if upstream {
+        // The token is the upstream's mint: the words name the adapter
+        // host as where it is made, and the App they speak of is the
+        // upstream's own, installed where the upstream mints.
+        return vec![
+            format!("  The cycle token is minted through the adapter host, narrowed to {repo} with Contents and Pull requests write and Issues read."),
+            format!("  The upstream mints it from its own GitHub App, installed where the upstream mints: install that app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
+            "  With an upstream named the cycle token is minted through the adapter host: tehasbot github-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string(),
+        ];
+    }
     vec![
         format!("  The cycle token is the GitHub App's, narrowed to {repo} with Contents and Pull requests write and Issues read."),
         format!("  Install the app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
@@ -173,7 +205,8 @@ fn fix(repo: &str) -> Vec<String> {
 }
 
 /// The report's lines for a proof: `Cycle token:` and a word, then why.
-pub(crate) fn lines(proof: &Proof, repo: &str) -> Vec<String> {
+/// `upstream` names the path the cycle token is asked along.
+pub(crate) fn lines(proof: &Proof, repo: &str, upstream: bool) -> Vec<String> {
     let mut lines = match proof {
         Proof::Pushes(account) => {
             return vec![format!("Cycle token:  OK ({account} can push to origin)")]
@@ -196,7 +229,7 @@ pub(crate) fn lines(proof: &Proof, repo: &str) -> Vec<String> {
             l
         }
     };
-    lines.extend(fix(repo));
+    lines.extend(fix(repo, upstream));
     lines
 }
 
@@ -252,7 +285,7 @@ mod tests {
     #[test]
     fn a_read_only_instance_makes_its_token_and_asks_no_push() {
         let mut sh = Fake::answering(&[(0, "acme-factory[bot]\n", ""), (0, "ghs_cycle\n", "")]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true, false);
         assert_eq!(got, Proof::ReadOnly("acme-factory[bot]".into()));
         assert!(got.starts());
         assert_eq!(sh.asked.len(), 2, "{:?}", sh.asked);
@@ -261,7 +294,7 @@ mod tests {
             .iter()
             .all(|(words, _)| !words.contains(&"push".to_string())));
         assert_eq!(
-            lines(&got, "acme/widget"),
+            lines(&got, "acme/widget", false),
             ["Cycle token:  OK (read-only: acme-factory[bot] may not push, so no push was asked)"]
         );
     }
@@ -269,7 +302,7 @@ mod tests {
     #[test]
     fn a_read_only_instance_with_no_token_is_still_a_fault() {
         let mut sh = Fake::answering(&[(0, "acme-factory[bot]\n", ""), (1, "", "tehas: no key\n")]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true, false);
         assert!(matches!(got, Proof::NoToken(_)), "{got:?}");
         assert!(!got.starts());
     }
@@ -291,6 +324,7 @@ mod tests {
             Path::new("/h"),
             Path::new("/h/repos/widget"),
             &mut sh,
+            false,
             false,
         );
         assert_eq!(got, Proof::Pushes("acme-factory[bot]".into()));
@@ -348,7 +382,7 @@ mod tests {
             (0, "ghs_cycle", ""),
             (128, "", PUSH_403),
         ]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         let Proof::Refused(account, said) = &got else {
             panic!("{got:?}");
         };
@@ -356,7 +390,7 @@ mod tests {
         assert_eq!(said[0], "remote: Write access to repository not granted.");
         assert!(said[1].ends_with("returned error: 403"));
         assert!(!got.starts());
-        let lines = lines(&got, "acme/widget");
+        let lines = lines(&got, "acme/widget", false);
         assert_eq!(
             lines[0],
             "Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)"
@@ -382,7 +416,8 @@ mod tests {
                 "fatal: https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123456789@github.com/a/b denied",
             ),
         ]);
-        let Proof::Refused(_, said) = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false)
+        let Proof::Refused(_, said) =
+            prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false)
         else {
             panic!("not refused");
         };
@@ -402,7 +437,7 @@ mod tests {
                 "tehas: GitHub's answer for the app's token held no token and expiry\n",
             ),
         ]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         assert_eq!(
             got,
             Proof::NoToken(vec![
@@ -411,7 +446,7 @@ mod tests {
         );
         assert_eq!(sh.asked.len(), 2);
         assert_eq!(
-            lines(&got, "a/b")[..2],
+            lines(&got, "a/b", false)[..2],
             [
                 "Cycle token:  CANNOT PUSH (the app made no cycle token)".to_string(),
                 "    tehas: GitHub's answer for the app's token held no token and expiry".into()
@@ -419,7 +454,7 @@ mod tests {
         );
         // A token program that exits 0 with nothing is no token either.
         let mut sh = Fake::answering(&[(1, "", ""), (0, "\n", "")]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         assert_eq!(
             got,
             Proof::NoToken(vec![
@@ -431,7 +466,7 @@ mod tests {
     #[test]
     fn a_push_that_never_answers_is_refused_with_the_wait_and_an_unread_login_is_said() {
         let mut sh = Fake::answering(&[(1, "", ""), (0, "ghs_cycle", ""), (124, "", "")]);
-        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         assert_eq!(
             got,
             Proof::Refused(
@@ -442,10 +477,115 @@ mod tests {
     }
 
     #[test]
+    fn the_upstream_proof_names_the_cycle_token_and_asks_no_login() {
+        // With an upstream named the login ask refuses with 78, so the
+        // proof asks nothing of it: the account is the cycle token
+        // through the upstream, and no line says a login could not be
+        // read. A good dry-run push: two asks, the token and the push.
+        let mut sh = Fake::answering(&[(0, "ghs_cycle\n", ""), (0, "", "ok")]);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, true);
+        assert_eq!(
+            got,
+            Proof::Pushes("the cycle token through the upstream".into())
+        );
+        assert!(got.starts());
+        assert_eq!(sh.asked.len(), 2, "{:?}", sh.asked);
+        assert!(
+            sh.asked
+                .iter()
+                .all(|(words, _)| !words.contains(&"--login".to_string())),
+            "the proof asked the login on the upstream path: {:?}",
+            sh.asked
+        );
+        assert_eq!(
+            lines(&got, "acme/widget", true),
+            ["Cycle token:  OK (the cycle token through the upstream can push to origin)"]
+        );
+        // A refused push names the same account and no unread login.
+        let mut sh = Fake::answering(&[(0, "ghs_cycle", ""), (128, "", PUSH_403)]);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, true);
+        let Proof::Refused(account, _) = &got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(account, "the cycle token through the upstream");
+        let said = lines(&got, "acme/widget", true);
+        assert!(
+            said.iter()
+                .all(|l| !l.contains("its login could not be read")),
+            "{said:?}"
+        );
+        // Read-only, no push is asked and still no login ask.
+        let mut sh = Fake::answering(&[(0, "ghs_cycle\n", "")]);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true, true);
+        assert_eq!(
+            got,
+            Proof::ReadOnly("the cycle token through the upstream".into())
+        );
+        assert!(sh
+            .asked
+            .iter()
+            .all(|(words, _)| !words.contains(&"--login".to_string())));
+    }
+
+    #[test]
     fn a_push_is_ok_in_one_line() {
         assert_eq!(
-            lines(&Proof::Pushes("a[bot]".into()), "a/b"),
+            lines(&Proof::Pushes("a[bot]".into()), "a/b", false),
             ["Cycle token:  OK (a[bot] can push to origin)"]
+        );
+    }
+
+    #[test]
+    fn the_fix_words_name_the_path_the_token_is_asked_along() {
+        let refused = Proof::NoToken(vec!["no token".into()]);
+
+        // The direct path: the old words, the App's own check ask.
+        let direct = lines(&refused, "acme/widget", false);
+        assert!(
+            direct
+                .iter()
+                .any(|l| l.contains("tehasbot github-token --cycle --check")),
+            "{direct:?}"
+        );
+        assert!(direct.iter().all(|l| !l.contains("upstream")), "{direct:?}");
+
+        // The upstream path: the words say where the cycle token comes
+        // from and what to run there, and no line asks anyone to run the
+        // `--check` ask along the upstream.
+        let up = lines(&refused, "acme/widget", true);
+        assert!(
+            up.iter()
+                .any(|l| l.contains("minted through the adapter host")
+                    && l.contains("tehasbot github-token --cycle")),
+            "{up:?}"
+        );
+        assert!(
+            up.iter().all(|l| !l.contains("--cycle --check")),
+            "the fix must not send anyone to --check on the upstream path: {up:?}"
+        );
+        assert!(
+            up.last().unwrap().contains("tehas update --check"),
+            "the words still end by sending the person to tehas update --check: {up:?}"
+        );
+        // The token is the upstream's mint: no line calls it the App's
+        // own, and the install line names the App that stands at the
+        // upstream, installed where the upstream mints.
+        assert!(
+            up.iter().all(|l| !l.contains("GitHub App's")),
+            "the upstream words call the token the App's: {up:?}"
+        );
+        assert!(
+            up.iter().any(
+                |l| l.contains("The cycle token is minted through the adapter host")
+                    && l.contains("narrowed to acme/widget")
+            ),
+            "the first line must name the upstream as where the token is minted: {up:?}"
+        );
+        assert!(
+            up.iter()
+                .any(|l| l.contains("install that app on acme/widget")
+                    && l.contains("where the upstream mints")),
+            "the install line must name the upstream's App: {up:?}"
         );
     }
 }

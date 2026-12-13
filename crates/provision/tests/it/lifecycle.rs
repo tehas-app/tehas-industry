@@ -3687,16 +3687,24 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
     );
 }
 
-/// The vendored kit's words with the adapter upstream's word opened.
+/// The kit word that opens the fifth line of the upstream's block, the
+/// login the gateway's minted tokens act as. Industry holds no list of
+/// it, so the laws below open and close it by its spelled out name.
+const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
+/// The vendored kit's words with the adapter upstream's word opened and
+/// the login's word held closed: at the kit's pin the kit lists the
+/// login's word too, and these laws hold the four-line path with it shut.
 fn upstream_open() -> Vec<&'static str> {
     let mut words = factory_api::kit_words();
     words.push(factory_api::ADAPTER_UPSTREAM);
+    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit did before v2.1.0-beta.3.
+/// kit's own words stood before the tag its PIN names.
 fn closed_words() -> Vec<&'static str> {
     factory_api::kit_words()
         .into_iter()
@@ -3720,11 +3728,11 @@ fn upstream_block() -> String {
 }
 
 /// The vendored kit's words with the adapter upstream's word opened and
-/// the word that loads the login's line opened with it, as the release
-/// that reads the line will name it.
+/// the word that loads the login's line opened with it: at the kit's pin
+/// the kit lists both words, so these are the kit's own words.
 fn login_open() -> Vec<&'static str> {
     let mut words = upstream_open();
-    words.push("adapter-upstream-login");
+    words.push(ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
@@ -3842,8 +3850,8 @@ async fn with_the_login_word_open_both_pushes_carry_the_five_lines() {
 
 /// Without the login's word the block is the four lines, byte for byte,
 /// on both pushes, no line names the login, and no login is asked of
-/// GitHub: the word of the line is the kit's to give, and until it does
-/// the block stays as it was.
+/// GitHub: the word of the line is the kit's to give, and this fixture
+/// holds it closed, the kit's words with the word taken out.
 #[tokio::test]
 async fn without_the_login_word_both_pushes_carry_the_four_lines_and_none_is_asked() {
     let mut d = Dirs::release("v2.31.0");
@@ -4246,8 +4254,9 @@ async fn with_the_upstream_word_open_a_no_drain_upgrade_stops_with_64() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), `--no-drain` runs as
-/// it did: `tehas update` and nothing pushed, beside a named listener too.
+/// word taken out, as they stood before the tag its PIN names), `--no-drain`
+/// runs as it did: `tehas update` and nothing pushed, beside a named
+/// listener too.
 #[tokio::test]
 async fn with_the_upstream_word_closed_a_no_drain_upgrade_runs() {
     for (from, to) in [("v2.30.0", "v2.31.0"), ("v2.30.0", "v2.0.0")] {
@@ -4322,18 +4331,20 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
     }
 }
 
-/// The vendored kit's own words open the upstream, so an upgrade held to
-/// no list of its own writes all four lines in both pushes between two
-/// releases that take it, pushes the client's certificate and key after
-/// `tehas update`, runs the root step from the checked release with the
-/// four options, and gives setup no App key.
+/// The vendored kit's own words open the upstream and the login, so an
+/// upgrade held to no list of its own writes all five lines in both
+/// pushes between two releases that take it (the login's line only after
+/// its ask answers, a law of its own), pushes the client's certificate
+/// and key after `tehas update`, runs the root step from the checked
+/// release with the four options, and gives setup no App key.
 #[tokio::test]
-async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs()
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_the_root_step_runs()
 {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {
-        assert!(env.ends_with(&upstream_block()), "{env}");
+        assert!(env.ends_with(&login_block()), "{env}");
         assert_eq!(
             env.lines()
                 .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
@@ -4401,6 +4412,21 @@ fn kit_block(pin_hex: &str) -> String {
          TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+    )
+}
+
+/// [`kit_block`] with the login's word open too, as the vendored kit's
+/// own words hold it at the pin: the five lines, the login the fake
+/// answers for the ask, under the comment that names it.
+fn kit_login_block(pin_hex: &str) -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
     )
 }
@@ -4509,11 +4535,11 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
 }
 
 /// The same upgrade with the client files present: it proceeds, drains,
-/// updates and undrains, and the push after `tehas update` writes the four
-/// lines (the push before it carries none, as the release the factory ran
-/// before the move does not take them).
+/// updates and undrains, and the push after `tehas update` writes the
+/// five lines of the kit's own words (the push before it carries none, as
+/// the release the factory ran before the move does not take them).
 #[tokio::test]
-async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update()
+async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_lines_after_the_update()
  {
     let (d, _pin) = tagged_onto_the_path(true);
     // the release on the path is the vendored kit's tag, so the law keeps
@@ -4549,7 +4575,7 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_l
     )
     .unwrap();
     let pins = pins.trim();
-    assert!(envs[1].ends_with(&kit_block(pins)), "{}", envs[1]);
+    assert!(envs[1].ends_with(&kit_login_block(pins)), "{}", envs[1]);
     assert_eq!(
         envs[1]
             .lines()
@@ -5306,9 +5332,12 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The tag of the vendored kit, at and after which a release takes the
-/// upstream (first the content beta v2.1.0-beta.3, whose part E carries
-/// the plugins slice's options).
+/// The tag of the vendored kit, read from its PIN and never as a literal.
+/// It names two things, and the kit's pull moves both. It is the upstream
+/// floor: the tag at and after which a release takes the upstream, the
+/// first whose part E carries the plugins slice's options. And it is the
+/// tag the update module under `vendor/tehas/console/ops/src/update/` was
+/// read at, whose bytes the same-tag laws keep in `UPDATE_PINS`.
 fn kit_tag() -> &'static str {
     include_str!("../../../../vendor/tehas/PIN").trim()
 }
@@ -5885,7 +5914,8 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 
 /// Every file of the vendored update module, by name under
 /// vendor/tehas/console/ops/src/update/ and SHA-256 read from the bytes
-/// vendored at v2.1.0-beta.3, the whole folder in one table. The same-tag
+/// vendored at the kit's tag, the one `kit_tag()` reads from the PIN, the
+/// whole folder in one table. The same-tag
 /// answer is `go` in release.rs, and `installed`, `target`, the early
 /// return of the unpack, the `switch` and the `last_three` beside it live
 /// in that file too; the update enters the module through mod.rs, whose
@@ -5916,15 +5946,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "c1c0bbb23d46572ca3d4edb818054770d23a48b24b44420d258afc775a7a579d",
+        "9858f3c34a78a5b558c3444c1e0328d86a71e502dbef3ee7b4c292b0a3c0facd",
     ),
     (
         "finish.rs",
-        "8487fdc61e555c69660ac65ee9a84f72e2078128aa33888ed8e39f2dbad1ece2",
+        "c5697d2aeb16a1dd14313bd0e2a9d21b8c7456015eed5b9b819add51ed691c8a",
     ),
     (
         "host.rs",
-        "ad916f03486c111a40e07ed322729d7ea29a38bedc8c26b0138f4b44f13cad0d",
+        "4932cfd795e6be34e75fab3a50d537347582b208bdcc950a554cd82b527c95d7",
     ),
     (
         "kit.rs",
@@ -5940,7 +5970,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55",
+        "b7575d2896c00d064e2c4969f4b37b54c8786b81422ceb8afa3117f85b214c03",
     ),
     (
         "pages.rs",
@@ -5956,7 +5986,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "03cd92175605ab848af9011b1b55cf001a3a15bd862d2fcd570f8b9b9c151bb4",
+        "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
     ),
     (
         "release.rs",
@@ -5964,7 +5994,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "report.rs",
-        "74920ab65540e36d04b701368f55e04a4e95efbe7d8bedf1e515bcd7f2094858",
+        "dec04650d7988ceedcf0bfc7445ea9bdf513da8c171d40bc3a8ced265ef9e8b1",
     ),
     (
         "retired.list",
