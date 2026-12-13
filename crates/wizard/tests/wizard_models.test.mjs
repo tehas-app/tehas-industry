@@ -64,7 +64,11 @@ test("the challenge is the verifier's S256, as the landing site checks it", () =
 test("an origin is a scheme and a host, nothing more", () => {
   assert.ok(isOrigin("http://landing.test"));
   assert.ok(isOrigin("https://landing.test:8443"));
-  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x"]) {
+  // The browser makes a default port, a shorthand host and an empty port
+  // into something else, so none of them is a plain origin. And only
+  // http and https sign in: a scheme the page never runs under is
+  // refused whatever the parser makes of its origin.
+  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x", "http://a.test:80", "https://a.test:443", "http://0", "http://a.test:", "ws://a.test", "wss://a.test", "ftp://a.test"]) {
     assert.ok(!isOrigin(bad), bad);
   }
   const blocks = signinBlocks("", "x");
@@ -277,6 +281,30 @@ test("each open question says what it would do", () => {
   assert.equal(leave.text, "Nothing has been filed. Nothing goes to GitHub.");
   assert.deepEqual(leave.presses.map((p) => [p.label, p.arg]), [["Throw it away", 7], ["Keep it for later", 7], ["Stay", undefined]]);
   assert.equal(NO_TICKET.presses.length, 1);
+});
+
+test("the kind words stand as written, bug, feature and what no one named", () => {
+  // The first answer of the talk is said from the tables word for word:
+  // a changed word fails here, not somewhere downstream.
+  const bug = talkBlocks(draft({ kind: "bug" }), [], false, LINK);
+  assert.deepEqual(bug[0], { t: "mine", text: "Something is broken", act: "retype", arg: "Actually it's something new or better" });
+  assert.equal(bug[1].text, "What went wrong?");
+  const feature = talkBlocks(draft({ kind: "feature" }), [], false, LINK);
+  assert.deepEqual(feature[0], { t: "mine", text: "Something new or better", act: "retype", arg: "Actually it's a bug" });
+  assert.equal(feature[1].text, "What would you like it to do?");
+  // A kind the tables do not name keeps its own words and the feature's
+  // first question.
+  const other = talkBlocks(draft({ kind: "chore" }), [], false, LINK);
+  assert.equal(other[0].text, "chore");
+  assert.equal(other[1].text, "What would you like it to do?");
+});
+
+test("a kind spelled like a member of Object.prototype reads as itself", () => {
+  // The words come from the tables or fall back: nothing an object
+  // carries on its own ever becomes a block's text.
+  const b = talkBlocks(draft({ kind: "__proto__" }), [], false, LINK);
+  assert.equal(b[0].text, "__proto__");
+  assert.equal(b[1].text, "What would you like it to do?");
 });
 
 test("a line of a kind the page does not know is shown by its text", () => {

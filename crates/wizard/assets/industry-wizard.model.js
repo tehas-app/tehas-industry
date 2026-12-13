@@ -13,8 +13,12 @@ export const NOT_THIS = "No, something new";
 export const NO_REFRESH = "This draft changed, and it could not be read again. It cannot be filed until it is. Close it and carry on with it again.";
 export const UNREACHABLE = "The wizard cannot be reached just now. Your draft is kept.";
 export const GONE = "This draft is no longer here. It was thrown away, or it went after 30 days untouched.";
-const KIND_WORDS = { feature: "Something new or better", bug: "Something is broken" };
-const FIRST_QUESTION = { feature: "What would you like it to do?", bug: "What went wrong?" };
+// The two tables the draft's kind is read out of. They hold no members of
+// their own: a kind spelled like something every object carries,
+// __proto__ among them, then reads as nothing and the words fall back,
+// instead of handing the page the prototype object as its text.
+const KIND_WORDS = Object.assign(Object.create(null), { feature: "Something new or better", bug: "Something is broken" });
+const FIRST_QUESTION = Object.assign(Object.create(null), { feature: "What would you like it to do?", bug: "What went wrong?" });
 export const PLACEHOLDER = {
   start: "Type a message…",
   talk: "Or type anything, like \"actually it's a bug\"…",
@@ -45,9 +49,20 @@ export function drafts(n) {
 
 // Fail closed: without a landing origin there is nowhere to sign in, and
 // without the workshop's chat site there is no ticket page to show.
+// A page runs under no scheme but http and https, so a URL of another
+// scheme is refused even when the parser gives it an origin, as ftp
+// does. A string is a plain origin only when it is what the browser
+// itself makes of it: the URL's origin, byte for byte. A default port, a
+// shorthand host like 0, an empty port or a userinfo is not one, and
+// neither is anything the URL parser refuses.
 /** @param {string} s */
 export function isOrigin(s) {
-  return /^https?:\/\/[^\/?#@\s]+$/.test(s);
+  try {
+    const u = new URL(s);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === s;
+  } catch (_) {
+    return false;
+  }
 }
 
 // The address of open issue `n`, or null when it is no issue number or the

@@ -23,10 +23,16 @@ export function stateOf(state) {
   if (state === "InReview") return { text: "in review", kind: "quiet" };
   if (state === "Unreadable") return { text: "waits, marker does not read", kind: "wait", hint: HELD.Unreadable };
   if (state && state.Stuck) return stuckPill(state.Stuck);
-  // A plugin's phase of the ticket flow, shown by its label's name.
-  if (state && typeof state.Phase === "string") return { text: state.Phase, kind: "run" };
+  // A plugin's phase of the ticket flow, shown by its label's name. An
+  // empty name says nothing, so it is one of the states this page does
+  // not know rather than a pill with no word on it.
+  if (state && typeof state.Phase === "string" && state.Phase) return { text: state.Phase, kind: "run" };
   if (state && state.Unnamed) {
-    return { text: "held, no blocker named", kind: "wait", hint: HELD[state.Unnamed] };
+    // A reason the table does not name gets no hint, and a name every
+    // plain object answers to gets none either: the hint is words from
+    // the table or nothing.
+    const why = Object.hasOwn(HELD, state.Unnamed) ? HELD[state.Unnamed] : undefined;
+    return { text: "held, no blocker named", kind: "wait", hint: why };
   }
   if (state && Array.isArray(state.Waits)) {
     const on = state.Waits.map((n) => "#" + n).join(", ");
@@ -34,8 +40,11 @@ export function stateOf(state) {
   }
   // A state this page does not know is shown by its name, never hidden.
   if (typeof state === "string" && state) return { text: state, kind: "quiet" };
-  if (state && typeof state === "object" && Object.keys(state).length) {
-    return { text: Object.keys(state)[0], kind: "quiet" };
+  if (state && typeof state === "object") {
+    // Shown by the first key that says something; a state whose only
+    // name is the empty string is one this page does not know.
+    const name = Object.keys(state).find((k) => k.length > 0);
+    if (name) return { text: name, kind: "quiet" };
   }
   return { text: "unknown", kind: "quiet" };
 }
@@ -59,8 +68,13 @@ export function epicState(epic) {
   if (planning) return { text: "blueprint #" + planning.issue, kind: "run" };
   const stuck = parts.find((p) => p.state && p.state.Stuck);
   if (stuck) return stuckPill(stuck.state.Stuck);
-  const phase = parts.find((p) => p.state && typeof p.state.Phase === "string");
+  const phase = parts.find((p) => p.state && typeof p.state.Phase === "string" && p.state.Phase);
   if (phase) return { text: phase.state.Phase + " #" + phase.issue, kind: "run" };
+  // A part whose Phase is the empty string is a state this page does not
+  // know, as stateOf says: it reads by its key name, never as a run pill
+  // with no word on it.
+  const nameless = parts.find((p) => p.state && p.state.Phase === "");
+  if (nameless) return { text: "Phase #" + nameless.issue, kind: "quiet" };
   if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
   if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
   if (parts.some((p) => p.state === "Unreadable" || (p.state && (p.state.Waits || p.state.Unnamed)))) {
@@ -121,8 +135,19 @@ function item(f, kind, n, title, s, meta, from, parts) {
   };
 }
 
+// The lists read the view by keys the orders hand over, so a key that
+// names a member every plain object carries, __proto__ among them, is
+// read only when the view holds it as its own: nothing a plain object
+// answers to on its own ever becomes a row.
+function own(map, key) {
+  if (!map || typeof map !== "object") return null;
+  const v = Object.hasOwn(map, key) ? map[key] : null;
+  return v || null;
+}
+
 function findIssue(q, n) {
-  if (q.view.loose[n]) return { item: q.view.loose[n], epic: null };
+  const loose = own(q.view.loose, n);
+  if (loose) return { item: loose, epic: null };
   for (const e of Object.values(q.view.epics)) {
     const part = (e.parts || []).find((p) => p.issue === n);
     if (part) return { item: part, epic: e.epic };
@@ -136,7 +161,7 @@ function isPinned(q, kind, n) {
 
 function pinItem(f, q, pin) {
   if (pin.epic !== undefined) {
-    const e = q.view.epics[pin.epic];
+    const e = own(q.view.epics, pin.epic);
     if (!e) return null;
     return item(f, "epic", e.epic, e.title, epicState(e), "epic", "prio", null);
   }
@@ -190,17 +215,18 @@ function workItem(f, activity, n, title, state, epic) {
 // order, then bugs and chores in theirs.
 function running(f, q, activity) {
   const out = [];
-  const epicIds = q.order.epics.filter((n) => q.view.epics[n]);
+  const epicIds = q.order.epics.filter((n) => own(q.view.epics, n));
   for (const n of Object.keys(q.view.epics).map(Number)) if (!epicIds.includes(n)) epicIds.push(n);
   for (const n of epicIds) {
-    const e = q.view.epics[n];
+    const e = own(q.view.epics, n);
+    if (!e) continue;
     for (const p of e.parts || []) if (working(p.state)) out.push(workItem(f, activity, p.issue, p.title, p.state, e));
   }
-  const looseIds = q.order.loose.filter((n) => q.view.loose[n]);
+  const looseIds = q.order.loose.filter((n) => own(q.view.loose, n));
   for (const n of Object.keys(q.view.loose).map(Number)) if (!looseIds.includes(n)) looseIds.push(n);
   for (const n of looseIds) {
-    const i = q.view.loose[n];
-    if (working(i.state)) out.push(workItem(f, activity, n, i.title, i.state, null));
+    const i = own(q.view.loose, n);
+    if (i && working(i.state)) out.push(workItem(f, activity, n, i.title, i.state, null));
   }
   return out;
 }
@@ -260,11 +286,11 @@ export function queueView(q, activity, f) {
     paused: Boolean(q.paused),
     now: running(f, q, activity || {}),
     prio: q.order.priority.map((p) => pinItem(f, q, p)).filter(Boolean),
-    epics: q.order.epics.filter((n) => q.view.epics[n] && !isPinned(q, "epic", n)).map((n) => epicItem(f, q.view.epics[n])),
+    epics: q.order.epics.filter((n) => own(q.view.epics, n) && !isPinned(q, "epic", n)).map((n) => epicItem(f, own(q.view.epics, n))),
     loose: q.order.loose
-      .filter((n) => q.view.loose[n] && !working(q.view.loose[n].state) && !isPinned(q, "issue", n))
+      .filter((n) => own(q.view.loose, n) && !working(own(q.view.loose, n).state) && !isPinned(q, "issue", n))
       .map((n) => {
-        const i = q.view.loose[n];
+        const i = own(q.view.loose, n);
         return item(f, "issue", n, i.title, stateOf(i.state), null, "loose", null);
       }),
     next: nextText(q),
@@ -282,7 +308,9 @@ export function takes(name, d, q, blocked) {
   if (name === "prio") return true;
   if (name === "epics") return d.kind === "epic" && (d.from === "epics" || d.from === "prio");
   if (name === "loose") {
-    return d.kind === "issue" && (d.from === "loose" || d.from === "prio") && Boolean(q && q.view && q.view.loose[d.n]);
+    // The same own key reader the lists use: what the object carries on
+    // its own, __proto__ among them, is not an issue the view holds.
+    return d.kind === "issue" && (d.from === "loose" || d.from === "prio") && Boolean(q && q.view && own(q.view.loose, d.n));
   }
   return false;
 }
