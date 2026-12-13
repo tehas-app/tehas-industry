@@ -1750,10 +1750,16 @@ async fn a_deadline_that_passes_mid_answer_cuts_the_supplier_call() {
 
 #[tokio::test]
 async fn a_supplier_that_refuses_or_closes_early_is_a_502_never_a_2xx() {
-    // Nothing listens at a port just freed.
-    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gone = free.local_addr().unwrap();
-    drop(free);
+    // Nothing listens at `gone`: it is a port the law holds bound and
+    // never listens on, so every connection to it is refused and no law
+    // running beside this one can be handed the port while the request
+    // is on its way. A port just freed is no such thing: the kernel
+    // gives it to the next bind, and a neighbour's live supplier stood
+    // there on the beta.2 gate's failed run and was answered as if it
+    // were the refused one.
+    let refused = tokio::net::TcpSocket::new_v4().unwrap();
+    refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let gone = refused.local_addr().unwrap();
     let run = start_forwarding(&origins(), supplier_at(gone)).await;
     let got = send_a(&run, &none_get("files.supplier.test/items")).await;
     assert_eq!(status_of(&got), 502, "{got}");
