@@ -5617,6 +5617,533 @@ async fn a_resumed_upgrade_whose_update_fails_again_runs_no_root_step() {
     );
 }
 
+// The whole `go` function of the vendored update source, read at the
+// pinned tag: its header line to the line that closes it, a `}` at
+// column 0. The law below holds the vendored function to these bytes, so
+// a later tag pull cannot nest the same-tag answer under another
+// condition, or bring or switch ahead of it, without a new reading that
+// changes these bytes too.
+
+/// `go` as read at the tag.
+const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan) -> u8 {
+    let check = plan.mode == Mode::Check;
+    let installed = installed(host);
+    if let Some(moved) = release::repo().and_then(|r| release::moved(&r, release::Holder::Setting))
+    {
+        say(&format!("release: {moved}"));
+    }
+    let list = match list(site) {
+        Ok(list) => list,
+        Err(rc) => return rc,
+    };
+    if let Some(to) = to {
+        if !list.iter().any(|r| r.tag == to) {
+            tell(&format!(
+                "release: there is no published release {to}; nothing was changed"
+            ));
+            return 1;
+        }
+    }
+    // A prerelease is never the newest: a host runs one only when it is named
+    // with --to.
+    let newest = newest(&list).unwrap_or_default().to_string();
+    let mut target = match target(&list, to) {
+        Some(target) => target.to_string(),
+        None => {
+            let named = repo().unwrap_or_default();
+            tell(&format!(
+                "release: {named} has no published release; nothing was changed"
+            ));
+            return 1;
+        }
+    };
+    let newest_said = if newest.is_empty() { "none" } else { &newest };
+    // Named here, before the download directory is made: nothing is written on a
+    // machine that has no release to download.
+    let arch = match arch() {
+        Ok(arch) => arch,
+        Err(words) => {
+            fault(&words);
+            return 1;
+        }
+    };
+    // The notes start at the version the host came from: what is installed, or,
+    // for a host that ran from its platform checkout, the tag of that checkout.
+    // It has no installed version, so it still switches when the tag is the
+    // newest. Without a tag the notes are every release.
+    let mut from_note = installed.clone();
+    let tag = if installed.is_empty() {
+        checkout_tag(&host.checkout())
+    } else {
+        String::new()
+    };
+    if tag.is_empty() {
+        let was = if installed.is_empty() {
+            "none, this host ran from its platform checkout"
+        } else {
+            &installed
+        };
+        match ahead(&installed, &newest, &list) {
+            Some(lines) if to.is_none() => lines.iter().for_each(|l| say(l)),
+            _ => say(&format!("release: installed {was}, newest {newest_said}")),
+        }
+    } else {
+        say(&format!(
+            "release: installed none, this host ran from its platform checkout at {tag}, newest {newest_said}"
+        ));
+        from_note = tag;
+    }
+    // A checkout ahead of the newest release, on a prerelease, moves to the
+    // release of its own tag: the newest would take it back.
+    if to.is_none() && installed.is_empty() && !from_note.is_empty() && older(&newest, &from_note) {
+        if !list.iter().any(|r| r.tag == from_note) {
+            tell(&format!(
+                "release: the checkout's {from_note} is newer than the newest release {newest} and is not published; tehas update --to names the release to move to; nothing was changed"
+            ));
+            return 1;
+        }
+        say(&format!(
+            "release: the checkout's {from_note} is newer than the newest release; it moves to the release of its own tag"
+        ));
+        target = from_note.clone();
+    }
+    // A host ahead of the newest release stays where it is.
+    if to.is_none() && !installed.is_empty() && older(&newest, &installed) {
+        target = installed.clone();
+    }
+    // The prereleases of a version are read as that version's notes, so only
+    // the one moved to or from is shown.
+    let list: Vec<Published> = list
+        .into_iter()
+        .filter(|r| !prerelease(&r.tag) || r.tag == target || r.tag == from_note)
+        .collect();
+    notes(&target, &installed, &from_note, &list);
+
+    let current = host.current();
+    plan.tree = host.checkout().display().to_string();
+    if check {
+        if target != installed {
+            say(&format!("release: would switch to {target}"));
+            plan.found = true;
+        }
+        // What is installed is checked by the install.sh it came from.
+        if fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+            plan.tree = current.display().to_string();
+        } else if !host.checkout().join("install.sh").is_file() {
+            // No install.sh to ask.
+            plan.over = !plan.found;
+            return if plan.found {
+                tehas_core::exit::NO
+            } else {
+                tehas_core::exit::OK
+            };
+        }
+        return 0;
+    }
+    if target == installed {
+        say(&format!("release: {installed} is the version installed"));
+        plan.tree = current.display().to_string();
+        return 0;
+    }
+    let tree = host.home.join("versions").join(&target);
+    if first_line(&tree.join("VERSION")) == target {
+        say(&format!(
+            "release: {target} is on this host from before; it is not downloaded again"
+        ));
+    } else {
+        let rc = bring(site, host, &target, &tree, arch);
+        if rc != 0 {
+            return rc;
+        }
+    }
+    match settings_hold(&tree, SETTINGS_LIMIT) {
+        Held::Yes => {}
+        Held::Missing => {
+            tell(&format!(
+                "settings: {target} asks for settings this instance does not have; nothing was switched"
+            ));
+            return 78;
+        }
+        Held::Unanswered => {
+            tell(&format!(
+                "settings: {target} did not say whether this instance has its settings; nothing was switched"
+            ));
+            return 1;
+        }
+    }
+    let (unknown, unread) =
+        unknown_keys(&tree, &PathBuf::from(instance_dir()).join("instance.env"));
+    for key in unknown {
+        tell(&format!(
+            "WARN: {}/instance.env sets {key}, which {target} does not know",
+            instance_dir()
+        ));
+    }
+    if !unread.is_empty() {
+        tell(&format!(
+            "WARN: {} could not be searched for {}; whether {target} knows them is not checked",
+            tree.display(),
+            unread.join(", ")
+        ));
+    }
+    if !switch(host, &target) {
+        tell(&format!(
+            "release: current could not be pointed at {target}; nothing was installed"
+        ));
+        return 1;
+    }
+    let was = if installed.is_empty() {
+        "the platform checkout"
+    } else {
+        &installed
+    };
+    say(&format!("release: current is {target}, was {was}"));
+    plan.tree = current.display().to_string();
+    let mut undo = Undo {
+        to: target.clone(),
+        was: installed.clone(),
+        image: None,
+    };
+    let before = image_id(&host.image);
+    match reuse_image(host, &target) {
+        Reuse::Done => {
+            say(&format!(
+                "sandbox: the image {target} ran with is in use again"
+            ));
+            plan.reused = true;
+            undo.image = before;
+        }
+        Reuse::OtherLayer => say(&format!(
+            "sandbox: the image {target} ran with was built from another sandbox.Dockerfile, so it is not put back"
+        )),
+        Reuse::No => {}
+    }
+    plan.undo = Some(undo);
+    0
+}"##;
+
+/// The text of the function in `source` whose header line begins with
+/// `header`: that line to the first line that closes it, a `}` at column
+/// 0. The bytes of the function, found by its header and never by a line
+/// number, so the pin reads wherever the function stands in the file.
+/// `name` is the function's name, and the source must define it exactly
+/// once: a second header would be pinned in place of the function the law
+/// reads, so the law fails by name instead.
+fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
+    let definition = format!("fn {name}(");
+    let definitions = source
+        .lines()
+        .filter(|line| line.contains(definition.as_str()))
+        .count();
+    if definitions != 1 {
+        panic!(
+            "the vendored update source defines {name} {definitions} times: the law pins one \
+             function, so a helper or a second definition of it fails the reading by name"
+        );
+    }
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        match start {
+            None => {
+                if line.starts_with(header) {
+                    start = Some(offset);
+                }
+            }
+            Some(_) => {
+                if line == "}" || line == "}\n" {
+                    end = Some(offset + line.len());
+                    break;
+                }
+            }
+        }
+        offset += line.len();
+    }
+    let (Some(start), Some(end)) = (start, end) else {
+        panic!(
+            "the vendored update source holds no function with header {header:?} closed by a }} at column 0"
+        );
+    };
+    // The closing line's own newline is not part of the span.
+    source[start..end]
+        .strip_suffix('\n')
+        .unwrap_or(&source[start..end])
+}
+
+/// Every file of the vendored update module, by name under
+/// vendor/tehas/console/ops/src/update/ and SHA-256 read from the bytes
+/// vendored at v2.1.0-beta.3, the whole folder in one table. The same-tag
+/// answer is `go` in release.rs, and `installed`, `target`, the early
+/// return of the unpack, the `switch` and the `last_three` beside it live
+/// in that file too; the update enters the module through mod.rs, whose
+/// `prepare` runs `leftover`, which reads through steps.rs, before it
+/// calls `go`, and goes on after the answer through run.rs, which runs
+/// the release's install.sh over the tree `go` names, and finish.rs,
+/// whose finisher prunes the history the answer leaves. One changed byte
+/// in any file of the folder, most of them outside the pinned `go`, can
+/// send a same-tag update on to the switch, so the whole folder is
+/// pinned and the law keeps the table and the folder equal: a folder that
+/// holds a file the table does not name, or lacks one it names, fails.
+const UPDATE_PINS: &[(&str, &str)] = &[
+    (
+        "assets.rs",
+        "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
+    ),
+    (
+        "carry.rs",
+        "f940f5911dd628ccde2c1d9f0be68ef70c9d85318835be37f97a4a14d504f9ae",
+    ),
+    (
+        "checkout.rs",
+        "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
+    ),
+    (
+        "files.rs",
+        "e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a",
+    ),
+    (
+        "findings.rs",
+        "c1c0bbb23d46572ca3d4edb818054770d23a48b24b44420d258afc775a7a579d",
+    ),
+    (
+        "finish.rs",
+        "8487fdc61e555c69660ac65ee9a84f72e2078128aa33888ed8e39f2dbad1ece2",
+    ),
+    (
+        "host.rs",
+        "ad916f03486c111a40e07ed322729d7ea29a38bedc8c26b0138f4b44f13cad0d",
+    ),
+    (
+        "kit.rs",
+        "ed7bff9e72da6e66325c0b8a3d479b08e7f9313cb8327e43f34ccc7426ec62ac",
+    ),
+    (
+        "leftovers.rs",
+        "e3f219919de51ef80017b89928f29ef076e6a02f07bef343010ee2371737493f",
+    ),
+    (
+        "lock.rs",
+        "ef8aaba474dc72512b26cac7edab6ec3c7b117049912add8a827e0587a9170f5",
+    ),
+    (
+        "mod.rs",
+        "6950b28d2c102f5391bac1c5f3a2a17bb85a93ab1643989862145025f93def55",
+    ),
+    (
+        "pages.rs",
+        "1fea5e389de3269c5121b7a44d4c368c242300bc5a7e0a0fcab98794a9177901",
+    ),
+    (
+        "pi.rs",
+        "afd0e17c48149fbbbb0c3574d742debde8c2d1829f7d5c14f3821bf0062dd50d",
+    ),
+    (
+        "programs.rs",
+        "7b0634de20d8bbc9db2c9c655761df2658fb2a24e8034b2e28426f6e522ebbc4",
+    ),
+    (
+        "push.rs",
+        "03cd92175605ab848af9011b1b55cf001a3a15bd862d2fcd570f8b9b9c151bb4",
+    ),
+    (
+        "release.rs",
+        "b1a7430356800e5bd16c1dc25fc774911e4938dd19eca651679fd7ffe5f7f941",
+    ),
+    (
+        "report.rs",
+        "74920ab65540e36d04b701368f55e04a4e95efbe7d8bedf1e515bcd7f2094858",
+    ),
+    (
+        "retired.list",
+        "c515201b511dd85b383acf8f27e78f57cc87e7b3dce41e652da3a6406861a46d",
+    ),
+    (
+        "run.rs",
+        "499c93714c5d535783574f150da7c5394cefe11b138b431cad971f5e140ad478",
+    ),
+    (
+        "sandbox.rs",
+        "c17692ebe8c98959b9945e8e2baedfec69619a4bd6cbc5b4a1ba7ad76901a106",
+    ),
+    (
+        "sources.rs",
+        "ab730290b4504fd041901e651a5b84dbe773bdf6cea30205cfa22d6a9f6a6450",
+    ),
+    (
+        "steps.rs",
+        "d2a28c2b7e5d23622d5222094a23d28cfa77f94845df063ac1ad8bfa7c980689",
+    ),
+    (
+        "tree.rs",
+        "023cead395632c220ba5b911516aad0ba6a2b97f70ce363d44cf0a889c9dda58",
+    ),
+    (
+        "types.rs",
+        "dcb3abef2bc44e9dc6da3e88593884784e75d270c4d1f78f50016b2bdb03465b",
+    ),
+    (
+        "wait.rs",
+        "c028591ed20a5ec8723d0145d22f32d9469c53f49a56d2bd5a0b2fe3212dd6f1",
+    ),
+];
+
+/// A resumed upgrade updates to the tag the machine already runs, so a
+/// same-tag update must keep the running release. The proof is the
+/// factory's own update module at the pinned tag, which the pull step
+/// vendored beside the kit. The whole folder is pinned below, one table
+/// of name and SHA-256, because the answer is `go` in release.rs, the
+/// module runs through mod.rs to reach it, and the update goes on
+/// through the other files of the folder after the answer: a changed
+/// byte in any of them fails here and asks for a new reading, and so
+/// does a tag that adds a file to the folder or drops one. What stays
+/// outside the folder is not pinned here, and is left to the rc chain
+/// run on a real host (tehas-app/tehas-industry#2505): the release
+/// tree's `install.sh`, which run.rs runs over the tree the answer names
+/// and which the pull does not vendor; the `tehas_core` functions `go`
+/// calls, `release::repo` and `release::moved` beside the version
+/// functions the list reading uses, which are not vendored either; the
+/// `TEHAS_UPDATE_FROM` value, set outside the vendored files, which makes
+/// the update take `checkout::pull` in place of `go` when it says `git`;
+/// and the `update finish` child as built, from these bytes, by the
+/// release. The whole of `go` is still read, header to closing brace, so
+/// the law says what the answer is and where it stands: the same-tag
+/// answer, one block of bytes, stands before the calls to the download
+/// and unpack and to the switch, so a rerun at the tag answers where it
+/// is before it could move anything, and a second `fn go(` header fails
+/// the law by name. The unpack returns at once when `versions/<tag>/VERSION`
+/// already names the tag, so nothing is fetched or unpacked again; the
+/// switch links `current` at `versions/<tag>` of that same tag; and the
+/// prune's `last_three` reads the history from the back and skips a
+/// repeated line, so the line a rerun appends keeps the same three
+/// versions kept.
+#[test]
+fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
+    let tag = kit_tag();
+    let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    assert!(
+        manifest.lines().any(|l| l == format!("tag {tag}")),
+        "the vendored update source is the pinned tag's"
+    );
+    let update = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
+    // The whole function, header to closing brace, pinned byte for byte:
+    // a rerun of the pull at another tag that nests the answer under
+    // another condition, or calls the switch ahead of it, changes these
+    // bytes and fails here first, asking for a new reading of `go`. A
+    // second header for it fails by name, so a helper of the same name
+    // cannot be pinned in the real function's place.
+    let go = rust_fn(update, "pub(crate) fn go(", "go");
+    assert!(
+        go == UPDATE_GO,
+        "the vendored update module changed at {tag}: go differs from the \
+         bytes read at the tag and must be read again for a same-tag \
+         update to keep the running release"
+    );
+    // The whole folder, hashed as the pull hashed it: `installed` and
+    // `target` stand beside `go` in release.rs, the module enters through
+    // mod.rs, and the update goes on through the other files after the
+    // answer, so pinning `go` alone would leave them free. The table and
+    // the folder must name each other: a file the folder holds that the
+    // table lacks fails by name, and so does a table entry the folder no
+    // longer holds, which is how a later tag that adds a file to the
+    // module, or drops one from it, fails until it is read again.
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/tehas/console/ops/src/update");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap_or_else(|e| panic!("the vendored update folder cannot be listed: {e}"))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("the vendored update folder cannot be listed: {e}"))
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    on_disk.sort();
+    for name in &on_disk {
+        assert!(
+            UPDATE_PINS.iter().any(|(path, _)| name.as_str() == *path),
+            "the vendored update folder holds {name}, which the table does not name: a \
+             tag that adds a file to the update module must be read again for a same-tag \
+             update to keep the running release"
+        );
+    }
+    for (path, sha) in UPDATE_PINS {
+        assert!(
+            on_disk.iter().any(|name| name.as_str() == *path),
+            "the vendored update folder lacks {path}, which the table names: a tag that \
+             drops a file from the update module must be read again for a same-tag update \
+             to keep the running release"
+        );
+        let bytes = std::fs::read(folder.join(path)).unwrap_or_else(|e| {
+            panic!("the vendored console/ops/src/update/{path} cannot be read: {e}")
+        });
+        let digest = common::sha256_hex(&bytes);
+        assert!(
+            manifest
+                .lines()
+                .any(|l| l == format!("file {digest} console/ops/src/update/{path}")),
+            "the vendored {path} differs from its MANIFEST line, which \
+             hashed it {digest}: the folder was edited by hand or the pull went wrong"
+        );
+        assert!(
+            digest == *sha,
+            "vendor/tehas/console/ops/src/update/{path} changed at {tag}: the whole \
+             file differs from the bytes read at the tag and must be read again for a \
+             same-tag update to keep the running release"
+        );
+    }
+    // The whole same-tag answer of `go`, one contiguous block: its test,
+    // its say, its plan tree, its return, none of them separable.
+    let answer = "if target == installed {\n        \
+                  say(&format!(\"release: {installed} is the version installed\"));\n        \
+                  plan.tree = current.display().to_string();\n        \
+                  return 0;\n    }";
+    assert!(
+        go.contains(answer),
+        "the same-tag answer is no whole block before its return: {tag}"
+    );
+    // And it stands before the calls that would move the host, so no
+    // rerun at its own tag reaches the unpack or the switch.
+    let answered = go.find(answer).unwrap();
+    for owed in [
+        "bring(site, host, &target, &tree, arch)",
+        "switch(host, &target)",
+    ] {
+        let called = go
+            .find(owed)
+            .unwrap_or_else(|| panic!("go never calls {owed}"));
+        assert!(
+            answered < called,
+            "the same-tag answer comes after {owed}, so a rerun can reach it: {tag}"
+        );
+    }
+    // The unpack's early return: a version whose VERSION names the tag is
+    // whole already, and is never fetched or unpacked again.
+    assert!(
+        update.contains(
+            "if first_line(&tree.join(\"VERSION\")) == tag {\n        return true;\n    }"
+        ),
+        "the unpack does not keep a version that is already on the host: {tag}"
+    );
+    // The switch moves no version bytes: it links current at the versions
+    // folder of the very tag, renamed over the old link.
+    assert!(
+        update.contains(
+            "unix_fs::symlink(format!(\"versions/{tag}\"), &new).is_ok()\n        \
+             && fs::rename(&new, host.current()).is_ok()"
+        ),
+        "the switch no longer points current at versions/<tag>: {tag}"
+    );
+    // The prune's last reads skip a repeat: the history line a rerun
+    // appends names a version the last three already hold.
+    assert!(
+        update.contains("for line in history.lines().rev()")
+            && update.contains("if !keep.contains(&line) {"),
+        "the prune reads no repeated history line as a fourth version: {tag}"
+    );
+}
+
 /// The root runs on the machine whose program is `program` and whose last
 /// argument is `last` exit 1.
 fn root_fails(f: &Fake, program: &'static str, last: &'static str) {
