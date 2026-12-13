@@ -555,7 +555,7 @@ mod tests {
             "11".repeat(32),
             "22".repeat(32)
         );
-        assert_eq!(env(&named, &open()).unwrap(), plain.replace(size, &block));
+        assert_eq!(pair, plain.replace(size, &block));
         named
             .factories
             .get_mut("acme-web")
