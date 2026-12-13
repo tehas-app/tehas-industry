@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.0-beta.4 (2026-12-14)
+
+The fourth 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.4`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.4 kit, and it carries everything on the v2.1 line since v2.1.0-beta.3.
+
 ## v2.1.0-beta.3 (2026-12-13)
 
 The third 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.3`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.4 kit, and it carries everything on the v2.1 line since v2.1.0-beta.2.
