@@ -675,6 +675,86 @@ fn the_island_models_pass_their_node_tests() {
     );
 }
 
+/// The name the property files of the models end with. The test below
+/// holds the one list of those files.
+const PROPS_SUFFIX: &str = "_props.test.mjs";
+
+/// The one list of the property files, held here: the pull request's run
+/// and the release gate's run of them (the test below, and the step of
+/// `scripts/verify.sh` that names this one) both read it.
+const PROPERTY_FILES: [&str; 5] = [
+    "crates/wizard/tests/wizard_props.test.mjs",
+    "crates/workshop/tests/chat_bar_props.test.mjs",
+    "crates/workshop/tests/chat_queue_props.test.mjs",
+    "crates/workshop/tests/chat_talk_props.test.mjs",
+    "crates/workshop/tests/ticket_props.test.mjs",
+];
+
+/// The release gate's run of the property files (std4's R13, the written
+/// departure of #2438 that the gate step ends): with
+/// `INDUSTRY_PROPERTY_RUNS=release` the runner of each file runs every
+/// property at the larger number it names beside its call. Outside that
+/// setting the test is a skip that says nothing: the pull request's run of
+/// a hundred cases of each property is
+/// [`the_island_models_pass_their_node_tests`], and the runner refuses any
+/// other value of the setting, so the release numbers run exactly once, in
+/// the gate's own step.
+#[test]
+fn the_property_files_run_at_their_larger_numbers() {
+    if std::env::var_os("INDUSTRY_PROPERTY_RUNS").as_deref()
+        != Some(std::ffi::OsStr::new("release"))
+    {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let files: Vec<PathBuf> = PROPERTY_FILES.iter().map(|f| root().join(f)).collect();
+    let mut args = vec![std::ffi::OsStr::new("--test")];
+    args.extend(files.iter().map(|f| f.as_os_str()));
+    let Some(out) = testing::node::run(&dir, &args, "the property tests at the release numbers")
+    else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The property files beside the models are named in full, and every one
+/// of them is a Node test file, so
+/// [`the_island_models_pass_their_node_tests`] runs them on every pull request.
+#[test]
+fn the_property_files_are_named_and_are_node_tests() {
+    let expected = PROPERTY_FILES;
+    let mut found: Vec<String> = Vec::new();
+    for site in ["workshop", "wizard"] {
+        let tests = root().join(format!("crates/{site}/tests"));
+        for entry in std::fs::read_dir(&tests).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.to_string_lossy().into_owned();
+            if name.ends_with(PROPS_SUFFIX) {
+                found.push(
+                    path.strip_prefix(root())
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(found, expected, "the property files beside the models");
+    for name in &found {
+        let text = std::fs::read_to_string(root().join(name)).unwrap();
+        assert!(
+            text.contains("import { test } from \"node:test\""),
+            "{name} is no Node test file: it does not name the runner"
+        );
+    }
+}
+
 #[test]
 fn the_workshops_streams_and_presses_are_the_kits() {
     let all = scripts();

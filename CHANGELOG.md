@@ -4,6 +4,24 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The five page models have property tests (tehas-app/tehas-industry#2438). fast-check 4.11.0 and pure-rand 8.4.2 are vendored byte equal under `crates/workshop/tests/vendor/`, with a `VERSIONS` file naming the npm tarballs by their integrity lines and a test pinning every file's sha256 and refusing any file beside the pinned ones. A helper prints the seed at the start of every run, runs one hundred cases of each property on a pull request, and runs each property's larger number when the release gate sets `INDUSTRY_PROPERTY_RUNS=release`; `INDUSTRY_PROPERTY_SEED` replays a printed seed. The files run on every pull request through the islands' Node test, and `crates/workshop/tests/it/islands.rs` holds the one list of them, which the gate's own step reads and runs at the larger numbers, so every property's larger number runs before a release: the packer refuses a release candidate and a final while the gate holds no such step. The R13 departure of `docs/architecture.md` is struck.
+
+- A plain origin is now a string the browser keeps as it is (`isOrigin`, the ticket page and the wizard): the property tests found that the old shape test took a default port (`http://a.test:80`), a shorthand host (`http://0`) and an empty port as plain origins, although the browser writes each as something else, so a framed page could have taken its session from an address the person did not mean. A string passes only when it is an http or https origin and the URL parser's origin equals it, byte for byte; a URL of another scheme is refused even where the parser gives it an origin, as ftp does, and the wizard's sign-in refuses what it used to take (#2438).
+
+- A plugin phase with no name is one of the states this page does not know: `stateOf` drew a run pill with no word on it for `{ Phase: "" }`, and it now says `Phase`, by the key name (#2438).
+
+- An epic part whose Phase is the empty string reads the same way: its pill was a run pill carrying the number and no phase word, and now shows `Phase` with the number and the quiet kind (#2438).
+
+- A state whose only key is the empty string reads as `unknown`, the answer for a state this page has no name for (#2438).
+
+- A held issue's hint comes from the reasons table or not at all (tehas-app/tehas-industry#2438): an `Unnamed` reason named after a member every plain object carries, `__proto__` among them, gave the pill the prototype object as its hint; hints are words from the table or nothing.
+
+- The queue's lists read only what the view holds as its own (tehas-app/tehas-industry#2438): an order naming `__proto__` drew a row for an issue the view never held, and an own key that is not a number crashed the run list; the lists, the pins and what runs now skip anything the view does not hold itself.
+
+- The drop check reads the loose view by its own keys too: a dragged number spelled like a member every plain object carries, `__proto__` among them, opened a drop through the prototype although the lists drew no such row (#2438).
+
+- A draft kind spelled like a member of `Object.prototype` reads as itself (tehas-app/tehas-industry#2438): the wizard's kind words and first question were read out of plain objects, so a kind named `__proto__` handed the dock the prototype object as a block's text; the two tables hold no members of their own and an unknown kind keeps its own words.
+
 ## v2.1.0-beta.2 (2026-12-13)
 
 The second 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.2`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.4 kit, and it carries everything on the v2.1 line since v2.1.0-beta.1.

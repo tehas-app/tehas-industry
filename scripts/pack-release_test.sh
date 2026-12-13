@@ -77,4 +77,37 @@ st=0
 "$root/scripts/pack-release.sh" v0.0.1 "$tmp/eight" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" 2>/dev/null || st=$?
 [ "$st" = 64 ] || fail "an eighth program was not refused with 64: $st"
 [ ! -e "$tmp/eight" ] || fail "an eighth program left a pack"
+# The gate's property step is a condition of an rc and of a final
+# (tehas-app/tehas-industry#2438): one fake tree whose gate holds no such
+# step, and the same tree once it does. An alpha and a beta are held to
+# nothing there.
+fake=$tmp/fake
+mkdir -p "$fake/scripts" "$fake/crates/industry/src" "$fake/skills/one"
+cp "$root/scripts/pack-release.sh" "$fake/scripts/pack-release.sh"
+printf 'industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\nindustry-wizard\nindustry-fleet\n' \
+  >"$fake/crates/industry/src/release-programs"
+printf 'one\n' >"$fake/crates/industry/src/workshop-skills"
+printf 'one skill\n' >"$fake/skills/one/SKILL.md"
+git -C "$fake" init -q
+git -C "$fake" -c user.email=t@example.com -c user.name=Test commit -qm empty --allow-empty
+nogate="a gate with no property step"
+gate='step "the property tests at their larger numbers (node)"'
+pack() { # tag gate-line dist-suffix
+  printf '%s\n' "$2" >"$fake/scripts/verify.sh"
+  "$fake/scripts/pack-release.sh" "$1" "$tmp/fake-dist-$3" x86_64 \
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" >/dev/null
+}
+for tag in v9.9.9-rc.1 v9.9.9; do
+  if pack "$tag" "$nogate" "$tag" 2>/dev/null; then
+    fail "$tag was packed with no property step in the gate"
+  fi
+done
+for tag in v9.9.9-alpha.1 v9.9.9-beta.2; do
+  pack "$tag" "$nogate" "$tag" >/dev/null ||
+    fail "$tag was refused although an alpha and a beta ride the written departure"
+done
+for tag in v9.9.9-rc.1 v9.9.9; do
+  pack "$tag" "$gate" "$tag" >/dev/null ||
+    fail "$tag was refused with the gate's property step in place"
+done
 echo "pack-release: ok"

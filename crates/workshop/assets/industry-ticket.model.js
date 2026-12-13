@@ -77,7 +77,18 @@ export function takeFiles(held, chosen, rules) {
 export const HIDE_KEY = "tehas.ticket.status-hidden";
 
 // The wizard's origin a framed page takes its session from: a plain
-// origin, nothing more.
+// http or https origin, nothing more. Fail closed: a page runs under no
+// scheme but http and https, so a URL of another scheme is refused even
+// when the parser gives it an origin, as ftp does. A string is a plain
+// origin only when it is what the browser itself makes of it: the URL's
+// origin, byte for byte. A default port, a shorthand host like 0, an
+// empty port or a userinfo is not one, and neither is anything the URL
+// parser refuses.
 export function isOrigin(parent) {
-  return /^https?:\/\/[^\/?#@\s]+$/.test(parent);
+  try {
+    const u = new URL(parent);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === parent;
+  } catch (_) {
+    return false;
+  }
 }

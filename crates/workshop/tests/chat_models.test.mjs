@@ -57,6 +57,28 @@ test("a queue sorts its rows into the lists", () => {
   );
 });
 
+test("a list never reads what the view does not hold as its own", () => {
+  // An order may name anything, and a view is a plain object: a name
+  // every object answers to, an order alone or a key set through the
+  // prototype, must not become a row or stop the page.
+  const q = queue({ priority: [{ issue: "__proto__" }, { epic: "toString" }], epics: ["__proto__"], loose: ["__proto__", "toString"] });
+  const m = queueView(q, {}, web);
+  assert.deepEqual(m.now, []);
+  assert.deepEqual(m.prio, []);
+  assert.deepEqual(m.epics, []);
+  assert.deepEqual(m.loose, []);
+  // What the view holds as its own reads normally, the key spelled like
+  // a member of Object.prototype or not.
+  Object.defineProperty(q.view.loose, "__proto__", {
+    value: { issue: 12, title: "Kept", state: "CanStart" },
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  const withOwn = queueView({ ...q, order: { priority: [], epics: [], loose: ["__proto__"] } }, {}, web);
+  assert.deepEqual(withOwn.loose.map((r) => [r.n, r.title]), [["__proto__", "Kept"]]);
+});
+
 test("a queue not read yet or paused says so", () => {
   assert.deepEqual(queueView(null, {}, web).next, [{ text: "Reading the queue from GitHub…" }]);
   const paused = queueView({ paused: "GitHub did not answer." }, {}, web);
@@ -81,6 +103,10 @@ test("a pill says the state, and asks link to where someone is needed", () => {
   assert.equal(stateOf({ Waits: [9, 12] }).text, "waits on #9, #12");
   assert.equal(stateOf({ Unnamed: "Edited" }).kind, "wait");
   assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "held, no blocker named");
+  // The hint is words from the table or nothing: a reason named after a
+  // member every plain object has gets none.
+  assert.equal(stateOf({ Unnamed: "__proto__" }).hint, undefined);
+  assert.equal(typeof stateOf({ Unnamed: "Unreadable" }).hint, "string");
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "blueprint #4");
   assert.equal(epicState({ epic: 1, parts: [] }).text, "no open parts");
   assert.deepEqual(stateOf("Held"), { text: "held", kind: "quiet" });
@@ -131,6 +157,12 @@ test("a list takes what it can hold, and nothing while blocked", () => {
   assert.equal(takes("epics", epic, q, false), true);
   assert.equal(takes("epics", issue, q, false), false);
   assert.equal(takes("prio", null, q, false), false);
+  // Bugs and chores read the view by its own keys, as the lists do: a
+  // name every plain object answers to on its own never opens a drop,
+  // and the list opens for it only when the view holds it as its own.
+  assert.equal(takes("loose", { kind: "issue", n: "__proto__", from: "loose", fixed: false }, q, false), false);
+  Object.defineProperty(q.view.loose, "__proto__", { value: { issue: 7, title: "P", state: "CanStart" }, enumerable: true, writable: true, configurable: true });
+  assert.equal(takes("loose", { kind: "issue", n: "__proto__", from: "loose", fixed: false }, q, false), true);
 });
 
 test("a drop makes one move", () => {
@@ -200,6 +232,15 @@ test("a plugin's phase and a state the page does not know show by their names", 
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #4");
   assert.deepEqual(stateOf("SomethingNew"), { text: "SomethingNew", kind: "quiet" });
   assert.equal(stateOf({ AnotherNew: 3 }).text, "AnotherNew");
+  // A phase with no name says nothing: it is shown as a state the page
+  // does not know, never as a pill with no word on it. An epic part of
+  // that state reads the same way, by its key name, and a named phase
+  // on another part still wins.
+  assert.deepEqual(stateOf({ Phase: "" }), { text: "Phase", kind: "quiet" });
+  assert.deepEqual(epicState({ epic: 1, parts: [item(5, "x", { Phase: "" })] }), { text: "Phase #5", kind: "quiet" });
+  assert.equal(epicState({ epic: 1, parts: [item(5, "x", { Phase: "" }), item(6, "y", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #6");
+  // The name of an unknown state is the first key that says something.
+  assert.deepEqual(stateOf({ "": false }), { text: "unknown", kind: "quiet" });
 });
 
 test("a refusal is said by its problem's title, else the fallback", () => {
