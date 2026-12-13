@@ -1,6 +1,6 @@
 {
   "api": 1,
-  "chat": "wizard",
+  "chat": "obeya",
   "skills": [
     {
       "plugin": "specs",
@@ -9,8 +9,7 @@
       "id": "grill",
       "about": "Interview the person until the ticket has no open decision",
       "chats": [
-        "obeya",
-        "wizard"
+        "obeya"
       ],
       "text": "### Interview until nothing is assumed\n\nAsk one question at a time, with your recommended answer first.\n",
       "sha256": "9009cea8ac887eab0f1630e953195db6303f32eba666634b61a49965e41bd58e"
@@ -23,7 +22,6 @@
       "about": "Write the agreed ticket as a specification",
       "chats": [
         "obeya",
-        "wizard",
         "assistant"
       ],
       "text": "### Write the ticket as a specification\n\nProblem, solution, who it is for, decisions, out of scope, acceptance criteria.\n",

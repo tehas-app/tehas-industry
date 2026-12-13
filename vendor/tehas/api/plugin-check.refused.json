@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "dir": "tehas-plugin-demo",
+  "name": null,
+  "asks": [],
+  "manifest_sha256": "f292c8a255f31f87c20dd5a7b3d256548487daac0b910ba2e5ded7c01aa237c0",
+  "dist_sha256": null,
+  "refusals": [
+    "tehas-plugin.json: kit: no field of manifest version 2"
+  ],
+  "left": []
+}

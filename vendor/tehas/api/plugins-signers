@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "signers": [
+    {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "repository": {
+        "name": "tehas-app/tehas-plugins",
+        "id": "1468331042"
+      },
+      "workflow": "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main",
+      "source_ref": "refs/heads/main",
+      "triggers": [
+        "push",
+        "workflow_dispatch"
+      ]
+    }
+  ]
+}

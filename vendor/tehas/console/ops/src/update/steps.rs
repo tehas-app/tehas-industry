@@ -539,13 +539,13 @@ mod tests {
     }
 
     #[test]
-    fn an_update_restarts_no_gate_of_plugins_held_off() {
-        // A release holds plugins off: its switch on, with no test
-        // variable, restarts no gate.
-        let held = |name: &str| if name == "TEHAS_PLUGIN" { "on" } else { "" }.to_string();
-        let all = format!("units {}", UNITS.join(" "));
+    fn the_gate_restarts_on_the_switch_alone_without_the_test_variable() {
+        // The hold is lifted: a release reads the switch and restarts the
+        // gate with it, whatever the test variable holds.
+        let switched = |name: &str| if name == "TEHAS_PLUGIN" { "on" } else { "" }.to_string();
+        let all = format!("units {} tehas-plugin-gate.service", UNITS.join(" "));
         for source in ["env.sh", "systemd/tehas-clean.timer"] {
-            assert_eq!(steps_for_in(&lines(&[source]), &held), [all.as_str()]);
+            assert_eq!(steps_for_in(&lines(&[source]), &switched), [all.as_str()]);
         }
     }
 
