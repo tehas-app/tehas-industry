@@ -221,7 +221,7 @@ fn a_port_this_copy_does_not_know_fails_closed() {
 #[tokio::test]
 async fn a_key_signed_in_again_is_told_of_its_next_sign_out_again() {
     let r = rig(|_| {});
-    let key = PersonKey::new("wizard");
+    let key = PersonKey::new("given");
     let expired = || Token::new(Secret::new("ghs_pastitstime"), At::new(net::now() - 10));
     for round in 1..=2 {
         r.keyring.give(key.clone(), expired(), Scope::Read);

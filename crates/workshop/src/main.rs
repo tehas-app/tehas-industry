@@ -46,9 +46,8 @@ const USAGE: &str =
                      each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
-                     INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
-                     when [wizard] is set, and INDUSTRY_ANNEX_OBEYA_KEY
-                     when [annex.obeya] is set. The gateway key must not be
+                     INDUSTRY_WORKSHOP_SENDER_<NAME>, and
+                     INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -442,7 +441,6 @@ struct Ready {
     /// The App's side of GitHub's web flow: where people sign in, and its
     /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
     web_flow: WebFlow,
-    wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
@@ -551,20 +549,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             Vec::new()
         }
     };
-    // The wizard's routes take only its key, so without one they stay shut
-    // and the workshop does not start.
-    let wizard = settings.wizard.as_ref().and_then(|w| {
-        secret(settings::WIZARD_KEY, &mut problems).map(|key| {
-            auth::WizardAccess::new(w.url.clone(), key).with_factories(
-                settings
-                    .factories
-                    .keys()
-                    .filter(|f| settings.wizard(f))
-                    .cloned(),
-            )
-        })
-    });
-    // Obeya's the same way, with its own key. Its bridge fragments are
+    // Obeya's routes take only its key, so without one they stay shut and
+    // the workshop does not start. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
     // Obeya's container is does not start either. The annex's own key
     // (epic #2155 item 4, #2261) is the one variable read (#2263): the
@@ -736,7 +722,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         milestones,
         sites,
         web_flow,
-        wizard,
         obeya,
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
@@ -1027,9 +1012,6 @@ async fn serve(s: Serve) -> ExitCode {
     ));
     app.sign_in_sites(sign_in_sites, people.clone());
     app.senders_with(r.senders);
-    if let Some(w) = r.wizard {
-        app.wizard_with(w);
-    }
     // The annexes the list poll asks, and those whose view site is
     // served, for every annex of the registry, not only Obeya's (#2528):
     // the poll itself runs only with Obeya's access below.

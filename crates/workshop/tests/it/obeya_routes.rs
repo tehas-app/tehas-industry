@@ -69,7 +69,7 @@ struct Tracker {
     world: World,
     refuse: Arc<Mutex<Option<Outcome>>>,
     /// The site as GitHub answers a person's reads of the repository and
-    /// the wizard's filings and edits.
+    /// Obeya's filings and edits.
     person: crate::ports_fake::PersonSite,
     shaped: crate::github_shaped::Shaped,
 }
@@ -100,7 +100,7 @@ impl Tracker {
                 .clone()
                 .target(&n.to_string(), &shown(n, minor).title, None);
         }
-        // What the wizard's filing makes on GitHub, which the World holds
+        // What Obeya's filing makes on GitHub, which the World holds
         // too, so a filed ticket can be put in its release.
         for n in [42, 43, 44] {
             world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
@@ -138,8 +138,8 @@ impl Tracker {
         self.person.site()
     }
 
-    /// Issue 432 as a person reads it, filed by `author`: the wizard's
-    /// text and the `bug` label.
+    /// Issue 432 as a person reads it, filed by `author`: a filed text and
+    /// the `bug` label.
     fn track(&self, author: &str) {
         self.world.clone().ticket(432, |t| {
             t.title("Issue 432")
@@ -4336,8 +4336,8 @@ fn edited(w: &Write) -> (Option<String>, Option<String>) {
 }
 
 #[tokio::test]
-async fn withdraw_is_the_wizards_own_with_obeyas_access() {
-    // The wizard is not on here: Obeya's access alone lets it through.
+async fn withdraw_is_the_person_acts_with_obeyas_access() {
+    // Obeya's access alone lets it through.
     let r = rig().await;
     r.tracker.track("jules");
     let session = r.session().await;
@@ -4611,7 +4611,7 @@ async fn a_change_to_a_part_beside_one_underway_is_refused_as_a_point_is() {
 }
 
 #[tokio::test]
-async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_wizard() {
+async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_person_acts() {
     let r = rig().await;
     r.tracker.track("jules");
     let session = r.session().await;
@@ -4717,11 +4717,11 @@ async fn a_point_with_a_secret_adds_nothing() {
     assert_eq!(person_writes(&r).len(), 1);
 }
 
-/// The wizard API's refusals that Obeya's file and its "Add to the
+/// The person acts' refusals that Obeya's file and its "Add to the
 /// ticket" pass on are the one error shape too (#2093): a problem, its
 /// title the sentence, its status the answer's and its kind its status's.
 #[tokio::test]
-async fn the_wizard_api_s_refusals_on_obeya_s_routes_are_problems() {
+async fn the_person_acts_refusals_on_obeya_s_routes_are_problems() {
     let r = rig().await;
     r.tracker.track("jules");
     let session = r.session().await;
@@ -6904,8 +6904,8 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
 /// Obeya's POST doors read their bodies through the size gate of
 /// `web.rs`, in the handlers behind `obeya_factory`: the route table
 /// names the dispatcher as their owner, so no text it reads reaches the
-/// answer, and the doors are proven here instead, in the running App, as
-/// the wizard's doors are in `wizard_api.rs` (#2197). The cap is read
+/// answer, and the doors are proven here instead, in the running App
+/// (#2197). The cap is read
 /// from its owner, `BODY_MAX`, not copied, and each body is padded to
 /// exactly its byte count: the cap passes, the cap and one is refused.
 /// The report door reads through the gate of its output, whose cap the
@@ -7889,8 +7889,8 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
                 .await
             }
         };
-        // A filing is refused at its first write, the wizard's, which says
-        // so in the wizard's words; a release press says Obeya's.
+        // A filing is refused at its first write, the person acts', which
+        // says so in their words; a release press says Obeya's.
         let says = if what == "file" {
             "GitHub does not accept your sign-in. Sign in again."
         } else {

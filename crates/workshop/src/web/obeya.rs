@@ -207,11 +207,12 @@ impl App {
                 self.obeya_comment(f, n, &person, req).await
             }
             (&Method::POST, ["ticket", n, "withdraw"]) => {
-                self.obeya_walk(f, n, "/wizard/withdraw", &person, req)
+                self.obeya_walk(f, n, ticket_acts::Walk::Withdraw, &person, req)
                     .await
             }
             (&Method::POST, ["ticket", n, "change"]) => {
-                self.obeya_walk(f, n, "/wizard/change", &person, req).await
+                self.obeya_walk(f, n, ticket_acts::Walk::Change, &person, req)
+                    .await
             }
             (&Method::POST, ["ticket", n, "text"]) => self.obeya_text(f, n, &person, req).await,
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
@@ -271,7 +272,7 @@ impl App {
             return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
         };
         let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
+        let env = ticket_acts::Env {
             kept: &self.obeya_kept,
             people: self.people(),
             store: &self.store,
@@ -280,7 +281,7 @@ impl App {
             access: o,
             now: now(),
         };
-        match wizard_api::triage(&env, person, f).await {
+        match ticket_acts::triage(&env, person, f).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
             Err(r) => {
@@ -1186,13 +1187,13 @@ impl App {
         json_answer(StatusCode::OK, &json!({ "ok": true, "said": said }))
     }
 
-    /// The wizard's checks of the person, with Obeya's access.
+    /// The person acts' checks of the person, with Obeya's access.
     async fn obeya_triage(&self, person: &auth::Person, f: &str) -> Option<bool> {
         let (Some(_), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return None;
         };
         let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
+        let env = ticket_acts::Env {
             kept: &self.obeya_kept,
             people: self.people(),
             store: &self.store,
@@ -1201,7 +1202,7 @@ impl App {
             access: o,
             now: now(),
         };
-        wizard_api::triage(&env, person, f).await.ok().flatten()
+        ticket_acts::triage(&env, person, f).await.ok().flatten()
     }
 
     /// `GET .../ticket/<n>`: the ticket page's view for the person, with the
@@ -1234,7 +1235,7 @@ impl App {
         };
         let free = v["lock"].is_null();
         let (withdraw, change) = triage.map_or((false, false), |triage| {
-            wizard_api::walk_back(&issue, &now_is, &person.login, triage)
+            ticket_acts::walk_back(&issue, &now_is, &person.login, triage)
         });
         v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
         let shown = rules::state(&now_is);
@@ -1694,17 +1695,17 @@ impl App {
     }
 
     /// `POST .../ticket/<n>/withdraw {"reason"}` and `.../change {"title",
-    /// "body"}`: the wizard's own withdraw and change, with its checks and
+    /// "body"}`: the person acts' withdraw and change, with their checks and
     /// Obeya's access, written with the person's token. The text of a
     /// change is the one the person pressed to save in their own chat. A
     /// change is refused while the ticket or its epic is being planned or
     /// built, as "Add to the ticket" is: its text is kept (A13). The answer
-    /// is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
+    /// is the person acts': `{"number","closed"}` or `{"number","changed"}`.
     async fn obeya_walk<B>(
         &self,
         f: &str,
         n: &str,
-        what: &str,
+        which: ticket_acts::Walk,
         person: &auth::Person,
         req: Request<B>,
     ) -> Response<Out>
@@ -1722,7 +1723,7 @@ impl App {
         };
         // A title or body change is a text change, as adding a point is,
         // and the text is kept while the work is planned or built (A13).
-        if what == "/wizard/change"
+        if which == ticket_acts::Walk::Change
             && let Err(r) = self.unfrozen(f, number)
         {
             return *r;
@@ -1731,8 +1732,8 @@ impl App {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // Only the fields of the press, so nothing else of the body reaches
-        // the wizard's route.
-        let asked = if what == "/wizard/withdraw" {
+        // the person acts.
+        let asked = if which == ticket_acts::Walk::Withdraw {
             json!({ "reason": asked["reason"] })
         } else {
             json!({ "title": asked["title"], "body": asked["body"] })
@@ -1743,7 +1744,7 @@ impl App {
             auth,
         };
         match self
-            .walk(&walk, t, setup, number, what, asked, person)
+            .walk(&walk, t, setup, number, which, asked, person)
             .await
         {
             Ok(v) => json_answer(StatusCode::OK, &v),
@@ -1805,7 +1806,7 @@ impl App {
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
         // Checked before anything is asked, as each ticket of a filing is.
-        if let Some(r) = wizard_api::point_refused(raw, &point) {
+        if let Some(r) = ticket_acts::point_refused(raw, &point) {
             return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
         let (t, setup, number) = match self.ticket_of(f, n) {
@@ -1819,7 +1820,7 @@ impl App {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
+        let env = ticket_acts::Env {
             kept: &self.obeya_kept,
             people: self.people(),
             store: &self.store,
@@ -1828,7 +1829,7 @@ impl App {
             access: o,
             now: now(),
         };
-        let r = wizard_api::append(&env, &setup.factory, number, &point, person).await;
+        let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
             if r.signed_out {
                 auth.end_login(&person.login);
@@ -1958,7 +1959,7 @@ impl App {
             .cloned()
             .ok_or(Outcome::NotFound)?;
         let key = self.hold_person(person);
-        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_WIZARD, move |h| {
+        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PERSON, move |h| {
             let mut w = h.ticket_writes(&tehas_ports::Actor::Person(key))?;
             write(w.as_mut())
         })
@@ -2008,7 +2009,7 @@ impl App {
 
     /// `POST .../file`: a ticket as the person, with its sub-tickets linked
     /// as sub-issues, in the release of the epic it joins or in the backlog.
-    /// Once per draft, as the wizard's filing is.
+    /// Once per draft.
     ///
     /// Into an epic, as the prototype's `fileDraft` has it, the tickets
     /// join the epic's own parts: one ticket is one sub-issue of the epic,
@@ -2045,7 +2046,7 @@ impl App {
         if !repos.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
         }
-        let env = wizard_api::Env {
+        let env = ticket_acts::Env {
             kept: &self.obeya_kept,
             people: self.people(),
             store: &self.store,
@@ -2071,7 +2072,7 @@ impl App {
         // one leaves no earlier one filed and unlinked.
         if let Some(r) = issues
             .iter()
-            .find_map(|(_, t, b)| wizard_api::secret_refused(t.trim(), b))
+            .find_map(|(_, t, b)| ticket_acts::secret_refused(t.trim(), b))
         {
             return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
@@ -2082,13 +2083,13 @@ impl App {
                 "title": t,
                 "body": b,
             });
-            let mut r = wizard_api::file(&env, &one, person).await;
+            let mut r = ticket_acts::file(&env, &one, person).await;
             if r.status != 200 {
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
-                // Only the wizard's wait is reworded: it gives a time.
-                if r.status == 409 && r.error() == Some(wizard_api::PRESS_WAITS) {
+                // Only the person acts' wait is reworded: it gives a time.
+                if r.status == 409 && r.error() == Some(ticket_acts::PRESS_WAITS) {
                     r.body = json!(problem_body(StatusCode::CONFLICT, FILING_UNDER_WAY, &()));
                 }
                 return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);

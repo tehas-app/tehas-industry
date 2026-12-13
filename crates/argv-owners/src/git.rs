@@ -1,8 +1,8 @@
 //! git's argv, in one place (IND-G5, #1978).
 //!
 //! A caller that runs git asks this to write the words: the program, then
-//! the arguments. A caller whose git is a setting (remanufacture's and the
-//! wizard's, which a test points at a fake) hands the program it was given
+//! the arguments. A caller whose git is a setting (remanufacture's, which a
+//! test points at a fake) hands the program it was given
 //! to [`with_program`], and its setting falls back to [`PROGRAM`].
 
 /// The git program a caller runs when nothing names another.
@@ -133,9 +133,9 @@ mod tests {
     }
 
     // The three crates that had no path to the owner before it moved here
-    // (#1978): millwright's read of a checkout's commit, remanufacture's
-    // reads of a clone and the wizard's refresh of its checkout, each
-    // pinned byte for byte to what it spelled before it asked this module.
+    // (#1978): millwright's read of a checkout's commit and remanufacture's
+    // reads of a clone, each pinned byte for byte to what it spelled before
+    // it asked this module.
 
     #[test]
     fn the_program_a_setting_falls_back_to_is_git() {
@@ -186,36 +186,6 @@ mod tests {
                     dir,
                     OsStr::new("rev-parse"),
                     OsStr::new("--is-shallow-repository")
-                ],
-            );
-        }
-    }
-
-    #[test]
-    fn the_wizard_refresh_keeps_its_words() {
-        for program in [PROGRAM, "/fake/git"] {
-            assert_eq!(
-                with_program(
-                    program,
-                    &[
-                        "-c",
-                        "credential.helper=",
-                        "clone",
-                        "--depth",
-                        "1",
-                        "https://example.test/o/r.git",
-                        "/w/r.tmp"
-                    ]
-                ),
-                [
-                    program,
-                    "-c",
-                    "credential.helper=",
-                    "clone",
-                    "--depth",
-                    "1",
-                    "https://example.test/o/r.git",
-                    "/w/r.tmp"
                 ],
             );
         }

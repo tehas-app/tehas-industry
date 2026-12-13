@@ -1,5 +1,5 @@
-//! A site over tehas's World shaped as GitHub answers the wizard's and
-//! Obeya's writes, so Obeya's samples hold as 1.x's GitHub gave them (I4
+//! A site over tehas's World shaped as GitHub answers Obeya's writes, so
+//! Obeya's samples hold as 1.x's GitHub gave them (I4
 //! slice 20b): a filing takes the next number GitHub would give, with
 //! GitHub's address, an edit answers GitHub's address, a mark is named by
 //! its label, and the debug output's read of a ticket can be set whole.

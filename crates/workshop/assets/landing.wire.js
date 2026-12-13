@@ -1,7 +1,7 @@
 // The landing page's one client. The page opens its live stream itself
 // (landing.js): the blocks that move each second are drawn by the server
 // and arrive as JSON, and that one reading parses here, at the edge, as
-// the ticket's press and the wizard's answer do in their wire modules.
+// the ticket's press does in its wire module.
 
 // What the stream's `second` event carries: the two blocks the server
 // drew, the line of requests in flight and the graph's body. The page

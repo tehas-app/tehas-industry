@@ -44,7 +44,7 @@ fn a_sign_out_is_told_once_with_the_sessions_login() {
 #[test]
 fn a_given_token_keeps_its_scope_and_a_deploy_credential_its_kind() {
     let ring = Keyring::new(|_: &PersonKey, _: Option<&str>| {});
-    let key = PersonKey::new("wizard");
+    let key = PersonKey::new("given");
     ring.give(
         key.clone(),
         Token::new(Secret::new("ghs_w"), At::new(5)),

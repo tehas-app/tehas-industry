@@ -5,7 +5,6 @@
 export const PARTS = ["head", "progress", "chat", "logbook"];
 
 export const SEND = "Send";
-export const WITHDRAW = "Withdraw";
 
 // What the page says when the workshop refuses its stream: the server's
 // own words, the title of the answer's problem (#2093; the kit's
@@ -75,20 +74,3 @@ export function takeFiles(held, chosen, rules) {
 // tickets and reloads. It starts hidden: only a person who showed it sees
 // it, and storage that cannot be read hides it.
 export const HIDE_KEY = "tehas.ticket.status-hidden";
-
-// The wizard's origin a framed page takes its session from: a plain
-// http or https origin, nothing more. Fail closed: a page runs under no
-// scheme but http and https, so a URL of another scheme is refused even
-// when the parser gives it an origin, as ftp does. A string is a plain
-// origin only when it is what the browser itself makes of it: the URL's
-// origin, byte for byte. A default port, a shorthand host like 0, an
-// empty port or a userinfo is not one, and neither is anything the URL
-// parser refuses.
-export function isOrigin(parent) {
-  try {
-    const u = new URL(parent);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === parent;
-  } catch (_) {
-    return false;
-  }
-}

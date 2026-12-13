@@ -24,17 +24,12 @@ use tehas_ports::{
     Report, Reports, Site, TicketKey, WorkItem,
 };
 
-/// What runs before each read of a ticket, with its number: a test's
-/// way to bring the World up to what another fake of it wrote.
-type Before = Box<dyn Fn(&World, u64) + Send + Sync>;
-
 /// What a [`Counted`] site and its boards share.
 #[derive(Default)]
 struct Shared {
     reads: Mutex<BTreeMap<u64, u32>>,
     slow: Mutex<Duration>,
     held: Mutex<bool>,
-    before: Mutex<Option<Before>>,
     /// The id a test gave a comment, by the World's id of it.
     names: Mutex<BTreeMap<String, String>>,
 }
@@ -52,14 +47,13 @@ impl Counted {
     pub fn new(world: &World) -> Counted {
         let shared: Arc<Shared> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
-        let w = world.clone();
         let s = Arc::clone(&shared);
         hooks.board = Some(Arc::new(
             move |site: &dyn Site, by: &tehas_ports::Actor, c| {
                 let inner = site.board(by, c)?;
                 Ok(Box::new(crate::ports_forward::PassBoard::new(
                     inner,
-                    counted(w.clone(), Arc::clone(&s)),
+                    counted(Arc::clone(&s)),
                 )))
             },
         ));
@@ -119,25 +113,16 @@ impl Counted {
             names.insert(w.as_str().to_owned(), id.clone());
         }
     }
-
-    /// Runs `f` before each read of a ticket.
-    pub fn before_read(&self, f: impl Fn(&World, u64) + Send + Sync + 'static) {
-        *self.shared.before.lock().unwrap() = Some(Box::new(f));
-    }
 }
 
 /// The counting, slowing and holding read of one ticket, for [`Counted`]'s
 /// board: its hook on [`crate::ports_forward::PassBoard`].
 fn counted(
-    world: World,
     shared: Arc<Shared>,
 ) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
     move |inner, key, ask| {
         if let TicketKey::Number(n) = key {
             *shared.reads.lock().unwrap().entry(n.get()).or_default() += 1;
-            if let Some(f) = &*shared.before.lock().unwrap() {
-                f(&world, n.get());
-            }
         }
         let slow = *shared.slow.lock().unwrap();
         std::thread::sleep(slow);
@@ -567,17 +552,15 @@ fn put_parts(world: &World, issues: &[Value]) {
     }
 }
 
-/// A site over another, for the wizard's calls as a person (I4 slice
+/// A site over another, for Obeya's calls as a person (I4 slice
 /// 20b): what GitHub says a person's standing is can be set apart from the
 /// World's account, since the World lets an account below `Write` close
 /// and mark nothing, where GitHub lets an author close their own issue and
-/// a triager close anyone's; a repository can be hidden from a person, as
-/// GitHub hides a private one; and the factory's tokens can come from
-/// another site, a real adapter's against a stand-in.
+/// a triager close anyone's; and a repository can be hidden from a person,
+/// as GitHub hides a private one.
 #[derive(Clone)]
 pub struct PersonSite {
     pass: Arc<crate::ports_forward::PassSite>,
-    tokens: Arc<Mutex<Option<Arc<dyn Site>>>>,
     standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
@@ -591,7 +574,6 @@ type After = Box<dyn FnOnce() + Send>;
 
 impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
-        let tokens: Arc<Mutex<Option<Arc<dyn Site>>>> = Arc::default();
         let standing: Arc<Mutex<Option<tehas_ports::Standing>>> = Arc::default();
         let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
@@ -610,20 +592,12 @@ impl PersonSite {
             }));
         }
         {
-            let tokens = Arc::clone(&tokens);
             let standing = Arc::clone(&standing);
             let fails = Arc::clone(&standing_fails);
             let logins = Arc::clone(&logins);
             hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
-                let tokens = match &*tokens.lock().unwrap() {
-                    Some(t) if matches!(by, tehas_ports::Actor::Ours(_)) => {
-                        Some(t.identity(by, c)?)
-                    }
-                    _ => None,
-                };
                 Ok(Box::new(PersonIdentity {
                     inner: site.identity(by, c)?,
-                    tokens,
                     standing: *standing.lock().unwrap(),
                     fails: fails.lock().unwrap().clone(),
                     logins: Arc::clone(&logins),
@@ -643,7 +617,6 @@ impl PersonSite {
         hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         PersonSite {
             pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
-            tokens,
             standing,
             standing_fails,
             facts,
@@ -655,12 +628,6 @@ impl PersonSite {
     /// Runs `f` once, right after the next read of a ticket.
     pub fn after_read(&self, f: impl FnOnce() + Send + 'static) {
         *self.after.lock().unwrap() = Some(Box::new(f));
-    }
-
-    /// The factory's tokens minted through `site`.
-    pub fn with_tokens(self, site: Arc<dyn Site>) -> PersonSite {
-        *self.tokens.lock().unwrap() = Some(site);
-        self
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.
@@ -696,7 +663,6 @@ impl PersonSite {
 
 struct PersonIdentity {
     inner: Box<dyn Identity + Send>,
-    tokens: Option<Box<dyn Identity + Send>>,
     standing: Option<tehas_ports::Standing>,
     fails: Option<tehas_ports::Outcome>,
     logins: Arc<std::sync::atomic::AtomicU32>,
@@ -734,20 +700,14 @@ impl Identity for PersonIdentity {
         self.inner.assignable(who)
     }
     fn token(&mut self, scope: tehas_ports::Scope) -> Got<tehas_ports::Token> {
-        match &mut self.tokens {
-            Some(t) => t.token(scope),
-            None => self.inner.token(scope),
-        }
+        self.inner.token(scope)
     }
     fn token_over(
         &mut self,
         scope: tehas_ports::Scope,
         projects: &[tehas_ports::ProjectName],
     ) -> Got<tehas_ports::Token> {
-        match &mut self.tokens {
-            Some(t) => t.token_over(scope, projects),
-            None => self.inner.token_over(scope, projects),
-        }
+        self.inner.token_over(scope, projects)
     }
     fn sign_in_link(&self, state: &tehas_ports::SignInState) -> Got<tehas_ports::WebLink> {
         self.inner.sign_in_link(state)

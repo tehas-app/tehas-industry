@@ -232,7 +232,7 @@ fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
     );
 }
 
-// --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
+// --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
 
 use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 
@@ -259,40 +259,40 @@ fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
 fn a_frame_code_is_used_once() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let id = a
-        .frame_take(Seat::Wizard, &code, VERIFIER, 1_010)
+        .frame_take(Seat::Obeya, &code, VERIFIER, 1_010)
         .expect("a frame session");
     assert_eq!(
-        a.frame_person(Seat::Wizard, &id, 1_020).unwrap().login,
+        a.frame_person(Seat::Obeya, &id, 1_020).unwrap().login,
         "jules"
     );
     assert_eq!(
-        a.frame_person(Seat::Wizard, &id, 1_020).unwrap().token(),
+        a.frame_person(Seat::Obeya, &id, 1_020).unwrap().token(),
         "gho_secret"
     );
-    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_011), None);
+    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_011), None);
 }
 
 #[test]
 fn a_frame_code_needs_its_verifier() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     let other = "x".repeat(43);
-    assert_eq!(a.frame_take(Seat::Wizard, &code, &other, 1_001), None);
+    assert_eq!(a.frame_take(Seat::Obeya, &code, &other, 1_001), None);
     // A wrong verifier uses the code up: no one gets to guess twice.
-    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_002), None);
+    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_002), None);
     // A verifier too short to be one is refused, even with its own challenge.
     let short = "abc";
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(short), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(short), 1_000)
         .unwrap();
-    assert_eq!(a.frame_take(Seat::Wizard, &code, short, 1_001), None);
+    assert_eq!(a.frame_take(Seat::Obeya, &code, short, 1_001), None);
     assert_eq!(
-        a.frame_take(Seat::Wizard, "not-a-code", VERIFIER, 1_001),
+        a.frame_take(Seat::Obeya, "not-a-code", VERIFIER, 1_001),
         None
     );
 }
@@ -301,17 +301,17 @@ fn a_frame_code_needs_its_verifier() {
 fn a_frame_code_is_dead_after_a_minute() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert_eq!(
-        a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000 + HANDOFF_TTL + 1),
+        a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000 + HANDOFF_TTL + 1),
         None
     );
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
     assert!(
-        a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000 + HANDOFF_TTL)
+        a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000 + HANDOFF_TTL)
             .is_some()
     );
 }
@@ -320,15 +320,15 @@ fn a_frame_code_is_dead_after_a_minute() {
 fn a_frame_session_ends_when_idle() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
-    let id = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_000).unwrap();
-    assert!(a.frame_person(Seat::Wizard, &id, 1_000 + IDLE).is_some());
+    let id = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000).unwrap();
+    assert!(a.frame_person(Seat::Obeya, &id, 1_000 + IDLE).is_some());
     assert!(
-        a.frame_person(Seat::Wizard, &id, 1_000 + 2 * IDLE + 1)
+        a.frame_person(Seat::Obeya, &id, 1_000 + 2 * IDLE + 1)
             .is_none()
     );
-    assert!(a.frame_person(Seat::Wizard, "nope", 1_000).is_none());
+    assert!(a.frame_person(Seat::Obeya, "nope", 1_000).is_none());
 }
 
 #[test]
@@ -336,17 +336,17 @@ fn sign_out_ends_frame_sessions() {
     let a = auth();
     let landing = a.session_for(jules(), 1_000).unwrap();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
-    let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001).unwrap();
+    let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     let other = Person::new("someone".into(), "gho_other".into());
     let code = a
-        .frame_code(Seat::Wizard, &other, &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &other, &challenge(VERIFIER), 1_000)
         .unwrap();
-    let theirs = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001).unwrap();
+    let theirs = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     a.sign_out(Some(&format!("{COOKIE}={landing}")));
-    assert!(a.frame_person(Seat::Wizard, &frame, 1_002).is_none());
-    assert!(a.frame_person(Seat::Wizard, &theirs, 1_002).is_some());
+    assert!(a.frame_person(Seat::Obeya, &frame, 1_002).is_none());
+    assert!(a.frame_person(Seat::Obeya, &theirs, 1_002).is_some());
     assert!(
         a.person(Some(&format!("{COOKIE}={landing}")), 1_002)
             .is_none()
@@ -357,61 +357,13 @@ fn sign_out_ends_frame_sessions() {
 fn a_frame_session_is_no_cookie_session() {
     let a = auth();
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
-    let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001).unwrap();
+    let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
     assert!(
         a.person(Some(&format!("{COOKIE}={frame}")), 1_002)
             .is_none()
     );
-}
-
-#[test]
-fn the_wizard_key_is_compared_whole_and_never_shown() {
-    let w = workshop_auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
-    assert!(w.admits(Some("k-secret")));
-    for bad in [
-        None,
-        Some(""),
-        Some("k-secre"),
-        Some("k-secret "),
-        Some("K-SECRET"),
-    ] {
-        assert!(!w.admits(bad), "{bad:?}");
-    }
-    assert!(!format!("{w:?}").contains("k-secret"));
-}
-
-#[test]
-fn a_frame_code_and_session_belong_to_one_seat() {
-    let a = auth();
-    let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
-        .unwrap();
-    // The wrong seat uses the code up, as a wrong verifier does.
-    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
-    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001), None);
-    let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
-        .unwrap();
-    let id = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
-    assert_eq!(
-        a.frame_person(Seat::Obeya, &id, 1_002).unwrap().login,
-        "jules"
-    );
-    assert!(a.frame_person(Seat::Wizard, &id, 1_002).is_none());
-    assert!(a.frame_alive(Seat::Obeya, &id, 1_002));
-    assert!(!a.frame_alive(Seat::Wizard, &id, 1_002));
-    // Ending it takes its own seat too, and ends that one session alone.
-    let code = a
-        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
-        .unwrap();
-    let other = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001).unwrap();
-    assert!(!a.frame_end(Seat::Wizard, &id));
-    assert!(a.frame_end(Seat::Obeya, &id));
-    assert!(!a.frame_end(Seat::Obeya, &id));
-    assert!(a.frame_person(Seat::Obeya, &id, 1_003).is_none());
-    assert!(a.frame_person(Seat::Obeya, &other, 1_003).is_some());
 }
 
 // --- A factory site (spec 2026-11-08-host-bridge.md) -------------------------
@@ -732,13 +684,13 @@ fn a_hand_off_and_a_frame_walk_on_counting_ids() {
     assert_eq!(chat, hid(4));
     assert_eq!(back, "/acme-web/ticket/7");
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_003)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_003)
         .unwrap();
     assert_eq!(code, hid(5));
-    let frame = a.frame_take(Seat::Wizard, &code, VERIFIER, 1_004).unwrap();
+    let frame = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_004).unwrap();
     assert_eq!(frame, hid(6));
     assert_eq!(
-        a.frame_person(Seat::Wizard, &frame, 1_005).unwrap().login,
+        a.frame_person(Seat::Obeya, &frame, 1_005).unwrap().login,
         "jules"
     );
 }
@@ -758,8 +710,7 @@ fn a_source_without_ids_stops_the_flows_that_need_one() {
     );
     assert!(a.session_for(jules(), 1_000).is_err());
     assert_eq!(
-        a.frame_code(Seat::Wizard, &jules(), "c", 1_000)
-            .unwrap_err(),
+        a.frame_code(Seat::Obeya, &jules(), "c", 1_000).unwrap_err(),
         "no ids left"
     );
 }
@@ -825,11 +776,11 @@ fn a_source_that_runs_out_stops_each_flow_and_keeps_nothing() {
     // empty id. The code is used up.
     let a = few(1);
     let code = a
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), 1_000)
+        .frame_code(Seat::Obeya, &jules(), &challenge(VERIFIER), 1_000)
         .unwrap();
-    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
-    assert!(a.frame_person(Seat::Wizard, "", 1_001).is_none());
-    assert_eq!(a.frame_take(Seat::Wizard, &code, VERIFIER, 1_001), None);
+    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001), None);
+    assert!(a.frame_person(Seat::Obeya, "", 1_001).is_none());
+    assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001), None);
 }
 
 /// Checks the ids' form, that 32 of them from four `Auth`s all differ, and

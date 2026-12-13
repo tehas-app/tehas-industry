@@ -30,11 +30,10 @@ fn kept(fragment: Value) -> Kept {
     Kept { at: NOW, fragment }
 }
 
-/// Industry's answer with the wizard and the Releases view in the menu.
+/// Industry's answer with the Releases view in the menu.
 fn answer() -> Value {
     bridge_answer(
         true,
-        Some("http://wizard.example.org/f/acme-web"),
         Some("http://industry.example.org/factory/acme-web/releases"),
         NOW,
     )
@@ -91,10 +90,10 @@ fn a_good_fragment_is_read_and_anything_else_is_not() {
 #[test]
 fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
     let v = merged(good());
-    assert_eq!(ids(&v), ["ticket", "releases", "obeya"], "{v}");
+    assert_eq!(ids(&v), ["releases", "obeya"], "{v}");
     // tehas 1.0's bridge takes `open`, so Obeya's is passed on.
     assert_eq!(
-        v["menu"][2],
+        v["menu"][1],
         json!({"id": "obeya", "label": "Obeya",
                "url": "http://obeya.example.org/f/acme-web/", "open": "page"})
     );
@@ -111,7 +110,7 @@ fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
         assert_eq!(v[k], answer()[k], "{k}");
     }
     // Industry gave no menu: Obeya's item is the menu.
-    let bare = bridge_answer(false, None, None, NOW);
+    let bare = bridge_answer(false, None, NOW);
     let v = fragment::merge(bare, Some(&kept(good())), OBEYA, FACTORY, NOW);
     assert_eq!(ids(&v), ["obeya"], "{v}");
 }
@@ -131,7 +130,7 @@ fn an_open_tehas_knows_is_kept_and_any_other_is_left_out() {
     let at = |open: Value, opens: &[String]| {
         let mut f = good();
         f["menu"][0]["open"] = open;
-        fragment::merge_as(answer(), Some(&kept(f)), OBEYA, FACTORY, NOW, opens)["menu"][2].clone()
+        fragment::merge_as(answer(), Some(&kept(f)), OBEYA, FACTORY, NOW, opens)["menu"][1].clone()
     };
     assert_eq!(at(json!("dock"), &opens)["open"], "dock");
     // An `open` tehas does not know, or none: the item without it.
@@ -236,7 +235,7 @@ fn each_broken_item_is_left_out_alone() {
         ),
     ] {
         let v = merged(f);
-        assert_eq!(ids(&v), ["ticket", "releases"], "{why}: {v}");
+        assert_eq!(ids(&v), ["releases"], "{why}: {v}");
         assert_eq!(v["ticketNotes"].as_array().unwrap().len(), 2, "{why}: {v}");
     }
     // Only the factory's own address: never a chat's, a view's or a
@@ -248,11 +247,7 @@ fn each_broken_item_is_left_out_alone() {
         "http://obeya.example.org/f/acme-web/?view=milestones",
         "http://obeya.example.org/f/acme-web/#m-3",
     ] {
-        assert_eq!(
-            ids(&merged(item("url", json!(url)))),
-            ["ticket", "releases"],
-            "{url}"
-        );
+        assert_eq!(ids(&merged(item("url", json!(url)))), ["releases"], "{url}");
     }
     // A second item, or one after a broken one, is not taken.
     let mut f = good();
@@ -261,7 +256,7 @@ fn each_broken_item_is_left_out_alone() {
         {"id": "obeya", "label": "Obeya", "url": format!("{OBEYA}/f/{FACTORY}/")},
         {"id": "more", "label": "More", "url": format!("{OBEYA}/f/{FACTORY}/")}
     ]);
-    assert_eq!(ids(&merged(f)), ["ticket", "releases", "obeya"]);
+    assert_eq!(ids(&merged(f)), ["releases", "obeya"]);
 }
 
 #[test]
@@ -270,19 +265,17 @@ fn four_items_are_the_most_and_obeya_takes_no_ones_place() {
     a["menu"].as_array_mut().unwrap().extend([
         json!({"id": "a", "label": "A", "url": "http://a.example/"}),
         json!({"id": "b", "label": "B", "url": "http://b.example/"}),
+        json!({"id": "c", "label": "C", "url": "http://c.example/"}),
     ]);
     let v = fragment::merge(a.clone(), Some(&kept(good())), OBEYA, FACTORY, NOW);
-    assert_eq!(ids(&v), ["ticket", "releases", "a", "b"], "{v}");
+    assert_eq!(ids(&v), ["releases", "a", "b", "c"], "{v}");
     // The notes still go.
     assert_eq!(v["ticketNotes"].as_array().unwrap().len(), 2);
     a["menu"].as_array_mut().unwrap().truncate(2);
     a["menu"][1]["id"] = json!("obeya");
     let v = fragment::merge(a, Some(&kept(good())), OBEYA, FACTORY, NOW);
-    assert_eq!(ids(&v), ["ticket", "obeya"], "{v}");
-    assert_eq!(
-        v["menu"][1]["url"],
-        "http://industry.example.org/factory/acme-web/releases"
-    );
+    assert_eq!(ids(&v), ["releases", "obeya"], "{v}");
+    assert_eq!(v["menu"][1]["url"], "http://a.example/");
 }
 
 #[test]
@@ -433,7 +426,7 @@ fn the_typed_form_answers_the_sample_as_the_loose_reads_do() {
         t.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         [NOTE_TEXTS[0], NOTE_TEXTS[1]]
     );
-    let empty = bridge_answer(false, None, None, NOW);
+    let empty = bridge_answer(false, None, NOW);
     let v = fragment::merge(empty, Some(&k), obeya, FACTORY, NOW);
     assert_eq!(
         v["menu"],
@@ -453,7 +446,7 @@ fn the_typed_form_answers_the_sample_as_the_loose_reads_do() {
 
 #[test]
 fn a_broken_fragment_is_refused_typed_as_the_loose_read_refuses_it() {
-    let bare = bridge_answer(false, None, None, NOW);
+    let bare = bridge_answer(false, None, NOW);
     // Not of this version, not for this factory, not an object: the typed
     // form answers nothing, and merge leaves the answer as it is.
     let mut no_version = good();
@@ -521,7 +514,7 @@ fn the_sample_fragment_is_taken_whole() {
     });
     let body = serde_json::to_vec(&fragment).unwrap();
     let k = fragment::read(&body, FACTORY, NOW).expect("read");
-    let empty = bridge_answer(false, None, None, NOW);
+    let empty = bridge_answer(false, None, NOW);
     let merged = fragment::merge(empty, Some(&k), obeya, FACTORY, NOW);
     assert_eq!(merged["menu"].as_array().map(Vec::len), Some(1));
     assert_eq!(merged["menu"][0]["url"], fragment["menu"][0]["url"]);
@@ -555,7 +548,7 @@ fn the_bridge_fragment_sample_keeps_its_menu_item_until_the_room_is_framed() {
     let obeya = "http://obeya.tehas";
     let k = fragment::read(&body, FACTORY, NOW).expect("the sample reads");
     let merged = fragment::merge(
-        bridge_answer(false, None, None, NOW),
+        bridge_answer(false, None, NOW),
         Some(&k),
         obeya,
         FACTORY,

@@ -4,8 +4,8 @@
 //! view, and the queue rule's ranking handed to the factory by `tehas order
 //! set` (`Orders`). No label of order is written or read here. The
 //! milestones went to tehas's ports in I4 slice 19 (`crate::milestones`),
-//! and the wizard's and Obeya's reads and writes as a person in slice 20b
-//! (the workshop's `wizard_api`), so no GitHub client is held here. No
+//! and Obeya's reads and writes as a person in slice 20b (the workshop's
+//! `ticket_acts`), so no GitHub client is held here. No
 //! token is put in a URL, a log line or an error.
 
 use std::collections::{BTreeMap, BTreeSet};

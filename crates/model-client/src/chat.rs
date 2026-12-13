@@ -1,5 +1,5 @@
-//! A chat with tools: one chat completion, not streaming. The wizard and the
-//! workshop's assistant ask this way.
+//! A chat with tools: one chat completion, not streaming. The workshop's
+//! assistant asks this way.
 //!
 //! A caller gives [`Message`]s and [`Tool`]s in industry's terms: the words
 //! of the chat-completions wire, the roles and the call fields, are written

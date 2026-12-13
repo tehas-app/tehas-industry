@@ -51,7 +51,7 @@ pub const CALLS_PER_ROUND: usize = 3;
 /// How many presses one turn may propose.
 pub const PROPOSALS_MAX: usize = 3;
 /// The longest title a proposed change takes, in characters, as GitHub and
-/// the wizard take it.
+/// the person acts take it.
 pub const EDIT_TITLE_MAX: usize = 256;
 /// The longest text a proposed change takes, in bytes.
 pub const EDIT_BODY_MAX: usize = 60_000;
