@@ -19,7 +19,7 @@ const ASSET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const COMPONENT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 /// What `tehas plugin --json` prints with an adapter row: the row as the
-/// plugin of kind `adapter` in `plugins`, as the v2.1.0-beta.3 kit prints
+/// plugin of kind `adapter` in `plugins`, as the vendored kit prints
 /// it (#2506). `None` prints no such plugin: the factory reports no row.
 fn plugin_answer(adapter: Option<Value>) -> Output {
     let mut v = json!({

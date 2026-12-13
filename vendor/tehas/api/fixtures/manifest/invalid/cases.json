@@ -29,8 +29,11 @@
   "driver-no-timeout.json": [
     "timeout is missing: a driver runs, and a run has seconds"
   ],
+  "entry-script.json": [
+    "views[0].entry \"dist/view/map.js\": expected an HTML page under dist/view/, a .html file the host frames"
+  ],
   "entry-shared.json": [
-    "views[1]: the entry dist/view/map.js is the view map's too"
+    "views[1]: the entry dist/view/map.html is the view map's too"
   ],
   "every-bare.json": [
     "asks: every:6: every: 6 has no unit, and means every:6h"

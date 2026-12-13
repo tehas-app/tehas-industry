@@ -72,3 +72,8 @@ setting TEHAS_ADAPTER_UPSTREAM
 setting TEHAS_ADAPTER_UPSTREAM_CERT
 setting TEHAS_ADAPTER_UPSTREAM_CERT_KEY
 setting TEHAS_ADAPTER_UPSTREAM_SPKI
+flag setup --upstream
+flag setup --upstream-cert
+flag setup --upstream-cert-key
+flag setup --upstream-spki
+setting TEHAS_BOT_LOGIN

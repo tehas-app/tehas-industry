@@ -21,7 +21,7 @@ interface types {
     refused(string),
     /// No such file, commit, module or export.
     missing(string),
-    /// The run's read, token or module budget is spent.
+    /// The run's read, token, module or host-call budget is spent.
     budget(string),
     /// An answer or a write over its cap.
     too-large(string),

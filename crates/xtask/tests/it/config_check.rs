@@ -427,13 +427,14 @@ fn past_the_kit(dir: &testing::TestDir, instance: &str, factory: &str) {
     .unwrap();
 }
 
-/// The vendored kit is the one whose words open the upstream and do not
-/// open the login's line: the render of a factory past the kit writes the
-/// four lines under the comment that names the certificate, and no login
-/// line anywhere. A kit that does not know the line's word refuses to load
-/// a file that holds it, so the render gives it none until the word comes.
+/// The vendored kit is the one whose words open the upstream and the
+/// login's line: the render of a factory past the kit opens the block to
+/// its five lines, the login the command's stand-in under the comment
+/// that names it. The closed path, four lines and no login line
+/// anywhere, is held by the render's own laws in src/config_check.rs,
+/// which open and close the word by hand.
 #[test]
-fn the_render_of_a_factory_past_the_kit_writes_the_four_lines_and_no_login() {
+fn the_render_of_a_factory_past_the_kit_writes_the_five_lines_and_the_stand_in() {
     let dir = checkout(&["example-org"]);
     past_the_kit(&dir, "example-org", "web");
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
@@ -443,7 +444,8 @@ fn the_render_of_a_factory_past_the_kit_writes_the_four_lines_and_no_login() {
     let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
     assert!(
         env.contains(
-            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+            "# Set by industry: the gateway's adapter listener, its pins, \
+             the client certificate and the login its tokens act as.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"
         ),
         "{env}"
@@ -452,7 +454,10 @@ fn the_render_of_a_factory_past_the_kit_writes_the_four_lines_and_no_login() {
         env.contains("TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n"),
         "{env}"
     );
-    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(
+        env.contains("TEHAS_BOT_LOGIN=\"industry-app-stand-in[bot]\"\n"),
+        "{env}"
+    );
     assert!(
         env.ends_with("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"),
         "{env}"

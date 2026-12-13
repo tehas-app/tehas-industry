@@ -304,8 +304,18 @@ impl Run<'_> {
     }
 
     /// `tehas labels` by the path the host's units name, rather than by whatever
-    /// `tehas` the calling account has on its PATH.
+    /// `tehas` the calling account has on its PATH. With an upstream named, as
+    /// the loaded settings name it, the step makes none, says why in the setup
+    /// run's words, and is done.
     fn run_labels(&self) -> bool {
+        let upstream = std::env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+        if tehas_core::settings::load::names_upstream(&upstream) {
+            say(&format!(
+                "labels: no labels made: {}",
+                crate::setup::LABELS_LEFT_OUT
+            ));
+            return true;
+        }
         let tehas = self.host.home.join("bin/tehas");
         if !executable(&tehas) {
             tell(&format!("labels: {} is not installed", tehas.display()));
@@ -488,7 +498,7 @@ fn cycle_token_pushes(host: &Host) -> bool {
         return true;
     };
     let proof = push::prove(&host.home, &tree, &mut push::Real);
-    let lines = push::lines(&proof, &push::repo());
+    let lines = push::lines(&proof, &push::repo(), crate::github::names_upstream());
     if proof.starts() {
         lines.iter().for_each(|l| say(l));
     } else {

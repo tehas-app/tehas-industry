@@ -20,11 +20,18 @@ fn kit_words() -> Vec<&'static str> {
         .collect()
 }
 
+/// The vendored kit's tag, read from the PIN the pull wrote, so a
+/// factory built as of the kit's release names the tag the folder holds
+/// at every pin.
+fn kit_pin() -> &'static str {
+    include_str!("../../../../vendor/tehas/PIN").trim()
+}
+
 /// A factory of the vendored kit's release: its `tehas api --json` lists
 /// exactly the words of the kit's `api/features.txt`.
 fn kit_factory() -> crate::Api {
     crate::Api::parse(
-        &serde_json::json!({"api": 1, "tehas": "v2.1.0-beta.3", "repo": "acme/acme-web", "features": kit_words()})
+        &serde_json::json!({"api": 1, "tehas": kit_pin(), "repo": "acme/acme-web", "features": kit_words()})
             .to_string(),
     )
     .unwrap()
@@ -82,7 +89,7 @@ fn every_word_of_needed_is_named_once() {
     }
 }
 
-/// The vendored v2.1.0-beta.3 kit lists the adapter upstream's word
+/// The vendored kit, at the tag its PIN names, lists the adapter upstream's word
 /// (#1773), so the push writes the four `TEHAS_ADAPTER_UPSTREAM*` lines for
 /// a factory that names an upstream. The word is in no list of industry's,
 /// as a factory that has it is managed on the upstream path alone and

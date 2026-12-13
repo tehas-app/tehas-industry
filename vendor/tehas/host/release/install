@@ -1,7 +1,10 @@
 #!/bin/sh
-# Install tehas on this host from a release, as root:
+# Install tehas on this host from a release, as root. This is the installer
+# inside the release, at host/release/install; host/release/get is what a
+# person runs: it downloads the release, checks it, extracts this script from
+# the checked tarball and runs it:
 #
-#   curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- <user>
+#   curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- <user>
 #
 # It downloads the newest release (or the one --version names), checks the
 # tarball against its .sha256 and its minisign signature with the key written
@@ -10,10 +13,6 @@
 # is missing, puts the release in ~<user>/tehas/versions/<version>, points
 # ~<user>/tehas/current at it and gives both to the user. What is left is
 # `tehas setup`, as that user.
-#
-# Until the repository is public, a download needs a token, so download the
-# three files of a release by hand (gh release download <tag> --pattern
-# 'tehas-*') and pass their directory with --from.
 #
 # Usage: install [--version vX.Y.Z[-beta.N]] [--from <dir>] [--repo owner/name]
 #                [--no-bootstrap] [<upstream options>] <user>

@@ -9986,7 +9986,7 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
 }
 
 /// The plugin rows of the vendored kit's `api/settings-rules.json`: the
-/// signed tehas v2.1.0-beta.3 kit carries them, so the fixture the alpha
+/// signed kit at its pin carries them, so the fixture the alpha
 /// kit needed is gone and this seam reads the kit's file (#1760). The
 /// pushed lines must hold the shapes these rules check, since the factory
 /// loads the file industry writes.

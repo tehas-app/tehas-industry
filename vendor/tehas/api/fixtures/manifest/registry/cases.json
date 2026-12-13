@@ -136,7 +136,7 @@
       "driver is missing: only a run has seconds to give"
     ]
   },
-  "tehas-plugin-mattpocock-skills.tehas-plugin.json": {
+  "mattpocock-skills.tehas-plugin.json": {
     "verdict": "accept",
     "asks": [
       "skill:grill",

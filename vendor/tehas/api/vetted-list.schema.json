@@ -131,8 +131,8 @@
               },
               "version": {
                 "type": "string",
-                "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
-                "description": "The release the commit is: its tag without the v, <major>.<minor>.<patch>, written as the manifest's version is and equal to it at the commit. The reader binds a repository's version to the first commit it sees for it and refuses the version at another commit, a moved tag. It measures a grant only against the highest release of the same plugin it took below this one on the same <major>.<minor>: a grant that release did not ask, new or dropped in a patch, needs a minor bump."
+                "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})(-(beta|rc)\\.(0|[1-9][0-9]{0,8}))?$",
+                "description": "The release the commit is: its tag without the v, <major>.<minor>.<patch>, with at most one lower-case pre-release suffix, -rc.N or -beta.N. When it carries none it is written as the manifest's version is and equal to it at the commit. The reader binds a repository's version to the first commit it sees for it and refuses the version at another commit, a moved tag. It measures a grant only against the highest release of the same plugin it took below this one on the same <major>.<minor>, a pre-release sorting below its release and beta below rc: a grant that release did not ask, new or dropped in a patch, needs a minor bump."
               },
               "dist_sha256": {
                 "type": "string",
