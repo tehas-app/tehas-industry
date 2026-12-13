@@ -5331,9 +5331,12 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The tag of the vendored kit, at and after which a release takes the
-/// upstream (first the content beta v2.1.0-beta.3, whose part E carries
-/// the plugins slice's options).
+/// The tag of the vendored kit, read from its PIN and never as a literal.
+/// It names two things, and the kit's pull moves both. It is the upstream
+/// floor: the tag at and after which a release takes the upstream, the
+/// first whose part E carries the plugins slice's options. And it is the
+/// tag the update module under `vendor/tehas/console/ops/src/update/` was
+/// read at, whose bytes the same-tag laws keep in `UPDATE_PINS`.
 fn kit_tag() -> &'static str {
     include_str!("../../../../vendor/tehas/PIN").trim()
 }
