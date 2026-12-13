@@ -7824,6 +7824,1218 @@ fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
     );
 }
 
+// --- The create's rerun at its tag, on the factory's own installer (#2701) --
+
+/// tehas's release tag as the pull step pinned it: what the factory's own
+/// scripts are vendored at, named here from the vendored file and never
+/// as a literal.
+fn pinned_tag() -> &'static str {
+    include_str!("../../../../vendor/tehas/PIN").trim()
+}
+
+/// The installer the create runs on every run, as the pull step vendored
+/// it from the pinned release's tarball. The laws of this section read the
+/// factory's own bytes: a comment or a fixture of these tests would pin
+/// nothing, since it is the script on the machine that a rerun must pass.
+const VENDORED_INSTALLER: &str = include_str!("../../../../vendor/tehas/host/release/install");
+
+/// What the vendored installer's argument loop accepts: every long option
+/// its `case` names, the ones among them that read a second argument as
+/// their value, and whether its one positional arm assigns the user.
+fn installer_parses(script: &str) -> (Vec<String>, Vec<String>, bool) {
+    let start = script
+        .lines()
+        .position(|l| l.trim() == "while [ \"$#\" -gt 0 ]; do")
+        .expect("the installer parses its arguments in a loop");
+    let mut parsed = Vec::new();
+    let mut takes_value = Vec::new();
+    let mut user_last = false;
+    for line in script.lines().skip(start + 1) {
+        let line = line.trim();
+        if line == "done" {
+            break;
+        }
+        let Some((labels, rest)) = line.split_once(')') else {
+            continue;
+        };
+        for label in labels.split('|').map(|l| l.trim()) {
+            if label.starts_with("--") {
+                parsed.push(label.to_owned());
+                if rest.contains("$2") {
+                    takes_value.push(label.to_owned());
+                }
+            }
+        }
+        if labels.trim() == "*" && rest.contains("user=$1") {
+            user_last = true;
+        }
+    }
+    (parsed, takes_value, user_last)
+}
+
+/// The argv the create gives its installer is one the vendored installer
+/// parses: `sh`, the installer, `--version` and `--from` with their
+/// values, then any further option the script's loop names with its
+/// value, and the user last and once.
+fn holds_the_create_argv(
+    argv: &[String],
+    tag: &str,
+    user: &str,
+    parsed: &[String],
+    takes_value: &[String],
+) {
+    assert!(argv.len() >= 7, "{argv:?}");
+    assert_eq!(
+        argv[0], "sh",
+        "the create runs the installer with sh: {argv:?}"
+    );
+    assert!(
+        argv[1].ends_with("/install"),
+        "the create runs the release's own installer: {argv:?}"
+    );
+    assert_eq!(argv[2], "--version", "{argv:?}");
+    assert_eq!(
+        argv[3], tag,
+        "the create names the tag it installs: {argv:?}"
+    );
+    assert_eq!(argv[4], "--from", "{argv:?}");
+    assert!(!argv[5].starts_with('-'), "--from takes a value: {argv:?}");
+    for name in ["--version", "--from"] {
+        assert!(
+            takes_value.iter().any(|o| o == name),
+            "the vendored installer reads no value for {name}"
+        );
+    }
+    let mut at = 6;
+    while at < argv.len() && argv[at] != user {
+        let word = &argv[at];
+        assert!(
+            word.starts_with("--") && parsed.iter().any(|o| o == word),
+            "{word} is no option of the vendored installer: {argv:?}"
+        );
+        if takes_value.iter().any(|o| o == word) {
+            assert!(at + 2 <= argv.len(), "{word} is given no value: {argv:?}");
+            assert!(
+                !argv[at + 1].starts_with('-'),
+                "{word} takes a value: {argv:?}"
+            );
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    assert_eq!(
+        &argv[at..],
+        &[user.to_owned()],
+        "the user is last: {argv:?}"
+    );
+    assert!(
+        argv[..at].iter().all(|w| w != user),
+        "the user comes once, at the end: {argv:?}"
+    );
+}
+
+/// The argv the create gives the installer of a machine already at `tag`,
+/// on the adapter upstream's path: the installer step the create really
+/// ran, its four values byte for byte the values of the pushed
+/// instance.env, as the at_its_tag laws hold them.
+fn on_the_path_installer_argv(tag: &str) -> Vec<String> {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+    publish_signed(&fake, tag);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    run_create(&fake, &d, &s).unwrap();
+    let install = format!("{RELEASE_FOLDER}/install");
+    let mut argv = argv_of(&fake, &install);
+    assert_eq!(argv.len(), 1, "the create ran the installer once");
+    argv.pop().unwrap()
+}
+
+/// The same argv off the path: the create's own steps with no upstream to
+/// give, plain before the user.
+fn plain_installer_argv(tag: &str) -> Vec<String> {
+    let steps = release_steps(
+        &machine(),
+        Path::new(RELEASE_FOLDER),
+        tag,
+        None,
+        RELEASE_WORK,
+    )
+    .unwrap();
+    let run = run_of(&steps[3]);
+    std::iter::once(run.cmd.program().to_owned())
+        .chain(run.cmd.args().iter().cloned())
+        .collect()
+}
+
+/// A create installs the release on every run, so a machine already at
+/// the tag takes the installer's argument list again: every option the
+/// create gives must be one the factory's own installer parses at the
+/// pinned tag, `--version` and `--from` must take values there, and the
+/// user must stand last, which is where that script reads its one
+/// positional word. The proof is the vendored bytes: the create builds the
+/// argv on the path with the four values and off it plain, and the loop of
+/// the script names exactly the options these two call.
+#[test]
+fn the_vendored_installer_takes_every_word_the_create_gives_it() {
+    let tag = pinned_tag();
+    let (parsed, takes_value, user_last) = installer_parses(VENDORED_INSTALLER);
+    assert!(
+        user_last,
+        "the vendored installer reads its one positional word as the user"
+    );
+    let on_the_path = on_the_path_installer_argv(tag);
+    let plain = plain_installer_argv(tag);
+    holds_the_create_argv(&on_the_path, tag, "tehas", &parsed, &takes_value);
+    holds_the_create_argv(&plain, tag, "tehas", &parsed, &takes_value);
+    for option in [
+        "--upstream",
+        "--upstream-spki",
+        "--upstream-cert",
+        "--upstream-cert-key",
+    ] {
+        assert!(
+            on_the_path.iter().any(|w| w == option),
+            "a create on the path gives no {option}: {on_the_path:?}"
+        );
+        assert!(
+            parsed.iter().any(|o| o == option) && takes_value.iter().any(|o| o == option),
+            "the vendored installer does not read {option} as an option with a value"
+        );
+        assert!(
+            !plain.iter().any(|w| w == option),
+            "a create off the path gives {option}: {plain:?}"
+        );
+    }
+}
+
+/// A `printf` line for a stub command's log, then its answer. Every stub
+/// logs its arguments under `$STUB_LOG` and ends 0, so an installer run
+/// under real sh finds what a root machine holds, and the law can read
+/// what it called.
+fn installer_stub(name: &str, answer: &str) -> String {
+    format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$STUB_LOG/{name}.log\"\n{answer}")
+}
+
+/// The stub commands an installer run under real sh meets besides its
+/// own tools. `id` answers root and the factory's group, `getent` answers
+/// the home the law set in `$STUB_HOME`, and `minisign` accepts, so the
+/// installer needs no package install of its own. The rest only log:
+/// nothing under the home is owned by anyone but the test's user, nothing
+/// is installed and nothing is restarted by these runs. The user and
+/// package commands belong to the release's `bootstrap.sh`, a stub here;
+/// the ones left in the PATH only answer, so a call reaches the log and
+/// never the machine.
+fn write_installer_stubs(stubs: &Path) {
+    let by_name: [(&str, &str); 8] = [
+        (
+            "id",
+            "case \"$1\" in\n  -u) echo 0 ;;\n  -gn) echo tehas ;;\nesac\n",
+        ),
+        (
+            "getent",
+            "echo \"tehas:x:9000:9000::/$STUB_HOME:/usr/sbin/nologin\"\n",
+        ),
+        ("chown", ""),
+        ("minisign", ""),
+        ("apt-get", ""),
+        ("useradd", ""),
+        ("systemctl", ""),
+        ("usermod", ""),
+    ];
+    for (name, answer) in by_name {
+        let file = stubs.join(name);
+        std::fs::write(&file, installer_stub(name, answer)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Every path under `dir`, by its name below `dir`: directories by a key
+/// ending in `/`, symbolic links by the target they name, regular files by
+/// their bytes. The state a rerun is asked to leave where the first run
+/// left it.
+fn state_under(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(at) = walk.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry
+                .path()
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let file_type = entry.file_type().unwrap();
+            if file_type.is_dir() {
+                out.insert(format!("{name}/"), Vec::new());
+                walk.push(entry.path());
+            } else if file_type.is_symlink() {
+                let link = format!(
+                    "link:{}",
+                    std::fs::read_link(entry.path()).unwrap().display()
+                );
+                out.insert(name, link.into_bytes());
+            } else {
+                out.insert(name, std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A create installs the release on every run, so the installer runs
+/// again over an installed release: the rerun must converge to the same
+/// state. The proof is the vendored script run twice under real sh, with
+/// the create's own argv, a PATH of stub commands where root's `id`, the
+/// user's `getent` and every command that could reach the machine live,
+/// and the user's home a tree of the test: after run 2, `current` is a
+/// link to `versions/<tag>`, `versions/<tag>` holds exactly the files of
+/// run 1 with the same bytes, its `VERSION` naming the tag among them,
+/// `state/release-history` differs from run 1 by one more line naming the
+/// same tag, which is what the update's `last_three` skips, and no other
+/// path under the home differs. The release's own `bootstrap.sh` is a
+/// stub in this law, which sees it called once per run with the same
+/// arguments and nothing of what it does to the host: the guards that
+/// make its user and package steps skip or redo to the same end are the
+/// claim of the law of its root part, which reads the vendored bytes.
+#[test]
+fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
+    let tag = pinned_tag();
+    let argv = on_the_path_installer_argv(tag);
+    let sandbox = testing::TestDir::new("industry-installer-rerun");
+    let stubs = sandbox.join("stubs");
+    let logs = sandbox.join("logs");
+    let tmp = sandbox.join("tmp");
+    let home = sandbox.join("home");
+    let from = sandbox.join("from");
+    let build = sandbox.join("build");
+    for dir in [&stubs, &logs, &tmp, &home, &from, &build] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    write_installer_stubs(&stubs);
+    // The small release the installer unpacks: VERSION names the tag,
+    // bootstrap.sh is the release's own stub, and one file beside them
+    // gives the byte-for-byte claim of versions/<tag> something to hold.
+    let top = build.join(format!("tehas-{tag}"));
+    std::fs::create_dir_all(top.join("bin")).unwrap();
+    std::fs::write(top.join("VERSION"), format!("{tag}\n")).unwrap();
+    std::fs::write(top.join("bin/tehas"), b"a program of the release\n").unwrap();
+    let bootstrap = top.join("bootstrap.sh");
+    std::fs::write(&bootstrap, installer_stub("bootstrap", "")).unwrap();
+    std::fs::set_permissions(&bootstrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tarball = provision::layout::tehas_tarball(tag);
+    let packed = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(from.join(&tarball))
+        .arg("-C")
+        .arg(&build)
+        .arg(format!("tehas-{tag}"))
+        .status()
+        .expect("tar makes the release");
+    assert!(packed.success(), "tar failed");
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&tarball)
+        .current_dir(&from)
+        .stdout(std::process::Stdio::from(
+            std::fs::File::create(from.join(format!("{tarball}.sha256"))).unwrap(),
+        ))
+        .status()
+        .expect("sha256sum writes the checksum");
+    assert!(sum.success(), "sha256sum failed");
+    std::fs::write(
+        from.join(format!("{tarball}.minisig")),
+        b"a signature the stub accepts\n",
+    )
+    .unwrap();
+    // The installer the create pushes beside the tarball, and the argv
+    // with the pushed folder's two paths taken into the sandbox.
+    std::fs::write(sandbox.join("install"), VENDORED_INSTALLER).unwrap();
+    let install = format!("{RELEASE_FOLDER}/install");
+    let argv: Vec<String> = argv
+        .iter()
+        .map(|a| {
+            if a == &install {
+                sandbox.join("install").to_string_lossy().into_owned()
+            } else if a == RELEASE_FOLDER {
+                from.to_string_lossy().into_owned()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    let run_installer = || {
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    stubs.display()
+                ),
+            )
+            .env("TMPDIR", &tmp)
+            .env("STUB_LOG", &logs)
+            .env("STUB_HOME", &home)
+            .output()
+            .expect("sh runs the installer");
+        assert!(
+            out.status.success(),
+            "the installer exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_installer();
+    let first = state_under(&home);
+    run_installer();
+    let second = state_under(&home);
+    assert_eq!(
+        std::fs::read_link(home.join("tehas/current")).unwrap(),
+        PathBuf::from(format!("versions/{tag}")),
+        "after the rerun, current points at the version of the tag"
+    );
+    let history = "tehas/state/release-history";
+    assert_eq!(
+        first.keys().collect::<Vec<_>>(),
+        second.keys().collect::<Vec<_>>(),
+        "the rerun left no new path and took none"
+    );
+    let version = format!("tehas/versions/{tag}/VERSION");
+    assert_eq!(
+        first[&version],
+        format!("{tag}\n").as_bytes(),
+        "run 1 unpacked the release"
+    );
+    for (path, bytes) in &first {
+        if path == history {
+            continue;
+        }
+        assert_eq!(&second[path], bytes, "the rerun changed {path}");
+    }
+    assert_eq!(
+        second[&version],
+        format!("{tag}\n").as_bytes(),
+        "the rerun left the VERSION of the tag it installed"
+    );
+    assert!(
+        second[history].starts_with(&first[history][..]),
+        "run 2 only appended to the history run 1 left: {:?}",
+        String::from_utf8_lossy(&second[history])
+    );
+    assert_eq!(
+        second[history],
+        format!("{tag}\n{tag}\n").as_bytes(),
+        "the history differs from run 1 by one more line naming the same tag"
+    );
+    // The one claim the stub lets this law make of the host preparation:
+    // each run prepared the host once, with the release's own copy of
+    // bootstrap.sh and the create's own arguments. What the real script
+    // does with them is the law of its root part.
+    let prepared_log = std::fs::read_to_string(logs.join("bootstrap.log")).unwrap();
+    let prepared: Vec<&str> = prepared_log.lines().collect();
+    assert_eq!(prepared.len(), 2, "each run prepared the host once");
+    assert_eq!(
+        prepared[0], prepared[1],
+        "both runs prepared the host with the same arguments"
+    );
+}
+
+// Every function of the vendored bootstrap.sh that the root part runs
+// and that changes the host, read whole at the pinned tag: the header
+// line to the line that closes it, a `}` at column 0. The law below
+// holds the vendored bytes of each to these, so a later tag pull cannot
+// move a guard, deaden one, or set a state-changing step down beside one
+// without a new reading that changes the bytes here too.
+
+/// `do_root` as read at the tag: the users block, the packages, the
+/// docker group, lingering, Docker's enablement, and the calls to the
+/// functions below.
+const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
+  local user=${1:-} only="" move=() repo=() rc
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>] $up_usage"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --root-only) only=$1; shift ;;
+      --repo) [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
+        if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+        shift 2 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
+  upstream_given
+  [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
+  [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
+  supported
+  upstream_sources
+  # The plugin part is checked whole before the first package is installed,
+  # and again just before it is made, after the slice.
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
+  if ! id "$user" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$user" || die "could not make the user $user"
+    echo "bootstrap: made the user $user"
+  fi
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq "${packages[@]}"
+  usermod -aG docker "$user"
+  loginctl enable-linger "$user"
+  systemctl enable --now docker >/dev/null
+  docker_systemd_driver || exit 1
+  # A Docker that is not on the systemd driver yet does not fail this part.
+  rc=0
+  slice_install || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "bootstrap: run sudo ./bootstrap.sh slice once Docker uses the systemd driver" ;;
+    *) exit 1 ;;
+  esac
+  plugin_plan "$user"
+  plugin_apply "$user"
+  if [ "$only" = --root-only ]; then
+    echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    return 0
+  fi
+  echo "bootstrap: root part done. Running the user part as $user"
+  # A new login session reads the groups again, so the user part has the
+  # docker group now. A session of $user that was already open does not.
+  runuser -l "$user" -c "$(printf '%q' "$root/bootstrap.sh") user" ||
+    die "the user part failed; run it again as $user: $root/bootstrap.sh user"
+  echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+}"##;
+
+/// `docker_systemd_driver` as read at the tag.
+const BOOTSTRAP_DOCKER_SYSTEMD_DRIVER: &str = r##"docker_systemd_driver() {
+  local answer driver version tmp kept
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  read -r driver version _ <<<"$answer" || true
+  [ "$driver" != systemd ] && [ "$version" = 2 ] || return 0
+  if [ -e "$daemon_json" ] && ! jq -e . "$daemon_json" >/dev/null 2>&1; then
+    echo "bootstrap: $daemon_json is not JSON; it was left as it is. Add \"exec-opts\": [\"native.cgroupdriver=systemd\"] by hand and run this again" >&2
+    return 1
+  fi
+  tmp=$(mktemp)
+  { if [ -e "$daemon_json" ]; then cat "$daemon_json"; else echo '{}'; fi; } |
+    jq '.["exec-opts"] = ([(.["exec-opts"] // [])[] | select(startswith("native.cgroupdriver=") | not)] + ["native.cgroupdriver=systemd"])' >"$tmp" ||
+    { rm -f "$tmp"; echo "bootstrap: could not write the systemd driver into $daemon_json" >&2; return 1; }
+  install -d -m 755 "$(dirname "$daemon_json")"
+  kept=""
+  if [ -e "$daemon_json" ]; then
+    cp -p "$daemon_json" "$daemon_json.prev"
+    kept=", the file before is $daemon_json.prev"
+  fi
+  install -m 644 "$tmp" "$daemon_json"
+  rm -f "$tmp"
+  systemctl restart docker || { echo "bootstrap: systemctl restart docker failed" >&2; return 1; }
+  echo "bootstrap: Docker uses the systemd cgroup driver now ($daemon_json$kept)"
+}"##;
+
+/// `slice_install` as read at the tag.
+const BOOTSTRAP_SLICE_INSTALL: &str = r##"slice_install() {
+  local answer driver version oomd part f to all_equal
+  for part in "${slice_parts[@]}"; do
+    f=${part%% *}
+    [ -f "$f" ] || { echo "bootstrap: $f is missing from this checkout" >&2; return 1; }
+  done
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  if [ "$answer" != "systemd 2" ]; then
+    read -r driver version _ <<<"$answer" || true
+    if [ -z "$driver" ] || [ -z "$version" ]; then
+      echo "bootstrap: Docker gave no answer about its cgroup driver; the slice was not written" >&2
+    else
+      echo "bootstrap: Docker runs containers with the $driver cgroup driver on cgroup v$version, tehas needs systemd on v2." \
+        "Set \"exec-opts\": [\"native.cgroupdriver=systemd\"] in /etc/docker/daemon.json and restart Docker; the slice was not written" >&2
+    fi
+    return 3
+  fi
+  # All three equal is what "in place" means, and an equal slice file is not
+  # enough on its own: it is in force only once systemd has read it. Comparing
+  # one pair only would let a run that wrote two of the three report success
+  # forever after, with the rule on the host pointing at a unit that is not there.
+  all_equal=yes
+  for part in "${slice_parts[@]}"; do
+    to=${part##* }
+    if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi
+  done
+  if [ "$all_equal" = yes ] && slice_loaded; then
+    echo "bootstrap: slice part already in place"
+    return 0
+  fi
+  # The unit the rule names is first in the table and the slice last, so one
+  # daemon-reload reads all three: the manager that sees the rule has the unit to
+  # start, and the slice has it beside its own file.
+  for part in "${slice_parts[@]}"; do
+    install -D -m 644 "${part%% *}" "${part##* }" ||
+      { echo "bootstrap: could not write ${part##* }" >&2; return 1; }
+  done
+  systemctl daemon-reload || { echo "bootstrap: systemctl daemon-reload failed" >&2; return 1; }
+  # The rule is read by udevd, not by the system manager: without this reload
+  # the file sits in /etc/udev/rules.d until udevd next restarts. A host with no
+  # udevadm has nothing to reload, so the line is a warning, not a failed step:
+  # the slice itself is written, reloaded and started either way.
+  if command -v udevadm >/dev/null 2>&1; then
+    timeout 30 udevadm control --reload-rules ||
+      echo "bootstrap: warning: udevadm control --reload-rules failed; memory added to the host will not reach the slice until udevd next reloads its rules" >&2
+  else
+    echo "bootstrap: warning: no udevadm on this host; the memory-online rule takes effect only at udevd's next restart" >&2
+  fi
+  systemctl start tehas.slice || { echo "bootstrap: systemctl start tehas.slice failed" >&2; return 1; }
+  slice_loaded || {
+    echo "bootstrap: tehas.slice has no memory limit after it was started (FragmentPath=${slice_path:-none}, MemoryMax=${slice_max:-none})" >&2
+    return 1
+  }
+  # Information only: tehas neither uses nor needs systemd-oomd.
+  oomd=inactive
+  [ "$(systemctl is-active systemd-oomd 2>/dev/null || true)" != active ] || oomd=active
+  # Only what the step proved: check is what reports the rule and the unit.
+  echo "bootstrap: slice part done. tehas.slice is loaded from $slice_path, MemoryMax $slice_max bytes. systemd-oomd: $oomd"
+}"##;
+
+/// `plugin_apply` as read at the tag.
+const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
+  local user=$1 id=$plug_id role d owner group mode o uid gid home want tmp unit changed=0 restart=() units members=()
+  if [ -z "$id" ]; then
+    [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
+    return 0
+  fi
+  if [ -n "$plug_move_id" ]; then
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: the instance $id is at $plug_path now"
+  fi
+  if [ "$plug_new" = 1 ]; then
+    install -d -m 755 "$plugin_records" || die "could not make $plugin_records"
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: recorded the instance $id at $plug_path"
+  fi
+  [ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id" || die "could not make the group tehas-$id"
+  for role in "${plugin_roles[@]}"; do
+    [ -n "$(passwd_of "tehas-$role-$id")" ] ||
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+        --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  # The group is the login user's alone: every other member leaves it, such as
+  # a user the instance was made for before it moved to this one. The members
+  # are split on commas only, so none is a pattern, and an empty one is skipped.
+  mapfile -t members < <(plugin_others "$id" "$user")
+  # Every member leaves before anything runs as one of them.
+  for o in "${members[@]}"; do
+    gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+  done
+  for o in "${members[@]}"; do
+    IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$o")"
+    if [ -n "$uid" ]; then
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
+    else
+      echo "bootstrap: $o is no longer in the group tehas-$id"
+    fi
+    [ -z "$uid" ] || plugin_dropins_clear "$o" "$home" "$id"
+  done
+  case ",$(group_of "tehas-$id" | cut -d: -f4)," in
+    *",$user,"*) ;;
+    *)
+      usermod -aG "tehas-$id" "$user" || die "could not add $user to the group tehas-$id"
+      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager, user@${plug_login_ids% *}.service, starts again (a reboot does it)"
+      ;;
+  esac
+  install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
+  while read -r d owner group mode; do
+    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    o=$(owner_of "$d")
+    [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
+    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+  done < <(plugin_dirs "$id" "$user")
+  tmp=$(mktemp)
+  for unit in "${plugin_unit_names[@]}"; do
+    want=$(plugin_unit_path "$unit" "$id")
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+      { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
+    cmp -s "$tmp" "$want" && continue
+    # A unit that was there with other text is restarted, if it runs, once
+    # the new text is loaded.
+    [ ! -e "$want" ] || restart+=("${want##*/}")
+    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+    changed=1
+  done
+  plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
+  want=$plugin_sudoers/tehas-$id
+  if ! cmp -s "$tmp" "$want"; then
+    visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo does not accept the rule for the instance $id"; }
+    install -D -m 440 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+  fi
+  rm -f "$tmp"
+  # Loaded and enabled when a text changed or a unit is not enabled, so a run
+  # after a failed enable, or after a unit was disabled by hand, mends it.
+  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  # A unit the system manager has not read since its file changed, as after a
+  # daemon-reload that failed, is read again and restarted, as a changed one is.
+  for unit in "${units[@]}"; do
+    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    changed=1
+    case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
+  done
+  for unit in "${units[@]}"; do
+    [ "$changed" = 0 ] || break
+    plugin_units_do is-enabled --quiet "$unit" || changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    systemctl daemon-reload || die "the system manager's daemon-reload failed"
+    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
+  fi
+  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
+    die "could not restart the changed units ${restart[*]} of the instance $id"
+  plugin_dropins_write "$user"
+  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+}"##;
+
+/// `plugin_record` as read at the tag, the record `plugin_apply`
+/// writes outside the plans.
+const BOOTSTRAP_PLUGIN_RECORD: &str = r##"plugin_record() { # <id> <path>
+  local new=$plugin_records/.$1.new
+  printf '%s\n' "$2" >"$new" || die "could not write $new"
+  chmod 644 "$new" || die "could not set the mode of $new"
+  mv -f "$new" "$plugin_records/$1" || die "could not write $plugin_records/$1"
+}"##;
+
+/// `plugin_units_do` as read at the tag: the one door through
+/// which `plugin_apply` reaches the system manager.
+const BOOTSTRAP_PLUGIN_UNITS_DO: &str = r##"plugin_units_do() {
+  local words=1 unit name
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  # The id has the shape every instance id has, so no glob or empty id makes
+  # a unit name that matches units of other instances.
+  [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
+  for unit in "${@:words+1}"; do
+    for name in "${plugin_unit_names[@]}"; do
+      [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
+    done
+    return 2
+  done
+  systemctl "$@" >/dev/null 2>&1
+}"##;
+
+/// `plugin_dropins_write` as read at the tag.
+const BOOTSTRAP_PLUGIN_DROPINS_WRITE: &str = r##"plugin_dropins_write() { # <user>
+  local user=$1 u files=() script mark out
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+umask 022
+t=$1
+g=$2
+shift 2
+for f; do
+  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) ;;
+      *) echo "$f"; exit 3 ;;
+    esac
+  fi
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+done
+EOF
+  )
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
+    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
+}"##;
+
+/// `plugin_dropins_clear` as read at the tag.
+const BOOTSTRAP_PLUGIN_DROPINS_CLEAR: &str = r##"plugin_dropins_clear() { # <user> <home> <id>
+  local user=$1 u files=() out mark script line removed=0
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+m=$1
+g=$2
+shift 2
+for f; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$m"*) rm -f -- "$f" 2>/dev/null && echo "- $f" && continue ;;
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) continue ;;
+    esac
+  fi
+  echo "+ $f"
+done
+EOF
+  )
+  if ! out=$(plugin_as "$user" "$script" "$(plugin_mark "$3")" "$mark" "${files[@]}"); then
+    echo "bootstrap: could not clear the drop ins of $user as $user; remove by hand, as $user, each tehas-adapter.conf in ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user that names $plugin_var/$3/sock, then a daemon-reload of $user's user manager"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case $line in
+      "- "*) removed=1 ;;
+      "+ "*) echo "bootstrap: left ${line#+ } of $user: bootstrap.sh did not write it for the instance $3, or $user cannot remove it; remove it as $user if it names $plugin_var/$3/sock" ;;
+    esac
+  done <<<"$out"
+  [ "$removed" = 0 ] ||
+    echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+}"##;
+
+/// Every vendored file the vendored bootstrap.sh sources or runs, by path
+/// beside the tag and SHA-256 read from the bytes vendored at
+/// v2.1.0-beta.3. The law below pins eight functions of the root part,
+/// but the script runs more than those spans: a top level definition can
+/// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
+/// helpers the pinned guards call, like `group_of`, `passwd_of`,
+/// `slice_loaded` and `plugin_plan`, stand outside them. The script also
+/// sources host/versions.env at top level before the dispatch, root mode
+/// included, so a shell function put there runs beside the root part too:
+/// the pin reaches past the script itself to every vendored file it
+/// sources or runs, one digest per file. The law checks each digest
+/// against the file's MANIFEST line and against this table, and its scan
+/// fails on any line of the script that sources or runs a file under the
+/// script's root which is named in neither this table nor the outside
+/// list below, so the set cannot be widened quietly at a later tag.
+const BOOTSTRAP_PINS: &[(&str, &str)] = &[
+    (
+        "bootstrap.sh",
+        "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e",
+    ),
+    (
+        "host/versions.env",
+        "8ee7a19c52783e1b27abed5c0a3762d4068ae29ac078c6a544490e85cff38d3f",
+    ),
+];
+
+/// The files the scan finds sourced or run under the script's root that
+/// the pull does not vendor, so no digest can pin them: `lib/paths.sh`,
+/// sourced by the user part's `home_paths`, and `lib/config.sh`, sourced
+/// by `instance_rukas`, both read from the release tree the installer
+/// unpacked; and pi-rukas's own `install.sh`, run from its clone under
+/// the tehas home. What else the script reads or runs from outside the
+/// vendored files stays outside this law too, named in its doc: the
+/// release tree's own `install.sh`, which runs the script, the release's
+/// `libexec/console`, the slice and plugin unit files and
+/// `host/login/tehas` the root part copies from the release tree, the
+/// `host/npm` pin trees, the fetched installers of the user part, and
+/// `/etc/os-release`, which the script sources under the name the
+/// environment or `/etc` gives it. None of it is pinned by a byte here;
+/// all of it is left to the rc chain run on a real host
+/// (tehas-app/tehas-industry#2505). A scanned file that is named in
+/// neither this list nor the pins above fails the law by its line.
+const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
+    (
+        "lib/paths.sh",
+        "sourced by home_paths, from the release tree",
+    ),
+    (
+        "lib/config.sh",
+        "sourced by instance_rukas, from the release tree",
+    ),
+    ("install.sh", "pi-rukas's installer, run from its clone"),
+];
+
+/// The installer the create runs prepares the host with the release's
+/// own `bootstrap.sh root <user>`, on every run and so again on a host
+/// the first run already prepared: a rerun at its tag converges to the
+/// state the claim names: the user, its groups, the package set
+/// installed, lingering on, the units enabled. The skipped steps are the
+/// proof of the vendored bytes of the real script at the pinned tag, no
+/// stub: the user is made only when `id` says it is missing, the
+/// cgroup-driver step returns at once when Docker already uses the
+/// systemd driver, the slice is skipped whole when its three files equal
+/// what is installed and systemd has read them, and the plugin part makes
+/// each group, user, directory, unit, rule and drop in only when that
+/// result is not yet in place, each guard read inside the function that
+/// owns the step it guards and standing before it. The redo steps run on
+/// every rerun, and they redo rather than preserve: `apt-get update`
+/// refreshes the package lists on every run, and `apt-get install` of the
+/// one package set may upgrade a package once a newer candidate appears;
+/// `usermod -aG docker` keeps a member a member; `loginctl enable-linger`
+/// and `systemctl enable --now docker` are the same commands again. They
+/// are the same end the first run reaches at that moment, so the rerun
+/// converges on the state the claim names. The script is pinned below
+/// with every vendored file it sources or runs, by SHA-256, the whole
+/// file each, because the script runs code outside every function span a
+/// rerun answers in and beside every file it sources; the table of those
+/// files and the scan that keeps it closed stand with the pins. The rest
+/// of what the script sources or runs is not vendored, named in the
+/// outside list, and left to the rc chain run on a real host
+/// (tehas-app/tehas-industry#2505). Each function span is still read,
+/// header to closing brace, so the law says which guard holds which step
+/// and in what order. A second definition of a pinned function fails the
+/// law by name, because bash runs the last definition and not the first
+/// (tehas-app/tehas-industry#2701).
+#[test]
+fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
+    let tag = pinned_tag();
+    let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    assert!(
+        manifest.lines().any(|l| l == format!("tag {tag}")),
+        "the vendored bootstrap.sh is the pinned tag's"
+    );
+    let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
+    // Every function the root part runs that changes the host, pinned
+    // whole: a later pull that moves a guard, deadens one, or sets a
+    // step down beside one changes these bytes and must be read again
+    // before the claims below are made of the root part. A second header
+    // for any of them fails here by name, since the script would run that
+    // later definition while the pin read the first.
+    for (name, read) in [
+        ("do_root", BOOTSTRAP_DO_ROOT),
+        ("docker_systemd_driver", BOOTSTRAP_DOCKER_SYSTEMD_DRIVER),
+        ("slice_install", BOOTSTRAP_SLICE_INSTALL),
+        ("plugin_apply", BOOTSTRAP_PLUGIN_APPLY),
+        ("plugin_record", BOOTSTRAP_PLUGIN_RECORD),
+        ("plugin_units_do", BOOTSTRAP_PLUGIN_UNITS_DO),
+        ("plugin_dropins_write", BOOTSTRAP_PLUGIN_DROPINS_WRITE),
+        ("plugin_dropins_clear", BOOTSTRAP_PLUGIN_DROPINS_CLEAR),
+    ] {
+        let span = bootstrap_fn(bootstrap, name);
+        assert!(
+            span == read,
+            "the root part of the vendored bootstrap changed at {tag}: \
+             {name} differs from the bytes read at the tag and must be \
+             read again for a rerun to converge"
+        );
+    }
+    // Every vendored file the script sources or runs, hashed as the pull
+    // hashed it: the code outside the spans above, the top level
+    // definitions, the helpers the guards call, the dispatch that runs
+    // the root part, and the shell that host/versions.env can put beside
+    // them at top level, is one digest per file here. Any byte of any of
+    // them changed at a new tag fails and asks for a new reading, not
+    // only a change inside a pinned function.
+    for (path, bytes) in [
+        ("bootstrap.sh", bootstrap.as_bytes()),
+        (
+            "host/versions.env",
+            include_bytes!("../../../../vendor/tehas/host/versions.env").as_slice(),
+        ),
+    ] {
+        let digest = common::sha256_hex(bytes);
+        assert!(
+            manifest
+                .lines()
+                .any(|l| l == format!("file {digest} {path}")),
+            "the vendored {path} differs from its MANIFEST line, which \
+             hashed it {digest}: the folder was edited by hand or the pull went wrong"
+        );
+        let pinned = BOOTSTRAP_PINS
+            .iter()
+            .find(|(pinned_path, _)| *pinned_path == path)
+            .unwrap_or_else(|| panic!("the law holds no digest for vendor/tehas/{path}"));
+        assert!(
+            digest == pinned.1,
+            "vendor/tehas/{path} changed at {tag}: the whole file differs \
+             from the bytes read at the tag and must be read again for a \
+             rerun to converge"
+        );
+    }
+    // The closure check: no line of the script may source or run a file
+    // under its root that the law neither pins above nor leaves outside
+    // by name. A later tag that moves code the root part runs into a
+    // file the table does not reach fails here, by that line, until the
+    // file is read and pinned or named outside.
+    for (line, text, file) in bootstrap_sourced(bootstrap) {
+        let pinned = BOOTSTRAP_PINS.iter().any(|(p, _)| p == &file);
+        let outside = BOOTSTRAP_OUTSIDE.iter().any(|(p, _)| p == &file);
+        assert!(
+            pinned || outside,
+            "the vendored bootstrap.sh sources or runs {file} on line \
+             {line}: {text:?} names a file that is in neither the pinned \
+             files nor the outside list, so the root part runs code the \
+             law has not read"
+        );
+    }
+    let root = bootstrap_fn(bootstrap, "do_root");
+    let driver = bootstrap_fn(bootstrap, "docker_systemd_driver");
+    let slice = bootstrap_fn(bootstrap, "slice_install");
+    let apply = bootstrap_fn(bootstrap, "plugin_apply");
+    let dropins = bootstrap_fn(bootstrap, "plugin_dropins_write");
+    // The user is made only when `id` says it is missing: a rerun takes
+    // the account as it is.
+    guarded(
+        root,
+        r#"if ! id "$user" >/dev/null 2>&1; then"#,
+        r#"useradd -m -s /bin/bash "$user""#,
+        "the root part would make the user again on a rerun",
+    );
+    // The packages: one list, installed by the command that ends with
+    // the same set present when they already are, and the four other
+    // steps of the root part that a rerun takes again to the same end.
+    for step in [
+        "apt-get update -qq",
+        r#"apt-get install -y -qq "${packages[@]}""#,
+        r#"usermod -aG docker "$user""#,
+        r#"loginctl enable-linger "$user""#,
+        "systemctl enable --now docker",
+    ] {
+        within(
+            root,
+            step,
+            &format!("the root part no longer redoes {step} to the same end"),
+        );
+    }
+    // The plugin part plans before anything changes and then applies,
+    // inside the root part.
+    let (planned, applied) = (
+        root.find(r#"plugin_plan "$user""#)
+            .expect("the root part plans"),
+        root.find(r#"plugin_apply "$user""#)
+            .expect("the root part applies"),
+    );
+    assert!(
+        planned < applied,
+        "the root part applies before it plans: {tag}"
+    );
+    // The cgroup driver: the step returns at once when Docker already
+    // runs on the systemd driver, so daemon.json is written and Docker
+    // restarted only by a run that still owes the change.
+    guarded(
+        driver,
+        r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#,
+        r#"install -m 644 "$tmp" "$daemon_json""#,
+        "the cgroup-driver step writes daemon.json before it asks",
+    );
+    guarded(
+        driver,
+        r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#,
+        "systemctl restart docker",
+        "the cgroup-driver step restarts Docker before it asks",
+    );
+    // The slice: all three files are compared with what is installed,
+    // and when all equal and systemd has read them the part returns
+    // without writing, reloading or starting anything.
+    within(
+        slice,
+        r#"if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi"#,
+        "the slice part no longer compares its three files with what is installed",
+    );
+    for (step, why) in [
+        (
+            r#"install -D -m 644 "${part%% *}" "${part##* }""#,
+            "the slice writes a file again before it asks whether it is in place",
+        ),
+        (
+            "systemctl daemon-reload",
+            "the slice reloads the manager again before it asks whether it is in place",
+        ),
+        (
+            "systemctl start tehas.slice",
+            "the slice starts the slice again before it asks whether it is in place",
+        ),
+    ] {
+        guarded(
+            slice,
+            r#"if [ "$all_equal" = yes ] && slice_loaded; then"#,
+            step,
+            why,
+        );
+    }
+    // The instance's group and its two system users: made only when the
+    // account or the group is not there yet, and the login user joins
+    // the group only when it is not already one of its members.
+    guarded(
+        apply,
+        r#"[ -n "$(group_of "tehas-$id")" ] ||"#,
+        r#"groupadd --system "tehas-$id""#,
+        "the instance's group is made without asking whether it is there",
+    );
+    guarded(
+        apply,
+        r#"[ -n "$(passwd_of "tehas-$role-$id")" ] ||"#,
+        "useradd --system",
+        "a plugin user is made without asking whether it is there",
+    );
+    guarded(
+        apply,
+        r#"*",$user,"*) ;;"#,
+        r#"usermod -aG "tehas-$id" "$user""#,
+        "the login user is added to the instance's group again without asking",
+    );
+    // The instance's folders: made once, and given their owner and mode
+    // only when what stands there differs from the plan.
+    guarded(
+        apply,
+        r#"[ -d "$d" ] ||"#,
+        r#"mkdir "$d""#,
+        "a plugin folder is made without asking whether it is there",
+    );
+    guarded(
+        apply,
+        r#"[ "${o% *}" = "$uid $gid" ] ||"#,
+        r#"chown "$owner:$group" "$d""#,
+        "a plugin folder is owned again without asking what it is",
+    );
+    guarded(
+        apply,
+        r#"[ "${o##* }" = "$mode" ] ||"#,
+        r#"chmod "$mode" "$d""#,
+        "a plugin folder is set again without asking what it is",
+    );
+    // The units and the sudoers rule: each written only when its text
+    // differs from what the template renders, the manager reloaded and
+    // the units enabled only by a run that wrote something or finds a
+    // unit not enabled.
+    guarded(
+        apply,
+        r#"cmp -s "$tmp" "$want" && continue"#,
+        r#"install -D -m 644 "$tmp" "$want""#,
+        "a unit is written without asking whether its text differs",
+    );
+    guarded(
+        apply,
+        r#"if ! cmp -s "$tmp" "$want"; then"#,
+        r#"install -D -m 440 "$tmp" "$want""#,
+        "the sudoers rule is written without asking whether it says this",
+    );
+    guarded(
+        apply,
+        r#"plugin_units_do is-enabled --quiet "$unit" || changed=1"#,
+        r#"if [ "$changed" = 1 ]; then"#,
+        "the manager is reloaded and the units enabled without asking what is enabled",
+    );
+    // The caller drop ins: written only when the text differs, and put
+    // in place by one rename, so a rerun leaves each file standing
+    // untouched.
+    guarded(
+        dropins,
+        r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#,
+        r#"mv -f -- "$f.new" "$f""#,
+        "a drop in is written again without asking whether it says this",
+    );
+}
+
+/// The span of the shell function `name` in `script`: its `name() {`
+/// header line to the first line that closes it, a `}` at column 0. The
+/// bytes of the function, found by its header and never by a line
+/// number, so the pins read wherever the function stands in the file.
+/// The script must define `name` exactly once: bash runs the last
+/// definition of a function, so a second header at column 0 fails the
+/// law by name rather than pinning the copy the script will not run.
+fn bootstrap_fn<'t>(script: &'t str, name: &str) -> &'t str {
+    let header = format!("{name}() {{");
+    let definitions = script
+        .lines()
+        .filter(|line| line.starts_with(&header))
+        .count();
+    if definitions != 1 {
+        panic!(
+            "the vendored bootstrap.sh defines {name} {definitions} times: bash runs the \
+             last definition, so a later tag cannot hide a second one behind a pinned first"
+        );
+    }
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut offset = 0;
+    for line in script.split_inclusive('\n') {
+        match start {
+            None => {
+                if line.starts_with(&header) {
+                    start = Some(offset);
+                }
+            }
+            Some(_) => {
+                if line == "}" || line == "}\n" {
+                    end = Some(offset + line.len());
+                    break;
+                }
+            }
+        }
+        offset += line.len();
+    }
+    let (Some(start), Some(end)) = (start, end) else {
+        panic!("the vendored bootstrap.sh holds no function {name}() closed by a }} at column 0");
+    };
+    // The closing line's own newline is not part of the span.
+    script[start..end]
+        .strip_suffix('\n')
+        .unwrap_or(&script[start..end])
+}
+
+/// The files the vendored script sources or runs under its own root, as
+/// the closure check reads them. A line is scanned when it uses `.`,
+/// `source`, `bash` or `sh` as a command word, when `runuser` carries a
+/// root path, or when it runs a path by its relative name (`./...`);
+/// comment lines are not scanned. Each finding is the 1-based line
+/// number, the line's text, and the file it names, made relative to the
+/// root and stripped of its quotes and redirections. A path held in a
+/// variable other than `root`, like `$os_release` or `$dl`, names the
+/// host's own file or a download, not a file under the root, and is no
+/// finding here. Each file is reported once, at its first line.
+fn bootstrap_sourced(script: &str) -> Vec<(usize, String, String)> {
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    for (number, raw) in script.lines().enumerate() {
+        let text = raw.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let command_word = words.iter().any(|w| {
+            matches!(*w, "." | "source" | "bash" | "sh")
+                || ["$(.", "$(source", "$(bash", "$(sh"].contains(w)
+        });
+        let runs_under_root =
+            words.contains(&"runuser") && (text.contains("$root/") || text.contains("${root}/"));
+        let runs_relative = words.iter().any(|w| {
+            w.trim_start_matches(['>', '<', '"', '\''])
+                .starts_with("./")
+        });
+        if !(command_word || runs_under_root || runs_relative) {
+            continue;
+        }
+        for word in &words {
+            let word = word.trim_start_matches(['>', '<', '"', '\'']);
+            let named = ["$root/", "${root}/"]
+                .iter()
+                .find_map(|prefix| word.strip_prefix(*prefix))
+                .or_else(|| word.strip_prefix("./").filter(|rest| !rest.contains('$')));
+            if let Some(named) = named {
+                let file: String = named
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+                    .collect();
+                if !file.is_empty() && !found.iter().any(|(_, _, f)| f == &file) {
+                    found.push((number + 1, text.to_string(), file));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The step lies in `span`, and its guard lies in the same span before
+/// it: the guard holds the step, it does not merely share the file
+/// with it.
+fn guarded(span: &str, guard: &str, step: &str, why: &str) {
+    let (Some(guard), Some(step)) = (span.find(guard), span.find(step)) else {
+        panic!(
+            "{why}: guard {guard:?} and step {step:?} do not both lie in the function that owns them"
+        );
+    };
+    assert!(guard < step, "{why}: the step stands before its guard");
+}
+
+/// The step lies in `span`: a redo the law reads inside its own
+/// function.
+fn within(span: &str, step: &str, why: &str) {
+    assert!(
+        span.contains(step),
+        "{why}: {step:?} is not in the function that owns it"
+    );
+}
+
 // --- The create's release directory (#2664) ---------------------------------
 
 /// The fresh release directory the machine's `mktemp` makes for the

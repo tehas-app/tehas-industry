@@ -148,6 +148,8 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/IBMPlexSans-400.woff2",
         "host/fun/kit/MANIFEST",
         "host/fun/kit/vendor/solid.js",
+        "host/release/install",
+        "bootstrap.sh",
     ] {
         assert!(from_release(take), "{take}");
     }
@@ -159,6 +161,8 @@ fn the_step_takes_only_the_files_it_names() {
         "bin/tehas",
         "host/fun/kit/",
         "host/fun/kitchen.js",
+        "install.sh",
+        "host/docs/bootstrap.md",
     ] {
         assert!(!from_release(leave), "{leave}");
     }
@@ -169,6 +173,10 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("console/ports/src/fake/world.rs"));
     assert!(!from_source("console/ports/"));
     assert!(!from_source("console/core/src/lib.rs"));
+    assert!(from_source("console/ops/src/update/release.rs"));
+    assert!(from_source("console/ops/src/update/mod.rs"));
+    assert!(!from_source("console/ops/src/update/"));
+    assert!(!from_source("console/ops/Cargo.toml"));
     for take in LEGAL {
         assert!(from_source(take), "{take}");
     }
@@ -686,6 +694,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     source.insert("api/status.busy.json".into(), b"{}".to_vec());
     source.insert("console/ports/Cargo.toml".into(), b"[package]".to_vec());
     source.insert("console/ports/src/lib.rs".into(), b"//! ports".to_vec());
+    source.insert(
+        "console/ops/src/update/release.rs".into(),
+        b"//! release".to_vec(),
+    );
     source.insert("LICENSE".into(), b"Apache License".to_vec());
     source.insert("NOTICE".into(), b"tehas".to_vec());
     source.insert("host/env.sh".into(), b"not taken".to_vec());
@@ -728,6 +740,15 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     no_ports.remove("console/ports/src/lib.rs");
     let err = take_commit(&at, &source_of(&top, &no_ports), &key).unwrap_err();
     assert!(err.ends_with("has no console/ports/src/lib.rs"), "{err}");
+    // The update module's release.rs is what the same-tag law reads: a
+    // source without it is refused by that name.
+    let mut no_update = source.clone();
+    no_update.remove("console/ops/src/update/release.rs");
+    let err = take_commit(&at, &source_of(&top, &no_update), &key).unwrap_err();
+    assert!(
+        err.ends_with("has no console/ops/src/update/release.rs"),
+        "{err}"
+    );
     for legal in LEGAL {
         let mut unlicensed = source.clone();
         unlicensed.remove(legal);

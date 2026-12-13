@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- `industry factory upgrade --tag` on a host no longer stops at its check of the settings checkout (#2710): the check asked runuser of the machine for every caller, and util-linux's runuser refuses every caller that is not root, its own user among them, so the elevated run of the command, which is the industry user, stopped there. As the industry user the check runs git itself, root still checks through runuser and is decided before any question to the host, and any other user is refused by name, told who it runs as, who the user is, its uid where the host answers it, and to run the command with sudo or as that user.
+
+- An x86_64 host with no tehas now gets the tehas front v2.1.0-beta.2 as `/usr/local/bin/tehas` (was v2.0.0), put in place by `init` and every upgrade, so a fresh host has a `tehas` to type; a host on another architecture still gets none, and init says tehas has no front for it (#2594).
+
 - A press on a busy machine waits for the workshop store instead of failing with database is locked, and pages keep answering while it waits (#2699).
 
 - The racing store test no longer hangs when a racer's claim fails (#2698). The racers of the aged key test met at a barrier that a failed racer could not leave, and the whole test waited there for ever: the meeting now breaks when any racer fails or panics, when the main thread's fresh claim of a step goes wrong or no longer answers Claimed, or when the main thread unwinds, and every waiter leaves it. A broken meeting ends the race: the main thread makes no fresh claim once it has seen the break and turns loose no further step, the racers claim nothing beyond the steps already turned loose, and the race ends with the first failure in time named. A law makes one racer fail on purpose and shows the race ends at once, with a few claims after the break; another makes two fail and shows the earlier one is the one named.

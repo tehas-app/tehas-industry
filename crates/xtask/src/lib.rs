@@ -14,9 +14,10 @@
 //! names where the files are from, which industry includes as it is.
 //!
 //! The release tarball is checked against the release key already trusted
-//! (the vendored one, or `--key` for the first pull or a new key). `api/` and
-//! the ports crate ([`PORTS`]) are not in the tarball, so they come from the
-//! source of the tag's commit, fetched from GitHub by that commit's hash.
+//! (the vendored one, or `--key` for the first pull or a new key). `api/`,
+//! the ports crate ([`PORTS`]) and tehas's update module are not in the
+//! tarball, so they come from the source of the tag's commit, fetched from
+//! GitHub by that commit's hash.
 //!
 //! The front-end kit (`host/fun/kit/`) comes with the release from the tag
 //! that first ships it. Until then `cargo xtask tehas kit <checkout>` takes
@@ -78,7 +79,17 @@ pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 /// own words, which factory-api's tests hold its bounds to.
 /// `host/markers.tsv` is how each of tehas's markers is written, which the
 /// GitHub adapter's words are built from.
-pub const RELEASE_FILES: [&str; 10] = [
+/// `host/release/install` is the installer the create runs on every run,
+/// and `bootstrap.sh` the one it prepares the host with: the laws of the
+/// create's rerun at its tag read the factory's own scripts at the pinned
+/// tag, so both are vendored beside the key the installer checks with
+/// (tehas-app/tehas-industry#2701). The laws of the create's argv and of
+/// its rerun read the installer, and the law of the bootstrap's root part
+/// reads `bootstrap.sh`; the law of the resumed upgrade's same-tag update
+/// reads the update module [`from_source`] takes, tehas's
+/// `console/ops/src/update/`, whose `release.rs` the pull's own
+/// `check_source` holds it to.
+pub const RELEASE_FILES: [&str; 12] = [
     "host/labels.tsv",
     "host/markers.tsv",
     "host/versions.env",
@@ -89,6 +100,8 @@ pub const RELEASE_FILES: [&str; 10] = [
     "host/fun/favicon.svg",
     "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",
+    "host/release/install",
+    "bootstrap.sh",
 ];
 
 /// The front-end kit's folder, in a tehas checkout, its release tarball and
@@ -166,6 +179,18 @@ pub fn from_release(path: &str) -> bool {
 /// (docs/specs/2026-11-23-taking-tehas-ports.md).
 pub const PORTS: &str = "console/ports/";
 
+/// Where tehas's update module is, in tehas's source and in [`VENDOR`]:
+/// the code `tehas update` runs, whose unpack keeps a version that is
+/// already on the host, whose switch moves `current` and appends the
+/// history, and whose prune keeps the last three switches. A resumed
+/// upgrade runs `tehas update --to` the tag the machine already runs, so
+/// the law of that rerun reads this module at the pinned tag
+/// (tehas-app/tehas-industry#2701). The pull's own knowledge: the const
+/// is private, read by [`from_source`] and by [`check_source`] and named
+/// in this module's own tests; a law that reads a vendored file names
+/// that path itself.
+const UPDATE: &str = "console/ops/src/update/";
+
 /// tehas's licence and notice, at the root of its source. The vendored
 /// folder carries them while it holds tehas's files.
 pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
@@ -173,18 +198,23 @@ pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
     LEGAL.contains(&path)
-        || ["api/", PORTS]
+        || ["api/", PORTS, UPDATE]
             .iter()
             .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
 }
 
 /// The source's files have tehas's ports crate, its manifest and its lib,
-/// and tehas's [`LEGAL`] files.
+/// the update module's `release.rs` that the same-tag law reads, and
+/// tehas's [`LEGAL`] files: a later tag that moves one of them fails the
+/// pull by these words, not a law far away.
 fn check_source(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
     for want in ["Cargo.toml", "src/lib.rs"] {
         if !files.contains_key(&format!("{PORTS}{want}")) {
             return Err(format!("{what} has no {PORTS}{want}"));
         }
+    }
+    if !files.contains_key(&format!("{UPDATE}release.rs")) {
+        return Err(format!("{what} has no {UPDATE}release.rs"));
     }
     for want in LEGAL {
         if !files.contains_key(want) {
@@ -822,9 +852,10 @@ fn check_release_files(
     Ok(())
 }
 
-/// The source's files a tag pull takes: `api/`, the ports crate and the
-/// legal files of tehas at `tag`, checked by the same `check_source` the
-/// commit path uses. A test hands it a fake source, as `take_commit` can.
+/// The source's files a tag pull takes: `api/`, the ports crate, the
+/// update module and the legal files of tehas at `tag`, checked by the
+/// same `check_source` the commit path uses. A test hands it a fake
+/// source, as `take_commit` can.
 fn take_tag_source(source: &[u8], tag: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let api = untar(source, from_source)?;
     if !api.keys().any(|p| p.starts_with("api/")) {
@@ -1101,17 +1132,9 @@ mod tests {
         assert_eq!(n, 0);
     }
 
-    /// The gzipped source of a tag holding `api/`, the ports crate and the
-    /// legal files named by `legal`, as codeload gives it: one top folder.
-    fn tag_source(legal: &[&str]) -> Vec<u8> {
-        let mut files: Vec<(&str, &[u8])> = vec![
-            ("api/status.busy.json", b"{}".as_slice()),
-            ("console/ports/Cargo.toml", b"[package]".as_slice()),
-            ("console/ports/src/lib.rs", b"//! ports".as_slice()),
-        ];
-        for name in legal {
-            files.push((name, b"tehas".as_slice()));
-        }
+    /// The gzipped source holding `files`, as codeload gives it: one top
+    /// folder.
+    fn gz_source(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
         for (path, data) in files {
             let mut h = tar::Header::new_gnu();
@@ -1119,13 +1142,37 @@ mod tests {
             h.set_mode(0o644);
             h.set_cksum();
             builder
-                .append_data(&mut h, format!("tehas-src/{path}"), data)
+                .append_data(&mut h, format!("tehas-src/{path}"), *data)
                 .unwrap();
         }
         let raw = builder.into_inner().unwrap();
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut gz, &raw).unwrap();
         gz.finish().unwrap()
+    }
+
+    /// The files every complete source holds: `api/`, the ports crate and
+    /// the update module's `release.rs` that the same-tag law reads.
+    fn whole_source<'a>() -> Vec<(&'a str, &'a [u8])> {
+        vec![
+            ("api/status.busy.json", b"{}".as_slice()),
+            ("console/ports/Cargo.toml", b"[package]".as_slice()),
+            ("console/ports/src/lib.rs", b"//! ports".as_slice()),
+            (
+                "console/ops/src/update/release.rs",
+                b"//! release".as_slice(),
+            ),
+        ]
+    }
+
+    /// The gzipped source of a tag holding the whole source and the legal
+    /// files named by `legal`.
+    fn tag_source(legal: &[&str]) -> Vec<u8> {
+        let mut files = whole_source();
+        for name in legal {
+            files.push((name, b"tehas".as_slice()));
+        }
+        gz_source(&files)
     }
 
     #[test]
@@ -1147,5 +1194,17 @@ mod tests {
     fn a_tag_source_with_no_notice_is_refused() {
         let err = take_tag_source(&tag_source(&["LICENSE"]), "v9.9.9").unwrap_err();
         assert_eq!(err, format!("{REPO} at v9.9.9 has no NOTICE"));
+    }
+
+    /// The update module's `release.rs` is what the same-tag law reads: a
+    /// source without it stops the pull by that name, not a law far away.
+    #[test]
+    fn a_tag_source_with_no_update_release_is_refused() {
+        let mut files = whole_source();
+        files.retain(|(path, _)| *path != format!("{UPDATE}release.rs"));
+        files.push(("LICENSE", b"tehas".as_slice()));
+        files.push(("NOTICE", b"tehas".as_slice()));
+        let err = take_tag_source(&gz_source(&files), "v9.9.9").unwrap_err();
+        assert_eq!(err, format!("{REPO} at v9.9.9 has no {UPDATE}release.rs"));
     }
 }
