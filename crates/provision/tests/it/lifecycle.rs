@@ -1452,7 +1452,6 @@ impl Dirs {
                 machine: settings::FactoryMachine::default(),
                 budget: settings::Budget::default(),
                 tickets: None,
-                wizard: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -1473,7 +1472,6 @@ impl Dirs {
         settings.workshop = None;
         settings.notes = Vec::new();
         settings.github = Some(settings::Github { app_id: 1 });
-        settings.wizard = None;
         settings.archive = None;
         settings.warehouse = None;
         settings.disk = Default::default();
@@ -3073,7 +3071,6 @@ fn with_workshop(d: &mut Dirs) {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     });
 }

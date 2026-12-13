@@ -15,15 +15,14 @@ use common::Host;
 use provision::layout::Layout;
 use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
-use settings::bridge::{PREFIX, obeya_address, wizard_address};
-use settings::view::{ObeyaNames, Sites, WizardNames, WorkshopNames};
+use settings::bridge::{PREFIX, obeya_address};
+use settings::view::{ObeyaNames, Sites, WorkshopNames};
 
-/// The sites of a chat and a gateway, and no wizard or Obeya.
+/// The sites of a chat and a gateway, and no Obeya.
 fn two_sites(chat: Option<&WorkshopNames>, gateway: Option<std::net::SocketAddr>) -> Sites {
     Sites {
         chat: chat.cloned(),
         gateway,
-        wizard: None,
         obeya: None,
         annex_views: Vec::new(),
     }
@@ -300,7 +299,6 @@ fn no_site_shuts_out_the_concierge() {
         &Sites {
             chat: Some(chat),
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
-            wizard: Some(wizard_names()),
             obeya: Some(obeya_names()),
             annex_views: Vec::new(),
         },
@@ -439,147 +437,6 @@ fn the_gateway_has_a_name_only_when_someone_is_to_call_it() {
     );
 }
 
-// --- The wizard (spec 2026-11-06-ticket-wizard.md) ----------------------------
-
-fn wizard_names() -> WizardNames {
-    WizardNames {
-        address: wizard_address(bridge()),
-        port: 8492,
-    }
-}
-
-fn with_wizard() -> String {
-    caddyfile_of(
-        "tehas",
-        bridge(),
-        PREFIX,
-        &Sites {
-            chat: Some(chat()),
-            gateway: Some("192.0.2.1:8480".parse().unwrap()),
-            wizard: Some(wizard_names()),
-            obeya: None,
-            annex_views: Vec::new(),
-        },
-    )
-}
-
-const WIZARD_GUARD: &str = "import not_the_wizard";
-
-#[test]
-fn the_wizard_has_the_second_fixed_address() {
-    let at = |a: &str| wizard_address(a.parse().unwrap()).to_string();
-    assert_eq!(at("192.0.2.1"), "192.0.2.253");
-    assert_eq!(
-        at("192.0.2.254"),
-        "192.0.2.252",
-        "the bridge has the 1.x concierge's, which stays held"
-    );
-    assert_eq!(
-        at("192.0.2.253"),
-        "192.0.2.252",
-        "the bridge has the wizard's"
-    );
-    for b in ["192.0.2.1", "192.0.2.253", "192.0.2.254"] {
-        let b: Ipv4Addr = b.parse().unwrap();
-        assert_ne!(wizard_address(b), b);
-    }
-}
-
-#[test]
-fn the_wizard_has_its_name() {
-    let c = with_wizard();
-    let s = site(&c, "http://wizard.tehas {");
-    assert!(
-        s.contains("name wizard.incus") && s.contains("port 8492"),
-        "{s}"
-    );
-    assert!(!s.contains(WIZARD_GUARD), "its own site: {s}");
-    assert!(!s.contains(GUARD), "{s}");
-    assert_eq!(service_containers::wizard::CONTAINER, "wizard");
-}
-
-/// The door of the workshop's site, in full: the bridge refused, but its own
-/// address and the wizard's on `/wizard/*`.
-fn door() -> String {
-    format!(
-        "    @denied {{\n        remote_ip {}/{PREFIX}\n        not remote_ip {}\n        \
-         not {{\n            remote_ip 192.0.2.253\n            path_regexp ^/wizard/\n        }}\n    }}\n    \
-         respond @denied \"{REFUSED}\" 403\n",
-        bridge_net(),
-        bridge()
-    )
-}
-
-#[test]
-fn the_wizard_reaches_the_workshop_on_wizard_paths_and_nothing_else() {
-    let c = with_wizard();
-    let s = site(&c, CHAT_SITE);
-    assert!(s.contains(&door()), "{s}");
-    assert_eq!(s.matches("not {").count(), 1, "one exception: {s}");
-    // Its guard here would shut /wizard/* too: the door alone lets it in.
-    assert!(!s.contains(WIZARD_GUARD), "{s}");
-    assert!(s.find("@denied") < s.find("reverse_proxy"), "{s}");
-}
-
-#[test]
-fn another_bridge_address_is_still_refused_on_wizard_paths() {
-    let c = with_wizard();
-    let s = site(&c, CHAT_SITE);
-    // The exception names one address, and the refusal the whole bridge.
-    let exception = s.split("not {").nth(1).unwrap();
-    let exception = &exception[..exception.find('}').unwrap()];
-    assert_eq!(exception.matches("remote_ip").count(), 1, "{exception}");
-    assert!(exception.contains("remote_ip 192.0.2.253\n"), "{exception}");
-    assert!(exception.contains("path_regexp ^/wizard/\n"), "{exception}");
-    // Case-sensitive: Caddy's plain `path` matcher is not.
-    assert!(!exception.contains("path /"), "{exception}");
-    assert!(!exception.contains("192.0.2.0"), "{exception}");
-    assert!(s.contains(&format!("remote_ip {}/{PREFIX}\n", bridge_net())));
-}
-
-#[test]
-fn every_other_site_refuses_the_wizard() {
-    let c = with_wizard();
-    assert!(
-        c.contains(
-            "(not_the_wizard) {\n    @wizard remote_ip 192.0.2.253\n    respond @wizard 403\n}\n"
-        ),
-        "{c}"
-    );
-    for head in [
-        "http://*.tehas {",
-        "http://*.*.tehas {",
-        "http://gateway.tehas {",
-    ] {
-        let s = site(&c, head);
-        assert!(s.contains(WIZARD_GUARD), "{head}: {s}");
-        assert!(
-            s.find(WIZARD_GUARD) < s.find("reverse_proxy"),
-            "{head}: {s}"
-        );
-    }
-    // A factory's /mcp and its dashboard.
-    for head in ["http://acme-web.tehas {", "http://acme-api.tehas {"] {
-        let s = site(&c, head);
-        let (mcp, host, rest) = handles(s);
-        assert!(mcp.contains(WIZARD_GUARD), "{head}: {s}");
-        assert!(rest.contains(WIZARD_GUARD), "{head}: {s}");
-        // `/host/*` is behind the door, which takes no exception there.
-        let host = host.unwrap();
-        assert!(refuses(host) && !host.contains("not {"), "{head}: {s}");
-    }
-}
-
-#[test]
-fn with_no_wizard_nothing_changes() {
-    let sites = Sites {
-        chat: Some(chat()),
-        ..Sites::default()
-    };
-    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
-    assert!(!c.contains("wizard"), "{c}");
-}
-
 // --- Obeya (tehas-obeya's spec 2026-11-18-obeya.md) ----------------------------
 
 fn obeya_names() -> ObeyaNames {
@@ -597,7 +454,6 @@ fn with_obeya() -> String {
         &Sites {
             chat: Some(chat()),
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
-            wizard: Some(wizard_names()),
             obeya: Some(obeya_names()),
             annex_views: Vec::new(),
         },
@@ -606,8 +462,10 @@ fn with_obeya() -> String {
 
 const OBEYA_GUARD: &str = "import not_the_obeya";
 
+/// Obeya's address stays where it was: below the 1.x concierge's and the
+/// 2.0 ticket wizard's, which stay held.
 #[test]
-fn obeya_has_the_address_below_the_wizard_s() {
+fn obeya_has_the_third_fixed_address() {
     let at = |a: &str| obeya_address(a.parse().unwrap()).to_string();
     assert_eq!(at("192.0.2.1"), "192.0.2.252");
     assert_eq!(
@@ -618,16 +476,13 @@ fn obeya_has_the_address_below_the_wizard_s() {
     assert_eq!(
         at("192.0.2.253"),
         "192.0.2.251",
-        "the bridge has the wizard's"
+        "the bridge has the 2.0 wizard's, which stays held"
     );
     assert_eq!(at("192.0.2.252"), "192.0.2.251", "the bridge has Obeya's");
     for b in ["192.0.2.1", "192.0.2.252", "192.0.2.253", "192.0.2.254"] {
         let b: Ipv4Addr = b.parse().unwrap();
-        let (o, w) = (obeya_address(b), wizard_address(b));
-        assert!(o != w && o != b, "{b}: {o} {w}");
+        assert_ne!(obeya_address(b), b);
     }
-    // The wizard's stays where it was, below the 1.x concierge's.
-    assert_eq!(wizard_address(bridge()).to_string(), "192.0.2.253");
 }
 
 #[test]
@@ -640,10 +495,6 @@ fn obeya_has_its_name() {
     );
     assert!(!s.contains(OBEYA_GUARD), "its own site: {s}");
     assert!(!s.contains(GUARD), "{s}");
-    assert!(s.contains(WIZARD_GUARD), "{s}");
-    let w = site(&c, "http://wizard.tehas {");
-    assert!(w.contains(OBEYA_GUARD), "{w}");
-    assert!(!w.contains(WIZARD_GUARD), "{w}");
 }
 
 #[test]
@@ -652,15 +503,14 @@ fn obeya_reaches_the_workshop_on_obeya_paths_and_nothing_else() {
     let s = site(&c, CHAT_SITE);
     let door = format!(
         "    @denied {{\n        remote_ip {}/{PREFIX}\n        not remote_ip {}\n        \
-         not {{\n            remote_ip 192.0.2.253\n            path_regexp ^/wizard/\n        }}\n        \
          not {{\n            remote_ip 192.0.2.252\n            path_regexp ^/annex/obeya/\n        }}\n    }}\n    \
          respond @denied \"{REFUSED}\" 403\n",
         bridge_net(),
         bridge()
     );
     assert!(s.contains(&door), "{s}");
-    assert_eq!(s.matches("not {").count(), 2, "two exceptions: {s}");
-    assert!(!s.contains(OBEYA_GUARD) && !s.contains(WIZARD_GUARD), "{s}");
+    assert_eq!(s.matches("not {").count(), 1, "one exception: {s}");
+    assert!(!s.contains(OBEYA_GUARD), "{s}");
     assert!(s.find("@denied") < s.find("reverse_proxy"), "{s}");
 }
 
@@ -677,7 +527,6 @@ fn every_other_site_refuses_obeya() {
         "http://*.tehas {",
         "http://*.*.tehas {",
         "http://gateway.tehas {",
-        "http://wizard.tehas {",
     ] {
         let s = site(&c, head);
         assert!(s.contains(OBEYA_GUARD), "{head}: {s}");
@@ -695,7 +544,11 @@ fn every_other_site_refuses_obeya() {
 
 #[test]
 fn with_no_obeya_nothing_changes() {
-    let c = with_wizard();
+    let sites = Sites {
+        chat: Some(chat()),
+        ..Sites::default()
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
     assert!(!c.contains("obeya"), "{c}");
 }
 
@@ -711,10 +564,6 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
     let s = Sites {
         chat: Some(chat()),
         gateway: Some("192.0.2.1:8443".parse().unwrap()),
-        wizard: Some(WizardNames {
-            address: wizard_address(bridge()),
-            port: 8491,
-        }),
         obeya: Some(obeya_names()),
         annex_views: Vec::new(),
     };
@@ -740,7 +589,6 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
         "http://*.tehas {",
         "http://*.*.tehas {",
         CHAT_SITE,
-        "http://wizard.tehas {",
         "http://obeya.tehas {",
         "http://acme-web.tehas {",
         "http://acme-api.tehas {",

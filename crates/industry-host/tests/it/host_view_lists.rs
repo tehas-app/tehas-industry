@@ -83,7 +83,6 @@ fn with_workshop() -> settings::Settings {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     });
     s

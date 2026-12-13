@@ -2025,7 +2025,6 @@ dependencies = [
  "tar",
  "tehas-ports",
  "testing",
- "wizard",
 ]
 
 [[package]]
@@ -2790,35 +2789,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "wizard"
-version = "0.1.0"
-dependencies = [
- "argv-owners",
- "askama",
- "axum",
- "bytes",
- "factory-api",
- "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
- "model-client",
- "net",
- "queue",
- "redact",
- "rusqlite",
- "serde",
- "serde_json",
- "settings",
- "site",
- "testing",
- "ticket-text",
- "tokio",
- "tower-service",
- "wire",
-]
 
 [[package]]
 name = "workshop"

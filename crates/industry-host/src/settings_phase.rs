@@ -340,12 +340,8 @@ fn secrets<R: Runner, P: Prompt>(
     if let Some(workshop) = &s.workshop {
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
-    // The key the workshop takes the wizard's calls with: both get it, from
-    // `workshop create` and `wizard create`.
-    if s.wizard.is_some() {
-        generated.push(settings::WIZARD_KEY.to_owned());
-    }
-    // The same for Obeya's key: the workshop and Obeya both get it.
+    // The key the workshop takes Obeya's calls with: the workshop and Obeya
+    // both get it, from `workshop create` and `annex apply`.
     if s.obeya_on() {
         generated.push(settings::view::annex::ANNEX_OBEYA_KEY.to_owned());
     }
