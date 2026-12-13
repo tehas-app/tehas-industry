@@ -414,7 +414,7 @@ Use it only for a release that updates without a drain, and only for a factory
 installed from a release. A failed upgrade adds no drain. While the vendored
 kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
 before anything is asked or touched (see the adapter upstream's client files
-below). The vendored v2.1.0-beta.4 kit lists the word, so an upgrade on the
+below). The vendored v2.1.0-beta.3 kit lists the word, so an upgrade on the
 path takes no `--no-drain`: run it without the flag, and it drains the
 factory and undrains it again on its own.
 
@@ -986,7 +986,7 @@ repository.
 
 ### The adapter upstream's client files
 
-This is building. The vendored v2.1.0-beta.4 kit lists `adapter-upstream`,
+This is building. The vendored v2.1.0-beta.3 kit lists `adapter-upstream`,
 so what is written below happens: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, and the
