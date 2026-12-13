@@ -476,15 +476,8 @@ pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> 
     elevate_root(l, settings, millwright_layer, &["workshop", "create"])
 }
 
-/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
-/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
-/// which are root's.
-pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, &["wizard", "create"])
-}
-
 /// `systemd-run`'s arguments for `annex apply`, with the annex `name` the
-/// person gave or none, as `wizard create`'s: Obeya shares millwright's
+/// person gave or none, as `workshop create`'s: Obeya shares millwright's
 /// gateway key, and it writes Caddy's names, which are root's.
 pub fn elevate_annex(
     l: &Layout,

@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 64] = [
+pub const NOT_PUBLIC: [(&str, Why); 63] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -109,10 +109,6 @@ pub const NOT_PUBLIC: [(&str, Why); 64] = [
         "factory-api method factory::Factory::plugin_read",
         Why::Building,
     ),
-    // Only industry's own wizard reads the wizard's plugin skills route
-    // (crates/wizard/src/workshop.rs), so it is building with the skills it
-    // serves. Obeya's skills route stays public (docs/contract.md).
-    ("route GET /wizard/skills", Why::Building),
     // IND-G9 PR C: factory-api's argument builders, the shell quoter and
     // the three free mcp readers, which only industry's own crates use.
     // Their callers are host steps that run through `Runner`, beside or
@@ -212,21 +208,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 10] = [
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "wizard_route",
-        prefix: "/wizard/",
-        public: None,
-    },
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/wizard_api.rs",
-        func: "serve",
-        prefix: "/wizard/",
-        public: None,
-    },
+pub const ROUTES: [RouteSource; 8] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -982,11 +964,7 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for key in pushed_json_keys(merge.block, "notes") {
         all.insert(format!("{at} ticketNotes[].{key}"));
     }
-    for (rel, name) in [
-        (WEB, "WIZARD_ITEM"),
-        (WEB, "RELEASES_ITEM"),
-        (FRAGMENT, "ITEM"),
-    ] {
+    for (rel, name) in [(WEB, "RELEASES_ITEM"), (FRAGMENT, "ITEM")] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));
     }
     for lit in literals(code.file(WEB)?) {

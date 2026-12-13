@@ -2117,7 +2117,6 @@ fn every_page_writes_what_it_is_given_as_text() {
         pages::signin(bad, None),
         pages::ticket(bad, 7, Some(bad), None),
         pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad), None),
-        pages::ticket_frame(bad, 7, bad),
         pages::factory(bad, "", "", true, None),
         pages::milestones(bad, Some(bad), None),
         landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
@@ -2127,23 +2126,15 @@ fn every_page_writes_what_it_is_given_as_text() {
         assert!(!html.contains(bad), "{html}");
         assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
         assert!(
-            html.contains(&format!("tehas industry v{}", pages::VERSION))
-                || html.contains("data-frame=\"1\""),
+            html.contains(&format!("tehas industry v{}", pages::VERSION)),
             "{html}"
         );
     }
 }
 
+/// The ticket page has its top bar and its foot, and no frame form.
 #[test]
-fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
-    let html = pages::ticket_frame(FACTORY, 7, "https://acme.example.org");
-    assert!(
-        html.contains(" data-frame=\"1\" data-parent=\"https://acme.example.org\">"),
-        "{html}"
-    );
-    assert!(!html.contains("class=\"topbar\""), "{html}");
-    assert!(!html.contains("class=\"foot"), "{html}");
-    assert!(html.contains("data-login=\"\""), "{html}");
+fn the_ticket_page_has_its_top_bar_and_its_foot() {
     let html = pages::ticket(FACTORY, 7, None, None);
     assert!(html.contains("class=\"topbar\""), "{html}");
     assert!(html.contains("<footer class=\"foot slim\">"), "{html}");

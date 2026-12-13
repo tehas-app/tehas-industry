@@ -881,7 +881,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
-        wizard: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -1001,7 +1000,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
-        wizard: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -1500,7 +1498,6 @@ impl Dirs {
                 machine: settings::FactoryMachine::default(),
                 budget: settings::Budget::default(),
                 tickets: None,
-                wizard: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -1521,7 +1518,6 @@ impl Dirs {
         s.workshop = None;
         s.notes = Vec::new();
         s.github = Some(settings::Github { app_id: APP_ID });
-        s.wizard = None;
         s.archive = None;
         s.warehouse = None;
         s.disk = Default::default();
@@ -3402,7 +3398,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     }
 }

@@ -57,7 +57,6 @@ fn settings() -> Settings {
                 machine: settings::FactoryMachine::default(),
                 budget: settings::Budget::default(),
                 tickets: None,
-                wizard: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -93,7 +92,6 @@ fn settings() -> Settings {
     s.notes = Vec::new();
     s.refused = Default::default();
     s.github = Some(settings::Github { app_id: 1 });
-    s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Disk::default();

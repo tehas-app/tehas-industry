@@ -3,8 +3,8 @@
 //! either program asks its owner for the words and spells none of them.
 //!
 //! The crate is std only and depends on no workspace crate, so every crate
-//! may ask it: the loop, the host's commands, millwright, remanufacture and
-//! the wizard alike. The modules stay private and these re-exports carry
+//! may ask it: the loop, the host's commands, millwright and remanufacture
+//! alike. The modules stay private and these re-exports carry
 //! their fns, so the tests-reach check holds: each module holds its fns and
 //! their unit tests, where each caller's words are pinned byte for byte.
 

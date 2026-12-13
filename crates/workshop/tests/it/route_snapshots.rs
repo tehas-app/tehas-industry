@@ -39,15 +39,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Sender, person_key};
-use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
+use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
 use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
-    made_up_sign_ins,
+    FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item, made_up_sign_ins,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -153,7 +152,6 @@ struct Rig {
     /// signed-in person trades and the one asked with no session.
     pass_state: String,
     pass_state_out: String,
-    wizard_session: String,
     obeya_session: String,
     /// A second Obeya frame session, ended by the sign-out case.
     obeya_session2: String,
@@ -165,8 +163,7 @@ struct Rig {
     host_code: String,
     chat_nonce: String,
     chat_code: String,
-    /// Frame codes kept until a take case trades one.
-    wiz_code: String,
+    /// A frame code kept until a take case trades it.
     obeya_code: String,
 }
 
@@ -191,10 +188,6 @@ impl Rig {
             .with_host_sites(true),
         );
         app.sign_in_with(Arc::clone(&auth));
-        app.wizard_with(
-            WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-                .with_factories([FACTORY.to_owned()]),
-        );
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
@@ -259,16 +252,6 @@ impl Rig {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(app.clone().serve(listener));
-        let wizard_session = frame_session(
-            addr,
-            &cookie,
-            WIZARD,
-            "/wizard/take",
-            "x-industry-wizard",
-            WIZARD_KEY,
-        )
-        .await
-        .expect("the wizard's frame session");
         let obeya_session = frame_session(
             addr,
             &cookie,
@@ -299,7 +282,6 @@ impl Rig {
         let host_cookie3 = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
         let (host_nonce, host_code) = hand_off(addr, &cookie, HOST_SITE, "/ticket/42").await;
         let (chat_nonce, chat_code) = hand_off(addr, &cookie, CHAT, "/nonsense").await;
-        let wiz_code = fresh_code(addr, &cookie, WIZARD).await;
         let obeya_code = fresh_code(addr, &cookie, OBEYA).await;
         // Two host-site hand-off states kept for the pass cases: the one
         // the signed-in person trades for the take link, and the one asked
@@ -318,7 +300,6 @@ impl Rig {
             host_cookie3,
             pass_state,
             pass_state_out,
-            wizard_session,
             obeya_session,
             obeya_session2,
             host_cookie,
@@ -326,19 +307,17 @@ impl Rig {
             host_code,
             chat_nonce,
             chat_code,
-            wiz_code,
             obeya_code,
         }
     }
 
-    /// One request with the table's headers. `%COOKIE`, `%WIZARD`,
-    /// `%OBEYA` and `%OBEYA2` stand for the rig's own sign-in and frame
+    /// One request with the table's headers. `%COOKIE`, `%OBEYA` and
+    /// `%OBEYA2` stand for the rig's own sign-in and frame
     /// sessions, `%OUT` and `%OUT2` for the sign-out persons' landing
     /// sessions, `%HOST` and `%HOST3` for its host site's sessions,
     /// `%HOSTNONCE` and `%CHATNONCE` for a hand-off's nonce cookie.
     /// `%ETAG:<path>` stands for the entity tag that asset answers with.
-    /// A path or body naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE`,
-    /// `%OBEYACODE`, `%STATE` or `%STATE2` carries a one-use value kept
+    /// A path or body naming `%HOSTCODE`, `%CHATCODE`, `%OBEYACODE`, `%STATE` or `%STATE2` carries a one-use value kept
     /// for its case alone.
     async fn send(&self, c: &Case) -> Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
@@ -355,7 +334,6 @@ impl Rig {
                 "%COOKIE" => self.cookie.clone(),
                 "%OUT" => self.out_cookie.clone(),
                 "%OUT2" => self.out2_cookie.clone(),
-                "%WIZARD" => self.wizard_session.clone(),
                 "%OBEYA" => self.obeya_session.clone(),
                 "%OBEYA2" => self.obeya_session2.clone(),
                 "%HOST" => self.host_cookie.clone(),
@@ -393,7 +371,6 @@ impl Rig {
     fn expand(&self, s: &str) -> String {
         s.replace("%HOSTCODE", &self.host_code)
             .replace("%CHATCODE", &self.chat_code)
-            .replace("%WIZCODE", &self.wiz_code)
             .replace("%OBEYACODE", &self.obeya_code)
             // `%STATE2` first: `%STATE` is its prefix, and the shorter
             // name must not eat the longer one's marker.
@@ -503,7 +480,7 @@ fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
 }
 
 /// `origin`'s frame session: the code from `/auth/frame`, then its take.
-/// `header` names the program: `x-industry-wizard` or `x-industry-annex-key`.
+/// `header` names the program's key header: `x-industry-annex-key`.
 async fn frame_session(
     addr: SocketAddr,
     cookie: &str,
@@ -1008,8 +985,9 @@ fn every_refusal_a_program_reads_is_a_problem() {
         );
         problems += 1;
     }
-    // 69 JSON refusals and 8 call paths' 404s when this was written.
-    assert!(problems >= 77, "{problems} problems");
+    // 64 when the ticket wizard's cases went (#2745); 77 before, 69 JSON
+    // refusals and 8 call paths' 404s.
+    assert!(problems >= 64, "{problems} problems");
 }
 
 /// Prints one JSON line per case, the shape of the fixture. Run with
@@ -1041,11 +1019,6 @@ async fn dump_the_route_table() {
 /// and the shared facets.
 fn cases() -> Vec<Case> {
     const COOKIE: &[(&str, &str)] = &[("cookie", "%COOKIE")];
-    const WZ: &[(&str, &str)] = &[("x-industry-wizard", WIZARD_KEY)];
-    const WZS: &[(&str, &str)] = &[
-        ("x-industry-wizard", WIZARD_KEY),
-        ("x-industry-session", "%WIZARD"),
-    ];
     const OB: &[(&str, &str)] = &[
         ("x-industry-annex", "obeya"),
         ("x-industry-annex-key", OBEYA_KEY),
@@ -1078,14 +1051,6 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
-            "chat ticket page framed",
-            "GET",
-            CHAT,
-            "/acme-web/ticket/1?frame=1",
-            COOKIE,
-            None,
-        ),
-        case(
             "chat api ticket",
             "GET",
             CHAT,
@@ -1114,22 +1079,6 @@ fn cases() -> Vec<Case> {
             "POST",
             CHAT,
             "/api/acme-web/ticket/1/act",
-            COOKIE,
-            empty(),
-        ),
-        case(
-            "chat ticket withdraw",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/withdraw",
-            COOKIE,
-            empty(),
-        ),
-        case(
-            "chat ticket change",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/change",
             COOKIE,
             empty(),
         ),
@@ -1239,8 +1188,7 @@ fn cases() -> Vec<Case> {
         ),
         case("chat not found", "GET", CHAT, "/nonsense", COOKIE, None),
         // The millwright's path: with no viewer header, and only from this
-        // machine, the queue moves without a session. And the framed page
-        // with no session, which the frame exemption leaves to the gate.
+        // machine, the queue moves without a session.
         case(
             "chat queue millwright",
             "POST",
@@ -1248,14 +1196,6 @@ fn cases() -> Vec<Case> {
             "/api/acme-web/queue",
             &[],
             empty(),
-        ),
-        case(
-            "chat ticket page framed no cookie",
-            "GET",
-            CHAT,
-            "/acme-web/ticket/1?frame=1",
-            &[],
-            None,
         ),
         case(
             "chat post messages too big",
@@ -1347,14 +1287,6 @@ fn cases() -> Vec<Case> {
             "GET",
             INDUSTRY,
             "/f/acme-other/t/1",
-            COOKIE,
-            None,
-        ),
-        case(
-            "shell ticket page framed",
-            "GET",
-            INDUSTRY,
-            "/f/acme-web/t/1?frame=1",
             COOKIE,
             None,
         ),
@@ -1521,7 +1453,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             COOKIE,
@@ -1616,7 +1548,7 @@ fn cases() -> Vec<Case> {
             "auth frame bad challenge",
             "GET",
             INDUSTRY,
-            &format!("/auth/frame?origin={}&challenge=zz", form(WIZARD)),
+            &format!("/auth/frame?origin={}&challenge=zz", form(OBEYA)),
             COOKIE,
             None,
         ),
@@ -1626,7 +1558,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             &[],
@@ -1659,7 +1591,7 @@ fn cases() -> Vec<Case> {
             CHAT,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             COOKIE,
@@ -1673,112 +1605,6 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             "/auth/signin",
             &[],
-            None,
-        ),
-        // The wizard's service: the key first, then the session.
-        case(
-            "wizard no key",
-            "GET",
-            INDUSTRY,
-            "/wizard/serves",
-            &[],
-            None,
-        ),
-        case("wizard serves", "GET", INDUSTRY, "/wizard/serves", WZ, None),
-        case(
-            "wizard skills",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-web&chat=wizard",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard skills bad chat",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-web&chat=nonsense",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard skills not served",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-api&chat=wizard",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard take bad body",
-            "POST",
-            INDUSTRY,
-            "/wizard/take",
-            WZ,
-            Some(json!({"code": "short", "verifier": VERIFIER})),
-        ),
-        case(
-            "wizard take",
-            "POST",
-            INDUSTRY,
-            "/wizard/take",
-            WZ,
-            Some(json!({"code": "%WIZCODE", "verifier": VERIFIER})),
-        ),
-        case(
-            "wizard token",
-            "POST",
-            INDUSTRY,
-            "/wizard/token",
-            WZS,
-            Some(json!({"factory": "acme-web"})),
-        ),
-        case(
-            "wizard who",
-            "GET",
-            INDUSTRY,
-            "/wizard/who?factory=acme-web",
-            WZS,
-            None,
-        ),
-        case(
-            "wizard no session",
-            "GET",
-            INDUSTRY,
-            "/wizard/who",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard file",
-            "POST",
-            INDUSTRY,
-            "/wizard/file",
-            WZS,
-            Some(json!({"factory": "acme-web", "title": "Snap", "text": "A case"})),
-        ),
-        case(
-            "wizard withdraw",
-            "POST",
-            INDUSTRY,
-            "/wizard/withdraw",
-            WZS,
-            Some(json!({"factory": "acme-web", "issue": 1})),
-        ),
-        case(
-            "wizard change",
-            "POST",
-            INDUSTRY,
-            "/wizard/change",
-            WZS,
-            Some(json!({"factory": "acme-web", "issue": 1})),
-        ),
-        case(
-            "wizard unknown",
-            "GET",
-            INDUSTRY,
-            "/wizard/nonsense",
-            WZS,
             None,
         ),
         // Obeya's service: the key first, then the session.
@@ -2183,22 +2009,6 @@ fn cases() -> Vec<Case> {
             "POST",
             HOST_SITE,
             "/api/ticket/42/act",
-            HOSTW,
-            empty(),
-        ),
-        case(
-            "host ticket withdraw",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/withdraw",
-            HOSTW,
-            empty(),
-        ),
-        case(
-            "host ticket change",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/change",
             HOSTW,
             empty(),
         ),

@@ -1,9 +1,8 @@
 //! `industry annex apply <name>` (epic #2155 item 3, docs/specs/
 //! 2026-12-01-ui-layer.md section 7.1): one recipe for every annex of the
-//! registry, read from the entry it holds (#2527 A2). The wizard's container
+//! registry, read from the entry it holds (#2527 A2). The service container
 //! recipe ([`crate::service`]) with the entry's names, its paths and its
-//! words, and one difference from the wizard: an annex is released from its
-//! own repository, so its program comes from the release
+//! words: an annex is released from its own repository, so its program comes from the release
 //! `[annex.<name>.release]` pins, checked against the public key that names,
 //! not from industry's tarball. The registry holds every annex's release
 //! words, and the recipe reads every word of them from the entry: only its
@@ -132,7 +131,7 @@ pub struct Pair<'a> {
 /// of containers is its own, and an entry it cannot name is a fault, not a
 /// guess. Refused as well when the port answers the name for a container
 /// that is no annex: an entry resolves only to an annex service, never to
-/// the wizard's or the workshop's container, whose steps a recipe must not
+/// the workshop's container, whose steps a recipe must not
 /// act on (#2527 A2).
 fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
     let service = provision::Service::named(spec.name).ok_or_else(|| {
@@ -141,13 +140,13 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
             spec.name
         )
     })?;
-    // The port answers for the workshop and the wizard besides its annex
+    // The port answers for the workshop besides its annex
     // containers, and the off steps and the bring up of a recipe act on
     // the named container: the kind the port gives the name is read first,
     // so a container of the port that is no annex is refused by what the
     // port says it is, whatever else the registry holds (#2527 A2).
     match service {
-        provision::Service::Workshop | provision::Service::Wizard => {
+        provision::Service::Workshop => {
             return Err(format!(
                 "annex {:?} is named by the port's service {service:?}, which is no \
                  annex: a recipe resolves only to an annex service, and an entry \
@@ -202,8 +201,8 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
     })
 }
 
-/// The container, its trusted roots, its user and its directories. As the
-/// wizard's: no shell for its user, and no setuid file left.
+/// The container, its trusted roots, its user and its directories: no shell
+/// for its user, and no setuid file left.
 pub fn container_steps(spec: &Spec, image: &str, address: Ipv4Addr) -> Result<Vec<Step>, String> {
     service::container_steps(&recipe(spec)?, image, address)
 }

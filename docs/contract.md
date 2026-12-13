@@ -57,8 +57,7 @@ for them.
   promise them, as an addition. Two names that touch plugins are public,
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
-  /annex/obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
-  which only industry's own wizard reads, is building.
+  /annex/obeya/f/<factory>/skills` ("What is building").
 - A public name is one line of `api/surface-2.1.txt`. A name that is not
   there is internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
@@ -179,7 +178,7 @@ names and the names of building features.
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
 | `gateway-passthrough` | A model server's answer the gateway sends on as it came; its exceptions are named under "Obeya's answers" | The relayed samples of `crates/gateway/tests/samples/`, whose statuses are a model server's; `samples.rs` fails when the gateway makes one up |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
-| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
+| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `RELEASES_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
 | `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
@@ -209,8 +208,8 @@ stops the generator with its path rather than dropping names.
 | The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes every alpha from alpha.1 on, every beta and rc, and every release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
-| The routes Obeya and the wizard call on the workshop (`/annex/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /annex/obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| The routes Obeya calls on the workshop (`/annex/obeya/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /annex/obeya/take` with the verifier. It answers 404 when Obeya is not configured, 400 when `origin` is not Obeya's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
 | What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
@@ -223,9 +222,9 @@ GitHub's things are named as GitHub's: a label, a milestone, a comment, the
 App. Industry's own vocabulary is not put on them.
 
 Every part that is built and deployed ships in 1.0 with its surface frozen
-(Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
-token budgets, the night guard (removed in 2.0: see "Changed
-in 2.0"), remanufacture, the engineer's scoring and achievements. The
+(Decisions): the workshop, the wizard (removed in 2.1: see "The ticket
+wizard is removed"), Obeya's routes, the gateway and its token budgets,
+the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture, the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
@@ -312,14 +311,13 @@ is as before this change. Three things hold:
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
 **Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` (the
-person's own chat with the ticket assistant among them), and the lines of
-the wizard's chat, follow one rule. A chat item always carries `text`, a
+person's own chat with the ticket assistant among them) follow one rule. A chat item always carries `text`, a
 complete plain-text rendering of it. Items may gain fields and kinds
 within 2.x; the field name `blocks` is reserved for typed content. A
 reader that does not know a kind or a field shows `text`. Industry's own
-pages read them so: `workshop_sync`'s `every_chat_item_carries_its_text`,
-the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
-and the wizard's model test of a line of an unknown kind hold it.
+pages read them so: `workshop_sync`'s `every_chat_item_carries_its_text`
+and the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
+hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-2.0.txt`, and from 2.1 a fifth, the annex
@@ -610,8 +608,8 @@ whatever uses it.
 - `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
   They are versioned with the skill (Decisions). Their medium bugs are still
   required for 1.0.
-- `industry-fleet`, `industry-workshop` and `industry-wizard`. The
-  `industry` verbs of each part are public.
+- `industry-fleet` and `industry-workshop`. The `industry` verbs of each
+  part are public.
 - `industry-mcp` and its tools. They are internal, not part of the 2.x
   contract, and the millwright's agent is their only caller.
 - The gate's own words, what `millwright-gate` runs from
@@ -694,10 +692,6 @@ generator's `NOT_PUBLIC` as building.
   generator's `NOT_PUBLIC`). The view field is written always, so the
   status keeps its closed shape; a reader of the view may ignore it while
   the row is building.
-- The wizard's plugin skills route, `GET /wizard/skills`: only industry's
-  own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
-  in 2.x and not a line of `api/surface-2.0.txt` (the generator's
-  `NOT_PUBLIC`, "Changed in 2.0").
 - Plugin event delivery: **specified, not delivered**
   (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
   reaches a plugin (tehas's envelope as JSON, held to tehas's
@@ -1491,10 +1485,10 @@ The same rules as tehas's contract:
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
   (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
-  The workshop's `/annex/obeya/*` and `/wizard/*` JSON answers and the senders'
+  The workshop's `/annex/obeya/*` JSON answers and the senders'
   answers on `POST /api/<factory>/messages` and
   `GET /api/<factory>/messages/<id>` carry none: their readers
-  (tehas-obeya, the wizard and the senders) read named fields, and the
+  (tehas-obeya and the senders) read named fields, and the
   Obeya samples and the routes' tests are the list of their shapes. A
   key there is a 2.x addition, taken when those clients learn to check
   one. The gateway's own answers, the merged model list and the error
@@ -3705,7 +3699,7 @@ as another user, it loads the checkout
 itself, as before. So `init`, `init --units-only` (after every pull and
 at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `github setup`, `github check`, `developer key`, every `factory` command,
-`workshop create`, `wizard create`, `annex apply` and every other
+`workshop create`, `annex apply` and every other
 command that takes `--repo` load only root's copy when root runs them, but
 the commands that edit the settings. Root still reads the checkout itself
 where a command edits it, as before: `factory add`, `factory set` and
@@ -4010,6 +4004,61 @@ the test that reads it (#2584).
 | --- | --- | --- |
 | An Obeya release tarball may carry the annex's embedded plugins under `plugin/`, within the unpack's caps, where 2.0 refused any entry besides the program; anything else outside `plugin/`, and a plugin folder whose manifest or index does not agree, is still refused | behaviour, refusal | Operators of hosts that run Obeya, and tehas-annex-obeya's pack script, the other side of the format (#2531) |
 
+### The ticket wizard is removed
+
+The ticket wizard is an abandoned feature: Obeya files tickets with its
+own chat, through the workshop's person acts and not the wizard's routes,
+and holds its own per person limits in `[annex.obeya.limits]`. Industry
+2.1 removes the wizard and its whole surface (#2745), the one exception
+to the add only rule its issue names; the rest of the 2.x surface stays
+add only. Each removed name has its line in
+`api/surface-2.1-departures.txt`.
+
+The 28 departures: `command industry wizard` and `command industry wizard
+create`, with `flag industry wizard create --repo` and `--secrets`;
+`bridge-menu-item ticket`, the "New ticket" item of the host bridge's
+menu; `header x-industry-wizard`; `route GET /wizard/serves` and `GET
+/wizard/who`, and `POST /wizard/change`, `file`, `take`, `token` and
+`withdraw`; `secret INDUSTRY_WIZARD_KEY`; `section industry.toml
+[wizard]` and `[wizard.limits]`, with `setting industry.toml [wizard]
+listen`, `model`, `pool` and `url` and the six of `[wizard.limits]`
+(`drafts_per_person`, `filed_per_person_per_day`,
+`messages_per_10_minutes`, `messages_per_draft`, `tokens_per_draft`,
+`tokens_per_factory_per_day`); and `setting industry.toml [workshop]
+wizard` and `setting factory.toml [workshop] wizard`. No limit takes the
+place of `[wizard.limits]`. The shell's bar draws no "New ticket" any more, and the ticket page has
+no frame form and no Withdraw or "Change it" of its own: all three were
+the wizard's. The bar's item keeps its number, 700 `new-ticket`, held and
+never drawn, since the `view-list` 2.0 record holds it and a removal
+would move that API's major; it is deprecated, for removal with the
+record's next major or in v3.0.
+
+Two leftovers stay, each deprecated, for removal in v3.0:
+
+- `industry wizard create`, with any arguments, answers `wizard create:
+  the ticket wizard was removed in industry 2.1, and there is nothing to
+  create; Obeya files tickets (deploy/README.md, "The ticket wizard from
+  2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
+  usage.
+- A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` (in
+  industry.toml or a factory.toml) loads ignored, nothing in it checked,
+  with one note each: `industry.toml: [wizard] is ignored, since 2.1 has
+  no ticket wizard; take it out of the settings repository once no host
+  that shares it runs industry 2.0.x`. So a host upgraded from 2.0 starts
+  with its settings repository as it was.
+
+The factory name `wizard` stays refused, as `concierge` is, while a host
+upgraded from 2.0 may still hold the wizard's container; it is deprecated
+with the leftovers. The bridge address the wizard had stays held, so
+Obeya's does not move. The next `init --units-only` of an upgrade takes
+`/usr/local/bin/industry-wizard` away with its `.prev`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The wizard's command, flags, routes, header, key variable, settings and menu item, removed | `command`, `flag`, `route`, `header`, `secret`, `section`, `setting`, `bridge-menu-item` | Operators of a host that ran the wizard, whose path is `deploy/README.md`, "The ticket wizard from 2.0": take `[wizard]` and `wizard` out of the settings repository, unset `INDUSTRY_WIZARD_KEY` by hand, and stop and delete the `wizard` container. `industry-wizard` of a 2.0 release, the one caller of the routes and the header, which a 2.1 workshop answers as it answers any path it does not serve. tehas's dashboards, which draw the bridge's menu: the "New ticket" item is not offered |
+| `industry wizard create` answers that the wizard was removed and exits 1 | behaviour, deprecated | Operators and scripts of a 2.0 host |
+| A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` loads ignored with a note | behaviour, deprecated | Settings repository authors and `industry settings check` |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
@@ -4127,8 +4176,5 @@ and are not settled elsewhere on this page:
   chooses. It must be `INDUSTRY_<NAME>`, a variable in industry's secrets;
   any other name is refused with 78.
 - **The host form** (`sudo industry factory ...` without `--repo`,
-  `workshop|wizard create` and `annex apply`) is a second form of the
-  same commands, not listed apart.
-- **The wizard's `/wizard/*` routes** are called by `industry-wizard`,
-  whose container `wizard create` updates and `industry upgrade` does not.
-  The two can skew, which is why the routes are public.
+  `workshop create` and `annex apply`) is a second form of the same
+  commands, not listed apart.

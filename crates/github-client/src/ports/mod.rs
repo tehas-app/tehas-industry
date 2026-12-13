@@ -178,8 +178,8 @@ pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime, prepare_labels};
 pub use callers::{
     FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
-    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_REPORT, WORKSHOP_SIGN_IN, WORKSHOP_SYNC,
-    WORKSHOP_TOKENS, WORKSHOP_WIZARD,
+    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_PERSON, WORKSHOP_REPORT, WORKSHOP_SIGN_IN,
+    WORKSHOP_SYNC, WORKSHOP_TOKENS,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GhLogin, api_root, gh_files};

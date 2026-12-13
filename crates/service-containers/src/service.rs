@@ -1,11 +1,9 @@
-//! The recipe the wizard's and Obeya's containers share (IND-B65): one
-//! service container at its fixed address on the bridge, its packages, user,
-//! directories, files, program, unit and sandbox, applied under a digest,
-//! with the workshop asked what it serves. The two services differ by their
-//! names, their words and their ports: those are the [`Recipe`] the calls
-//! take, so the steps, the argv and the messages have one owner here.
-//! `wizard.rs` and `obeya.rs` keep their public items as thin calls over a
-//! recipe of their own.
+//! The recipe of a service container (IND-B65): one service container at
+//! its fixed address on the bridge, its packages, user, directories, files,
+//! program, unit and sandbox, applied under a digest, with the workshop
+//! asked what it serves. A service's names, words and ports are the
+//! [`Recipe`] the calls take, so the steps, the argv and the messages have
+//! one owner here. The annex recipe (`annex.rs`) is a thin call over it.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -21,7 +19,7 @@ use provision::layout::Layout;
 use provision::{Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target};
 use settings::Settings;
 
-/// The shortest key the workshop takes from either service: the settings'
+/// The shortest key the workshop takes from a service: the settings'
 /// one minimum for a key that cannot be guessed.
 pub(crate) const KEY_MIN: usize = settings::GATEWAY_KEY_MIN;
 
@@ -40,14 +38,14 @@ const BOOT_WAIT: &str = "180";
 /// it to set by hand: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
 
-/// What the two services differ on, passed whole: names, paths, words and
+/// What a service has of its own, passed whole: names, paths, words and
 /// the units table. Every message the recipe completes says the words as
 /// this service's own file gives them, so nothing here rewords a refusal.
 pub(crate) struct Recipe<'a> {
     pub service: Service,
     pub user: &'a str,
-    /// The service's state directory, and the mode it is made with: the
-    /// wizard's is read through its group, and Obeya keeps its own 0700.
+    /// The service's state directory, and the mode it is made with: Obeya
+    /// keeps its own 0700.
     pub state: &'a str,
     pub state_mode: &'a str,
     /// What the service reads and cannot write: root's, read through its
@@ -77,7 +75,7 @@ pub(crate) struct Recipe<'a> {
     pub answer_words: &'a str,
     pub turn_off_words: &'a str,
     /// What the container is called in the address refusals, as its own
-    /// file says it: "the wizard's container", "Obeya's container".
+    /// file says it: "Obeya's container".
     pub container_words: &'a str,
     /// The whole refusal of a service that did not run under its sandbox.
     pub no_sandbox_words: &'a str,
@@ -251,8 +249,7 @@ pub(crate) fn host_of(origin: &str) -> &str {
     rest.split(':').next().unwrap_or(rest)
 }
 
-/// The workshop's half of the names check: Obeya and the wizard each send
-/// the workshop's site the landing site's host, so `[workshop] url` must be
+/// The workshop's half of the names check: Obeya sends the workshop's site the landing site's host, so `[workshop] url` must be
 /// `industry.<suffix>`, the name Caddy's door is written for. The service's
 /// own half of the check stays in its file: the settings differ too much to
 /// share it.
@@ -274,8 +271,7 @@ pub(crate) fn workshop_names(r: &Recipe, out: &mut Vec<String>, url: Option<&str
 
 /// The secrets the service reads, and the key for its environment, checked.
 /// Every problem names the variable, never its value. The App's key is not
-/// one of them: the workshop mints the wizard's read tokens, and Obeya acts
-/// as each person, through it.
+/// one of them: Obeya acts as each person, through the workshop.
 pub(crate) fn service_secrets(
     r: &Recipe,
     tokens: &str,

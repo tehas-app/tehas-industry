@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=3030>"
+  "body": "<html title=Millwright chat len=2948>"
  },
  {
   "name": "chat api factories",
@@ -70,34 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3768>"
- },
- {
-  "name": "chat ticket page framed",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org http://wizard.tehas"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=#1 · acme-web len=2360>"
+  "body": "<html title=#1 · acme-web len=3626>"
  },
  {
   "name": "chat api ticket",
@@ -116,7 +89,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"factory\":\"acme-web\",\"issue\":1,\"title\":\"Add the snapshot\",\"url\":\"https://fake.test/fake/project/t/1\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/1\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false}}"
+  "body": "{\"factory\":\"acme-web\",\"issue\":1,\"title\":\"Add the snapshot\",\"url\":\"https://fake.test/fake/project/t/1\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/1\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}}}"
  },
  {
   "name": "chat api ticket events",
@@ -154,44 +127,6 @@
  },
  {
   "name": "chat ticket act",
-  "status": 403,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403}"
- },
- {
-  "name": "chat ticket withdraw",
-  "status": 403,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403}"
- },
- {
-  "name": "chat ticket change",
   "status": 403,
   "headers": [
    [
@@ -495,33 +430,6 @@
   "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400}"
  },
  {
-  "name": "chat ticket page framed no cookie",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org http://wizard.tehas"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=#1 · acme-web len=2360>"
- },
- {
   "name": "chat post messages too big",
   "status": 413,
   "headers": [
@@ -599,7 +507,7 @@
     "<set>"
    ]
   ],
-  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages and the ticket wizard each serve this file, and their scripts import\n// it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
+  "body": "// The small helpers every page script uses, defined once. The workshop's\n// pages serve this file, and their scripts import it.\n\nexport const Kit = (() => {\n  // An element built with text only: what GitHub, a model or a person wrote\n  // is never read as markup. `props` sets the class, the text, listeners\n  // (`on: { click: fn }`) and attributes; a null, undefined or false prop or\n  // kid is left out, and arrays of kids are flattened.\n  /**\n   * @template {keyof HTMLElementTagNameMap} K\n   * @param {K} tag\n   * @param {Record<string, any> | null} [props]\n   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids\n   * @returns {HTMLElementTagNameMap[K]}\n   */\n  function el(tag, props, ...kids) {\n    const e = document.createElement(tag);\n    for (const [k, v] of Object.entries(props || {})) {\n      if (v === null || v === undefined || v === false) continue;\n      if (k === \"class\") e.className = v;\n      else if (k === \"text\") e.textContent = v;\n      else if (k === \"on\") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);\n      else e.setAttribute(k, v === true ? \"\" : String(v));\n    }\n    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);\n    return e;\n  }\n\n  // What may stand next to a #N. Anything else makes it part of something\n  // bigger: a URL's fragment, another repository's issue, an entity.\n  const BEFORE = /[\\s(\\[{\"',;:]/u;\n  const AFTER = /[\\p{L}\\p{N}_/#-]/u;\n\n  // `text` as text nodes, with each #N of it the node `link(n, \"#N\")` makes.\n  /**\n   * @param {unknown} value\n   * @param {(n: string, label: string) => Node} link\n   * @returns {Node[]}\n   */\n  function linked(value, link) {\n    const text = String(value);\n    const out = [];\n    let from = 0;\n    for (const m of text.matchAll(/#([1-9]\\d{0,8})/g)) {\n      const end = m.index + m[0].length;\n      const before = text[m.index - 1];\n      if (before !== undefined && !BEFORE.test(before)) continue;\n      if (AFTER.test([...text.slice(end, end + 2)][0] || \"\")) continue;\n      out.push(document.createTextNode(text.slice(from, m.index)));\n      out.push(link(m[1], m[0]));\n      from = end;\n    }\n    out.push(document.createTextNode(text.slice(from)));\n    return out;\n  }\n\n  // How long ago `at` was, at `now`, both in Unix seconds, as people say it:\n  // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.\n  /**\n   * @param {number} at\n   * @param {number} now\n   * @returns {string}\n   */\n  function ago(at, now) {\n    const m = Math.floor(Math.max(0, now - at) / 60);\n    if (m < 1) return \"just now\";\n    if (m < 60) return m + \" min ago\";\n    if (m < 60 * 24) return Math.floor(m / 60) + \" h ago\";\n    const days = Math.floor(m / 60 / 24);\n    if (days < 14) return days + \" d ago\";\n    if (days < 60) return Math.floor(days / 7) + \" weeks ago\";\n    return Math.floor(days / 30) + \" months ago\";\n  }\n\n  return { el, linked, ago };\n})();\n"
  },
  {
   "name": "asset css",
@@ -695,7 +603,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=14876>"
+  "body": "<html title=example.org len=14794>"
  },
  {
   "name": "usage.json",
@@ -756,7 +664,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web tokens len=9405>"
+  "body": "<html title=acme-web tokens len=9323>"
  },
  {
   "name": "factory page gate",
@@ -810,7 +718,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3633>"
+  "body": "<html title=#1 · acme-web len=3491>"
  },
  {
   "name": "shell ticket page gate",
@@ -860,25 +768,6 @@
  },
  {
   "name": "shell ticket page unknown factory",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
-  "name": "shell ticket page framed",
   "status": 404,
   "headers": [
    [
@@ -1154,7 +1043,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=2634>"
+  "body": "<html title=acme-web milestones len=2552>"
  },
  {
   "name": "factory milestones.json",
@@ -1352,7 +1241,7 @@
     "default-src 'self'; script-src 'sha256-<set>'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
    ]
   ],
-  "body": "<html title=Signing in · tehas industry len=359>"
+  "body": "<html title=Signing in · tehas industry len=358>"
  },
  {
   "name": "chat signin",
@@ -1617,7 +1506,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the origin is not the wizard's or Obeya's\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the origin is not Obeya's\",\"status\":400}"
  },
  {
   "name": "auth frame bad challenge",
@@ -1663,7 +1552,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1078>"
+  "body": "<html title=Sign in · tehas industry len=1077>"
  },
  {
   "name": "landing take",
@@ -1812,272 +1701,6 @@
   "body": "<html title=Sign in · tehas industry len=1632>"
  },
  {
-  "name": "wizard no key",
-  "status": 401,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"the wizard's key is missing or wrong\",\"status\":401}"
- },
- {
-  "name": "wizard serves",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "application/json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"factories\":[\"acme-web\"]}"
- },
- {
-  "name": "wizard skills",
-  "status": 503,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:unavailable\",\"title\":\"the factory's skills could not be read: the factory is not read here\",\"status\":503}"
- },
- {
-  "name": "wizard skills bad chat",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"chat is wizard or assistant\",\"status\":400}"
- },
- {
-  "name": "wizard skills not served",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"the wizard is not on for that factory\",\"status\":404}"
- },
- {
-  "name": "wizard take bad body",
-  "status": 401,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"the code is not one the workshop gave for this verifier, or it took too long\",\"status\":401}"
- },
- {
-  "name": "wizard take",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "application/json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"session\":\"<id>\"}"
- },
- {
-  "name": "wizard token",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "application/json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"token\":\"minted-1\",\"expires_at\":\"1970-01-12T14:46:40Z\",\"expires\":1003600}"
- },
- {
-  "name": "wizard who",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "application/json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"login\":\"snap-person\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\"}"
- },
- {
-  "name": "wizard no session",
-  "status": 401,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
- },
- {
-  "name": "wizard file",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs a factory, a draft, a title and a body\",\"status\":400}"
- },
- {
-  "name": "wizard withdraw",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs the issue's number\",\"status\":400}"
- },
- {
-  "name": "wizard change",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs a title and a body\",\"status\":400}"
- },
- {
-  "name": "wizard unknown",
-  "status": 404,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "Not found.\n"
- },
- {
   "name": "obeya no key",
   "status": 401,
   "headers": [
@@ -2190,6 +1813,330 @@
    ]
   ],
   "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
+ },
+ {
+  "name": "landing take head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "chat take head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host take head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing frame head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "chat pass head",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing signin head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "landing callback head",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=<no title> len=0>"
+ },
+ {
+  "name": "landing auth slash",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1626>"
+ },
+ {
+  "name": "chat auth slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "host auth slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://industry.example.org/auth/pass?state=<state>"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
+ },
+ {
+  "name": "landing auth root",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1623>"
+ },
+ {
+  "name": "landing signin get",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "set-cookie",
+    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
+   ]
+  ],
+  "body": ""
  },
  {
   "name": "obeya f GET tickets",
@@ -2717,7 +2664,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"ticket\",\"label\":\"New ticket\",\"url\":\"http://wizard.tehas/f/acme-web\"},{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"}]}"
+  "body": "{\"bridge\":1,\"host\":\"industry\",\"time\":\"<time>\",\"ticketLink\":\"/host/ticket/{n}\",\"menu\":[{\"id\":\"releases\",\"label\":\"Releases\",\"url\":\"http://industry.example.org/factory/acme-web/releases\"}]}"
  },
  {
   "name": "factory site obeya ticket",
@@ -3220,7 +3167,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#42 · acme-web len=3764>"
+  "body": "<html title=#42 · acme-web len=3622>"
  },
  {
   "name": "host ticket css",
@@ -3262,7 +3209,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"factory\":\"acme-web\",\"issue\":42,\"title\":\"The host's ticket\",\"url\":\"https://fake.test/fake/project/t/42\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/42\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}},\"walk\":{\"may_withdraw\":false,\"may_change\":false}}"
+  "body": "{\"factory\":\"acme-web\",\"issue\":42,\"title\":\"The host's ticket\",\"url\":\"https://fake.test/fake/project/t/42\",\"you\":\"snap-person\",\"managed\":false,\"state\":{\"says\":\"Not assigned\",\"tone\":\"idle\"},\"lock\":null,\"waits\":null,\"question\":null,\"stop\":null,\"actions\":[],\"chat\":[],\"assistant\":{\"on\":false,\"thinking\":false},\"logbook\":[{\"id\":\"opened\",\"at\":\"<time>\",\"who\":\"factory\",\"kind\":\"opened\",\"text\":\"\",\"url\":\"https://fake.test/fake/project/t/42\",\"more\":0}],\"changes_unread\":false,\"pending\":null,\"progress\":{\"stages\":[{\"key\":\"idea\",\"name\":\"Idea\",\"mark\":\"now\",\"fact\":{\"text\":\"\"}},{\"key\":\"line\",\"name\":\"In line\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"plan\",\"name\":\"Blueprint\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"prod\",\"name\":\"Production\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"review\",\"name\":\"Review\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}},{\"key\":\"ship\",\"name\":\"Shipped\",\"mark\":\"todo\",\"fact\":{\"text\":\"\"}}],\"detail\":{\"at\":\"<time>\",\"tone\":\"idea\",\"ask\":false,\"rows\":[[{\"kind\":\"what\",\"text\":\"Not assigned to be worked on yet\"}]],\"ticks\":null}}}"
  },
  {
   "name": "host api ticket events",
@@ -3316,44 +3263,6 @@
    ]
   ],
   "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a press\",\"status\":400}"
- },
- {
-  "name": "host ticket withdraw",
-  "status": 403,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"only the person who filed it, or someone who may close issues, can withdraw it\",\"status\":403}"
- },
- {
-  "name": "host ticket change",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the press names no proposed change\",\"status\":400}"
  },
  {
   "name": "host auth take bad",
@@ -3697,329 +3606,5 @@
    ]
   ],
   "body": "Not found.\n"
- },
- {
-  "name": "landing take head",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=<no title> len=0>"
- },
- {
-  "name": "chat take head",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "host take head",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "landing frame head",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=<no title> len=0>"
- },
- {
-  "name": "chat pass head",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "landing signin head",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=<no title> len=0>"
- },
- {
-  "name": "landing callback head",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=<no title> len=0>"
- },
- {
-  "name": "landing auth slash",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=Sign in · tehas industry len=1626>"
- },
- {
-  "name": "chat auth slash",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "host auth slash",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "http://industry.example.org/auth/pass?state=<state>"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
- },
- {
-  "name": "landing auth root",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "text/html; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-   ],
-   [
-    "etag",
-    "<set>"
-   ]
-  ],
-  "body": "<html title=Sign in · tehas industry len=1623>"
- },
- {
-  "name": "landing signin get",
-  "status": 303,
-  "headers": [
-   [
-    "content-type",
-    "text/plain; charset=utf-8"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ],
-   [
-    "set-cookie",
-    "industry_signin=<value>; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600"
-   ]
-  ],
-  "body": ""
  }
 ]

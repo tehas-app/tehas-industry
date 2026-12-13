@@ -574,7 +574,7 @@ pub fn not_placed(open: &BTreeMap<u64, WorkItem>) -> BTreeSet<u64> {
 /// The most sub-tickets one filing makes.
 pub const SUBS_MAX: usize = 10;
 /// The longest draft id Obeya may send: the workshop adds its own prefix
-/// and a sub-ticket's place to it, within the wizard's 64.
+/// and a sub-ticket's place to it, within the person acts' 64.
 pub const DRAFT_MAX: usize = 48;
 
 /// A filing as Obeya asks for it.
@@ -589,7 +589,7 @@ pub struct Filing {
 }
 
 /// The filing in a request's JSON, or the sentence that says why it is not
-/// one. The wizard's own checks of each title and body follow.
+/// one. The person acts' own checks of each title and body follow.
 pub fn filing(v: &Value) -> Result<Filing, String> {
     let draft = v["draft"].as_str().unwrap_or("");
     let ok_draft = !draft.is_empty()
@@ -675,8 +675,8 @@ pub fn sibling_url(url: &str, n: u64) -> String {
     }
 }
 
-/// The wizard's draft id of a filing's parent, and of its sub-ticket `i`:
-/// kept apart from the wizard's own drafts by a prefix. The parent and the
+/// The draft id of a filing's parent, and of its sub-ticket `i`, in the
+/// person acts' store: kept apart from other drafts by a prefix. The parent and the
 /// sub-tickets have prefixes of their own, and a sub-ticket's place comes
 /// before the draft, so no draft's parent or part can take another's id:
 /// draft `a-1` and the first part of draft `a` file apart.
@@ -849,9 +849,8 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
 }
 
 /// What lets Obeya call the workshop's `/annex/obeya/` routes, and the one
-/// origin besides the wizard's that a frame's code may be posted to. It is
-/// here, beside Obeya's sentences, and not with the wizard's access in
-/// `auth`: the sentence that says Obeya is not on is one of [`says`]. The
+/// origin a frame's code may be posted to. It is here, beside Obeya's
+/// sentences, and not in `auth`: the sentence that says Obeya is not on is one of [`says`]. The
 /// door checks the key in [`AnnexKeys`]; this keeps it for the workshop's
 /// own asks of Obeya. Its `Debug` shows the key as `Secret(..)`.
 pub struct ObeyaAccess {

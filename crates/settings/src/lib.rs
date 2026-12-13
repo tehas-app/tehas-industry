@@ -163,9 +163,6 @@
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
 //!                                # "managed"; a factory's own wins
-//! wizard = true                  # optional, false by default: the ticket
-//!                                # wizard on each factory's dashboard; a
-//!                                # factory's own wins
 //! annexes = ["obeya"]           # optional, none by default: the annexes
 //!                                # every factory is on, Obeya, the factory's
 //!                                # big room, among them; a factory's own wins
@@ -178,10 +175,10 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
+//! A factory's `factory.toml` may hold `[workshop]` with `tickets`,
 //! `annexes` and `milestones` only, to set them for that
-//! factory (specs `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md`
-//! and `2026-11-12-release-target.md`). `milestones` says who keeps the
+//! factory (specs `2026-11-05-ticket-state.md` and
+//! `2026-11-12-release-target.md`). `milestones` says who keeps the
 //! milestones ("Who keeps the milestones": `"industry"`, `"hand"` or
 //! `"none"`, by default industry's when the tickets are managed and none when
 //! they are kept by labels; see [`Milestones`]). It may also hold
@@ -190,37 +187,16 @@
 //! whether industry opens the version bump of a finished release on its own
 //! (see [`Roll`]). Without `[release]` the workshop shows no release buttons.
 //!
-//! The ticket wizard's part is optional, and needed once the wizard is on for
-//! any factory. It needs `[workshop]`, which holds the sign-ins it uses, and
-//! the workshop then needs `INDUSTRY_WIZARD_KEY` in industry's secrets.
-//!
-//! ```toml
-//! [wizard]
-//! listen = "0.0.0.0:8492"
-//! url = "http://wizard.tehas"    # an origin, not on any dashboard's host
-//! model = "qwen3.8-flash-next"   # a model of industry's models.json
-//! pool = "main"                  # the gateway pool of its model calls
-//!
-//! [wizard.limits]                # optional, each one; these are the defaults
-//! messages_per_10_minutes = 20   # per person
-//! drafts_per_person = 10
-//! filed_per_person_per_day = 5
-//! tokens_per_factory_per_day = 2000000
-//! messages_per_draft = 80
-//! tokens_per_draft = 200000
-//! ```
-//!
 //! The annexes are optional too: plants of ours that industry includes,
 //! each an `[annex.<name>]` entry (epic #2155, [`view::annex`]). Obeya is
 //! the one industry knows, and the one it runs (tehas-obeya's spec
 //! `2026-11-18-obeya.md`). Its entry is needed once Obeya is on for any
-//! factory, and is checked as the wizard's part is: it needs `[workshop]`
-//! and `[gateway]`, shares millwright's pool, and the workshop then needs
-//! its key in industry's secrets.
+//! factory: it needs `[workshop]` and `[gateway]`, shares millwright's pool,
+//! and the workshop then needs its key in industry's secrets.
 //!
 //! ```toml
 //! [annex.obeya]
-//! url = "http://obeya.tehas"     # an origin, not the wizard's
+//! url = "http://obeya.tehas"     # an origin, not on any dashboard's host
 //! listen = "0.0.0.0:8493"        # where it listens in the container industry runs
 //! grants = ["person", "tickets.read", "tickets.write", "releases.read",
 //!           "releases.write", "events"]
@@ -272,12 +248,12 @@
 //! enabled = false                # optional; true unless written
 //! ```
 //!
-//! No factory may be named `chat`, `industry`, `gateway`, `wizard`,
-//! `obeya` or `sandbox`: those are the chat's, the landing page's, the
-//! gateway's, the ticket wizard's, Obeya's and the sandbox's front door's
-//! names under the domain, `sandbox` whether or not `[sandbox]` is there.
-//! Nor `concierge`: the 1.x concierge's container and site may still hold
-//! that name.
+//! No factory may be named `chat`, `industry`, `gateway`, `obeya` or
+//! `sandbox`: those are the chat's, the landing page's, the gateway's,
+//! Obeya's and the sandbox's front door's names under the domain, `sandbox`
+//! whether or not `[sandbox]` is there. Nor `concierge`: the 1.x
+//! concierge's container and site may still hold that name. Nor `wizard`:
+//! the 2.0 ticket wizard's container may still hold it.
 //!
 //! The archive's part is optional too, and read by nothing yet. `dir` is where
 //! industry writes the export of `tehas export`: the directory a factory's
@@ -645,8 +621,6 @@ pub struct Settings {
     pub millwright: Option<Millwright>,
     /// The workshop, when industry runs it.
     pub workshop: Option<Workshop>,
-    /// The ticket wizard, when industry runs it.
-    pub wizard: Option<Wizard>,
     /// Obeya, when industry runs it: built by the load from its
     /// `[annex.obeya]` entry and the entry's plant table. Its two
     /// consumers, Obeya's container and the workshop, read it through
@@ -729,12 +703,6 @@ impl Settings {
         milestones_on(self.factories.get(factory), self.tickets(factory))
     }
 
-    /// Whether `factory`'s dashboard shows the ticket wizard: its own
-    /// `[workshop] wizard`, else industry's, else not.
-    pub fn wizard(&self, factory: &str) -> bool {
-        wizard_on(self.factories.get(factory), self.workshop.as_ref())
-    }
-
     /// Whether `factory` may have a sandbox: industry.toml has
     /// `[sandbox]`, `factory` is one of the settings' factories, and its
     /// own `[sandbox] enabled` is not false.
@@ -772,7 +740,6 @@ impl Settings {
             ("gateway", self.gateway.is_some()),
             ("millwright", self.millwright.is_some()),
             ("workshop", self.workshop.is_some()),
-            ("wizard", self.wizard.is_some()),
             (crate::view::annex::NAME, self.obeya_on()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
@@ -789,13 +756,6 @@ fn milestones_on(factory: Option<&Factory>, tickets: Tickets) -> Milestones {
         Tickets::Managed => Milestones::Industry,
         Tickets::Labels => Milestones::None,
     })
-}
-
-fn wizard_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
-    factory
-        .and_then(|f| f.wizard)
-        .or_else(|| workshop.map(|f| f.wizard))
-        .unwrap_or(false)
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -974,8 +934,6 @@ pub struct Workshop {
     pub url: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
-    /// Whether every factory shows the ticket wizard unless it sets its own.
-    pub wizard: bool,
     /// Which annexes every factory is on unless it sets its own
     /// (epic #2155 item 2). Empty unless written.
     pub annexes: Vec<String>,
@@ -1219,51 +1177,13 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 /// machine is a container of its name.
 pub const WORKSHOP_CONTAINER: &str = "workshop";
 
-/// The ticket wizard's settings (spec `2026-11-06-ticket-wizard.md`):
-/// `[wizard]` in industry.toml.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Wizard {
-    pub listen: std::net::SocketAddr,
-    /// How people's browsers reach it: an origin, see [`is_origin`].
-    pub url: String,
-    pub model: String,
-    pub pool: String,
-    pub limits: WizardLimits,
-}
-
-/// What the wizard lets one person, one draft and one factory use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WizardLimits {
-    pub messages_per_10_minutes: u32,
-    pub drafts_per_person: u32,
-    pub filed_per_person_per_day: u32,
-    pub tokens_per_factory_per_day: u64,
-    pub messages_per_draft: u32,
-    pub tokens_per_draft: u64,
-}
-
-impl Default for WizardLimits {
-    fn default() -> WizardLimits {
-        WizardLimits {
-            messages_per_10_minutes: 20,
-            drafts_per_person: 10,
-            filed_per_person_per_day: 5,
-            tokens_per_factory_per_day: 2_000_000,
-            messages_per_draft: 80,
-            tokens_per_draft: 200_000,
-        }
-    }
-}
-
-/// The variable in industry's secrets that holds the key the wizard sends
-/// the workshop with each request.
-pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
-
 /// The 1.x concierge's name, under the domain and of its container. No
 /// project or developer may take it while a 1.x host may still hold it.
 const CONCIERGE: &str = "concierge";
+
+/// The 2.0 ticket wizard's name, of its container (#2745). No project may
+/// take it while a host upgraded from 2.0 may still hold the container. Deprecated: this upgrade tolerance is for removal in v3.0.
+const WIZARD: &str = "wizard";
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, the repository and the allowed
@@ -1709,7 +1629,6 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         CHAT_NAME,
         INDUSTRY_NAME,
         GATEWAY_NAME,
-        WIZARD_NAME,
         view::annex::NAME,
         SANDBOX_NAME,
     ]
@@ -1726,6 +1645,12 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         return Some(format!(
             "{CONCIERGE} was the 1.x concierge's name, and its container and site may still hold \
              it; pick another project name"
+        ));
+    }
+    if name == WIZARD {
+        return Some(format!(
+            "{WIZARD} was the 2.0 ticket wizard's name, and its container may still hold it; \
+             pick another project name"
         ));
     }
     if name == MILLWRIGHT {
@@ -1790,8 +1715,8 @@ fn secret_owners(
     owners
 }
 
-/// A gateway key is at least this long, so it cannot be guessed. The keys
-/// the workshop takes from the wizard and Obeya are held to it too.
+/// A gateway key is at least this long, so it cannot be guessed. The key
+/// the workshop takes from Obeya is held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a
@@ -1963,8 +1888,6 @@ pub struct Factory {
     pub budget: Budget,
     /// Its own `[workshop] tickets`, which wins over industry's.
     pub tickets: Option<Tickets>,
-    /// Its own `[workshop] wizard`, which wins over industry's.
-    pub wizard: Option<bool>,
     /// Its own `[workshop] annexes`, which win over industry's.
     pub annexes: Option<Vec<String>>,
     /// Its own `[workshop] milestones`. None: the default of
@@ -2210,17 +2133,28 @@ impl std::error::Error for Problems {}
 /// test holds each table to its struct's `Gone` fields.
 type Gone = Option<serde::de::IgnoredAny>;
 
-/// An ignored key and why, the end of its note after "since". A key at the
-/// top of a file is a table, so it is written as 1.0 wrote its header.
-type Ignored = (&'static str, &'static str);
+/// An ignored key, why, the end of its note after "since", and the tail
+/// that says which older release may still read it. A key at the top of a
+/// file is a table, so it is written as its release wrote its header.
+type Ignored = (&'static str, &'static str, &'static str);
 
 /// A file's tables of ignored keys, each by the section it is under.
 type IgnoredIn = [(&'static str, &'static [Ignored])];
 
-/// The end of each ignored key's note: a 1.0.x host that shares the
-/// settings repository may still read the key.
+/// The end of the note of each key 2.0 removed: a 1.0.x host that shares
+/// the settings repository may still read the key.
 const IGNORED_TAIL: &str =
     "take it out of the settings repository once no host that shares it runs industry 1.0.x";
+
+/// The end of the note of each key 2.1 removed: a 2.0.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_0: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.0.x";
+
+/// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
+/// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
+/// when the keys are refused as unknown.
+const WIZARD_WHY: &str = "2.1 has no ticket wizard";
 
 /// industry.toml's tables of ignored keys, by the section each is under, in
 /// the order of the file structs.
@@ -2251,7 +2185,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
             at = at.and_then(|t| t.get(part)).and_then(|v| v.as_table());
         }
         let Some(at) = at else { continue };
-        for (key, why) in keys.iter() {
+        for (key, why, tail) in keys.iter() {
             let name = key.trim_matches(['[', ']']);
             if !at.contains_key(name) {
                 continue;
@@ -2261,25 +2195,25 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
             } else {
                 format!("[{section}] {key}")
             };
-            notes.push(format!(
-                "{file}: {label} is ignored, since {why}; {IGNORED_TAIL}"
-            ));
+            notes.push(format!("{file}: {label} is ignored, since {why}; {tail}"));
         }
     }
     notes
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 5] = [
-    ("[concierge]", "2.0 has no concierge"),
+const INDUSTRY_FILE_GONE: [Ignored; 6] = [
+    ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",
         "2.0 has no MCP server of industry's own; a secret its key_env named other than \
          INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
+        IGNORED_TAIL,
     ),
-    ("[[app]]", "industry deploys no apps"),
-    ("[engineer]", "2.0 scores no cycles"),
-    ("[patrol]", PATROL_WHY),
+    ("[[app]]", "industry deploys no apps", IGNORED_TAIL),
+    ("[engineer]", "2.0 scores no cycles", IGNORED_TAIL),
+    ("[patrol]", PATROL_WHY, IGNORED_TAIL),
+    ("[wizard]", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
 
 /// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
@@ -2302,7 +2236,11 @@ struct IndustryFile {
     #[serde(rename = "concierge")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_concierge: Gone,
-    wizard: Option<WizardFile>,
+    /// The 2.0 ticket wizard's table, with its limits (#2745). Deprecated:
+    /// ignored through 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// The annex registry, `[annex.<name>]` (epic #2155 item 2), keyed by
     /// the written name; `annex_registry` reads and checks it.
     #[serde(default)]
@@ -2422,9 +2360,9 @@ const PAUSE_WHY: &str = "2.0 has no pause step and on a low disk the factory's o
 
 /// `DiskFile`'s ignored keys.
 const DISK_FILE_GONE: [Ignored; 3] = [
-    ("pause_above", PAUSE_WHY),
-    ("pause_undo", PAUSE_WHY),
-    ("pause_free_bytes", PAUSE_WHY),
+    ("pause_above", PAUSE_WHY, IGNORED_TAIL),
+    ("pause_undo", PAUSE_WHY, IGNORED_TAIL),
+    ("pause_free_bytes", PAUSE_WHY, IGNORED_TAIL),
 ];
 
 /// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
@@ -2455,7 +2393,11 @@ struct WorkshopFile {
     vision_model: Option<String>,
     url: Option<String>,
     tickets: Option<String>,
-    wizard: Option<bool>,
+    /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
+    /// 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// Which annexes every factory is on, unless it writes its own
     /// (epic #2155 item 2). Empty unless written.
     #[serde(default)]
@@ -2473,27 +2415,20 @@ struct WorkshopFile {
 }
 
 /// `WorkshopFile`'s ignored keys.
-const WORKSHOP_FILE_GONE: [Ignored; 2] = [
+const WORKSHOP_FILE_GONE: [Ignored; 3] = [
     (
         "host_label",
         "every factory's host site is <factory>-host.<suffix>",
+        IGNORED_TAIL,
     ),
     (
         "terminal_chat",
         "2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site \
          any more",
+        IGNORED_TAIL,
     ),
+    ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WizardFile {
-    listen: String,
-    url: String,
-    model: String,
-    pool: String,
-    limits: Option<WizardLimitsFile>,
-}
 
 /// The file shape of a limits table: every `[annex.<name>.limits]`
 /// writes these fields.
@@ -2539,17 +2474,6 @@ struct PlantFile {
 struct AnnexReleaseFile {
     tag: String,
     key: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WizardLimitsFile {
-    messages_per_10_minutes: Option<u32>,
-    drafts_per_person: Option<u32>,
-    filed_per_person_per_day: Option<u32>,
-    tokens_per_factory_per_day: Option<u64>,
-    messages_per_draft: Option<u32>,
-    tokens_per_draft: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2653,7 +2577,7 @@ struct AdapterOriginFile {
 }
 
 /// `FactoryFile`'s ignored keys.
-const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY)];
+const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY, IGNORED_TAIL)];
 
 /// A factory's `[om]` as written: the tehas-om outbox its field reports
 /// come from (spec `2026-11-21-om-intake.md`).
@@ -2700,7 +2624,11 @@ struct ReleaseFile {
 #[serde(deny_unknown_fields)]
 struct FactoryWorkshopFile {
     tickets: Option<String>,
-    wizard: Option<bool>,
+    /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
+    /// 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// Which annexes this factory is on, winning over industry's list
     /// (epic #2155 item 2).
     annexes: Option<Vec<String>>,
@@ -2712,11 +2640,15 @@ struct FactoryWorkshopFile {
 }
 
 /// `FactoryWorkshopFile`'s ignored keys.
-const FACTORY_WORKSHOP_FILE_GONE: [Ignored; 1] = [(
-    "retract_links",
-    "the workshop always retracts a \"blocked by\" link its app wrote that no blocked marker \
-     names; where it was false, those links are now retracted",
-)];
+const FACTORY_WORKSHOP_FILE_GONE: [Ignored; 2] = [
+    (
+        "retract_links",
+        "the workshop always retracts a \"blocked by\" link its app wrote that no blocked marker \
+         names; where it was false, those links are now retracted",
+        IGNORED_TAIL,
+    ),
+    ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
+];
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
 /// that a good table can say what it is malformed about; the pair is
@@ -4404,28 +4336,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    let wizard = match file.wizard {
-        Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
-        None => {
-            for name in factories.keys() {
-                if wizard_on(factories.get(name), workshop.as_ref()) {
-                    problems.push(format!(
-                        "factories/{name}: workshop wizard is on for {name}, and industry.toml has no [wizard]"
-                    ));
-                }
-            }
-            None
-        }
-    };
-    // The wizard uses millwright's gateway key, as the workshop does.
-    if let (Some(w), Some(m)) = (&wizard, &millwright)
-        && w.pool != m.pool
-    {
-        problems.push(format!(
-            "industry.toml: wizard pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
-            w.pool, m.pool
-        ));
-    }
     let (annexes, obeya) = annex_registry(
         file.annex,
         root,
@@ -4446,7 +4356,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    // Obeya uses millwright's gateway key, as the wizard does.
+    // Obeya uses millwright's gateway key, as the workshop does.
     if let (Some(o), Some(m)) = (&obeya, &millwright)
         && o.pool != m.pool
     {
@@ -4457,18 +4367,8 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             m.pool
         ));
     }
-    // The sign-in hands a code to one origin, and each origin is one program's.
-    if let (Some(o), Some(w)) = (&obeya, &wizard)
-        && o.url == w.url
-    {
-        problems.push(format!(
-            "industry.toml: annex {:?} url {:?} is the wizard's; each needs its own",
-            view::annex::NAME,
-            o.url
-        ));
-    }
     // Cookies go by host, whatever the port: on the landing site's host, a
-    // dashboard's or the wizard's, Obeya's would mix with theirs, and Obeya
+    // or a dashboard's, Obeya's would mix with theirs, and Obeya
     // refuses a dashboard on its own host.
     if let Some(o) = &obeya {
         let landing = workshop.as_ref().and_then(|w| w.url.as_deref());
@@ -4481,7 +4381,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     .keys()
                     .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
             )
-            .chain(wizard.as_ref().map(|w| w.url.clone()))
             .find(|other| origin_host(other) == host);
         if let Some(other) = taken {
             problems.push(format!(
@@ -4525,9 +4424,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if let Some(m) = &millwright {
             uses.push(("millwright model", &m.pool, &m.model));
         }
-        if let Some(w) = &wizard {
-            uses.push(("wizard model", &w.pool, &w.model));
-        }
         if let Some(o) = &obeya {
             uses.push((&obeya_model, &o.pool, &o.model));
         }
@@ -4564,7 +4460,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             gateway,
             millwright,
             workshop,
-            wizard,
             obeya,
             annexes,
             archive,
@@ -5439,7 +5334,6 @@ fn factory(
         machine: file.machine,
         budget,
         tickets,
-        wizard: own.as_ref().and_then(|f| f.wizard),
         annexes: own.as_ref().and_then(|f| f.annexes.clone()),
         milestones,
         release,
@@ -6286,7 +6180,6 @@ fn workshop(
         vision_model: c.vision_model,
         url: c.url,
         tickets,
-        wizard: c.wizard.unwrap_or(false),
         annexes: c.annexes,
         senders,
     })
@@ -6730,75 +6623,6 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with(['.', ':'])).then(|| format!("{scheme}://{factory}{rest}"))
 }
 
-fn wizard(
-    w: WizardFile,
-    gateway: Option<&Gateway>,
-    workshop: bool,
-    problems: &mut Vec<String>,
-) -> Option<Wizard> {
-    let start = problems.len();
-    if !workshop {
-        problems.push(
-            "industry.toml: [wizard] needs a [workshop]: the workshop holds the sign-ins it uses"
-                .to_owned(),
-        );
-    }
-    let listen = w
-        .listen
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .filter(|a| a.port() != 0);
-    if listen.is_none() {
-        problems.push(format!(
-            "industry.toml: wizard listen {:?} is not an address and port",
-            w.listen
-        ));
-    }
-    if !is_origin(&w.url) {
-        problems.push(format!(
-            "industry.toml: wizard url {:?} is not an origin: http(s), a host, a port if any, nothing after",
-            w.url
-        ));
-    } else if has_default_port(&w.url) {
-        // The browser leaves a default port out of `location.origin`, so
-        // the page's origin would not be the one written here.
-        problems.push(format!(
-            "industry.toml: wizard url {:?} names its scheme's default port: leave the port out",
-            w.url
-        ));
-    }
-    match gateway {
-        None => problems.push(
-            "industry.toml: [wizard] needs a [gateway]: its model calls go through it".to_owned(),
-        ),
-        Some(g) => {
-            if !g.has_servers(&w.pool) {
-                problems.push(format!(
-                    "industry.toml: wizard pool {:?} is not a pool with model servers",
-                    w.pool
-                ));
-            }
-            if g.catalog.as_ref().is_some_and(|m| !m.has(&w.model)) {
-                problems.push(format!(
-                    "industry.toml: wizard model {:?} is not a model in {MODELS}",
-                    w.model
-                ));
-            }
-        }
-    }
-    let limits = wizard_limits(w.limits, problems);
-    if problems.len() != start {
-        return None;
-    }
-    Some(Wizard {
-        listen: listen?,
-        url: w.url,
-        model: w.model,
-        pool: w.pool,
-        limits,
-    })
-}
-
 /// The annex registry (epic #2155 item 2): every `[annex.<name>]` entry,
 /// checked as it is read. The name goes through the annex module's word;
 /// the url must be an origin and the listen address an address and port;
@@ -6951,7 +6775,7 @@ fn annex_limits(
 
 /// Obeya's checker of the registry: its entry `a`, read already (a listen
 /// address that does not parse is said there, `listen_written` is whether
-/// one is written at all), and its plant table, checked as [`wizard`] checks `[wizard]`. Obeya runs in a
+/// one is written at all), and its plant table, checked here. Obeya runs in a
 /// container industry makes, so its entry needs `listen` and its plant
 /// table, a `[workshop]` that holds the sign-ins it uses and a
 /// `[gateway]` its model calls go through; its url names no default
@@ -7052,49 +6876,6 @@ fn obeya_floor(tag: &str, problems: &mut Vec<String>) {
     }
 }
 
-fn wizard_limits(l: Option<WizardLimitsFile>, problems: &mut Vec<String>) -> WizardLimits {
-    let d = WizardLimits::default();
-    let Some(l) = l else { return d };
-    let limits = WizardLimits {
-        messages_per_10_minutes: l
-            .messages_per_10_minutes
-            .unwrap_or(d.messages_per_10_minutes),
-        drafts_per_person: l.drafts_per_person.unwrap_or(d.drafts_per_person),
-        filed_per_person_per_day: l
-            .filed_per_person_per_day
-            .unwrap_or(d.filed_per_person_per_day),
-        tokens_per_factory_per_day: l
-            .tokens_per_factory_per_day
-            .unwrap_or(d.tokens_per_factory_per_day),
-        messages_per_draft: l.messages_per_draft.unwrap_or(d.messages_per_draft),
-        tokens_per_draft: l.tokens_per_draft.unwrap_or(d.tokens_per_draft),
-    };
-    for (name, zero) in [
-        (
-            "messages_per_10_minutes",
-            limits.messages_per_10_minutes == 0,
-        ),
-        ("drafts_per_person", limits.drafts_per_person == 0),
-        (
-            "filed_per_person_per_day",
-            limits.filed_per_person_per_day == 0,
-        ),
-        (
-            "tokens_per_factory_per_day",
-            limits.tokens_per_factory_per_day == 0,
-        ),
-        ("messages_per_draft", limits.messages_per_draft == 0),
-        ("tokens_per_draft", limits.tokens_per_draft == 0),
-    ] {
-        if zero {
-            problems.push(format!(
-                "industry.toml: wizard limit {name} 0 lets no one in; turn the wizard off instead"
-            ));
-        }
-    }
-    limits
-}
-
 /// The name the sign-in service answers at, `login.<domain>`. No project
 /// may take it.
 pub(crate) const LOGIN_NAME: &str = "login";
@@ -7102,9 +6883,6 @@ pub(crate) const LOGIN_NAME: &str = "login";
 pub const CHAT_NAME: &str = "chat";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";
-/// The ticket wizard's name, `wizard.<domain>`, and its container's. No
-/// project may take it.
-pub const WIZARD_NAME: &str = "wizard";
 /// The sandbox's front door, `sandbox.<domain>` (epic #1843). No project
 /// may take it, whether or not `[sandbox]` is there.
 pub(crate) const SANDBOX_NAME: &str = "sandbox";

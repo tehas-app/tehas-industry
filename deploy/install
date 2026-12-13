@@ -25,7 +25,7 @@ ROOT=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
 # The host's programs of crates/industry/src/release-programs, in its order;
 # crates/industry-host/tests/it/host_release.rs checks that they match.
-PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-wizard"
+PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright"
 # Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
 

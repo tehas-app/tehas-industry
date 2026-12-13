@@ -162,7 +162,7 @@ fn status() -> wire::View {
         ],
         "liveness": [
             {"name": "chat", "factory": null, "failing_since": null, "why": null},
-            {"name": "wizard", "factory": null, "failing_since": null, "why": null},
+            {"name": "gateway", "factory": null, "failing_since": null, "why": null},
             {"name": settings::view::annex::NAME, "factory": null, "failing_since": at - 300,
              "why": "no answer on /health"}
         ],

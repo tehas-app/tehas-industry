@@ -141,19 +141,18 @@ fn an_entry_the_port_cannot_name_is_refused() {
 
 /// An entry named after a container of the port that is no annex is
 /// refused, not applied to that container: the port answers for the
-/// workshop and the wizard besides its annexes, and the off steps and the
+/// workshop besides its annexes, and the off steps and the
 /// bring up of a recipe act on the named container, so they must never
 /// reach a container that is no annex (#2527 A2).
 #[test]
 fn an_entry_naming_a_container_that_is_no_annex_is_refused() {
-    for name in [settings::WIZARD_NAME, settings::WORKSHOP_CONTAINER] {
-        let y = Spec { name, ..yokoten() };
-        let e = match recipe(&y) {
-            Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
-            Err(e) => e,
-        };
-        assert!(e.contains(name) && e.contains("no annex"), "{e}");
-    }
+    let name = settings::WORKSHOP_CONTAINER;
+    let y = Spec { name, ..yokoten() };
+    let e = match recipe(&y) {
+        Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
+        Err(e) => e,
+    };
+    assert!(e.contains(name) && e.contains("no annex"), "{e}");
 }
 
 /// The refusal of such an entry rests on the kind the port gives the
@@ -163,17 +162,16 @@ fn an_entry_naming_a_container_that_is_no_annex_is_refused() {
 /// the recipe reads the kind first (#2527 A2).
 #[test]
 fn an_entry_naming_a_non_annex_service_is_refused_by_its_kind() {
-    for name in [settings::WIZARD_NAME, settings::WORKSHOP_CONTAINER] {
-        let y = Spec { name, ..yokoten() };
-        let e = match recipe(&y) {
-            Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
-            Err(e) => e,
-        };
-        assert!(
-            e.contains(name) && e.contains("no annex") && e.contains("by its kind"),
-            "{e}"
-        );
-    }
+    let name = settings::WORKSHOP_CONTAINER;
+    let y = Spec { name, ..yokoten() };
+    let e = match recipe(&y) {
+        Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
+        Err(e) => e,
+    };
+    assert!(
+        e.contains(name) && e.contains("no annex") && e.contains("by its kind"),
+        "{e}"
+    );
 }
 
 /// No name of the registry is one the host's port gives a container that

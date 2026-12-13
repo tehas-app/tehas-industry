@@ -2,7 +2,7 @@
 //! page lists, built from `[workshop] url`, `[gateway]` and the developers.
 //!
 //! The rest the workshop reads stays at the crate's root, each for another
-//! reason. `[workshop]`, `[wizard]`, `[gateway]` and the pools are sections
+//! reason. `[workshop]`, `[gateway]` and the pools are sections
 //! other crates read too. `app_id` and its message `NO_GITHUB` are how
 //! every command finds the app's ID, and the private `github_app_id` is how
 //! Obeya's view reaches it.

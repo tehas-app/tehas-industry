@@ -1676,3 +1676,31 @@ x-industry-obeya	#2263
 # points at: a link under the factory's own home decides nothing of what
 # root runs, so the question and its name retire together.
 \bat_tag\b	#2667
+
+# #2745 The ticket wizard is removed: its crate, its workshop routes and
+# its access, its key's const, its settings' types, its address, its menu
+# item, its caller name, its frame form of the ticket page and its read
+# token. The names of its settings stay off this list: 2.1 loads them
+# ignored, with a note. The variable and the program stay off it too: the
+# manual's upgrade note names them for a host that still holds them.
+\bwizard_api\b	#2745
+\bWizardAccess\b	#2745
+\bWIZARD_KEY\b	#2745
+\bWizardLimits\b	#2745
+\bWizardNames\b	#2745
+\bwizard_address\b	#2745
+\bwizard_route\b	#2745
+\bwizard_with\b	#2745
+\bWIZARD_ITEM\b	#2745
+\bWIZARD_LABEL\b	#2745
+\bP_WIZARD_PAGE\b	#2745
+\bWORKSHOP_WIZARD\b	#2745
+x-industry-wizard	#2745
+\belevate_wizard\b	#2745
+\bwizard_units\b	#2745
+service_containers::wizard	#2745
+\bticket_frame\b	#2745
+\bsessionHeaders\b	#2745
+\bisOrigin\b	#2745
+\bMINTS_PER_HOUR\b	#2745
+\bTOKEN_RENEW\b	#2745

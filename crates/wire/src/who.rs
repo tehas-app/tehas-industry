@@ -1,10 +1,9 @@
-//! What the workshop's wizard routes and the ticket wizard's client of
-//! them say the same way (IND-G4a, tehas-obeya#329).
+//! What the workshop's `who` answer says of a repository (IND-G4a,
+//! tehas-obeya#329).
 //!
-//! The workshop writes its answers in its `wizard_api` routes, and the
-//! wizard reads them with its `workshop` client. Each side keeps a typed
-//! form beside the JSON it answers with and reads. Where the pair is one
-//! shape the words belong here, said once: a producer writes one with
+//! The workshop writes the answer in its person acts, for Obeya's
+//! `/annex/obeya/who`, and keeps a typed form beside the JSON it answers
+//! with. The words belong here, said once: a producer writes one with
 //! [`Visibility::as_str`], and a reader matches it. The bytes of an answer
 //! stay what they were; these name what they mean.
 

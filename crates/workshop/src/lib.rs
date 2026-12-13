@@ -22,9 +22,9 @@ mod ticket_parts;
 mod usage;
 // The view list a part publishes and the reader of it, read by the list
 // poll in `web::view_lists` (the parts of #2097).
+mod ticket_acts;
 pub(crate) mod view_list;
 pub mod web;
-mod wizard_api;
 
 // The five modules kept public are what the workshop is to its readers: the
 // web site, its pages, the fragments a part sends, the record it keeps and the
@@ -48,14 +48,13 @@ pub use config::{
 pub use console::{CHUNK, Consoles, clean};
 pub use issues_kept::IssuesKept;
 pub use liveness_panel::panel;
+pub use ticket_acts::{
+    Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
+};
 pub use ticket_parts::{
     PARTS, SHAPED_NO_LOG, Sent, chat, github_url, head, logbook, parts, progress,
 };
 pub use usage::{
     Panel as UsagePanel, compact, keep_colours, live_of, live_parts, section as usage_section,
     slot_of,
-};
-pub use wizard_api::{
-    Appended, Changed, MINTS_PER_HOUR, Reply, SHAPED, Token, Who, Withdrawn, may_close, reason_of,
-    walk_back,
 };

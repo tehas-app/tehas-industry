@@ -1,6 +1,5 @@
-//! `industry annex apply obeya` against a fake runner and a fake GitHub, as
-//! `tests/it/wizard.rs` runs `wizard create`: what is refused before any
-//! machine, that the program comes only from a release signed with Obeya's
+//! `industry annex apply obeya` against a fake runner and a fake GitHub:
+//! what is refused before any machine, that the program comes only from a release signed with Obeya's
 //! key, that no factory is touched, and that no secret is on a command line.
 
 use crate::common::{self, Fake, World};
@@ -40,7 +39,7 @@ const GATEWAY_KEY: &str = common::GATEWAY_KEY;
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
-/// Obeya's fixed address on the example's bridge, below the wizard's.
+/// Obeya's fixed address on the example's bridge, the third fixed one.
 const ADDRESS: &str = "192.0.2.252";
 /// The release the fixtures above were signed for, which the settings name:
 /// industry names no Obeya release, so any tag whose declaration fits runs,
@@ -137,7 +136,7 @@ fn applied(f: &Fake, digest: &str) {
 }
 
 /// The Obeya suite: its section, its names, its key and its release,
-/// against the fixture the wizard's suite shares.
+/// against the fixture of the service suites.
 const SUITE: common::Suite = common::Suite {
     dir: "industry-obeya-create",
     workshop: WORKSHOP,
@@ -1654,23 +1653,43 @@ fn sandbox_lines(unit: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The sandbox of Obeya's unit and its drop-in, every line but which
+/// program runs and as whom, pinned whole.
 #[test]
-fn the_units_sandbox_is_the_wizards_line_for_line() {
+fn the_units_sandbox_is_pinned_line_for_line() {
     use service_containers::obeya::obeya_units;
-    use service_containers::wizard::wizard_units;
-    let wizard = wizard_units();
+    let unit = [
+        "[Service]",
+        "Type=exec",
+        "EnvironmentFile=/etc/tehas-obeya/key.env",
+        "Restart=always",
+        "RestartSec=30",
+        "ProtectSystem=strict",
+        "ReadWritePaths=/var/lib/tehas-obeya",
+        "ReadOnlyPaths=/run/lock /dev/shm /dev/mqueue",
+        "PrivateTmp=yes",
+        "ProtectHome=yes",
+        "PrivateDevices=yes",
+        "ProtectProc=invisible",
+        "SystemCallFilter=@system-service",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+        "RestrictNamespaces=yes",
+        "RestrictSUIDSGID=yes",
+        "RestrictRealtime=yes",
+        "LockPersonality=yes",
+        "MemoryDenyWriteExecute=yes",
+        "SystemCallArchitectures=native",
+        "UMask=0077",
+        "[Install]",
+        "WantedBy=multi-user.target",
+    ];
+    let drop_in = ["[Service]", "NoNewPrivileges=yes", "ProtectProc=invisible"];
     let obeya = obeya_units().unwrap();
-    assert_eq!(wizard.len(), obeya.len());
-    for ((_, w), (name, o)) in wizard.iter().zip(&obeya) {
-        let w: Vec<String> = sandbox_lines(w)
-            .iter()
-            .map(|l| {
-                l.replace("/var/lib/industry-wizard", "/var/lib/tehas-obeya")
-                    .replace("/etc/industry-wizard", "/etc/tehas-obeya")
-            })
-            .collect();
-        let o: Vec<String> = sandbox_lines(o).iter().map(|l| (*l).to_owned()).collect();
-        assert_eq!(o, w, "{name}");
+    assert_eq!(obeya.len(), 2);
+    for ((name, o), want) in obeya.iter().zip([&unit[..], &drop_in[..]]) {
+        assert_eq!(sandbox_lines(o), want, "{name}");
     }
 }
 
