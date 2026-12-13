@@ -2,14 +2,16 @@
 //! are gated by the `adapter-upstream` word alone (#1773), as the plugin
 //! lines are by theirs. The install, the upgrade and the config check hold
 //! the push to the vendored kit's words ([`factory_api::kit_words`]), which
-//! have listed the word since v2.1.0-beta.3: with them it writes what
+//! have listed the word since the tag the kit's PIN names: with them it
+//! writes what
 //! `adapter_upstream` makes for a release at or past the kit's tag, none
 //! for an older one, or stops with why there is none to give, whatever the
 //! release. On the path it gives four lines, the pair and the paths of the
 //! factory's client certificate and key on its machine (#2634), checked as
 //! the settings check them: never some of the four, and never half the
 //! pair. The fixture of the kit's words with the word taken out, as the
-//! vendored kit's were before v2.1.0-beta.3, keeps the closed path tested:
+//! vendored kit's stood before the tag its PIN names, keeps the closed
+//! path tested:
 //! with them it writes nothing and the factory keeps the App key path.
 
 use factory_api::{ADAPTER_UPSTREAM, kit_words};
@@ -65,7 +67,7 @@ fn open() -> Vec<&'static str> {
 
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit did before v2.1.0-beta.3.
+/// kit's own words stood before the tag its PIN names.
 fn closed() -> Vec<&'static str> {
     kit_words()
         .into_iter()
@@ -190,8 +192,8 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
     assert_eq!(push(&named, &open()), Err(format!("{name}: {why}")));
     assert_eq!(push_for(&named, &open(), "v2.0.0"), Ok(None));
     // With the word closed, as on the closed fixture (the vendored kit's
-    // words before v2.1.0-beta.3 listed no upstream), the client is not
-    // read at all and nothing goes.
+    // words before the tag its PIN names listed no upstream), the client
+    // is not read at all and nothing goes.
     assert_eq!(push(&named, &closed()), Ok(None));
 }
 
@@ -260,4 +262,39 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         assert!(push_for(&none, &open(), release).is_err(), "{release}");
         assert_eq!(push_for(&named, &closed(), release), Ok(None));
     }
+}
+
+/// The kit's tag minus one of its last dotted number, read from the PIN:
+/// the prerelease one before the kit's own tag. `beta.3` answers with
+/// `beta.2`. A tag whose number is `0`, a final tag and a kit pinned by a
+/// commit have no prerelease one before to name: the answer is then a tag
+/// that is no release, which opens nothing either.
+fn one_before_the_kit() -> String {
+    let kit = kit_tag();
+    match kit.rsplit_once('.') {
+        Some((base, n))
+            if base.contains('-') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let below = n.parse::<u32>().unwrap_or_default().saturating_sub(1);
+            format!("{base}.{below}")
+        }
+        _ => format!("{kit}-below"),
+    }
+}
+
+/// The floor's lower edge, built from the PIN rather than named: the
+/// prerelease one before the kit's own tag is a release below the floor,
+/// so it gets no upstream, and a push with nothing to give still stops
+/// with why. Built from the PIN, it keeps the edge when the kit moves
+/// (tehas-app/tehas-industry#2734).
+#[test]
+fn the_prerelease_one_before_the_kit_s_tag_gives_no_upstream() {
+    let [named, none, ..] = every_gateway();
+    let release = one_before_the_kit();
+    assert_eq!(push_for(&named, &open(), &release), Ok(None), "{release}");
+    assert!(
+        push_for(&none, &open(), &release).is_err(),
+        "{release}: a push with nothing to give stops whatever the release"
+    );
+    assert_eq!(push_for(&named, &closed(), &release), Ok(None), "{release}");
 }

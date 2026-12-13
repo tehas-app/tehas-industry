@@ -78,7 +78,7 @@ mod checkout;
 mod files;
 pub(crate) mod findings;
 mod finish;
-mod host;
+pub(crate) mod host;
 #[cfg(test)]
 mod kit;
 mod leftovers;
@@ -550,9 +550,48 @@ fn gate(asked: &Asked) -> u8 {
         0 if asked.mode == Mode::Check => NO_LOCK,
         // The ids before anything moves: a login that changed hands stops
         // the update, and --accept-id is the person's word that it did not.
-        0 if asked.mode == Mode::Update => crate::ids::record_here(&asked.accept),
+        0 if asked.mode == Mode::Update => the_ids_and_the_pin(&asked.accept),
         rc => rc,
     }
+}
+
+/// The ids of the accounts, and on the upstream path the project pin a
+/// setup left to this run when no adapter host answered then. The direct
+/// path keeps its own ending: the record's line is the whole of it. On
+/// the upstream path one mint serves both: the pin goes on record first,
+/// asked of GitHub only when none is on record, and the ids only after
+/// it, so a pin that cannot be had stops the update before any id is
+/// written. A mint that cannot be had is 78 with its
+/// own line naming the mint, never the 75 the command may pass on: the
+/// deferral was the setup's word for a host that was not up yet, and an
+/// update that cannot reach the host has nothing to move on.
+pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
+    if !crate::github::names_upstream() {
+        return crate::ids::record_here(accept);
+    }
+    let ended = crate::ids::record_then(
+        accept,
+        &mut || match crate::setup::record_the_upstream_pin() {
+            Ok(()) => 0,
+            Err(line) => {
+                tell(&format!("tehas update: {line}: nothing moved"));
+                tehas_core::exit::SETTINGS
+            }
+        },
+    );
+    let why = match ended {
+        crate::ids::Ended::NoMint { reached: false } => {
+            "no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"
+        }
+        crate::ids::Ended::NoMint { reached: true } => {
+            "the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run tehas update again"
+        }
+        ended => return ended.code(),
+    };
+    tell(&format!(
+        "tehas update: no token was minted through the upstream: {why}"
+    ));
+    tehas_core::exit::SETTINGS
 }
 
 /// The steps an earlier run was asked for and did not finish are still owed:

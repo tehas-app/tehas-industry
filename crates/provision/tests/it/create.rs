@@ -5917,16 +5917,24 @@ impl Dirs {
     }
 }
 
-/// The vendored kit's words with the adapter upstream's word opened.
+/// The kit word that opens the fifth line of the upstream's block, the
+/// login the gateway's minted tokens act as. Industry holds no list of
+/// it, so the laws below open and close it by its spelled out name.
+const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
+/// The vendored kit's words with the adapter upstream's word opened and
+/// the login's word held closed: at the kit's pin the kit lists the
+/// login's word too, and these laws hold the four-line path with it shut.
 fn upstream_open() -> Vec<&'static str> {
     let mut words = factory_api::kit_words();
     words.push(factory_api::ADAPTER_UPSTREAM);
+    words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
 /// The vendored kit's words with the adapter upstream's word taken out:
 /// the fixture of a kit that keeps the upstream closed, as the vendored
-/// kit did before v2.1.0-beta.3.
+/// kit's own words stood before the tag its PIN names.
 fn closed_words() -> Vec<&'static str> {
     factory_api::kit_words()
         .into_iter()
@@ -6052,11 +6060,11 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
 }
 
 /// The vendored kit's words with the adapter upstream's word opened and
-/// the word that loads the login's line opened with it, as the release
-/// that reads the line will name it.
+/// the word that loads the login's line opened with it: at the kit's pin
+/// the kit lists both words, so these are the kit's own words.
 fn login_open() -> Vec<&'static str> {
     let mut words = upstream_open();
-    words.push("adapter-upstream-login");
+    words.push(ADAPTER_UPSTREAM_LOGIN);
     words
 }
 
@@ -6111,7 +6119,7 @@ fn a_create_without_the_login_word_writes_no_fifth_line_and_asks_none() {
     // upstream's word closed nothing is written and nothing is asked,
     // whatever the other word says.
     let mut closed = closed_words();
-    closed.push("adapter-upstream-login");
+    closed.push(ADAPTER_UPSTREAM_LOGIN);
     assert!(!closed.contains(&factory_api::ADAPTER_UPSTREAM));
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed));
     r.unwrap();
@@ -6443,25 +6451,32 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
     }
 }
 
-/// The vendored kit's own words open the upstream, so a create held to no
-/// list of its own writes all four lines beside [`named_listener`], after
-/// the app's line and before the size's, pushes the factory's client
-/// certificate and key as root's to root's place for them, and setup is
-/// given no key and no app.
+/// The vendored kit's own words open the upstream and the login, so a
+/// create held to no list of its own writes all five lines beside
+/// [`named_listener`], after the app's line and before the size's, asks
+/// the login of industry's App, pushes the factory's client certificate
+/// and key as root's to root's place for them, and setup is given no key
+/// and no app.
 #[test]
-fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_the_client_files() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let d = Dirs::new();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
     assert_eq!(
         env.lines()
             .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
             .count(),
         4,
         "{env}"
+    );
+    assert!(
+        fake.logins.borrow().contains(&APP_ID),
+        "the login of industry's App was asked: {:?}",
+        fake.logins.borrow()
     );
     let calls = fake.calls();
     assert_eq!(
@@ -6780,8 +6795,8 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
 
 /// With the word closed, and with the word open for a release before the
 /// kit's (the closed reading on the fixture: the vendored kit's words with
-/// the word taken out, as they were before v2.1.0-beta.3), a create touches
-/// nothing under `/etc/tehas`.
+/// the word taken out, as they stood before the tag its PIN names), a
+/// create touches nothing under `/etc/tehas`.
 #[test]
 fn off_the_upstream_path_a_create_pushes_no_client_file() {
     for (closed, words, tag) in [
@@ -7169,9 +7184,9 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), and with the word
-/// open for a release before the kit's, the installer's arguments are
-/// today's, byte for byte.
+/// word taken out, as they stood before the tag its PIN names), and with
+/// the word open for a release before the kit's, the installer's arguments
+/// are today's, byte for byte.
 #[test]
 fn off_the_upstream_path_the_installer_is_given_no_option() {
     for (words, tag) in [(closed_words(), PAST_THE_KIT), (upstream_open(), "v2.0.0")] {
@@ -7238,8 +7253,8 @@ fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
 }
 
 /// With the word closed (the fixture: the vendored kit's words with the
-/// word taken out, as they were before v2.1.0-beta.3), `bootstrap.sh root`
-/// is given the user alone, as today.
+/// word taken out, as they stood before the tag its PIN names),
+/// `bootstrap.sh root` is given the user alone, as today.
 #[test]
 fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
     let d = Dirs::new();
@@ -8529,16 +8544,23 @@ const BOOTSTRAP_PLUGIN_UNITS_DO: &str = r##"plugin_units_do() {
 const BOOTSTRAP_PLUGIN_DROPINS_WRITE: &str = r##"plugin_dropins_write() { # <user>
   local user=$1 u files=() script mark out
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  files+=("$(plugin_login_file "$plug_home")")
   mark=$(plugin_mark 0)
   mark=${mark%0 }
   script=$(
     cat <<'EOF'
 umask 022
 t=$1
-g=$2
-shift 2
+lt=$2
+g=$3
+shift 3
+n=$#
+i=0
 for f; do
-  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  i=$((i + 1))
+  # The last file is the login user's, written from its own text.
+  if [ "$i" = "$n" ]; then text=$lt; else text=$t; fi
+  printf "%s\n" "$text" | cmp -s - "$f" 2>/dev/null && continue
   if [ -e "$f" ] || [ -L "$f" ]; then
     [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
     case $(head -c 4097 -- "$f" | head -n 1) in
@@ -8546,11 +8568,11 @@ for f; do
       *) echo "$f"; exit 3 ;;
     esac
   fi
-  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$text" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
 done
 EOF
   )
-  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$(plugin_login_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
     die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
 }"##;
 
@@ -8558,6 +8580,7 @@ EOF
 const BOOTSTRAP_PLUGIN_DROPINS_CLEAR: &str = r##"plugin_dropins_clear() { # <user> <home> <id>
   local user=$1 u files=() out mark script line removed=0
   for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  files+=("$(plugin_login_file "$2")")
   mark=$(plugin_mark 0)
   mark=${mark%0 }
   script=$(
@@ -8588,12 +8611,13 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
 }"##;
 
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
-/// beside the tag and SHA-256 read from the bytes vendored at
-/// v2.1.0-beta.3. The law below pins eight functions of the root part,
+/// beside the tag and SHA-256 read from the bytes vendored at the kit's
+/// tag, the one `pinned_tag()` reads from the PIN. The law below pins
+/// eight functions of the root part,
 /// but the script runs more than those spans: a top level definition can
 /// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
 /// helpers the pinned guards call, like `group_of`, `passwd_of`,
@@ -8609,11 +8633,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e",
+        "f7fe0208143765afe73480a8bf0da54955ba4e6cff7f2a63721f9e174fff51b5",
     ),
     (
         "host/versions.env",
-        "8ee7a19c52783e1b27abed5c0a3762d4068ae29ac078c6a544490e85cff38d3f",
+        "3f6036aec848ae3b0023711fd174aa0ef903c9ec02e4c50eb1db1ea57d0e57d3",
     ),
 ];
 
@@ -8906,12 +8930,13 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
         r#"if [ "$changed" = 1 ]; then"#,
         "the manager is reloaded and the units enabled without asking what is enabled",
     );
-    // The caller drop ins: written only when the text differs, and put
-    // in place by one rename, so a rerun leaves each file standing
-    // untouched.
+    // The caller drop ins and the login user's socket file: each written
+    // only when its own text differs (the last file of the list is the
+    // login user's, written from its own text), and put in place by one
+    // rename, so a rerun leaves each file standing untouched.
     guarded(
         dropins,
-        r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#,
+        r#"printf "%s\n" "$text" | cmp -s - "$f" 2>/dev/null && continue"#,
         r#"mv -f -- "$f.new" "$f""#,
         "a drop in is written again without asking whether it says this",
     );

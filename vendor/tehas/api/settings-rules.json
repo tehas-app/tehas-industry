@@ -406,6 +406,13 @@
       "reason": "expected an absolute path"
     },
     {
+      "name": "TEHAS_BOT_LOGIN",
+      "rule": "app-login",
+      "when": "given",
+      "default": null,
+      "reason": "expected the login of a GitHub App, <slug>[bot]"
+    },
+    {
       "name": "TEHAS_ADAPTER_EGRESS",
       "rule": "one-of",
       "when": "always",

@@ -1,4 +1,4 @@
-//! The factory's adapter row (#2506): the v2.1.0-beta.3 kit ships it, the
+//! The factory's adapter row (#2506): the vendored kit ships it, the
 //! plugin of kind `adapter` in the answer of `tehas plugin --json` (tehas
 //! `api/plugin.schema.json`): what the read takes as a row, what it says
 //! holds none, and what it refuses with a reason. The vendored samples

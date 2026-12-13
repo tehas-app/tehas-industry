@@ -13,27 +13,27 @@
   "views": [
     {
       "id": "va",
-      "entry": "dist/view/va.js",
+      "entry": "dist/view/va.html",
       "open": "page"
     },
     {
       "id": "vb",
-      "entry": "dist/view/vb.js",
+      "entry": "dist/view/vb.html",
       "open": "page"
     },
     {
       "id": "vc",
-      "entry": "dist/view/vc.js",
+      "entry": "dist/view/vc.html",
       "open": "page"
     },
     {
       "id": "vd",
-      "entry": "dist/view/vd.js",
+      "entry": "dist/view/vd.html",
       "open": "page"
     },
     {
       "id": "ve",
-      "entry": "dist/view/ve.js",
+      "entry": "dist/view/ve.html",
       "open": "page"
     }
   ]

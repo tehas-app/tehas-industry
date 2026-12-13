@@ -91,6 +91,9 @@ pub(crate) struct Asked {
     pub product: Option<PathBuf>,
     /// TEHAS_REPO, which the proof's fix names.
     pub repo: String,
+    /// Whether the settings name an upstream, which picks the proof's fix
+    /// words; read once where the report is asked, so a test gives it.
+    pub upstream: bool,
     /// TEHAS_MANAGER_NAME, which health shows as the manager's name only
     /// when it is the shape of one.
     pub manager_name: Option<String>,
@@ -137,6 +140,7 @@ pub fn report_verb(given: &[String]) -> u8 {
     asked.home = home();
     asked.product = push::product(&asked.home);
     asked.repo = push::repo();
+    asked.upstream = crate::github::names_upstream();
     asked.manager_name = env::var("TEHAS_MANAGER_NAME")
         .ok()
         .filter(|v| !v.is_empty());
@@ -447,7 +451,7 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
     if let Some(tree) = &a.product {
         let proof = o.push(&a.home, tree);
         found |= !proof.starts();
-        lines.extend(push::lines(&proof, &a.repo));
+        lines.extend(push::lines(&proof, &a.repo, a.upstream));
     }
 
     // A follow-up an earlier run never finished is still owed, and a record
@@ -933,6 +937,51 @@ Tests:        not run (./install.sh --check --tests runs them)"
         ));
         let (out, found) = said(&a, &mut o);
         assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is the GitHub App's, narrowed to acme/widget"), "{out}");
+        assert!(found);
+    }
+
+    #[test]
+    fn the_fix_words_follow_whether_the_input_names_an_upstream() {
+        let (_d, mut a) = host();
+        a.product = Some("/h/repos/widget".into());
+        a.repo = "acme/widget".into();
+        let refused = || {
+            Proof::Refused(
+                "acme-factory[bot]".into(),
+                vec!["remote: Write access to repository not granted.".into()],
+            )
+        };
+        // An upstream named: the words name the adapter host as where the
+        // cycle token is minted, and no line calls the token the App's.
+        a.upstream = true;
+        let mut o = Fake {
+            proof: Some(refused()),
+            ..Fake::default()
+        };
+        let (out, found) = said(&a, &mut o);
+        assert!(
+            out.contains(
+                "The cycle token is minted through the adapter host, narrowed to acme/widget"
+            ),
+            "{out}"
+        );
+        assert!(
+            !out.contains("The cycle token is the GitHub App's"),
+            "{out}"
+        );
+        assert!(found);
+        // None named: the App's own words, and no line of the adapter host.
+        a.upstream = false;
+        let mut o = Fake {
+            proof: Some(refused()),
+            ..Fake::default()
+        };
+        let (out, found) = said(&a, &mut o);
+        assert!(
+            out.contains("The cycle token is the GitHub App's, narrowed to acme/widget"),
+            "{out}"
+        );
+        assert!(!out.contains("minted through the adapter host"), "{out}");
         assert!(found);
     }
 

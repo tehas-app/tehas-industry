@@ -176,6 +176,9 @@ new!(
 /// window last of n, the open changes past n make the item `unread` of
 /// `cut`;
 /// the merged and closed ones are the newest that fit in n, with `more`.
+/// An item past a window the ask names is `unread` of `cut` whether or not
+/// it reads; an item within every window that does not read is `unread` of
+/// `malformed`.
 pub trait Board: Reports {
     /// The open tickets the filter takes, each with its own answer, and the
     /// control ticket with its own. Open tickets alone, whatever the

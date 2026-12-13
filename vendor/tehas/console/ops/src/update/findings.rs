@@ -73,7 +73,7 @@ pub fn verb(given: &[String]) -> u8 {
         name: account::name(),
     };
     let mut warned = Vec::new();
-    let found = findings(settings::this_environment(), &me, |vars| {
+    let found = findings(settings::this_environment(), &me, bash, |vars| {
         settings::load_keeping_warnings(vars, uid, bash, &mut warned)
             .map_err(|line| format!("tehas: {line}"))
     });
@@ -95,6 +95,7 @@ pub fn verb(given: &[String]) -> u8 {
 pub(crate) fn findings(
     vars: Vars,
     me: &Me,
+    bash: &str,
     load: impl FnOnce(&mut Vars) -> Result<(), String>,
 ) -> Vec<String> {
     let dir = settings::instance_dir(&vars);
@@ -110,19 +111,20 @@ pub(crate) fn findings(
             return vec![line];
         }
     }
-    settings_findings(vars, load)
+    settings_findings(vars, bash, load)
 }
 
 /// Steps 2 and 3 of the module's list, with no file's owner judged: what
 /// `cargo xtask config-check` holds an instance directory against.
 pub(crate) fn settings_findings(
     mut vars: Vars,
+    bash: &str,
     load: impl FnOnce(&mut Vars) -> Result<(), String>,
 ) -> Vec<String> {
     let dir = settings::instance_dir(&vars);
     let config = format!("{}/.config/tehas", vars.text("HOME"));
     if let Err(line) = load(&mut vars) {
-        return settings::refused(line, &dir, &config);
+        return settings::refused(line, &dir, &config, &vars, bash);
     }
     if let Some(line) = settings::refusal(&INSTANCE_SETTINGS, &vars) {
         return vec![line];
@@ -294,7 +296,7 @@ mod tests {
     fn settings_anyone_can_write_are_refused_before_they_are_loaded() {
         let (d, vars) = instance(&[("instance.env", ""), ("models.json", MODELS)]);
         mode(&d, "instance.env", 0o666);
-        let found = findings(vars, &me(), |_| panic!("the file was loaded"));
+        let found = findings(vars, &me(), "bash", |_| panic!("the file was loaded"));
         assert_eq!(
             found,
             [format!(
@@ -313,7 +315,7 @@ mod tests {
             let file = config.join(name);
             fs::write(&file, "").unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o622)).unwrap();
-            let found = findings(vars, &me(), |_| panic!("the file was loaded"));
+            let found = findings(vars, &me(), "bash", |_| panic!("the file was loaded"));
             assert_eq!(
                 found,
                 [format!(
@@ -334,11 +336,14 @@ mod tests {
             "tehas: {}/sandbox.Dockerfile is writable by another group (chmod g-w)",
             inst(&d)
         );
-        let said = findings(vars, &other, |_| Err("loaded".into()));
+        let said = findings(vars, &other, "bash", |_| Err("loaded".into()));
         assert_eq!(said, [line]);
         let (d, vars) = instance(&[("sandbox.Dockerfile", "FROM x")]);
         mode(&d, "sandbox.Dockerfile", 0o660);
-        assert_eq!(findings(vars, &me(), |_| Err("loaded".into())), ["loaded"]);
+        assert_eq!(
+            findings(vars, &me(), "bash", |_| Err("loaded".into())),
+            ["loaded"]
+        );
     }
 
     #[test]
@@ -348,7 +353,7 @@ mod tests {
         other.uid = other.uid.map(|u| u + 1);
         other.name = "tehas".into();
         assert_eq!(
-            findings(vars, &other, |_| Err("loaded".into())),
+            findings(vars, &other, "bash", |_| Err("loaded".into())),
             [format!("tehas: {} is not owned by tehas", inst(&d))]
         );
     }
@@ -360,12 +365,15 @@ mod tests {
         fs::write(&real, "").unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&real, d.0.join("instance/instance.env")).unwrap();
-        assert_eq!(findings(vars, &me(), |_| Err("loaded".into())), ["loaded"]);
+        assert_eq!(
+            findings(vars, &me(), "bash", |_| Err("loaded".into())),
+            ["loaded"]
+        );
         // One that points nowhere is no file of this account.
         let (d, vars) = instance(&[]);
         symlink(d.0.join("gone"), d.0.join("instance/instance.env")).unwrap();
         assert_eq!(
-            findings(vars, &me(), |_| Err("loaded".into())),
+            findings(vars, &me(), "bash", |_| Err("loaded".into())),
             [format!(
                 "tehas: {}/instance.env is not owned by {}",
                 inst(&d),
@@ -377,7 +385,9 @@ mod tests {
     #[test]
     fn a_load_that_is_refused_is_the_one_finding() {
         let (_d, vars) = instance(&[("models.json", "not json")]);
-        let said = findings(vars, &me(), |_| Err("tehas: no instance.env in /x".into()));
+        let said = findings(vars, &me(), "bash", |_| {
+            Err("tehas: no instance.env in /x".into())
+        });
         assert_eq!(said, ["tehas: no instance.env in /x"]);
     }
 
@@ -402,7 +412,7 @@ mod tests {
             .find(|r| r.old == "TEHAS_TICKET_CONCURRENCY")
             .unwrap();
         let line = format!("{} (see {file})", first.why());
-        let said = findings(vars, &me(), |_| Err(format!("tehas: {line}")));
+        let said = findings(vars, &me(), "bash", |_| Err(format!("tehas: {line}")));
         let names: Vec<&str> = said
             .iter()
             .map(|l| l.trim_start_matches("tehas: ").split(' ').next().unwrap())
@@ -428,7 +438,7 @@ mod tests {
             ("instance.env", "TEHAS_BOT_LOGIN=acme[bot]\n"),
             ("models.json", MODELS),
         ]);
-        let said = findings(vars, &me(), |_| Err("tehas: other".into()));
+        let said = findings(vars, &me(), "bash", |_| Err("tehas: other".into()));
         assert_eq!(said.len(), 2, "{said:?}");
         assert_eq!(said[0], "tehas: other");
         assert!(said[1].starts_with("tehas: TEHAS_BOT_LOGIN is no longer read: "));
@@ -446,7 +456,7 @@ mod tests {
         ]);
         let file = format!("{}/instance.env", inst(&d));
         let line = format!("tehas: TEHAS_REMOTE_RUNNER is on and remote-runner is still being built in this release: set it to off or take the line out (see {file})");
-        let said = findings(vars, &me(), |_| Err(line.clone()));
+        let said = findings(vars, &me(), "bash", |_| Err(line.clone()));
         assert_eq!(
             said,
             [
@@ -467,7 +477,7 @@ mod tests {
         ]);
         let file = format!("{}/instance.env", inst(&d));
         let line = format!("tehas: TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {file})");
-        let said = findings(vars, &me(), |_| Err(line.clone()));
+        let said = findings(vars, &me(), "bash", |_| Err(line.clone()));
         assert_eq!(said, std::slice::from_ref(&line));
     }
 
@@ -475,7 +485,7 @@ mod tests {
     fn a_required_setting_that_is_not_set_is_the_one_finding() {
         let (_d, vars) = instance(&[("models.json", "not json")]);
         // The load leaves TEHAS_REPO out.
-        let said = findings(vars, &me(), |vars: &mut Vars| {
+        let said = findings(vars, &me(), "bash", |vars: &mut Vars| {
             loads(&[])(vars)?;
             vars.unset(b"TEHAS_REPO");
             Ok(())
@@ -491,13 +501,13 @@ mod tests {
     fn a_models_json_that_is_missing_or_no_json_is_named() {
         let (d, vars) = instance(&[]);
         assert_eq!(
-            findings(vars, &me(), loads(&[])),
+            findings(vars, &me(), "bash", loads(&[])),
             [format!("tehas: no models.json in {}", inst(&d))]
         );
         for text in ["{", "", "null", "false"] {
             let (d, vars) = instance(&[("models.json", text)]);
             assert_eq!(
-                findings(vars, &me(), loads(&[])),
+                findings(vars, &me(), "bash", loads(&[])),
                 [format!("tehas: {}/models.json is not valid JSON", inst(&d))],
                 "{text:?}"
             );
@@ -507,7 +517,7 @@ mod tests {
     #[test]
     fn every_model_the_agents_use_is_listed_under_its_provider() {
         let (_d, vars) = instance(&[("models.json", MODELS)]);
-        assert!(findings(vars, &me(), loads(&[])).is_empty());
+        assert!(findings(vars, &me(), "bash", loads(&[])).is_empty());
         let (_d, vars) = instance(&[("models.json", MODELS)]);
         let set = &[
             ("PI_ENSEMBLE_SUBAGENT_MODEL", "other"),
@@ -515,7 +525,7 @@ mod tests {
             ("PI_ENSEMBLE_MODEL_OPS", "m"),
         ];
         assert_eq!(
-            findings(vars, &me(), loads(set)),
+            findings(vars, &me(), "bash", loads(set)),
             [
                 "tehas: models.json does not list model other under provider p",
                 "tehas: models.json does not list model m under provider q",
@@ -529,14 +539,14 @@ mod tests {
             r#"{"providers": {"p": {"apiKey": "$TEHAS_MODEL_KEY_A", "models": [{"id": "m"}]}}}"#;
         let (_d, vars) = instance(&[("models.json", text)]);
         assert_eq!(
-            findings(vars, &me(), loads(&[])),
+            findings(vars, &me(), "bash", loads(&[])),
             ["tehas: models.json names TEHAS_MODEL_KEY_A and it is not set: put it in ~/.config/tehas/env"]
         );
         let (_d, vars) = instance(&[("models.json", text)]);
-        assert!(findings(vars, &me(), loads(&[("TEHAS_MODEL_KEY_A", "k")])).is_empty());
+        assert!(findings(vars, &me(), "bash", loads(&[("TEHAS_MODEL_KEY_A", "k")])).is_empty());
         let text = r#"{"providers": {"p": {"apiKey": "$(cat x)", "models": [{"id": "m"}]}}}"#;
         let (_d, vars) = instance(&[("models.json", text)]);
-        let said = findings(vars, &me(), loads(&[]));
+        let said = findings(vars, &me(), "bash", loads(&[]));
         assert_eq!(said.len(), 1);
         assert!(
             said[0].starts_with("tehas: models.json: provider p has an apiKey"),
@@ -554,7 +564,7 @@ mod tests {
         let settings = format!("{repo}/.pi/settings.json");
         let with = |text: &str, vars: Vars| {
             fs::write(&settings, text).unwrap();
-            findings(vars, &me(), loads(&[]))
+            findings(vars, &me(), "bash", loads(&[]))
         };
         assert!(with(
             r#"{"defaultProvider": "p", "defaultModel": "session"}"#,

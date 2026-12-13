@@ -469,9 +469,14 @@ mod tests {
         Ok(String::from_utf8(bytes).unwrap())
     }
 
+    /// The kit's words with the adapter upstream's word opened and the
+    /// login's word held closed: at the kit's pin the kit lists the
+    /// login's word too, and these laws hold the four-line path with it
+    /// shut.
     fn open() -> Vec<&'static str> {
         let mut words = provision::kit_words();
         words.push(provision::ADAPTER_UPSTREAM);
+        words.retain(|w| *w != ADAPTER_UPSTREAM_LOGIN);
         words
     }
 
@@ -507,8 +512,9 @@ mod tests {
     /// the install pushes, between the app's line and the size's, and
     /// nothing else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and
-    /// open). The vendored kit's own words open the upstream, so the render
-    /// on them writes the four lines too, as the install does.
+    /// open). The vendored kit's own words open the upstream and the
+    /// login, so the render on them writes the five lines, as the install
+    /// does: the law of the fifth line beside this one holds that render.
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
         assert!(provision::kit_words().contains(&provision::ADAPTER_UPSTREAM));
@@ -532,7 +538,13 @@ mod tests {
         // install does, and refuses where it refuses.
         client(&dir, named.factories.get_mut("acme-web").unwrap());
         let pair = env(&named, &open()).unwrap();
-        assert_eq!(env(&named, &provision::kit_words()).unwrap(), pair);
+        // The kit's own words open the login too, so they answer the
+        // open fixture with the word opened, not the closed four lines:
+        // the law of the fifth line holds what those five are.
+        assert_eq!(
+            env(&named, &provision::kit_words()).unwrap(),
+            env(&named, &login_open()).unwrap()
+        );
         let size = "# Set by industry from the factory's size.\n";
         let block = format!(
             "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
@@ -543,7 +555,7 @@ mod tests {
             "11".repeat(32),
             "22".repeat(32)
         );
-        assert_eq!(env(&named, &open()).unwrap(), plain.replace(size, &block));
+        assert_eq!(pair, plain.replace(size, &block));
         named
             .factories
             .get_mut("acme-web")
@@ -559,11 +571,11 @@ mod tests {
     }
 
     /// The kit's words with the adapter upstream's word opened and the
-    /// word that loads the login's line opened with it, as the release
-    /// that reads the line will name it.
+    /// word that loads the login's line opened with it: at the kit's pin
+    /// the kit lists both words, so these are the kit's own words.
     fn login_open() -> Vec<&'static str> {
         let mut words = open();
-        words.push("adapter-upstream-login");
+        words.push(ADAPTER_UPSTREAM_LOGIN);
         words
     }
 
@@ -582,7 +594,6 @@ mod tests {
         let plain = env(&named, &closed()).unwrap();
         let four = env(&named, &open()).unwrap();
         assert!(!four.contains("TEHAS_BOT_LOGIN"), "{four}");
-        assert_eq!(env(&named, &provision::kit_words()).unwrap(), four);
         let size = "# Set by industry from the factory's size.\n";
         let four_tail = format!(
             "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
@@ -606,6 +617,8 @@ mod tests {
         assert!(four.ends_with(&four_tail), "{four}");
         let five = env(&named, &login_open()).unwrap();
         assert!(five.ends_with(&five_tail), "{five}");
+        // The kit's own words open both words, so they render the five.
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), five);
         // The five lines are the four with the comment naming the login and
         // the line added beside the certificate's pair, nothing else
         // changing.
@@ -613,7 +626,7 @@ mod tests {
         // The login's word names the line, never the upstream: with the
         // upstream's word closed the render writes neither.
         let mut closed_login = closed();
-        closed_login.push("adapter-upstream-login");
+        closed_login.push(ADAPTER_UPSTREAM_LOGIN);
         let none = env(&named, &closed_login).unwrap();
         assert!(!none.contains("TEHAS_BOT_LOGIN"), "{none}");
         assert_eq!(none, plain);
