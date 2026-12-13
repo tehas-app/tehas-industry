@@ -73,7 +73,14 @@ fn closed() -> Vec<&'static str> {
         .collect()
 }
 
-/// A release past the vendored kit's (v2.1.0-beta.3).
+/// The tag of the vendored kit, read from its PIN, so the laws here name
+/// the release on the path by the kit itself and keep their meaning when
+/// the kit moves.
+fn kit_tag() -> &'static str {
+    include_str!("../../../../vendor/tehas/PIN").trim()
+}
+
+/// A release past the vendored kit's tag.
 const PAST_THE_KIT: &str = "v2.31.0";
 
 /// The lines the push writes, when it writes any.
@@ -232,13 +239,7 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
 fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     let [named, none, ..] = every_gateway();
     let lines = four(&named);
-    for release in [
-        "v2.1.0-beta.3",
-        "v2.1.0-rc.1",
-        "v2.1.0",
-        "v2.31.0",
-        "v3.0.0",
-    ] {
+    for release in [kit_tag(), "v2.1.0-rc.1", "v2.1.0", "v2.31.0", "v3.0.0"] {
         assert_eq!(
             push_for(&named, &open(), release),
             Ok(Some(lines.clone())),
