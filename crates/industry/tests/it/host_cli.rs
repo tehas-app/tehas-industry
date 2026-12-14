@@ -9,7 +9,8 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    check_scratch, factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
+    carry_checkout, check_carries, check_scratch, factory_ops, host_secrets_refused_on, is_root,
+    upgrade_gated, want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -358,5 +359,116 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     assert!(
         !refused.iter().any(|line| line.contains("concierge")),
         "{refused:?}"
+    );
+}
+
+/// What a root run's `/proc/self/status` looks like, and another user's.
+const ROOT: &str = "Uid:\t0\t0\t0\t0\n";
+const OTHER: &str = "Uid:\t1000\t1000\t1000\t1000\n";
+
+/// The tree at `from` copied into `to`, which must not exist yet.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), &t).unwrap();
+        }
+    }
+}
+
+/// A host whose answers are kept and whose settings folder holds the
+/// gate's 2.0 Obeya tree: the checkout refuses to load under 2.1, as the
+/// host's own 2.0 program still reads it.
+fn obeya_host(name: &str) -> Layout {
+    let d = TestDir::new(name);
+    let l = Layout::under(&d);
+    provision::layout::save(
+        &l,
+        &Answers {
+            settings_url: "git@github.com:acme/settings.git".into(),
+            settings_dir: None,
+            names: None,
+        },
+    )
+    .unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/obeya-from-2.0/on-2.0"),
+        &l.settings(),
+    );
+    let refused = format!("{:?}", settings::load(&l.settings()).unwrap_err());
+    assert!(
+        refused.contains("[obeya] is not read since 2.1"),
+        "{refused}"
+    );
+    std::mem::forget(d);
+    l
+}
+
+/// The check carries only the copy the upgrade made in root's folder: not
+/// another user's run of it, not the checkout, not a folder beside the
+/// copy. A 1.0.x upgrade points the check at the checkout itself, where
+/// nothing is ever carried (#2335).
+#[test]
+fn the_check_carries_only_the_upgrades_own_copy() {
+    let d = TestDir::new("industry-check-carries");
+    let l = Layout::under(&d);
+    let copy = l.upgrade().join("settings");
+    assert!(check_carries(ROOT, &l, &copy));
+    assert!(!check_carries(OTHER, &l, &copy));
+    assert!(!check_carries(ROOT, &l, &l.settings()));
+    assert!(!check_carries(
+        ROOT,
+        &l,
+        &l.upgrade().join("settings-read-1-2")
+    ));
+    assert!(!check_carries(
+        ROOT,
+        &l,
+        std::path::Path::new("/var/lib/industry-upgrade/settings")
+    ));
+}
+
+/// The check of the upgrade's copy carries the host's checkout (#2335):
+/// 2.0's names for Obeya go, the lines the carry took stay quoted in the
+/// checkout's own git, and what is left loads under this release. Another
+/// user's run carries nothing, and a checkout whose carried form loads
+/// nothing is refused with the checkout as it was.
+#[test]
+fn the_upgrades_copy_carries_the_checkout() {
+    // Carried by root: the checkout loses the names and loads.
+    let l = obeya_host("industry-carry-checkout");
+    carry_checkout(ROOT, &l).unwrap();
+    let loaded = settings::load(&l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(!loaded.obeya_on());
+    let industry = std::fs::read_to_string(l.settings().join("industry.toml")).unwrap();
+    assert!(!industry.contains("[obeya]"), "{industry}");
+    // A second carry changes nothing: what is carried is a fixed point.
+    carry_checkout(ROOT, &l).unwrap();
+
+    // Another user carries nothing.
+    let l = obeya_host("industry-carry-not-root");
+    let e = carry_checkout(OTHER, &l).unwrap_err();
+    assert!(e.contains("only root"), "{e}");
+    assert!(settings::load(&l.settings()).is_err());
+
+    // A checkout whose carried form loads nothing is refused before a
+    // byte is written: here, a factory file that is no TOML.
+    let l = obeya_host("industry-carry-refused");
+    let broken = "tag = \"v2.0.0\"\n[workshop\nobeya = false\n";
+    std::fs::write(l.settings().join("factories/acme-web/factory.toml"), broken).unwrap();
+    let e = carry_checkout(ROOT, &l).unwrap_err();
+    assert!(e.contains("factory.toml"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(l.settings().join("factories/acme-api/factory.toml")).unwrap(),
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../settings/tests/fixtures/obeya-from-2.0/on-2.0/factories/acme-api/factory.toml"
+        ))
+        .unwrap(),
+        "the untouched file is as it was"
     );
 }
