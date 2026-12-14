@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The adapter listener's certificates may be named from inside the settings checkout: a path inside the checkout is read from each reader's own copy of that checkout, so a host that names the listener starts its workshop from its own clone with no certificate copied by hand, and stays so across a refresh of the clone. An absolute path keeps its meaning for the host's readers. The key stays an absolute host path, and no settings checkout holds a private key (tehas-app/tehas-industry#2793).
+
 ## v2.1.0-rc.1 (2026-12-14)
 
 The first release candidate of the 2.1 line, the code reduction and cleanup one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.1`), since `latest` never points at a pre-release. An rc carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-beta.6.

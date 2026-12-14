@@ -890,10 +890,18 @@ generator's `NOT_PUBLIC` as building.
   (the generator's `NOT_PUBLIC`).
 - The upstream a factory is given for the adapter listener (#1773):
   `[gateway]` `adapter_name` in industry.toml, the host name factories
-  reach the listener by, and `adapter_cert_next`, the absolute path of the
+  reach the listener by, and `adapter_cert_next`, the path of the
   certificate the listener moves to at its next rotation, which is read
   at load, as `adapter_cert` is, for its name, its key type and its pin,
-  while the listener serves `adapter_cert`. The name is checked at load
+  while the listener serves `adapter_cert`. `adapter_cert` and
+  `adapter_cert_next` are named by an absolute path, read as it stands
+  from the host's filesystem, or by a path inside the settings checkout:
+  such a name is read beside the checkout the reader loaded, so every
+  reader of the same settings, a workshop's own clone among them, reads
+  the same tracked certificate from its own copy, and a name that leaves
+  the checkout is refused; `adapter_cert_key` is named by an absolute
+  path alone and no load reads a key, so no settings checkout holds a
+  private key. The name is checked at load
   to the factory's shape (lower case labels of letters, digits and inner
   hyphens, 1 to 253 bytes, never an IP address in any spelling) and is
   set only with `adapter_listen`, whose port may not be `0`;
