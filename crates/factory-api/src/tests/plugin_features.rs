@@ -38,7 +38,8 @@ fn kit_factory() -> crate::Api {
 }
 
 /// The kit's words with `adapter-upstream` taken out: the fixture of a kit
-/// that does not list it, as the vendored one was before v2.1.0-beta.3.
+/// that does not list it, as every kit was before its words opened the
+/// adapter upstream's path.
 /// The laws of the closed path read these, so the path stays tested while
 /// the vendored kit lists the word.
 fn kit_words_without_adapter_upstream() -> Vec<&'static str> {
