@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "api": {"const": 1},
-    "chat": {"description": "The chat host the listing is for, or null for all. A host is one of the host's own parts (wizard, assistant, plugin) or an annex, named by the annex name grammar of the plugin standard (std4 §11): 1 to 64 characters of lowercase letters, digits and single hyphens, a letter first and no hyphen last. The word annex is reserved: it names no chat. An annex of the host today is obeya (#4479).", "anyOf": [{"type": "null"}, {"type": "string", "enum": ["wizard", "assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}}]},
+    "chat": {"description": "The chat host the listing is for, or null for all. A host is one of the host's own parts (assistant, plugin) or an annex, named by the annex name grammar of the plugin standard (std4 §11): 1 to 64 characters of lowercase letters, digits and single hyphens, a letter first and no hyphen last. The word annex is reserved: it names no chat. An annex of the host today is obeya (#4479). Changed in 2.1: wizard is no chat, as 2.1 drops industry's ticket wizard (tehas-app/tehas-factory#4886); tehas plugin skills --chat wizard is a bad argument (64) that says the chat is gone, and a skill that lists wizard is read with the name ignored. Both are deprecated for removal in v3.0.", "anyOf": [{"type": "null"}, {"type": "string", "enum": ["assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"enum": ["annex", "wizard"]}}]},
     "skills": {
       "type": "array",
       "maxItems": 64,
@@ -26,8 +26,8 @@
             "description": "The chats the skill shows in: hosts of the host's own parts, or annexes by name (the grammar of chat above, #4479).",
             "type": "array",
             "uniqueItems": true,
-            "contains": {"anyOf": [{"type": "string", "enum": ["wizard", "assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}}]},
-            "items": {"anyOf": [{"type": "string", "enum": ["wizard", "assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}}]}
+            "contains": {"anyOf": [{"type": "string", "enum": ["assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"enum": ["annex", "wizard"]}}]},
+            "items": {"anyOf": [{"type": "string", "enum": ["assistant", "plugin"]}, {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"enum": ["annex", "wizard"]}}]}
           },
           "text": {"type": "string", "minLength": 1, "maxLength": 8192},
           "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}

@@ -664,10 +664,14 @@ fn prepare(file: &Path, asked: &Asked, site: release::Releases) -> Result<Prepar
 /// `site` makes the code host handle on tehas's release project.
 /// `carry_tickets` makes the one-shot handle `carry` reads the old control
 /// issue with; the console's wiring builds it, as ops names no adapter.
+/// `fetch` and `check` carry the signed vetted list to the finish step,
+/// from the same wiring: ops names no code host of its own.
 pub fn main(
     given: &[String],
     site: release::Releases,
     carry_tickets: &dyn Fn() -> Option<Box<dyn tehas_ports::Tickets>>,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
 ) -> u8 {
     match given.split_first() {
         Some((verb, rest)) if verb == "run" => run::main(rest, site),
@@ -676,7 +680,7 @@ pub fn main(
             say(&API.to_string());
             0
         }
-        Some((verb, rest)) if verb == "finish" => finish::main(rest),
+        Some((verb, rest)) if verb == "finish" => finish::main(rest, fetch, check),
         Some((verb, rest)) if verb == "release" => release::verb(rest, site),
         Some((verb, rest)) if verb == "files" => files::verb(rest),
         Some((verb, rest)) if verb == "findings" => findings::verb(rest),

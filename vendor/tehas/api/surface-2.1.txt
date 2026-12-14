@@ -76,4 +76,27 @@ flag setup --upstream
 flag setup --upstream-cert
 flag setup --upstream-cert-key
 flag setup --upstream-spki
+command plugin
+command plugin check
+command plugin review
+command plugin skills
+command plugin test
+field plugin-check.api
+field plugin-check.asks
+field plugin-check.dir
+field plugin-check.dist_sha256
+field plugin-check.left
+field plugin-check.manifest_sha256
+field plugin-check.name
+field plugin-check.refusals
+flag plugin --json
+flag plugin check --json
+flag plugin review --json
+flag plugin skills --chat
+flag plugin skills --json
+flag plugin test --filter
+flag plugin test --json
+flag setup --app-client-id
+flag setup --app-secret-file
 setting TEHAS_BOT_LOGIN
+flag dispatch --once

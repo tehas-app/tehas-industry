@@ -430,8 +430,7 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
         lines.push("Shell:        OK".into());
     }
     if Home::new(&a.home).state(State::FirstInstall).is_file() {
-        lines
-            .push("First install: NOT DONE (labels and core units; ./install.sh does them)".into());
+        lines.push("First install: NOT DONE (core units; ./install.sh enables them)".into());
         found = true;
     }
     if !a.store.is_empty() {
@@ -904,7 +903,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         let env = a.home.join("env.sh");
         for line in [
             format!("Shell:        MISSING (/h/.bashrc does not source {}; ./install.sh puts the line at its top)", env.display()),
-            "First install: NOT DONE (labels and core units; ./install.sh does them)".into(),
+            "First install: NOT DONE (core units; ./install.sh enables them)".into(),
             "Store:        REFUSED (no store; ./install.sh stops before it writes)".into(),
             format!("Login:        NOT CURRENT\n  missing: {}   (sudo ./bootstrap.sh dev alice)", login.display()),
         ] {

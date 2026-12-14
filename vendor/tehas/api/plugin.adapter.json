@@ -15,7 +15,7 @@
         "hook:after:change.offered"
       ],
       "state": "off",
-      "refusal": "this plugin needs the feature plugins, and this release does not turn plugins on",
+      "refusal": "this plugin needs the feature plugins: set TEHAS_PLUGIN=on",
       "manifest_sha256": null,
       "package_sha256": null,
       "vetted_serial": null,

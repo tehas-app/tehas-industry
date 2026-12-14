@@ -8458,12 +8458,15 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   esac
   install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
   while read -r d owner group mode; do
-    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    # 700 at birth, so no moment has a fresh directory readable by others.
+    [ -d "$d" ] || mkdir -m 700 "$d" || die "could not make $d"
     uid=$(passwd_of "$owner" | cut -d: -f3)
     gid=$(group_of "$group" | cut -d: -f3)
     o=$(owner_of "$d")
     [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
-    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+    # Five digits, so a stray setuid or setgid bit goes too: a shorter
+    # numeric mode keeps the setuid bit, as the real chmod shows.
+    [ "${o##* }" = "$mode" ] || chmod "00$mode" "$d" || die "could not set the mode of $d"
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
@@ -8628,11 +8631,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "f7fe0208143765afe73480a8bf0da54955ba4e6cff7f2a63721f9e174fff51b5",
+        "34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d",
     ),
     (
         "host/versions.env",
-        "3f6036aec848ae3b0023711fd174aa0ef903c9ec02e4c50eb1db1ea57d0e57d3",
+        "d9effe02255b1fb49462c0bd6c98dd638ea80d4a1559923c3574a992608e4fda",
     ),
 ];
 
@@ -8888,7 +8891,7 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     guarded(
         apply,
         r#"[ -d "$d" ] ||"#,
-        r#"mkdir "$d""#,
+        r#"mkdir -m 700 "$d""#,
         "a plugin folder is made without asking whether it is there",
     );
     guarded(
@@ -8900,7 +8903,7 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     guarded(
         apply,
         r#"[ "${o##* }" = "$mode" ] ||"#,
-        r#"chmod "$mode" "$d""#,
+        r#"chmod "00$mode" "$d""#,
         "a plugin folder is set again without asking what it is",
     );
     // The units and the sudoers rule: each written only when its text
