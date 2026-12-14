@@ -336,11 +336,12 @@ fn the_new_releases_refusal_says_each_reason() {
     assert!(e.contains(why), "{e}");
 }
 
-/// A host whose settings still hold 2.0's `[obeya]` is refused by the new
-/// release's check, which reads no part of it (#2263): the upgrade says
-/// the check's sentence, changes nothing, and swaps no program. The
-/// sentence the fake check answers is this release's own load of the
-/// checkout, what 2.1's `settings check` prints before it exits 78.
+/// A host whose settings still hold 2.0's `[obeya]`, and whose check
+/// refuses anyway (#2263): the upgrade says the check's sentences,
+/// changes nothing, and swaps no program. The sentence the fake check
+/// answers is this release's own load of the checkout, the refusal the
+/// check keeps for any tree it is given by hand: it carries only the
+/// copy the upgrade itself made.
 #[test]
 fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     let (_r, l, h) = host();
@@ -371,12 +372,12 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     );
 }
 
-/// A host on 2.0 that took Obeya out before the upgrade (deploy/README.md,
-/// "Obeya from 2.0", steps 1 and 2): the settings hold neither of 2.0's
-/// names, and industry's secrets still hold 2.0's Obeya key. The upgrade
+/// A host whose settings hold neither of 2.0's names, the form the
+/// upgrade's carry leaves (deploy/README.md, "Obeya from 2.0"), and
+/// industry's secrets still hold 2.0's Obeya key. The upgrade
 /// goes through to the new release's units, nothing refuses or says the
 /// key, and the secrets are not written: the key stays as it is, as the
-/// guide's step 5 says. The settings are the guide's own state, the tree
+/// guide's step 3 says. The settings are the guide's own state, the tree
 /// the gate also holds to the released 2.0 program.
 #[test]
 fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
@@ -406,6 +407,86 @@ fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
     assert!(
         !h.ran("systemd-creds encrypt"),
         "the secrets are not written: {:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// A host that runs Obeya on 2.0, with the names 2.0 writes (#2335): the
+/// upgrade carries the checkout itself. The load refuses the checkout
+/// before it, and the same settings the copy was judged by load after it:
+/// the old names are gone from the checkout, every change was said with
+/// the lines it took quoted, the new release's units came up on them, the
+/// 2.0 key stayed, and nothing rolled back.
+#[test]
+fn a_host_running_obeya_on_2_0_is_carried_to_2_1_by_the_upgrade() {
+    let (_r, l, h) = host();
+    std::fs::remove_dir_all(l.settings().join("factories")).unwrap();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/obeya-from-2.0/on-2.0"),
+        &l.settings(),
+    );
+    let refused = format!("{:?}", settings::load(&l.settings()).unwrap_err());
+    assert!(
+        refused.contains("[obeya] is not read since 2.1"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("[workshop] obeya is not read since 2.1"),
+        "{refused}"
+    );
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_OBEYA_KEY=k\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap_or_else(|e| panic!("{e}"));
+    let loaded = settings::load(&l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(!loaded.obeya_on());
+    let industry = std::fs::read_to_string(l.settings().join("industry.toml")).unwrap();
+    assert!(!industry.contains("[obeya]"), "{industry}");
+    assert!(!industry.contains("obeya.tehas"), "{industry}");
+    let api =
+        std::fs::read_to_string(l.settings().join("factories/acme-api/factory.toml")).unwrap();
+    assert!(!api.contains("[workshop]"), "{api}");
+    assert!(
+        said.iter().any(|s| {
+            s.starts_with("settings rewritten: industry.toml: [obeya] taken out")
+                && s.contains("[obeya.limits]")
+                && s.contains("[annex.obeya]")
+        }),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter().any(|s| {
+            s.starts_with("settings rewritten: factories/acme-api/factory.toml:")
+                && s.contains("annexes = []")
+        }),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter().any(|s| s.contains("make the same change")),
+        "{said:#?}"
+    );
+    let bin = l.bin().display().to_string();
+    assert!(
+        h.ran(&format!("{bin}/industry init --units-only")),
+        "the new release's units came up on the carried checkout"
+    );
+    assert!(
+        !said.iter().any(|s| s.contains("OBEYA")),
+        "nothing says the key: {said:#?}"
+    );
+    assert!(
+        !h.ran("systemd-creds encrypt"),
+        "the secrets are not written: {:#?}",
+        h.calls.borrow()
+    );
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "no rollback: {:#?}",
         h.calls.borrow()
     );
 }

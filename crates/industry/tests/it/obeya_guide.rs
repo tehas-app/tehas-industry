@@ -20,7 +20,7 @@
 //! each INDUSTRY_ word and each /etc or /var path of the section is
 //! checked where it stands against the program's sources: the settings'
 //! annex module for the annex name, its key and its entry, the settings'
-//! fixture for the state after step 4 for the annex tables, the keys of
+//! fixture for the state after the guide's step 2 for the annex tables, the keys of
 //! the entry and its plant table, the workshop table, the list key and
 //! the state names read from the fixture folder,
 //! the departures file for what the #2263 move retired (2.0's tables,
@@ -62,7 +62,7 @@
 //! copy while the name it follows comes from the layout and the layer;
 //! the records the checks read from the tree, the departures file
 //! `api/surface-2.1-departures.txt`, the settings' fixture for the state
-//! after step 4 at
+//! after the guide's step 2 at
 //! `crates/settings/tests/fixtures/obeya-from-2.0/on-2.1/industry.toml`,
 //! and the fixture folder whose state names the guide quotes beside its
 //! steps; and 2.0's release folder, which 2.1 keeps no record of
@@ -597,7 +597,8 @@ fn departed(kind: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The settings' own fixture for the state after step 4, as text.
+/// The settings' own fixture for the state after the guide's step 2, as
+/// text.
 fn fixture() -> String {
     std::fs::read_to_string(
         root().join("crates/settings/tests/fixtures/obeya-from-2.0/on-2.1/industry.toml"),
@@ -846,8 +847,8 @@ fn gaps(guide_text: &str) -> Vec<String> {
 
     // 2.0's names for Obeya, each against the program's own record of
     // what the #2263 move departed: the tables of the settings, and the
-    // key under the workshop's own table, which the guide's step 2
-    // takes out and step 4 writes again in 2.1's names.
+    // key under the workshop's own table, which the upgrade's carry
+    // takes out and the guide's step 2 writes again in 2.1's names.
     let tables_2_0: Vec<String> = departed("section")
         .into_iter()
         .map(|w| w[w.len() - 1].clone())
@@ -887,7 +888,7 @@ fn gaps(guide_text: &str) -> Vec<String> {
     // The annex's tables and the list key, against the settings' own
     // names: the entry header from the settings' own builder, and the
     // rest from the fixture the settings' tests and the gate's hop run
-    // hold the state after step 4 to.
+    // hold the state after the guide's step 2 to.
     let entry = settings::view::annex::section(name, None);
     if !guide.contains(&entry) {
         gaps.push(format!("the guide uses no {entry}"));
@@ -1006,7 +1007,7 @@ fn gaps(guide_text: &str) -> Vec<String> {
                 ));
             }
         } else if let Some((_, word)) = span.rsplit_once(']') {
-            // A table with its key within one span, as step 2 writes it.
+            // A table with its key within one span, as the section's intro writes it.
             let word = word.trim();
             if bare_word(word) && !known_names.contains(&word.to_owned()) {
                 gaps.push(format!(
@@ -1148,9 +1149,9 @@ fn a_changed_name_in_the_guide_is_caught() {
             previous.replace(".previous", ".old"),
         ),
         (
-            "step 8, behind an inserted heading",
-            "8. Unset".to_owned(),
-            "### Later still\n\n8. Unset".to_owned(),
+            "step 6, behind an inserted heading",
+            "6. Unset".to_owned(),
+            "### Later still\n\n6. Unset".to_owned(),
         ),
         // One site of a name that stands twice: the occurrence, not the
         // name somewhere, must answer for it.
@@ -1190,12 +1191,12 @@ fn a_changed_name_in_the_guide_is_caught() {
             "sudo industry upgrade --version=v2.1.0".to_owned(),
         ),
         (
-            "step 2's key, one place",
+            "the carry's obeya line, one place",
             "and the `obeya` line under".to_owned(),
             "and the `obeyah` line under".to_owned(),
         ),
         (
-            "step 4's workshop table, one place",
+            "step 2's workshop table, one place",
             "Under `[workshop]`, write".to_owned(),
             "Under `[workshops]`, write".to_owned(),
         ),
@@ -1270,27 +1271,27 @@ fn the_hostile_edits_of_the_guide_are_caught() {
             "`[obeya.releases]`".into(),
         ),
         (
-            "2.0's table in step 2's delete list",
-            "Delete `[obeya]`".into(),
-            "Delete `[obeyah]`".into(),
+            "2.0's table in the carry sentence",
+            "takes `[obeya]`".into(),
+            "takes `[obeyah]`".into(),
         ),
         (
-            "a heading inserted before step 8",
-            "8. Unset".into(),
-            "### After the move\n\n8. Unset".into(),
+            "a heading inserted before step 6",
+            "6. Unset".into(),
+            "### After the move\n\n6. Unset".into(),
         ),
         (
-            "a longer version flag in step 3's fence",
+            "a longer version flag in step 1's fence",
             "upgrade --version v2".into(),
             "upgrade --versions v2".into(),
         ),
         (
-            "step 4 drops the --repo flag while step 2 keeps it",
+            "step 2 drops the --repo flag",
             format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
             format!("   industry settings check <your clone>\n   ```\n\n{s4}"),
         ),
         (
-            "the step 8 command's secret renamed while the prose keeps it",
+            "the step 6 command's secret renamed while the prose keeps it",
             "sudo industry secrets unset INDUSTRY_OBEYA_KEY\n".into(),
             "sudo industry secrets unset INDUSTRY_OBEYA_KEYS\n".into(),
         ),
@@ -1315,17 +1316,17 @@ fn the_hostile_edits_of_the_guide_are_caught() {
             "by 2.1's command, sudo industry annex deploy obeya,".into(),
         ),
         (
-            "the step 4 check split over two lines with a wrong flag",
+            "the step 2 check split over two lines with a wrong flag",
             format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
             format!("   industry settings check \\\n     --repos <your clone>\n   ```\n\n{s4}"),
         ),
         (
-            "a setext heading before step 8",
-            "8. Unset".into(),
-            "After the move\n--------------\n\n8. Unset".into(),
+            "a setext heading before step 6",
+            "6. Unset".into(),
+            "After the move\n--------------\n\n6. Unset".into(),
         ),
         (
-            "the apply of step 7 names another annex in a second span",
+            "the apply of step 5 names another annex in a second span",
             "by 2.1's command,".into(),
             "by 2.1's command `industry annex apply obeyah`,".into(),
         ),
@@ -1362,15 +1363,15 @@ fn the_hostile_edits_of_the_guide_are_caught() {
     // The same `#` line within a tilde fence is a check block's own
     // comment: the fence must be tracked, and the section must not be
     // cut where the fence holds the line.
-    let from = "8. Unset".to_owned();
-    let to = "~~~\n### not a heading\n~~~\n\n8. Unset".to_owned();
+    let from = "6. Unset".to_owned();
+    let to = "~~~\n### not a heading\n~~~\n\n6. Unset".to_owned();
     assert!(
         guide.contains(&from),
         "the tilde fence edit finds nothing: {from}"
     );
     let edited = guide.replace(&from, &to);
     let kept = bounded(&edited);
-    assert!(kept.contains("8. Unset"), "the tilde fence cut the section");
+    assert!(kept.contains("6. Unset"), "the tilde fence cut the section");
     let found = gaps(&edited);
     assert!(
         found.is_empty(),
@@ -1448,7 +1449,7 @@ fn the_matcher_refuses_dropped_flag_values_and_takes_the_forms_the_cli_takes() {
             "downgrade with them, `sudo industry upgrade --version` with 2.0's tag, stops before anything changes.".into(),
         ),
         (
-            "the version flag kept with its tag dropped, in step 3's fence",
+            "the version flag kept with its tag dropped, in step 1's fence",
             "   sudo industry upgrade --version v2.1.0\n".into(),
             "   sudo industry upgrade --version\n".into(),
         ),

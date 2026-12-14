@@ -5,6 +5,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 ## Unreleased
 
 - The workspace lints name the verifier's build flag as expected, so the lint gates pass with the control module's proof harnesses on the line (tehas-app/tehas-industry#2765).
+- A host that runs Obeya on 2.0 now reaches 2.1 through `industry upgrade` (tehas-app/tehas-industry#2335): the rewrite module gained a carry, the upgrade plans its copy through it, and the new release's check of the copy the upgrade made in root's folder judges it carried and, once every gate has passed, writes the carried form into the settings checkout itself: `[obeya]` with its tables and the `obeya` line under `[workshop]` are taken out, each taken line quoted in what the run says, so the person writes the values back in `[annex.obeya]` and `[workshop] annexes` names from the run's own answer. A plain `industry settings check` stays strict: a tree handed to it, the checkout included, still refuses 2.0's names with the load's own sentences, and a checkout whose carried form would load nothing is refused with nothing written. The deploy guide's "Obeya from 2.0" lost the two steps that took the names out by hand: the upgrade, then writing the names back in 2.1's forms, is the path.
 
 ## v2.1.0-beta.6 (2026-12-14)
 
