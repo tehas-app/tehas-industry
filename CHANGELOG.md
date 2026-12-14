@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.0-beta.5 (2026-12-14)
+
+The fifth 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.5`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.5 kit, and it carries everything on the v2.1 line since v2.1.0-beta.4.
+
 - The vendored tehas kit moves to the factory's signed tehas v2.1.0-beta.5 release (tehas-app/tehas-industry#2633), whose feature words open the adapter upstream's path: a create or an upgrade of a factory on 2.1 writes the upstream pair and no App key, and a factory below the kit's tag stays on the App key path, each proven on the kit's own words. The deploy guide names the factory release a host needs on the path before the client file rules.
 
 ## v2.1.0-beta.4 (2026-12-14)
