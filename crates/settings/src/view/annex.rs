@@ -22,6 +22,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
+/// The annex voucher digests a package with it and the annex view compares
+/// digests with it, so the shape of a hash on the wire is written once.
+pub fn sha256sum_of(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The annexes industry knows: every `[annex.<name>]` must name one of
 /// these, and every `[workshop] annexes` entry must be registered under
 /// one. Fail closed: a name outside this list is refused, not guessed. The

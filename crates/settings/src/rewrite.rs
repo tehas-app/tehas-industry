@@ -839,11 +839,13 @@ pub fn copy(root: &Path, copy: &Path, rewritten: bool) -> Result<Option<Rewrite>
 /// The tree under `root` copied to `copy`, a folder that must not be there
 /// yet, all but `.git`, and carried to the form 2.0 and 2.1 both read: the
 /// [`copy`] rewrite, and 2.0's names for Obeya taken out of the copy
-/// ([`carry_obeya_out`], #2335). `industry upgrade`'s check of a new release
-/// carries the host's settings this way, so the checkout loses 2.0's names
-/// through [`Rewrite::write_in`] before the swap and every part then reads
-/// what the check judged. As [`copy`] otherwise: the tree under `root` is
-/// only read, and the copy's rewrite says every change.
+/// ([`carry_obeya_out`], #2335). `industry upgrade` is the one carrier of
+/// the host's settings: the returned rewrite, applied with
+/// [`Rewrite::write_in`] once the upgrade's gates have passed, is what
+/// takes 2.0's names out of the checkout before the swap, and the same
+/// carried tree is what the new release's check judges. As [`copy`]
+/// otherwise: the tree under `root` is only read, and the copy's rewrite
+/// says every change.
 pub fn copy_carried(root: &Path, copy: &Path) -> Result<Rewrite, String> {
     let copied = copied(root, copy)?;
     let mut rewrite = rewrite_with(copy, true)?;
