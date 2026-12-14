@@ -3656,7 +3656,7 @@ pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
 /// that reads the pushed file. None while the words lack
-/// [`factory_api::ADAPTER_UPSTREAM`], as a kit before v2.1.0-beta.3's do:
+/// [`factory_api::ADAPTER_UPSTREAM`], as the kits of the closed days do:
 /// the factory keeps the App key path. The vendored kit lists the word, so
 /// a create writes the four lines for a factory on a release at or past
 /// the kit's tag. With the word, `Err` naming the
