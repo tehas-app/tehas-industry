@@ -451,6 +451,28 @@ fn a_host_running_obeya_on_2_0_is_carried_to_2_1_by_the_upgrade() {
     let api =
         std::fs::read_to_string(l.settings().join("factories/acme-api/factory.toml")).unwrap();
     assert!(!api.contains("[workshop]"), "{api}");
+    // One carrier, one write (#2335): the upgrade says each carry change
+    // exactly once, so the checkout was carried by the rewrite alone and
+    // no second carrier came behind it.
+    let said_once = |prefix: &str| {
+        assert_eq!(
+            said.iter().filter(|s| s.starts_with(prefix)).count(),
+            1,
+            "{said:#?}"
+        );
+    };
+    said_once("settings rewritten: industry.toml: [obeya] taken out");
+    said_once("settings rewritten: factories/acme-api/factory.toml:");
+    assert!(
+        !said.iter().any(|s| s.contains("industry upgrade carries")),
+        "the check is not a carrier: {said:#?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.contains("changed since it was copied")),
+        "the carrier wrote once over the tree it copied: {said:#?}"
+    );
     assert!(
         said.iter().any(|s| {
             s.starts_with("settings rewritten: industry.toml: [obeya] taken out")
