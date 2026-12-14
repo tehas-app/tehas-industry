@@ -2218,10 +2218,27 @@ host over: its check judges the copy 2.0 made with 2.0's names for Obeya
 taken out, and once every gate has passed, the upgrade writes that carried
 form into the settings checkout, saying the lines it took. So the host
 upgrades with Obeya's settings where they are, and writes them in 2.1's
-names after. Obeya is down from step 1 to step 5. Its own state,
-`/var/lib/tehas-obeya` in the container `obeya`, is kept throughout:
-turning the unit off and on again touches neither the container nor its
-state.
+names after. The automatic carry applies only when 2.1 itself drives the
+upgrade: the check that judges the carried form reads the copy that
+2.1's `industry upgrade` makes in root's own folder, and every released
+2.0 program's upgrade makes its copy in the home folder instead, where
+that check never looks. On a host whose upgrade runs from a 2.0 program,
+settings that still hold `[obeya]` are refused and nothing changes. For
+such a host, take the names out by hand before the upgrade, and write
+them back in 2.1's names after it:
+
+- In the settings repository, take `[obeya]`, `[obeya.limits]` and
+  `[obeya.release]` out of `industry.toml`, and the `obeya` line under
+  `[workshop]` out of `industry.toml` and of each `factory.toml`. Keep
+  what you took out; the checkout's own git holds it too. Merge, and
+  have the host pull it now, as above.
+- Upgrade, with the names gone: the run goes through as step 1 shows.
+- Then write Obeya's settings in 2.1's names from what you took out, as
+  step 2 tells, and check your clone before the merge.
+
+Obeya is down from step 1 to step 5. Its own state, `/var/lib/tehas-obeya`
+in the container `obeya`, is kept throughout: turning the unit off and on
+again touches neither the container nor its state.
 
 The carry changes the checkout, which is the settings repository's copy:
 it takes `[obeya]`, `[obeya.limits]` and `[obeya.release]` out of
