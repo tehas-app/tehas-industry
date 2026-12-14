@@ -417,11 +417,6 @@ impl Fake {
         change(&mut self.tracker.lock().unwrap());
     }
 
-    /// What `read` finds in the issues a person reaches.
-    pub fn tracker_read<T>(&self, read: impl FnOnce(&Tracker) -> T) -> T {
-        read(&self.tracker.lock().unwrap())
-    }
-
     /// Every request so far, in the order they came.
     pub fn calls(&self) -> Vec<Call> {
         self.record.lock().unwrap().calls.clone()
@@ -469,10 +464,6 @@ impl Fake {
     /// How many GraphQL requests came, questions and mutations alike.
     pub fn questions(&self) -> usize {
         self.record.lock().unwrap().questions
-    }
-
-    pub fn closed_queries(&self) -> Vec<Value> {
-        self.record.lock().unwrap().closed.clone()
     }
 
     /// The HTTP status to answer a closed issues query with, instead of 200.
