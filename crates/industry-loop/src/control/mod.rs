@@ -11,6 +11,9 @@
 //! `sandbox` holds a sandbox's one rule for life and the rescue branches
 //! kept for a person's next login (#1849); its names are named here.
 
+#[cfg(kani)]
+mod proofs;
+
 pub(crate) mod refresh;
 mod sandbox;
 
