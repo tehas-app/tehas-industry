@@ -291,7 +291,9 @@ fn records_keep_only_open_pull_requests_at_their_head() {
             );
         }
         if let Some(r) = records.get(&n)
-            && pulls.iter().any(|p| p.number == n && p.head_sha == r.head_sha)
+            && pulls
+                .iter()
+                .any(|p| p.number == n && p.head_sha == r.head_sha)
         {
             kani::assert(
                 decision.records.get(&n) == Some(r),
@@ -389,4 +391,3 @@ fn a_sandbox_is_never_saved_while_it_lives() {
         );
     }
 }
-
