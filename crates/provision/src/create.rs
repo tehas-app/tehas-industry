@@ -4722,6 +4722,20 @@ pub fn install<R: Runner>(
             // the release rendered, and a later failure puts back the files
             // and the lines but not the unit: the error says so.
             let mut rendered = false;
+            // On the upstream's path the create runs the release's plugins
+            // part itself, which the installer's bootstrap work leaves out:
+            // with no adapter host and no operator standing, `tehas setup`
+            // has no host to mint its token through, and the first create
+            // of such a factory always stops at the product clone
+            // (tehas-app/tehas-industry#2803). The call is the upgrade's
+            // own, proven shape: plugins_step unpacks a fresh root's own
+            // copy of the release this run fetched and checked, checks it
+            // root's alone and removes it after, with the upstream values
+            // the run already derives for the factory. Off that path
+            // nothing changes: the filter leaves every plain create as it
+            // was, its plugins_due or none.
+            let on_path = upstream.is_some() && takes_upstream(&f.tag);
+            let mut plugins_ran = false;
             let ready = (|| {
                 if upgrade {
                     // After the client's files, which the plugins slice
@@ -4731,6 +4745,16 @@ pub fn install<R: Runner>(
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
+                    // With the installer done and before the user manager
+                    // runs again, before the ids are asked and before
+                    // `tehas setup`: the adapter host must answer when the
+                    // setup mints its token through it, and the user's
+                    // units of the plugins part take their groups from the
+                    // manager that runs after them (#2682).
+                    if let Some(p) = plugins.filter(|_| on_path) {
+                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
+                        plugins_ran = true;
+                    }
                 }
                 if first {
                     // The release's installer, or on an upgrade the root
@@ -4754,8 +4778,18 @@ pub fn install<R: Runner>(
             })();
             let after_root = |e: String| {
                 if rendered {
+                    // What the create's own plugins call installed stands
+                    // with the unit it rendered until a run puts it right:
+                    // the words say exactly what is left, so a stopped
+                    // create never hides an adapter host and an operator
+                    // nobody asked for (tehas-app/tehas-industry#2803).
+                    let left = if plugins_ran {
+                        ", and the plugins part has left the adapter host and the operator installed, with their units"
+                    } else {
+                        ""
+                    };
                     format!(
-                        "{e}; the root's unit carries what the plugins slice of tehas {} rendered until the create or upgrade is run again, which puts it right",
+                        "{e}; the root's unit carries what the plugins slice of tehas {} rendered{left} until the create or upgrade is run again, which puts it right",
                         f.tag
                     )
                 } else {

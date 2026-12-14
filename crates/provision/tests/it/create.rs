@@ -7724,8 +7724,12 @@ fn env_push_at(calls: &[String]) -> usize {
 /// is checked in process, pushed into a fresh directory root made, and its
 /// installer given the four options from it, each value byte for byte the
 /// value of its line in the pushed instance.env; after the client's files
-/// and before the lines. The installer renders the root's unit itself, so
-/// no separate plugins call runs (tehas-app/tehas-industry#2667).
+/// and before the lines. The installer runs that release's bootstrap parts
+/// but not the plugins one, so the create runs the plugins part itself, as
+/// one root step on a fresh root's own copy of the release, with the values
+/// the run already derives: without it `tehas setup` would have no adapter
+/// host to mint its token through (tehas-app/tehas-industry#2803, what the
+/// hope of tehas-app/tehas-industry#2667 that the installer covered it lost).
 #[test]
 fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     let d = Dirs::new();
@@ -7751,13 +7755,43 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     want.push("tehas".to_owned());
     assert_eq!(argv_of(&fake, &install), [want]);
     let calls = fake.calls();
+    // The installer's bootstrap work stops short of the plugins part, so
+    // the create runs it once, as its own root step on a fresh copy of the
+    // release (tehas-app/tehas-industry#2803).
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains("/bootstrap.sh plugins tehas"))
+            .count(),
+        1,
+        "one plugins call: {calls:#?}"
+    );
+    let plugins = argv_of(&fake, "bootstrap.sh plugins tehas");
+    let mut want: Vec<String> = vec![
+        format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh"),
+        "plugins".to_owned(),
+        "tehas".to_owned(),
+    ];
+    want.extend(upstream_options(&values));
+    assert_eq!(
+        plugins,
+        [want],
+        "the plugins call takes the values the run derives"
+    );
+    // The plugins root step has the upgrade's own shape: a fresh work
+    // directory of the template, its check, the checked release pushed in,
+    // the unpack, the call, and the removal of the directory.
     assert!(
-        !calls.iter().any(|c| c.contains("/bootstrap.sh plugins")),
-        "the installer runs that release's bootstrap itself: {calls:#?}"
+        calls
+            .iter()
+            .any(|c| c.contains("mktemp -d /root/tehas-plugins.")),
+        "{calls:#?}"
     );
     assert!(
-        !calls.iter().any(|c| c.contains("/root/tehas-plugins.")),
-        "no separate root step runs: {calls:#?}"
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
+        "{calls:#?}"
     );
     // The release is checked in process with the key the binary carries:
     // no key file is read, and the check is said after the download.
@@ -7769,8 +7803,10 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
         .iter()
         .position(|l| l == &format!("check the tarball of tehas {PAST_THE_KIT}"))
         .expect("the check said");
-    let plugins_said = said.iter().any(|l| l.contains("bootstrap.sh plugins"));
-    assert!(!plugins_said, "{said:#?}");
+    assert!(
+        said.iter().any(|l| l.contains("bootstrap.sh plugins")),
+        "{said:#?}"
+    );
     // The check's said line stands before the first call that touches
     // the machine: the client's key is the first of them, and the check
     // is said while the run is still on its own folder.
@@ -7789,10 +7825,62 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     assert!(check < said.len(), "{said:#?}");
 }
 
+/// With the word open, the create runs the plugins part after the
+/// installer and its directory are done and before `tehas setup`: the
+/// adapter host and the operator must stand when the setup mints its
+/// token through the upstream, which is what stopped every first create
+/// of such a factory (tehas-app/tehas-industry#2803).
+#[test]
+fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_before_the_setup() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let installed = at(&format!("sh {RELEASE_FOLDER}/install"));
+    let removed = at(&format!("rm -rf -- {RELEASE_WORK}"));
+    let plugins = at("bootstrap.sh plugins tehas");
+    let setup = at("/bin/tehas setup");
+    assert!(
+        installed < removed && removed < plugins && plugins < setup,
+        "the plugins part stands between the install and the setup: {calls:#?}"
+    );
+}
+
+/// A create that stops after its plugins part says exactly what it left:
+/// the adapter host and the operator stand with their units until a run
+/// puts them right (tehas-app/tehas-industry#2803, the rollback sentence).
+#[test]
+fn a_create_that_stops_after_the_plugins_part_says_what_it_left() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    fake.exits(
+        "/home/tehas/tehas/current/bin/tehas setup",
+        1,
+        "could not clone",
+    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("the plugins part has left the adapter host and the operator installed, with their units"),
+        "{e}"
+    );
+    assert!(
+        e.contains("until the create or upgrade is run again, which puts it right"),
+        "{e}"
+    );
+}
+
 /// With the word open, a create at the machine's tag for a release before
 /// the kit's runs the installer too, its plain call with no upstream
 /// option, whether the machine holds client files from an earlier create
 /// on the path or never held any; the files are removed only after it.
+/// The plugins part does not run off the path: nothing on this shape ever
+/// asks the adapter host, and the create stays as it was
+/// (tehas-app/tehas-industry#2803, the unchanged case).
 #[test]
 fn at_its_tag_a_create_off_the_path_runs_the_installer_plain_before_the_client_files_go() {
     for holding in [true, false] {
@@ -7824,6 +7912,12 @@ fn at_its_tag_a_create_off_the_path_runs_the_installer_plain_before_the_client_f
         assert!(
             !calls.iter().any(|c| c.contains("--upstream")),
             "{calls:#?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+            "off the path the plugins part never runs: {calls:#?}"
         );
         let installed = call_at(&calls, &format!("sh {RELEASE_FOLDER}/install"));
         assert!(installed < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
