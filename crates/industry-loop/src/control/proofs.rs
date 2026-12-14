@@ -1,8 +1,15 @@
 //! Kani proofs for the loop's pure control parts (std4 repository
 //! section 7, tehas-app/tehas-industry#2437): the sandbox's one rule for
-//! life and the refresh scheduler's decide. They prove the laws the two
-//! modules write beside themselves, and nothing else. Compiled only under
-//! the verifier; ordinary builds and tests never see these lines.
+//! life and the refresh scheduler's decide. The sandbox law, that a
+//! sandbox is never saved while it lives, is PROVEN by the pinned
+//! verifier. NOT YET PROVEN: the three scheduler laws
+//! decide_never_asks_what_the_law_holds,
+//! records_keep_only_open_pull_requests_at_their_head and
+//! held_are_the_asks_the_overlap_hold_holds; each ran with the pinned
+//! verifier to bounds of 2400 seconds without closing, and a rework over
+//! plain values follows. Nothing else here is claimed as proved. Compiled
+//! only under the verifier; ordinary builds and tests never see these
+//! lines.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -207,7 +214,7 @@ fn law_asks(p: &Open, pulls: &[Open]) -> bool {
         && [State::AwaitingMerge, State::NeedsPerson]
             .into_iter()
             .any(|st| has(&issue.marks, Mark::State(st)))
-        && ![State::Running, State::Escalated]
+        && [State::Running, State::Escalated]
             .into_iter()
             .all(|st| !has(&issue.marks, Mark::State(st)))
         && !has(&issue.marks, Mark::Act(Act::Plan))
