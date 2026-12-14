@@ -1,0 +1,14 @@
+name = "feature"
+version = "1"
+use = "a feature's entry in .tehas/features.toml under std5 C11, one spec per feature"
+key = "name"
+
+# The record's [features.<name>] tables, in the order of the names, between
+# `# @jig:begin feature` and `# @jig:end feature`. The rest of the file
+# ([ratchet], [removed], comments) stays the author's.
+[[output]]
+kind = "region"
+path = ".tehas/features.toml"
+template = "entry.toml.j2"
+comment = "#"
+between = "\n"

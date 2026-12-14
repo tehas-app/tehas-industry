@@ -1,0 +1,16 @@
+[fields.{{ key }}]
+type = "ident"
+doc = "names the spec file"
+{% for f in fields %}
+{% set p = f | split("|") | map("trim") | list %}
+
+[fields.{{ p[0] }}]
+{% if p[1] is startingwith("list") %}
+type = "list"
+of = {{ (p[1] | split(" ") | list)[-1] | toml_str }}
+default = []
+{% else %}
+type = {{ p[1] | toml_str }}
+{% endif %}
+doc = {{ p[2] | toml_str }}
+{% endfor %}

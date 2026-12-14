@@ -1,0 +1,48 @@
+{{ marker }}
+//! `Broken`, `Law` and `run_laws`: every law of `laws.rs` the spec names,
+//! run over one implementation of `{{ name | pascal }}`.
+
+#[allow(unused_imports)]
+use super::*;
+
+/// A law found broken: which, and what it saw.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Broken {
+    /// The law's name, `laws::<name>`.
+    pub law: String,
+    /// What it saw.
+    pub what: String,
+}
+
+/// What a law answers: `Ok`, or what it found broken.
+pub type Law = Result<(), Broken>;
+
+/// The law `law`, broken, having seen `what`.
+pub fn broken(law: &str, what: impl Into<String>) -> Law {
+    Err(Broken {
+        law: law.to_string(),
+        what: what.into(),
+    })
+}
+
+/// `Ok` when `cond` holds; else the law broken, with what `what` says.
+pub fn hold(cond: bool, law: &str, what: impl FnOnce() -> String) -> Law {
+    if cond { Ok(()) } else { broken(law, what()) }
+}
+
+/// One law, as `run_laws` calls it.
+pub type LawFn = fn(&mut dyn {{ name | pascal }}) -> Law;
+
+/// Every law the spec names, in its order, by name.
+#[rustfmt::skip]
+pub const LAWS: &[(&str, LawFn)] = &[
+{% for l in laws %}
+{% set n = (l | split(":") | list)[0] | trim %}
+    ({{ ("laws::" ~ n) | rust_str }}, super::laws::{{ n }}),
+{% endfor %}
+];
+
+/// Run every law over `h`: what each found broken, in the laws' order.
+pub fn run_laws(h: &mut dyn {{ name | pascal }}) -> Vec<Broken> {
+    LAWS.iter().filter_map(|(_, law)| law(h).err()).collect()
+}

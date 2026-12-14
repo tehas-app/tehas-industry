@@ -1,0 +1,42 @@
+[fields.name]
+type = "ident"
+doc = "names the spec and the test file, c10_<name>.rs"
+
+[fields.program]
+type = "string"
+doc = "the name the program prints: `usage: <program>`, `<program>: <error>`"
+
+[fields.bin]
+type = "string"
+doc = "the Cargo bin target, for env!(\"CARGO_BIN_EXE_<bin>\")"
+
+[fields.about]
+type = "string"
+doc = "what the program does, one line"
+
+[fields.commands]
+type = "list"
+of = "string"
+default = []
+doc = "each `<word>: <what it does>`, in the usage text's order"
+example = ["apply: write what the specs make", "check: report what differs"]
+
+[fields.tests]
+type = "path"
+default = "tests"
+doc = "the integration test folder of the package that builds the program"
+
+[fields.main]
+type = "path"
+doc = "the program's main.rs; written only when it is missing"
+example = "src/main.rs"
+
+[fields.version_is_package]
+type = "bool"
+default = true
+doc = "--version prints the package's version (CARGO_PKG_VERSION); false checks only the form"
+
+[fields.unknown]
+type = "string"
+default = "no-such-command-c10"
+doc = "a word the program does not know, for the wrong-usage check"

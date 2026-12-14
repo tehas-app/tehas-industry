@@ -1,0 +1,12 @@
+{% for line in doc %}
+//!{{ (" " ~ line) if line else "" }}
+{% endfor %}
+
+pub mod faulty;
+pub mod laws;
+mod port;
+pub mod run_laws;
+
+pub use port::{{ name | pascal }};
+
+// TODO(jig): the types the port's methods take and answer, and {{ error }}, which is Clone.

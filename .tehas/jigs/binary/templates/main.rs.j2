@@ -1,0 +1,97 @@
+//! {{ program }}: {{ about }}
+//!
+//! Its command line follows std5 C10; {{ tests }}/c10_{{ name | snake }}.rs
+//! checks it. Written by the binary jig; yours from here.
+
+use std::process::ExitCode;
+
+const PROGRAM: &str = {{ program | rust_str }};
+
+const USAGE: &str = concat!(
+    {{ ("usage: " ~ program ~ " <command> [<args>]\n") | rust_str }},
+    "\n",
+    {{ (about ~ "\n") | rust_str }},
+    "\n",
+    "commands:\n",
+{% for c in commands %}
+    {{ ("  " ~ c ~ "\n") | rust_str }},
+{% endfor %}
+    "  help: print this text (also -h, --help)\n",
+    "\n",
+    "  --version: print the version\n",
+);
+
+/// The exit statuses of std5 C10 item 4.
+mod status {
+    pub const FAILED: u8 = 1;
+    pub const USAGE: u8 = 2;
+    #[allow(dead_code)]
+    pub const SETTINGS: u8 = 78;
+}
+
+/// A failure: its status, and the line for stderr.
+struct Fail {
+    code: u8,
+    msg: String,
+}
+
+fn usage(msg: impl Into<String>) -> Fail {
+    Fail {
+        code: status::USAGE,
+        msg: msg.into(),
+    }
+}
+
+#[allow(dead_code)]
+fn failed(msg: impl Into<String>) -> Fail {
+    Fail {
+        code: status::FAILED,
+        msg: msg.into(),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run(&words) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(f) => {
+            for line in f.msg.lines() {
+                eprintln!("{PROGRAM}: {line}");
+            }
+            if f.code == status::USAGE {
+                eprintln!("{}", USAGE.lines().next().unwrap_or_default());
+            }
+            ExitCode::from(f.code)
+        }
+    }
+}
+
+fn run(words: &[&str]) -> Result<(), Fail> {
+    match words {
+        ["-h" | "--help" | "help"] => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        ["--version"] => {
+            println!("{PROGRAM} {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        [] => Err(usage("no command given")),
+{% for c in commands %}
+{% set word = (c | split(":"))[0] | trim %}
+        [{{ word | rust_str }}, rest @ ..] => {{ word | snake }}(rest),
+{% endfor %}
+        [w, ..] if w.starts_with('-') => Err(usage(format!("unknown flag {w}"))),
+        [w, ..] => Err(usage(format!("unknown command {w}"))),
+    }
+}
+{% for c in commands %}
+{% set word = (c | split(":"))[0] | trim %}
+
+fn {{ word | snake }}(args: &[&str]) -> Result<(), Fail> {
+    // TODO(jig): {{ c }}
+    let _ = args;
+    Err(failed({{ (word ~ ": not built yet") | rust_str }}))
+}
+{% endfor %}

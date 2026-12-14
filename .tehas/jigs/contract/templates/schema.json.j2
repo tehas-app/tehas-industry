@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": {{ ("https://github.com/tehas-app/" ~ repo ~ "/api/" ~ name ~ ".schema.json") | json }},
+  "title": {{ title | json }},
+  "description": {{ (description ~ " Every object is closed, so a field the code adds must be added here too; a program that reads the object still accepts fields it does not know. " ~ test ~ " checks the samples beside this file against it, and against the code that writes them.") | json }},
+  "$comment": "TODO(jig): add each field to properties and to required, then take this line out",
+  "type": "object",
+  "required": [{{ version_key | json }}],
+  "additionalProperties": false,
+  "properties": {
+    {{ version_key | json }}: {"const": {{ version }}}
+  }
+}

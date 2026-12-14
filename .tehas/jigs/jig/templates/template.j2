@@ -1,0 +1,5 @@
+{% if kind == "generated" %}
+{% raw %}{{ marker }}{% endraw %}
+
+{% endif %}
+TODO(jig): the template of {{ name }}: minijinja over the spec's fields ({{ ([key] + (fields | map("split", "|") | map("first") | map("trim") | list)) | join(", ") }}); filters snake, kebab, pascal, camel, screaming, rust_str, toml_str, sh_quote, md.

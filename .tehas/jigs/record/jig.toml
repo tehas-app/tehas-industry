@@ -1,0 +1,10 @@
+name = "record"
+version = "1"
+use = "a new dated plan or spec in docs/, with its std5 status line (repository §2.3)"
+key = "slug"
+
+# Written once, then the author's: a dated record is never regenerated.
+[[output]]
+kind = "scaffold"
+path = "docs/{{ kind }}s/{{ date }}-{{ slug }}.md"
+template = "record.md.j2"

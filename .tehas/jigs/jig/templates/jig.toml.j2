@@ -1,0 +1,12 @@
+name = {{ name | toml_str }}
+version = "1"
+use = {{ use | toml_str }}
+key = {{ key | toml_str }}
+
+[[output]]
+kind = {{ kind | toml_str }}
+path = {{ path | toml_str }}
+template = {{ (name ~ ".j2") | toml_str }}
+{% if kind == "generated" %}
+comment = {{ comment | toml_str }}
+{% endif %}

@@ -1,0 +1,41 @@
+name = "port"
+version = "1"
+use = "a Rust port: its trait, a Faulty wrapper that fails chosen calls, and the laws every implementation passes, from one spec"
+key = "name"
+
+# The module: the port's types and its submodules. Written once, then the
+# author's: the types the methods take and answer live here.
+[[output]]
+kind = "scaffold"
+path = "{{ dir }}/mod.rs"
+template = "mod.rs.j2"
+
+# The trait, from the spec's methods. Generated: a new method is a spec
+# change, and the wrapper and every implementation follow it.
+[[output]]
+kind = "generated"
+path = "{{ dir }}/port.rs"
+template = "port.rs.j2"
+comment = "//"
+
+# Faulty: wraps any implementation and answers chosen calls with an error,
+# for tests of what calls the port. Generated with the trait.
+[[output]]
+kind = "generated"
+path = "{{ dir }}/faulty.rs"
+template = "faulty.rs.j2"
+comment = "//"
+
+# The laws, one function each, to be written by a person. Written once.
+[[output]]
+kind = "scaffold"
+path = "{{ dir }}/laws.rs"
+template = "laws.rs.j2"
+
+# Broken, Law and run_laws over every law the spec names. Generated: a law
+# added to the spec and not yet written in laws.rs does not compile.
+[[output]]
+kind = "generated"
+path = "{{ dir }}/run_laws.rs"
+template = "run_laws.rs.j2"
+comment = "//"
