@@ -37,6 +37,9 @@ pub struct TicketSpec {
     pub(crate) assignees: Vec<String>,
     pub(crate) parts: Vec<TicketKey>,
     pub(crate) blockers: Vec<Item>,
+    /// The tickets this one's text names, as its site's reader would
+    /// read a mention of them.
+    pub(crate) mentions: Vec<TicketKey>,
     /// Each event, and whether the fake gives it an id as the site would.
     pub(crate) events: Vec<Seed>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
@@ -191,6 +194,13 @@ impl TicketSpec {
         self
     }
 
+    /// A ticket its text names, as the site's reader reads a mention of
+    /// it: what `Filter.mention` takes this ticket for.
+    pub fn mention(mut self, key: TicketKey) -> Self {
+        self.mentions.push(key);
+        self
+    }
+
     /// An event of its history, as given: a mark event with no id of its
     /// own, as a site that gives none.
     pub fn event(mut self, what: Happened, by: Option<&str>, at: Option<At>) -> Self {
@@ -263,6 +273,7 @@ impl TicketSpec {
         }
         item.parts.extend(self.parts);
         item.blockers.extend(self.blockers);
+        item.mentions.extend(self.mentions);
         for (mark, by) in self.marks {
             if let Some(login) = by {
                 let by = Some(s.account(&login, realm));

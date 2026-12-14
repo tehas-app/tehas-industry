@@ -1232,7 +1232,7 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3, and the vendored kit is v2.1.0-beta.5), and an older
+  v2.1.0-beta.3, and the vendored kit is v2.1.0-beta.6), and an older
   one refuses them with `64`, so a release
   before the vendored kit's tag is never given one: a factory off the
   path at it, whether it leaves the path or was never on it, gets the
