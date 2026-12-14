@@ -119,7 +119,7 @@ struct Requires {
     annex: Option<BTreeMap<String, String>>,
 }
 
-pub(crate) use settings::sha256sum_of as hex;
+pub(crate) use settings::view::annex::sha256sum_of as hex;
 
 /// Whether `s` is 64 lowercase hex digits, the shape every digest of the
 /// format is written in.

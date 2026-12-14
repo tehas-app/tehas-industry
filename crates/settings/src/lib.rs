@@ -485,15 +485,6 @@ struct AlertsFile {
 /// A span of `[alerts]`: `off`, or a whole number and one of `s`, `m`, `h`
 /// and `d`, at least one minute and at most 30 days. `Some(None)` is off;
 /// `None` is not a span.
-/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
-pub fn sha256sum_of(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 pub fn alert_span(s: &str) -> Option<Option<i64>> {
     if s == "off" {
         return Some(None);

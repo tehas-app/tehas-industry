@@ -529,7 +529,7 @@ fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
     std::fs::read(&at).ok()
 }
 
-use settings::sha256sum_of as hex;
+use settings::view::annex::sha256sum_of as hex;
 
 #[cfg(test)]
 mod tests {

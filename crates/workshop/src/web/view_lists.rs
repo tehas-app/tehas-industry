@@ -1906,7 +1906,7 @@ mod vouched_tests {
     /// A manifest with one view in the menu's place 450.
     const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450}]}"#;
 
-    use settings::sha256sum_of as hex;
+    use settings::view::annex::sha256sum_of as hex;
 
     /// The folder of the view copies under `dir`, holding the annex's copy
     /// as the apply writes it: the plugin `room` with `manifest`, a view
