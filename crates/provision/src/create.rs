@@ -854,8 +854,23 @@ fn ended_at(run: Run, within: Duration) -> Run {
 /// `cmd` as root on the machine, its output on the terminal, ended at
 /// [`STEP_BOUND`] unless the step says otherwise ([`Step::within`]).
 fn root_step(m: &Machine<'_>, what: &str, cmd: &[&str]) -> Result<Step, String> {
+    root_step_env(m, what, cmd, Vec::new())
+}
+
+/// `cmd` as root on the machine with `env` beyond the machine's own, its
+/// output on the terminal, ended at [`STEP_BOUND`] unless the step says
+/// otherwise ([`Step::within`]).
+fn root_step_env(
+    m: &Machine<'_>,
+    what: &str,
+    cmd: &[&str],
+    env: Vec<(EnvName, String)>,
+) -> Result<Step, String> {
     let run = guest(cmd)
-        .map(|c| Run::new(Who::Root, c, ASK_BOUND))
+        .map(|c| Run {
+            env,
+            ..Run::new(Who::Root, c, ASK_BOUND)
+        })
         .map_err(|e| format!("{what}: {e}"))?;
     Ok(Step::machine(
         what,
@@ -1535,7 +1550,22 @@ mod release {
             root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
                 .within(APT_BOUND)?,
             push_tree(m, "push the release", dir, &format!("{work}/"))?,
-            root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
+            // The release's own installer stages its unpack with
+            // `mktemp -d "${TMPDIR:-/tmp}/tehas-install.XXXXXX"` and runs
+            // that release's `bootstrap.sh` from the staging, whose
+            // root-only laws refuse a staging the machine's group can
+            // write, which `/tmp` is (tehas-app/tehas-industry#2796).
+            // TMPDIR points that mktemp into this run's release directory:
+            // the check step above has just proved it and its parents
+            // root's alone, and the run removes the directory when the
+            // install ends, so the staging is root's alone and dies with
+            // the run.
+            {
+                let what = format!("install tehas {tag}");
+                let bad = |e: Invalid| format!("{what}: {e}");
+                let staging = vec![(EnvName::new("TMPDIR").map_err(bad)?, work.to_owned())];
+                root_step_env(m, &what, &installer, staging)?.within(INSTALL_BOUND)?
+            },
         ])
     }
 }

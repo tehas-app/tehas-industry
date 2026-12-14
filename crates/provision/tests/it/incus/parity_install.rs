@@ -18,7 +18,9 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 // input keeps its step's bound, where it was asked within 25 s. Otherwise
 // the lines, inputs and words are as at c22f742a. And a push, which rode
 // the runner's flat bound, is ended at its own, PUSH_BOUND, which keeps
-// that bound's 30 min.
+// that bound's 30 min. And the installer run carries TMPDIR of this run's
+// release directory, so the installer's own mktemp staging lands root's
+// alone (tehas-app/tehas-industry#2796).
 const S_RUN: &str = "run_env_within 1800s";
 const PUSH_RUN: &str = "run_env_within 1800s";
 const L_RUN: &str = "run_env_within 7200s";
@@ -100,8 +102,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         crate::create::WORK_SH
     );
     let install = format!(
-        "incus exec a -- timeout --kill-after=30s 7110 sh {folder}/install \
-         --version v1.0.0 --from {folder} tehas"
+        "incus exec a --env TMPDIR={WORK} -- timeout --kill-after=30s 7110 sh \
+         {folder}/install --version v1.0.0 --from {folder} tehas"
     );
     assert_eq!(
         r.take(),
@@ -141,7 +143,7 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             ),
             ("incus file push", "push the release"),
             (
-                "incus exec a -- timeout --kill-after=30s 7110 sh",
+                "incus exec a --env TMPDIR=/root/tehas-release.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
                 "install tehas v1.0.0",
             ),
         ],

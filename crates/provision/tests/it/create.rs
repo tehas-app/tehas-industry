@@ -1378,6 +1378,20 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
              --version v0.10.0 --from {RELEASE_FOLDER} tehas"
         )
     );
+    // The installer stages its unpack under TMPDIR (tehas-app/tehas-industry#2796):
+    // the run points it at the fresh release directory the check step above
+    // proved root's alone, so the staging is root's alone and ends with the
+    // directory the run removes after.
+    let staging: Vec<(String, String)> = run_of(&steps[3])
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+        .collect();
+    assert_eq!(
+        staging,
+        vec![("TMPDIR".to_owned(), RELEASE_WORK.to_owned())],
+        "the installer run's environment"
+    );
 }
 
 #[test]
