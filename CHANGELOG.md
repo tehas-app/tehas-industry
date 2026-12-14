@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The workspace lints name the verifier's build flag as expected, so the lint gates pass with the control module's proof harnesses on the line (tehas-app/tehas-industry#2765).
+
 ## v2.1.0-beta.6 (2026-12-14)
 
 The sixth 2.1 beta, the feature complete one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.6`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-beta.5.
