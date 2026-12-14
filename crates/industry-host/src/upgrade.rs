@@ -185,8 +185,8 @@ struct Pending {
     /// millwright's or the 1.x concierge's, a factory's, under the name the
     /// settings checked, or the own layer of an app of 1.0's `[[app]]`.
     unset: Vec<(Option<String>, Unset)>,
-    /// The settings rewritten, on a copy: what this release loads and the
-    /// new release's check judges.
+    /// The settings rewritten and carried, on a copy: what this release
+    /// loads and the new release's check judges.
     copy: Scratch,
     /// `[github] app_id` as the rewritten industry.toml writes it: the ID
     /// the release is read with when this release cannot load the settings.
@@ -208,9 +208,10 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     root_only(&l.upgrade()).map_err(stop)?;
     let copy = Scratch(l.upgrade().join("settings"));
     let _ = std::fs::remove_dir_all(&copy.0);
-    let mut rewrite = settings::copy(dir, &copy.0, true)
-        .and_then(|r| r.ok_or_else(|| "the copy was not rewritten".to_owned()))
-        .map_err(stop)?;
+    // Carried, so a host that runs Obeya on 2.0 reaches the new release
+    // too: the copy, the checkout once the rewrite is applied, and every
+    // part after the swap read the same settings (#2335).
+    let mut rewrite = settings::copy_carried(dir, &copy.0).map_err(stop)?;
     // Every layer 1.0's `industry secrets set` wrote that a name could be
     // found from: the shared one, industry's own, each factory's, and each
     // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
