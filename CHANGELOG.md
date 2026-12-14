@@ -4,7 +4,15 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.0-rc.2 (2026-12-14)
+
+The second release candidate of the 2.1 line, the code reduction and cleanup one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.2`), since `latest` never points at a pre-release. An rc carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-rc.1.
+
 - The adapter listener's certificates may be named from inside the settings checkout: a path inside the checkout is read from each reader's own copy of that checkout, so a host that names the listener starts its workshop from its own clone with no certificate copied by hand, and stays so across a refresh of the clone. An absolute path keeps its meaning for the host's readers. The key stays an absolute host path, and no settings checkout holds a private key (tehas-app/tehas-industry#2793).
+- The create's install of a release stages the installer's own unpack inside the run's release directory, which is root's alone, instead of under the world writable `/tmp` the factory's root's own laws refuse: a factory install of a release that stages there now reaches the machine (tehas-app/tehas-industry#2796).
+- The create of a factory whose settings name the adapter upstream runs the release's plugins part itself before `tehas setup`, from a root's own copy of the checked release, so the adapter host and the operator stand when the setup mints its token and the first create completes (tehas-app/tehas-industry#2803).
+- Adopter action for a host that names its adapter listener by an absolute path: move the certificate into the settings repository and name `adapter_cert` and `adapter_cert_next` by paths inside the checkout, or the workshop does not start: it loads the settings from its own clone, where the host's path names nothing (tehas-app/tehas-industry#2793).
+- Known limit: `industry factory create` reads and downloads the factory's release without credentials, spending the anonymous budget for the host's outgoing address while the host holds its App's far larger one; a host starved by neighbours sharing that address cannot create or upgrade a factory until the hour rolls, and the reading that spends the App's budget follows (tehas-app/tehas-industry#2798).
 
 ## v2.1.0-rc.1 (2026-12-14)
 
