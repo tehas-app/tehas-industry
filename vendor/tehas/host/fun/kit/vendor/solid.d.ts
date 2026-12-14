@@ -90,3 +90,5 @@ export function className(node: Element, value: unknown, prev?: unknown): void;
 export function setStyleProperty(node: Element, name: string, value: any): void;
 export const heldRead: () => number;
 export function readShallow(value: unknown): unknown;
+export function addEvent(node: Element, name: string, handler: EventListener | EventListenerObject | (EventListenerObject & AddEventListenerOptions), delegate: boolean): EventListener | EventListenerObject | void;
+export function claimElement<T extends Element>(node: T, owner?: Owner | null): T;
