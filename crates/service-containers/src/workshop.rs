@@ -1202,7 +1202,6 @@ pub(crate) fn word(v: &str) -> bool {
 fn workshop_secrets(
     tokens: &str,
     chat: &settings::Workshop,
-    wizard: bool,
     obeya: bool,
 ) -> Result<Vec<(String, String)>, Stop> {
     let mut problems = settings::refused_secrets(tokens);
@@ -1253,27 +1252,15 @@ fn workshop_secrets(
             Some(k) => out.push((name, k)),
         }
     }
-    // With [wizard], the workshop takes the wizard's calls with this key, and
-    // refuses to start without it; `wizard create` gives the wizard the same.
-    if wizard {
-        let name = settings::WIZARD_KEY;
-        match value_of(tokens, name) {
-            None => problems.push(missing(name)),
-            Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
-                "{name}: the wizard's key is at least {} characters with no spaces",
-                crate::wizard::KEY_MIN
-            )),
-            Some(k) => out.push((name.to_owned(), k)),
-        }
-    }
-    // With [annex.obeya], the same for Obeya's key.
+    // With [annex.obeya], the workshop takes Obeya's calls with this key, and
+    // refuses to start without it; `annex apply` gives Obeya the same.
     if obeya {
         let name = settings::view::annex::ANNEX_OBEYA_KEY;
         match value_of(tokens, name) {
             None => problems.push(missing(name)),
-            Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
+            Some(k) if k.len() < crate::service::KEY_MIN || !word(&k) => problems.push(format!(
                 "{name}: Obeya's key is at least {} characters with no spaces",
-                crate::wizard::KEY_MIN
+                crate::service::KEY_MIN
             )),
             Some(k) => out.push((name.to_owned(), k)),
         }
@@ -1510,7 +1497,7 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), s.obeya_on())?;
+    let secret_files = workshop_secrets(&tokens, chat, s.obeya_on())?;
     gate_user(r)?;
     let tools = toolchain_of(toolchain::VENDORED)?;
     let arch = std::env::consts::ARCH;

@@ -129,7 +129,7 @@ pub fn ticket(factory: &str, issue: u64, login: Option<&str>, shell: Option<&She
     ticket_at(TicketHome::Chat, factory, issue, login, shell)
 }
 
-/// A ticket page: on the chat site or a host site, or in the wizard's frame.
+/// A ticket page: on the chat site or a host site.
 #[derive(Template)]
 #[template(path = "ticket.html")]
 struct Ticket<'a> {
@@ -137,9 +137,6 @@ struct Ticket<'a> {
     issue: u64,
     api: String,
     login: Option<&'a str>,
-    /// In the wizard's frame, the origin of the wizard's page that signs the
-    /// frame in. The frame has no top bar and no foot: the dock has its own.
-    frame: Option<&'a str>,
     shell: Option<&'a Shell>,
 }
 
@@ -156,22 +153,7 @@ pub fn ticket_at(
         issue,
         api: home.api(factory, issue),
         login,
-        frame: None,
         shell,
-    })
-}
-
-/// The ticket page as the wizard's frame shows it, in the dock: no top bar
-/// and no foot, since the dock has its own, and no login, since the frame
-/// is signed in by the session the wizard's page at `parent` posts to it.
-pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
-    render(&Ticket {
-        factory,
-        issue,
-        api: TicketHome::Chat.api(factory, issue),
-        login: None,
-        frame: Some(parent),
-        shell: None,
     })
 }
 

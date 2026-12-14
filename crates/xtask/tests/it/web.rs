@@ -28,34 +28,15 @@ fn a_shared_file_is_included_from_its_own_crate() {
         "../assets"
     );
     assert_eq!(
-        relative("crates/wizard/src", "crates/workshop/assets"),
+        relative("crates/other/src", "crates/workshop/assets"),
         "../../workshop/assets"
-    );
-    let wizard = TARGETS
-        .iter()
-        .find(|t| t.generated == "crates/wizard/src/assets.rs")
-        .unwrap();
-    let files = target_files(&root(), wizard).unwrap();
-    let kit = files.iter().find(|f| f.name == "kit.js").unwrap();
-    assert_eq!(kit.include, "../../workshop/assets/kit.js");
-    assert!(
-        !files.iter().any(|f| f.name == "chat.js"),
-        "only what it names"
-    );
-    let text = text(&root(), wizard).unwrap();
-    assert!(
-        text.contains(&format!(
-            "pub const KIT_JS: &str = \"/assets/{}\";",
-            hashed_name("kit.js", &kit.bytes)
-        )),
-        "{text}"
     );
 }
 
 #[test]
 fn a_named_file_that_is_missing_stops_the_step() {
     let target = Target {
-        generated: "crates/wizard/src/assets.rs",
+        generated: "crates/other/src/assets.rs",
         prefix: "/assets/",
         sources: &[Source {
             dir: "crates/workshop/assets",
@@ -221,7 +202,7 @@ fn a_path_resolves_as_a_browser_resolves_it() {
         "workshop/assets/kit.js"
     );
     assert_eq!(
-        resolve("crates/wizard/assets", "../../workshop/assets/kit.js"),
+        resolve("crates/other/assets", "../../workshop/assets/kit.js"),
         "crates/workshop/assets/kit.js"
     );
     assert_eq!(resolve("/host/", "./a/../b.js"), "host/b.js");
@@ -347,16 +328,16 @@ fn an_import_that_misses_its_file_stops_the_step() {
 #[test]
 fn a_script_that_imports_what_the_site_does_not_serve_stops_the_step() {
     let page = module(
-        "crates/wizard/assets",
-        "wizard.js",
+        "crates/other/assets",
+        "other.js",
         "import { Swap } from \"../../workshop/assets/swap.js\";\n",
     );
     let err = plain_graph("/assets/", &[&page]).unwrap_err();
     assert!(err.contains("does not serve"), "{err}");
 
     let bare = module(
-        "crates/wizard/assets",
-        "wizard.js",
+        "crates/other/assets",
+        "other.js",
         "import { Kit } from \"kit\";\n",
     );
     let err = plain_graph("/assets/", &[&bare]).unwrap_err();
@@ -368,19 +349,6 @@ fn every_site_serves_what_its_scripts_import() {
     for target in &TARGETS {
         let text = text(&root(), target).unwrap();
         assert!(text.contains("pub const PLAIN:"), "{}", target.generated);
-    }
-    // The wizard imports the workshop's helpers from the repository's root,
-    // so a browser asks for them there from `/assets/`, and it loads the kit
-    // and Solid at the kit's path, as the workshop's pages do.
-    let target = &TARGETS[1];
-    let text = text(&root(), target).unwrap();
-    for want in [
-        "(\"/crates/workshop/assets/kit.js\", KIT_JS)",
-        "\"/crates/workshop/assets/industry-ask.render.js\",\n        INDUSTRY_ASK_RENDER_JS,",
-        "(\"/vendor/tehas/host/fun/kit/feed.js\", FEED_JS)",
-        "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
-    ] {
-        assert!(text.contains(want), "{want}: {text}");
     }
 }
 

@@ -31,7 +31,6 @@ members = [
     "crates/testing",
     "crates/ticket-text",
     "crates/wire",
-    "crates/wizard",
     "crates/workshop",
     "crates/workshop-auth",
     "crates/workshop-sessions",
@@ -45,8 +44,8 @@ exclude = ["vendor/tehas/console/ports"]
 # One feature set per dependency, the union of what the crates ask for, so a
 # build of one crate reuses what a build of the workspace compiled.
 askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
-# The axum move (#2091): the union of the feature sets the wizard and the
-# gateway will ask for. http1 only: these are HTTP/1 servers.
+# The axum move (#2091): the union of the feature sets the workshop and the
+# gateway ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 # The prehash mode of a minisign release signature: the signature is

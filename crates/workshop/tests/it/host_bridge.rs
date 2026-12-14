@@ -15,9 +15,7 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{
-    App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
-};
+use workshop::web::{App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, bridge_answer};
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::Store;
@@ -223,15 +221,14 @@ fn the_check_finds_each_rule_broken() {
 fn the_answer_has_the_samples_fields_and_passes_every_rule() {
     let now = seconds();
     let full: Value = serde_json::from_str(FULL).unwrap();
-    let page = "http://wizard.example/f/acme-web";
     let releases = "http://industry.example/factory/acme-web/releases";
-    for (tickets, wizard, rel) in [
-        (true, Some(page), Some(releases)),
-        (true, None, None),
-        (false, Some(page), None),
-        (false, None, Some(releases)),
+    for (tickets, rel) in [
+        (true, Some(releases)),
+        (true, None),
+        (false, None),
+        (false, Some(releases)),
     ] {
-        let v = bridge_answer(tickets, wizard, rel, now);
+        let v = bridge_answer(tickets, rel, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -242,13 +239,10 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         assert_eq!(b.ticket_link.is_some(), tickets, "{v}");
         assert!(b.ticket_notes.is_none(), "{v}");
         assert!(v.get("notices").is_none(), "{v}");
-        let want: Vec<(&str, &str, &str)> = [
-            (WIZARD_ITEM, WIZARD_LABEL, wizard),
-            (RELEASES_ITEM, RELEASES_LABEL, rel),
-        ]
-        .into_iter()
-        .filter_map(|(id, label, url)| Some((id, label, url?)))
-        .collect();
+        let want: Vec<(&str, &str, &str)> = [(RELEASES_ITEM, RELEASES_LABEL, rel)]
+            .into_iter()
+            .filter_map(|(id, label, url)| Some((id, label, url?)))
+            .collect();
         let got: Vec<(&str, &str, &str)> = b
             .menu
             .iter()
@@ -265,7 +259,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -274,20 +268,11 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
 async fn server() -> (TestDir, SocketAddr) {
-    server_with(None).await
-}
-
-/// The same, with the ticket wizard on for the factories `wizard` names.
-async fn server_with(wizard: Option<&[&str]>) -> (TestDir, SocketAddr) {
-    server_full(wizard, true, None).await
+    server_full(true, None).await
 }
 
 /// The same, with the sign-in only when `signin`, and the gate's `usage`.
-async fn server_full(
-    wizard: Option<&[&str]>,
-    signin: bool,
-    usage: Option<Value>,
-) -> (TestDir, SocketAddr) {
+async fn server_full(signin: bool, usage: Option<Value>) -> (TestDir, SocketAddr) {
     let d = TestDir::new("workshop-bridge");
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -305,12 +290,6 @@ async fn server_full(
             .with_factories([FACTORY.to_owned()])
             .with_host_sites(true),
         ));
-    }
-    if let Some(on) = wizard {
-        app.wizard_with(
-            workshop_auth::WizardAccess::new("http://wizard.example".into(), "k".into())
-                .with_factories(on.iter().map(|f| (*f).to_owned())),
-        );
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -368,7 +347,6 @@ async fn a_factory_site_serves_only_host_paths() {
         "/factory/acme-web",
         "/usage.json",
         "/acme-web/ticket/1",
-        "/wizard/who",
         "/host",
     ] {
         let (status, _, body) = get(addr, &host, path).await;
@@ -388,33 +366,6 @@ async fn the_bridge_is_on_factory_sites_alone() {
         let (status, _, body) = get(addr, host, "/host/bridge.json").await;
         assert_ne!(status, 200, "{host}: {body}");
         assert!(!body.contains("ticketLink"), "{host}: {body}");
-    }
-}
-
-#[tokio::test]
-async fn the_bridge_names_the_wizard_in_the_menu_where_it_is_on() {
-    let host = format!("{FACTORY}.example.org");
-    let (_d, addr) = server_with(Some(&[FACTORY])).await;
-    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
-    assert_eq!(status, 200, "{body}");
-    let b: Bridge = serde_json::from_str(&body).unwrap();
-    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
-    let menu = b.menu.expect("a menu");
-    assert_eq!(menu.len(), 1);
-    assert_eq!(
-        (
-            menu[0].id.as_str(),
-            menu[0].label.as_str(),
-            menu[0].url.as_str()
-        ),
-        ("ticket", "New ticket", "http://wizard.example/f/acme-web")
-    );
-    // The wizard on for other factories only, or not run: no menu.
-    for on in [Some(&["other"][..]), None] {
-        let (_d, addr) = server_with(on).await;
-        let (_, _, body) = get(addr, &host, "/host/bridge.json").await;
-        let b: Bridge = serde_json::from_str(&body).unwrap();
-        assert!(b.menu.is_none(), "{on:?}: {body}");
     }
 }
 
@@ -439,7 +390,7 @@ fn usage_today() -> Value {
 async fn the_bridge_carries_no_tokens() {
     let host = format!("{FACTORY}.example.org");
     for signin in [false, true] {
-        let (_d, addr) = server_full(None, signin, Some(usage_today())).await;
+        let (_d, addr) = server_full(signin, Some(usage_today())).await;
         let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
         assert_eq!(status, 200, "{body}");
         let b: Bridge = serde_json::from_str(&body).unwrap();
@@ -482,16 +433,9 @@ fn the_merged_answer_has_the_samples_fields_and_passes_every_rule() {
         at: now,
         fragment: obeya_fragment(origin, FACTORY, &rfc3339(now)),
     };
-    for (tickets, wizard, rel) in [
-        (
-            true,
-            Some("http://wizard.example/f/acme-web"),
-            Some("http://industry.example/x"),
-        ),
-        (false, None, None),
-    ] {
+    for (tickets, rel) in [(true, Some("http://industry.example/x")), (false, None)] {
         let v = workshop::fragment::merge(
-            bridge_answer(tickets, wizard, rel, now),
+            bridge_answer(tickets, rel, now),
             Some(&kept),
             origin,
             FACTORY,

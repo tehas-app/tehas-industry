@@ -121,36 +121,27 @@ curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
 The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
 
-With `[wizard]` the door has one exception. The wizard's container, at its
-fixed address on the bridge (the second of the bridge's top addresses,
-pinned and filtered by `industry wizard create`), may reach paths that start with
-`/wizard/`, matched with case, on this site and nothing else. The workshop
-answers those routes only with the wizard's key, and refuses with 400 any
-path that holds a `.` or `..` segment or an encoded `/`, `.` or `%`.
-`chat.<suffix>` and `industry.<suffix>` are one Caddy site with one door, so
-the exception holds on both names; the workshop serves the wizard's routes
-on the landing site's name only. Every other site, the landing page's other
-paths, the dashboards, the previews, each factory's `/mcp` and the
-gateway's, answers the wizard's address with 403. The check:
+With `[annex.obeya]` the door has one exception. Obeya's container, at its
+fixed address on the bridge (the third of the bridge's top addresses,
+pinned and filtered by `industry annex apply obeya`), may reach the routes
+under `/annex/obeya/`, matched with case, on this site and nothing else.
+The workshop answers them only with the `INDUSTRY_ANNEX_OBEYA_KEY` in the
+header `x-industry-annex-key`, beside `x-industry-annex: obeya`, and
+refuses with 400 any path that holds a `.` or `..` segment or an encoded
+`/`, `.` or `%`. `chat.<suffix>` and `industry.<suffix>` are one Caddy site
+with one door, so the exception holds on both names; the workshop serves
+Obeya's routes on the landing site's name only. Every other site, the
+landing page's other paths, the dashboards, the previews, each factory's
+`/mcp` and the gateway's, answers Obeya's address with 403. The check:
 
 ```sh
-# from the wizard's container (install curl in it first if its image has none):
+# from Obeya's container (install curl in it first if its image has none):
 # expect anything but 403, then 403
-incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
-incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/
+incus exec obeya -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/annex/obeya/who
+incus exec obeya -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/
 # from a cycle's container or a factory: expect 403
-incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
+incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/annex/obeya/who
 ```
-
-With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
-container, at its fixed address on the bridge (the one below the wizard's),
-may reach the routes under `/annex/obeya/`, matched with case, on this site
-and nothing else, and the workshop answers them only with the
-`INDUSTRY_ANNEX_OBEYA_KEY` in the header `x-industry-annex-key`, beside
-`x-industry-annex: obeya`. Every other site, the wizard's among them,
-answers Obeya's address with 403, and Obeya's site answers the wizard's with
-403. The same check holds with `obeya` and `/annex/obeya/who` in place of
-`wizard` and `/wizard/who`.
 
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
@@ -247,7 +238,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
@@ -414,7 +405,7 @@ Use it only for a release that updates without a drain, and only for a factory
 installed from a release. A failed upgrade adds no drain. While the vendored
 kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
 before anything is asked or touched (see the adapter upstream's client files
-below). The vendored v2.1.0-beta.4 kit lists the word, so an upgrade on the
+below). The vendored v2.1.0-beta.5 kit lists the word, so an upgrade on the
 path takes no `--no-drain`: run it without the flag, and it drains the
 factory and undrains it again on its own.
 
@@ -853,7 +844,7 @@ acts as industry's app, and an industry may run on one app alone.
 
 | | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
 | --- | --- | --- |
-| Acts for | sign-in (workshop, chat, wizard), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
+| Acts for | sign-in (workshop, chat, Obeya), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
 | Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
 | Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
@@ -969,7 +960,7 @@ servers = [
 
 The gateway sends a call only to the servers that take its model, in order,
 and answers `GET models` with what each server takes. The settings refuse a
-model that a factory, millwright, the workshop or the wizard
+model that a factory, millwright, the workshop or Obeya
 runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
@@ -986,11 +977,13 @@ repository.
 
 ### The adapter upstream's client files
 
-This is building. The vendored v2.1.0-beta.4 kit lists `adapter-upstream`,
+This is building. The vendored v2.1.0-beta.5 kit lists `adapter-upstream`,
 so what is written below happens: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, and the
-factory's release at or past the vendored kit's tag) reaches the gateway's
+factory's release at or past the vendored kit's tag, tehas v2.1.0-beta.5:
+a host whose factories run an older tehas keeps them on the App key path)
+reaches the gateway's
 adapter listener with mutual TLS, and needs a client certificate and its
 key. The operator makes them and keeps them on the industry host; industry
 makes none and holds no CA:
@@ -1958,85 +1951,35 @@ as local work. It counts against no budget, the factory's or the pool's. With
 the host has no `names`, so the gateway has no name on the tailnet. Removing a
 person from the settings and restarting the gateway ends their key.
 
-## The ticket wizard
+## The ticket wizard from 2.0
 
-With `[wizard]` and `[workshop] wizard = true` (or a factory's own
-`[workshop] wizard` in its `factory.toml`), each factory's dashboard gets a
-"New ticket" item in its menu that opens the ticket wizard (spec
-`docs/specs/2026-11-06-ticket-wizard.md`). It needs `[workshop]` with `url`,
-the landing site the wizard signs people in through.
+Industry 2.1 has no ticket wizard (#2745): Obeya files tickets with its own
+chat, and holds its own per person limits in `[annex.obeya.limits]`. No
+limit takes the place of `[wizard.limits]`. A host that ran the wizard on
+2.0 upgrades as any other, and then:
 
-```
-sudo industry init          # generates INDUSTRY_WIZARD_KEY into industry.env
-sudo industry workshop create
-sudo industry wizard create
-```
+1. Its settings repository still loads with `[wizard]`, `[wizard.limits]`
+   and `[workshop] wizard`, in `industry.toml` or a factory's
+   `factory.toml`: each is ignored, nothing in it is checked, and every
+   command that loads the settings says so once, `industry.toml: [wizard]
+   is ignored, since 2.1 has no ticket wizard; take it out of the settings
+   repository once no host that shares it runs industry 2.0.x`. Take them
+   out then. Deprecated: from v3.0 they are refused as unknown keys.
+2. `INDUSTRY_WIZARD_KEY` is read nowhere. Unset it by hand:
+   `sudo industry secrets unset INDUSTRY_WIZARD_KEY`.
+3. The container `wizard` is no longer made, started or answered: the
+   workshop serves no `/wizard/` route, and the bridge offers no "New
+   ticket". Stop and delete it by hand: `incus stop wizard; incus delete
+   wizard`. No factory may be named `wizard` while a host may still hold
+   it.
+4. The upgrade's `init --units-only` takes away
+   `/usr/local/bin/industry-wizard` and its `.prev`.
 
-On a host with names, `[workshop] url` must be on `industry.<suffix>` and
-`[wizard] url` on `wizard.<suffix>`, the names Caddy gives them: `wizard
-create` refuses anything else before it touches a machine.
-
-`init` generates `INDUSTRY_WIZARD_KEY`, and writes the wizard's name,
-`wizard.<suffix>`, and its door into the workshop (see "The door").
-`workshop create` gives the workshop the key. `wizard create`, run as root
-with millwright's layer, makes the container `wizard`:
-
-- one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
-  its fixed address on the bridge, pinned and filtered;
-- git and its trusted roots, for the read-only checkouts of each factory's
-  repository, under `/var/lib/industry-wizard`;
-- `industry-wizard` from `/usr/local/bin`, its `config.json` and its one
-  secret file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640
-  under `/etc/industry-wizard`, read through its group;
-- `INDUSTRY_WIZARD_KEY` in `/etc/industry-wizard/key.env`, which only root
-  reads, for the unit's environment;
-- `industry-wizard.service`, under its sandbox (NoNewPrivs, and no
-  capability held or to be had), which `wizard create` checks on the
-  running process.
-
-The workshop reads which factories the wizard is on for when it starts.
-`wizard create` asks the running workshop (`GET /wizard/serves`, with the
-wizard's key). Only a factory it serves gets "New ticket": the workshop puts
-it in the menu through the host bridge. `wizard create` does not restart the
-workshop, as a restart signs everyone out. A factory turned on since the
-workshop started is named ("the workshop does not serve the wizard for
-<factory> yet"), has no "New ticket", and the run exits 1. Then restart the
-workshop, when a sign-out suits people:
-
-```
-sudo incus exec workshop -- systemctl restart industry-workshop.service
-sudo industry wizard create
-```
-
-`wizard create` runs nothing as a factory's user: the link to the wizard is
-the host bridge's, not a `tehas panel`. With the wizard off for every
-factory, a running container's unit is turned off and its record of what was
-applied is removed, so turning the wizard on again starts it. A container
-that is stopped or gone is left as it is.
-
-The wizard and Obeya read a factory's plugin skills from the workshop
-(`GET /wizard/skills?factory=<f>&chat=<wizard|assistant>` with the wizard's
-key, `GET /annex/obeya/f/<f>/skills` as Obeya's other reads), which asks the
-gate's `factory plugin-skills <project> --chat <c>` at most once a minute
-for each factory and chat. A factory with plugins off, or a tehas from
-before them, has no skills, an empty list. Any other failure answers 503,
-is not kept, and is asked again next time.
-
-A host that ran `wizard create` before v0.20.0 set a `ticket` panel on each
-factory. Every `wizard create` from v0.20.0 until #813 cleared it; nothing in
-industry clears it now. If one is left,
-clear it as the factory's user with `tehas panel clear ticket`.
-
-The wizard never holds the App's key. It reads repositories with
-short-lived tokens that the workshop mints for it, one factory's repository
-each, read only (`contents`, `issues`, `metadata`), kept in memory and asked
-again 5 minutes before they expire. A key an earlier release put in the wizard's
-container is removed on the next `wizard create`.
-
-The wizard reads no `vipune` store yet: none is installed in its container,
-and its memory search is empty by design. It matches ideas with the code, the
-docs and the issues. A read-only snapshot of the team's store comes later, as
-its own pull request.
+`industry wizard create` answers `wizard create: the ticket wizard was
+removed in industry 2.1, and there is nothing to create; Obeya files
+tickets (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
+a script of a 2.0 host that still runs it stops. Deprecated: from v3.0 it
+is no command.
 
 ## Obeya
 
@@ -2046,7 +1989,7 @@ entry's plant table. With the entry and `annexes = ["obeya"]` under
 factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
 `docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
 landing site Obeya signs people in through, and `[gateway]`: Obeya shares
-millwright's pool and gateway key, as the wizard does. The plugins the
+millwright's pool and gateway key, as the workshop does. The plugins the
 pinned release embeds are listed by `industry status` beside it; an
 embedded plugin comes with the release and has no setting of its own, and
 a `[[plugin]]` entry naming one is refused with 78 by `annex apply`, before
@@ -2058,7 +2001,7 @@ the release's set is kept, and by the settings check once a set is kept.
 annexes = ["obeya"]
 
 [annex.obeya]
-url = "http://obeya.tehas"       # an origin, not the wizard's
+url = "http://obeya.tehas"       # an origin, not on any dashboard's host
 listen = "0.0.0.0:8493"          # where Obeya listens in its container
 grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
 
@@ -2206,16 +2149,17 @@ apply` refuses anything else before it touches a machine.
 with millwright's layer, makes the container `obeya`:
 
 - one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
-  its fixed address on the bridge (the one below the wizard's), pinned and
-  filtered;
+  its fixed address on the bridge (the third of the bridge's top
+  addresses), pinned and filtered;
 - its trusted roots and nothing else: Obeya keeps no checkout;
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under
   `/etc/tehas-obeya`, read through its group;
 - `INDUSTRY_ANNEX_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
   for the unit's environment;
-- `tehas-obeya.service`, running `tehas-obeya serve` under the wizard's
-  sandbox, which `annex apply` checks on the running process. Its state is
+- `tehas-obeya.service`, running `tehas-obeya serve` under its sandbox
+  (NoNewPrivs, and no capability held or to be had), which `annex apply`
+  checks on the running process. Its state is
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
@@ -2240,7 +2184,7 @@ is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a
 running unit writes nothing.
 
-As with the wizard, `annex apply` asks the running workshop which
+`annex apply` asks the running workshop which
 factories it serves Obeya for (`GET /annex/obeya/serves`, with Obeya's name
 and key), names
 a factory turned on since the workshop started, and exits 1. Restart the

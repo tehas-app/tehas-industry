@@ -65,17 +65,16 @@ impl MachineName {
     }
 }
 
-/// The three service containers, each named by the module that owns it.
-/// 2.0 has no concierge, so the port does not name one either.
+/// The two service containers, each named by the module that owns it.
+/// 2.0 has no concierge and 2.1 no ticket wizard, so the port names neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Service {
     Workshop,
-    Wizard,
     Obeya,
 }
 
 impl Service {
-    const ALL: [Service; 3] = [Service::Workshop, Service::Wizard, Service::Obeya];
+    const ALL: [Service; 2] = [Service::Workshop, Service::Obeya];
 
     /// The service whose container is named `name`.
     pub fn named(name: &str) -> Option<Service> {
@@ -85,7 +84,6 @@ impl Service {
     pub fn name(self) -> &'static str {
         match self {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
-            Service::Wizard => settings::WIZARD_NAME,
             Service::Obeya => settings::view::annex::NAME,
         }
     }
@@ -103,7 +101,7 @@ impl Target {
     /// container's name is always that service, since the host has one
     /// machine of a name, and any other valid name is a factory's machine.
     /// A factory named as a service would be taken for its container; the
-    /// settings refuse the workshop's name, not the wizard's or Obeya's.
+    /// settings refuse the workshop's name, not Obeya's.
     pub fn of(name: &str) -> Result<Target, Invalid> {
         match Service::named(name) {
             Some(s) => Ok(Target::Service(s)),

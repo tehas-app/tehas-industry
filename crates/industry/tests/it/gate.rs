@@ -29,7 +29,6 @@ fn chat() -> settings::Workshop {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         annexes: Vec::new(),
         senders: Default::default(),
     }

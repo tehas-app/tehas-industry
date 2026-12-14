@@ -47,9 +47,9 @@ use crate::achievements_panel;
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
 use crate::pages;
+use crate::ticket_acts;
 use crate::ticket_parts;
 use crate::usage::{self, Panel};
-use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
@@ -206,11 +206,10 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
         .cycles
 }
 
-/// Whose checks and keeping a withdraw or change goes through: the
-/// wizard's, for the ticket page, or Obeya's.
+/// Whose checks and keeping a withdraw or change goes through: Obeya's.
 struct Walk<'a> {
     access: &'a dyn auth::Served,
-    kept: &'a wizard_api::Kept,
+    kept: &'a ticket_acts::Kept,
     auth: &'a SignedIn,
 }
 
@@ -389,11 +388,6 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<SignedIn>,
-    /// The ticket wizard's access, once `serve` sets it. Without it there is
-    /// no frame page and every `/wizard/` route is 401.
-    wizard: OnceLock<auth::WizardAccess>,
-    /// What the wizard's calls keep between requests.
-    wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
@@ -412,7 +406,7 @@ pub struct App {
     /// through as themselves; none, and no one may file one.
     report_site: OnceLock<Arc<dyn tehas_ports::Site>>,
     /// What Obeya's calls keep between requests.
-    obeya_kept: wizard_api::Kept,
+    obeya_kept: ticket_acts::Kept,
     /// Each factory's last good bridge fragment from Obeya, which the poll
     /// keeps and the bridge answer merges while it is fresh.
     fragments: Mutex<BTreeMap<String, fragment::Kept>>,
@@ -477,13 +471,9 @@ enum Who {
     Millwright,
 }
 
-/// Who asks about a ticket, and through which form of its page: the frame
-/// form, signed in by the wizard frame's session header, or the page as
-/// people open it, by its cookie.
+/// Who asks about a ticket: the person the page's cookie signs in.
 struct Asker {
     person: auth::Person,
-    /// The frame's session, in the frame form; None in the cookie's.
-    session: Option<String>,
 }
 
 /// Which site a `Host` header names.
@@ -542,10 +532,6 @@ fn site(
 /// on the factory's own site.
 pub const TICKET_LINK: &str = "/host/ticket/{n}";
 
-/// The menu item that opens the ticket wizard.
-pub const WIZARD_ITEM: &str = "ticket";
-pub const WIZARD_LABEL: &str = "New ticket";
-
 /// The menu item that opens the read-only Releases view (spec
 /// `docs/specs/2026-11-12-release-target.md`).
 pub const RELEASES_ITEM: &str = "releases";
@@ -553,17 +539,11 @@ pub const RELEASES_LABEL: &str = "Releases";
 
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
-/// `ticketLink` when the factory has ticket pages, and the menu's "New
-/// ticket" when `wizard` is the wizard's page for it, and its "Releases"
-/// when `releases` is the Releases view for it. Nothing in it is
+/// `ticketLink` when the factory has ticket pages, and the menu's
+/// "Releases" when `releases` is the Releases view for it. Nothing in it is
 /// private, so anyone may have it. Token spend is not in it: the workshop's
 /// token page is the one place that shows it (#829).
-pub fn bridge_answer(
-    tickets: bool,
-    wizard: Option<&str>,
-    releases: Option<&str>,
-    now: i64,
-) -> Value {
+pub fn bridge_answer(tickets: bool, releases: Option<&str>, now: i64) -> Value {
     let time = chrono::DateTime::from_timestamp(now, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default();
@@ -571,13 +551,10 @@ pub fn bridge_answer(
     if tickets {
         v["ticketLink"] = json!(TICKET_LINK);
     }
-    let menu: Vec<Value> = [
-        (WIZARD_ITEM, WIZARD_LABEL, wizard),
-        (RELEASES_ITEM, RELEASES_LABEL, releases),
-    ]
-    .into_iter()
-    .filter_map(|(id, label, url)| Some(json!({"id": id, "label": label, "url": url?})))
-    .collect();
+    let menu: Vec<Value> = [(RELEASES_ITEM, RELEASES_LABEL, releases)]
+        .into_iter()
+        .filter_map(|(id, label, url)| Some(json!({"id": id, "label": label, "url": url?})))
+        .collect();
     if !menu.is_empty() {
         v["menu"] = json!(menu);
     }
@@ -628,42 +605,14 @@ fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static 
     viewer_of(header).map(Who::Viewer)
 }
 
-/// Whether a request is for the ticket page as the wizard's frame shows
-/// it: `frame=1` in the query.
-fn framed(query: &str) -> bool {
-    param(query, "frame") == Some("1")
-}
-
-/// Whether a request is to the frame form of a ticket's page or its routes,
-/// and to nothing else: `/api/<f>/<route>` of a factory named `ticket` is
-/// not a ticket's page, and keeps the cookie's gate.
-fn is_frame_form(parts: &[&str], query: &str) -> bool {
-    framed(query)
-        && match parts {
-            ["api", _, "ticket", _] | ["api", _, "ticket", _, _] => true,
-            [f, "ticket", _] => *f != "api",
-            _ => false,
-        }
-}
-
-/// The issue's text without the line the wizard files it with, which a
-/// change keeps by itself.
+/// The issue's text without its first line, [`ticket_acts::SHAPED`], which
+/// a change keeps by itself.
 fn issue_text(issue: &WorkItem) -> String {
     let body = issue.ticket.text.as_str();
-    body.strip_prefix(wizard_api::SHAPED)
+    body.strip_prefix(ticket_acts::SHAPED)
         .unwrap_or(body)
         .trim_start()
         .to_owned()
-}
-
-/// The policy of the ticket page in the wizard's frame: [`POLICY`], framed
-/// by the wizard's page and by the dashboard that holds it. A browser checks
-/// every ancestor, so both are named, exactly, and nothing else.
-fn frame_policy(dashboard: &str, wizard: &str) -> String {
-    POLICY.replace(
-        "frame-ancestors 'none'",
-        &format!("frame-ancestors {dashboard} {wizard}"),
-    )
 }
 
 /// `r` with the workshop's headers: checked before each use, never sniffed.
@@ -828,8 +777,8 @@ fn served_apis() -> String {
         .join(",")
 }
 
-/// `POST /wizard/take` and `POST /annex/obeya/take`: `seat`'s program trades a
-/// frame's code and its verifier for a frame session.
+/// `POST /annex/obeya/take`: `seat`'s program trades a frame's code and its
+/// verifier for a frame session.
 async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
@@ -905,7 +854,7 @@ fn problem(status: StatusCode, why: &str, extra: &impl serde::Serialize) -> Resp
 }
 
 /// The body of [`problem`], for an answer built before it is sent: the
-/// wizard API's refusals are made by it too.
+/// person acts' refusals are made by it too.
 pub(crate) fn problem_body(
     status: StatusCode,
     why: &str,
@@ -921,7 +870,7 @@ fn answered(status: StatusCode, v: &impl serde::Serialize) -> Response<Out> {
     kit(site::answer(status, v))
 }
 
-/// An answer of the wizard's API, by its status: a status that is not one
+/// An answer of the person acts, by its status: a status that is not one
 /// answers `or`.
 fn replied(status: u16, or: StatusCode, v: &impl serde::Serialize) -> Response<Out> {
     answered(StatusCode::from_u16(status).unwrap_or(or), v)
@@ -1218,6 +1167,11 @@ pub(crate) enum CoreShown {
     /// page, in the order given: where [`shell_entries`]'s `offers` names
     /// a site for that factory and offer.
     EachFactoryOffering(Offer),
+    /// Never: a number the `view-list` 2.0 record holds, which a removal
+    /// would move to its next major. The removed ticket wizard's "New
+    /// ticket" keeps 700 so (#2745). Deprecated: for removal in v3.0, with
+    /// the record's next major.
+    Held,
 }
 
 /// A page a factory may offer, which a core menu item leads to only for
@@ -1226,16 +1180,13 @@ pub(crate) enum CoreShown {
 pub(crate) enum Offer {
     /// The read-only Releases view: a factory with milestones.
     Releases,
-    /// The ticket wizard's page: a factory the wizard serves.
-    Wizard,
 }
 
 /// The site an offered page is on: the landing site, under the bar's own
-/// prefix, or another origin, such as the wizard's.
+/// prefix.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum OfferedAt {
     Landing,
-    Origin(String),
 }
 
 /// One of the core's menu items: its id (the tie's second key), the name
@@ -1299,16 +1250,12 @@ pub(crate) const CORE_MENU: [CoreItem; 7] = [
     },
     CoreItem {
         id: "new-ticket",
-        name: WIZARD_LABEL,
+        name: "New ticket",
         order: 700,
-        at: P_WIZARD_PAGE,
-        shown: CoreShown::EachFactoryOffering(Offer::Wizard),
+        at: "",
+        shown: CoreShown::Held,
     },
 ];
-
-/// The wizard's page of a factory on the wizard's own origin, as its
-/// service serves it and the host bridge's "New ticket" names it.
-const P_WIZARD_PAGE: &str = "/f/{name}";
 
 /// A part's view that gives a factory its own Releases view (#2491): the
 /// part, its id, the label and address it draws, and the factory whose
@@ -1328,9 +1275,8 @@ struct ReleasesClaim<'k> {
 /// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
 /// while no one is signed in, Chat, each factory once someone is signed
 /// in, the room's entry, plain and not available until #2103, and, once
-/// someone is signed in, Releases and New ticket for each factory that
-/// offers them, #2104) and the
-/// kept lists' menu views, as one run by number. `path` is the page's own path on its site, and
+/// someone is signed in, Releases for each factory that offers it, #2104)
+/// and the kept lists' menu views, as one run by number. `path` is the page's own path on its site, and
 /// an entry is marked current where its path is that one (Chat for every
 /// tab under it). `prefix` is empty on the landing site and the landing's
 /// origin on the chat's and a factory's host, where the menu's pages live
@@ -1445,7 +1391,7 @@ fn shell_entries<'a>(
         match item.shown {
             CoreShown::Always => {}
             CoreShown::SignedOut if login.is_none() => {}
-            CoreShown::SignedOut => continue,
+            CoreShown::SignedOut | CoreShown::Held => continue,
             // The factories are signed-in content: a signed-out page, the
             // gate's sign-in among them, names none of them.
             CoreShown::EachFactory => {
@@ -1479,7 +1425,6 @@ fn shell_entries<'a>(
                     // own, at the core's number (#2491).
                     let claim = match offer {
                         Offer::Releases => claims.iter().find(|c| c.factory == f),
-                        Offer::Wizard => None,
                     };
                     let (label, path) = match claim {
                         Some(c) => (c.title.to_owned(), c.at.clone()),
@@ -1494,7 +1439,6 @@ fn shell_entries<'a>(
                     };
                     let (at, here) = match at {
                         OfferedAt::Landing => (path, true),
-                        OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
                     };
                     run.push((key.0, key.1, key.2.into(), label, at, here, None));
                 }
@@ -1886,8 +1830,8 @@ async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
     redirect(&format!("{here}/"), &[auth::clear_cookie(&here)])
 }
 
-/// `/auth/frame`: the landing site's one-use code for the wizard's frame
-/// or Obeya's page, on the landing site alone; the tail answers another
+/// `/auth/frame`: the landing site's one-use code for Obeya's page, on the
+/// landing site alone; the tail answers another
 /// site, as the old gate did.
 async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
@@ -2091,12 +2035,8 @@ async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
 /// asked for a live session first, and the page answers 404 for a name
 /// that is no factory with ticket pages and 400 for a number that is no
 /// issue's (`App::ticket_of`). The handler reads the raw path again, as
-/// the factory's page does. The shell has no frame form: that is the
-/// chat site's alone.
+/// the factory's page does.
 async fn h_shell_ticket(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    if framed(req.uri().query().unwrap_or("")) {
-        return not_found();
-    }
     match landing_binds(req.uri().path(), P_SHELL_TICKET).as_deref() {
         Some([f, n]) => app.shell_ticket_page(f, n, app.login(&req)),
         _ => not_found(),
@@ -2245,11 +2185,9 @@ impl App {
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
             auth: OnceLock::new(),
-            wizard: OnceLock::new(),
-            wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
             annex_keys: OnceLock::new(),
-            obeya_kept: wizard_api::Kept::default(),
+            obeya_kept: ticket_acts::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
             report_site: OnceLock::new(),
@@ -2700,12 +2638,6 @@ impl App {
         let _ = self.sign_in_sites.set(SignInSites { sites, people });
     }
 
-    /// From now on the ticket wizard's frame may sign in through the landing
-    /// site, and the wizard's service may call the `/wizard/` routes.
-    pub fn wizard_with(&self, wizard: auth::WizardAccess) {
-        let _ = self.wizard.set(wizard);
-    }
-
     /// From now on Obeya may sign people in through the landing site, and
     /// call the `/annex/obeya/` routes.
     pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
@@ -2762,17 +2694,11 @@ impl App {
     }
 
     /// Where factory `f` offers `offer`'s page, as the host bridge offers
-    /// the same two (#2104): the Releases view on the landing site for a
-    /// factory with milestones, and the wizard's page on its origin for a
-    /// factory the wizard serves.
+    /// it (#2104): the Releases view on the landing site for a factory with
+    /// milestones.
     fn offered_at(&self, f: &str, offer: Offer) -> Option<OfferedAt> {
         match offer {
             Offer::Releases => self.releases_url(f).map(|_| OfferedAt::Landing),
-            Offer::Wizard => self
-                .wizard
-                .get()
-                .filter(|w| w.serves(f))
-                .map(|w| OfferedAt::Origin(w.origin.clone())),
         }
     }
 
@@ -2900,29 +2826,23 @@ impl App {
 
     /// The program whose origin `origin` is, of those this run serves.
     fn seat_of(&self, origin: &str) -> Option<(Seat, &str)> {
-        if let Some(w) = self.wizard.get().filter(|w| w.origin == origin) {
-            return Some((Seat::Wizard, &w.origin));
-        }
         self.obeya
             .get()
             .filter(|o| o.origin == origin)
             .map(|o| (Seat::Obeya, o.origin.as_str()))
     }
 
-    /// The landing site's `/auth/frame`: a one-use code for the wizard's
-    /// frame or Obeya's page, posted to that program's origin alone.
+    /// The landing site's `/auth/frame`: a one-use code for Obeya's page,
+    /// posted to that program's origin alone.
     /// Anything but one of those origins and a challenge is refused before a
     /// session is looked at.
     fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        if self.wizard.get().is_none() && self.obeya.get().is_none() {
+        if self.obeya.get().is_none() {
             return not_found();
         }
         let origin = param(query, "origin").and_then(auth::unform);
         let Some((seat, origin)) = origin.as_deref().and_then(|o| self.seat_of(o)) else {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "the origin is not the wizard's or Obeya's",
-            );
+            return error(StatusCode::BAD_REQUEST, "the origin is not Obeya's");
         };
         let challenge = param(query, "challenge").unwrap_or("");
         if !auth::is_challenge(challenge) {
@@ -2945,102 +2865,9 @@ impl App {
         }
     }
 
-    /// The routes the wizard's service calls. The key comes first: without
-    /// it nothing else of the request is read.
-    async fn wizard_route<B>(&self, method: &Method, path: &str, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let unknown = || {
-            error(
-                StatusCode::UNAUTHORIZED,
-                "the wizard's key is missing or wrong",
-            )
-        };
-        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
-            return unknown();
-        };
-        let key = req
-            .headers()
-            .get("x-industry-wizard")
-            .and_then(|v| v.to_str().ok());
-        if !w.admits(key) {
-            return unknown();
-        }
-        if method == Method::POST && path == "/wizard/take" {
-            return take(auth, Seat::Wizard, req).await;
-        }
-        // What this run serves the wizard for: `wizard create` sets a
-        // factory's panel only once the workshop serves it.
-        if method == Method::GET && path == "/wizard/serves" {
-            let factories: Vec<&str> = w.served().collect();
-            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
-        }
-        // The same for every person on a factory, so no session is asked.
-        if method == Method::GET && path == "/wizard/skills" {
-            let query = req.uri().query().unwrap_or("");
-            let f = param(query, "factory").unwrap_or("");
-            if !w.serves(f) {
-                return error(StatusCode::NOT_FOUND, auth::Served::not_on(w));
-            }
-            let chat = match param(query, "chat").and_then(factory_api::ChatHost::from_word) {
-                Some(c @ (factory_api::ChatHost::Wizard | factory_api::ChatHost::Assistant)) => c,
-                _ => return error(StatusCode::BAD_REQUEST, "chat is wizard or assistant"),
-            };
-            return self.skills_answer(f, chat).await;
-        }
-        let session = req
-            .headers()
-            .get("x-industry-session")
-            .and_then(|v| v.to_str().ok());
-        let Some(person) = session.and_then(|s| auth.frame_person(Seat::Wizard, s, now())) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
-        let query = req.uri().query().unwrap_or("").to_owned();
-        let body = if method == Method::POST {
-            match read_body(req).await {
-                Ok(b) => b,
-                Err(r) => return *r,
-            }
-        } else {
-            Bytes::new()
-        };
-        let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
-            kept: &self.wizard_kept,
-            people: self.people(),
-            store: &self.store,
-            repos: &repos,
-            sites: self.tickets.get().map(|t| &t.sites),
-            access: w,
-            now: now(),
-        };
-        // The read token needs the key and a person's session, as the
-        // routes below do (#1311): a leaked key alone mints nothing.
-        let reply = if *method == Method::POST && path == "/wizard/token" {
-            Some(wizard_api::token(&env, &body, &person).await)
-        } else {
-            wizard_api::serve(&env, method, path, &query, &body, &person).await
-        };
-        match reply {
-            Some(r) => {
-                // GitHub refusing the person's token ends their sessions,
-                // so the wizard asks for a sign-in and the sign-in mints a
-                // new token.
-                if r.signed_out {
-                    auth.end_login(&person.login);
-                }
-                replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body)
-            }
-            None => not_found(),
-        }
-    }
-
     /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
     /// "What Obeya asks industry"), served under its annex door
-    /// `/annex/obeya/` and nowhere else (#2263). As on the wizard's, the key
-    /// comes first: without it nothing else of the request is read.
+    /// `/annex/obeya/` and nowhere else (#2263). The key comes first: without it nothing else of the request is read.
     async fn obeya_route<B>(
         self: Arc<Self>,
         method: &Method,
@@ -3125,7 +2952,7 @@ impl App {
             (&Method::GET, "/annex/obeya/who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
                 let repos = lock(&self.board.known).repos.clone();
-                let env = wizard_api::Env {
+                let env = ticket_acts::Env {
                     kept: &self.obeya_kept,
                     people: self.people(),
                     store: &self.store,
@@ -3134,7 +2961,7 @@ impl App {
                     access: o,
                     now: now(),
                 };
-                let mut r = wizard_api::who(&env, &query, &person).await;
+                let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
@@ -3192,8 +3019,8 @@ impl App {
             return None;
         }
         let parts = site::segments(path);
-        // The wizard's and Obeya's services hold their own gate.
-        if site == Site::Industry && (path.starts_with("/wizard/") || obeya_door(path)) {
+        // Obeya's service holds its own gate.
+        if site == Site::Industry && obeya_door(path) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -3245,12 +3072,6 @@ impl App {
                 ["factory", _, "releases"] | ["factory", _, "releases.json"]
             )
         {
-            return None;
-        }
-        // The ticket page in the wizard's frame is signed in by the frame's
-        // session header, never by a cookie, and its routes check that
-        // header themselves (`asker`). The page itself holds no data.
-        if site == Site::Chat && is_frame_form(&parts, req.uri().query().unwrap_or("")) {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,
@@ -3727,7 +3548,7 @@ impl App {
 
     /// One ask of one table, built once on the first ask: the table's
     /// answer is the whole reply, and no table can fail to answer
-    /// (#2090, as the wizard and the gateway do it).
+    /// (#2090, as the gateway does it).
     async fn ask(
         self: &Arc<Self>,
         cell: &OnceLock<Router<Arc<App>>>,
@@ -3835,18 +3656,14 @@ impl App {
             if method == Method::GET && pages::ticket_asset(&path).is_some() {
                 return self.ask_host(req).await;
             }
-            return self.host_site(f, &method, &path, &query, req).await;
+            return self.host_site(f, &method, &path, req).await;
         }
         // Health and the files both sites load ride the route table
         // (#2090, steps 1-2); the old GET arms that mirrored it are gone.
         if method == Method::GET && asked_of_table(&path) {
             return self.ask_site(req).await;
         }
-        // The wizard's service has no cookie: its routes hold their own gate.
-        if site == Site::Industry && path.starts_with("/wizard/") {
-            return self.wizard_route(&method, &path, req).await;
-        }
-        // Obeya's routes hold their own gate too, at its annex door alone.
+        // Obeya's routes hold their own gate, at its annex door alone.
         if site == Site::Industry && obeya_door(&path) {
             let answer = self.obeya_route(&method, &path, req).await;
             return says_served_apis(answer);
@@ -3871,11 +3688,9 @@ impl App {
                 ["factory", name, "usage.json"] if get => self.factory_usage(name),
                 // The shell's ticket page reads and presses through the
                 // same answers as the chat site's, under the same path
-                // (#2098); the frame form stays the chat's.
-                ["api", f, "ticket", n] if get && !framed(&query) => {
-                    self.ticket_json(f, n, req).await
-                }
-                ["api", f, "ticket", n, rest] if !framed(&query) => {
+                // (#2098).
+                ["api", f, "ticket", n] if get => self.ticket_json(f, n, req).await,
+                ["api", f, "ticket", n, rest] => {
                     let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), (*rest).to_owned());
                     self.ticket_route(&f, &n, &rest, &method, req).await
                 }
@@ -3910,7 +3725,7 @@ impl App {
     /// arm reads the door's own accept address, `Peer`, off the request's
     /// extensions, where the accept loop put it and never from the wire,
     /// for the millwright rule. The arms take both request types, the
-    /// door's and the table's, as the wizard's landed arms do.
+    /// door's and the table's.
     async fn chat_data<B>(
         self: Arc<Self>,
         method: &Method,
@@ -3933,7 +3748,6 @@ impl App {
                 self.chat_page(self.login(&req), path)
             }
             (&Method::GET, ["api", "factories"]) => self.factories(),
-            (&Method::GET, [f, "ticket", n]) if framed(query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
             (&Method::GET, ["api", f, "ticket", n]) => {
                 let (f, n) = ((*f).to_owned(), (*n).to_owned());
@@ -4007,18 +3821,8 @@ impl App {
     /// `f`'s bridge file, what tehas reads to draw the factory.
     fn bridge_json(&self, f: &str) -> Response<Out> {
         let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
-        let wizard = self
-            .wizard
-            .get()
-            .filter(|w| w.serves(f))
-            .map(|w| format!("{}{}", w.origin, P_WIZARD_PAGE.replace("{name}", f)));
         let at = now();
-        let answer = bridge_answer(
-            tickets,
-            wizard.as_deref(),
-            self.releases_url(f).as_deref(),
-            at,
-        );
+        let answer = bridge_answer(tickets, self.releases_url(f).as_deref(), at);
         let answer = match self.obeya.get().filter(|o| o.serves(f)) {
             Some(o) => {
                 let kept = lock(&self.fragments).get(f).cloned();
@@ -4069,22 +3873,18 @@ impl App {
     /// `f`'s host site: the ticket page, its files and its API at the
     /// root. The page's files need no session; the rest passed the gate's
     /// layer at the door, whose tail holds the hand-off of its session
-    /// (#2090). No frame form.
+    /// (#2090).
     async fn host_site(
         self: Arc<Self>,
         f: &str,
         method: &Method,
         path: &str,
-        query: &str,
         req: AxumRequest,
     ) -> Response<Out> {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::ticket_asset(path)
         {
             return asset_reply(path, kind, Bytes::from_static(bytes), req.headers());
-        }
-        if framed(query) {
-            return not_found();
         }
         match (method, site::segments(path).as_slice()) {
             (&Method::GET, ["ticket", n]) => {
@@ -4134,14 +3934,6 @@ impl App {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
             (&Method::POST, "say") => self.ticket_say(f, n, req).await,
             (&Method::POST, "act") => self.ticket_act(f, n, req).await,
-            (&Method::POST, "withdraw" | "change") => {
-                let what = if rest == "withdraw" {
-                    "/wizard/withdraw"
-                } else {
-                    "/wizard/change"
-                };
-                self.ticket_walk(f, n, what, req).await
-            }
             _ => not_found(),
         }
     }
@@ -4526,28 +4318,6 @@ impl App {
         Ok((v, now_is, epic))
     }
 
-    /// The ticket page as the wizard's frame shows it in the dock: framed
-    /// by the factory's dashboard through the wizard's page alone, and told
-    /// the wizard's origin, the one its session may come from. It holds no
-    /// data: its routes take the frame's session header.
-    fn ticket_frame_page(&self, f: &str, n: &str) -> Response<Out> {
-        let Some((dashboard, wizard)) = self.frame_parents(f) else {
-            return not_found();
-        };
-        let (_, setup, n) = match self.ticket_of(f, n) {
-            Ok(x) => x,
-            Err(r) => return *r,
-        };
-        let policy = frame_policy(&dashboard, wizard);
-        if HeaderValue::from_str(&policy).is_err() {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the page's policy is not a header",
-            );
-        }
-        page_under(&policy, pages::ticket_frame(&setup.factory, n, wizard))
-    }
-
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
@@ -4631,53 +4401,15 @@ impl App {
         }
     }
 
-    /// The two origins the frame form of `f`'s ticket page may be framed by:
-    /// its dashboard's, and the wizard's, whose page holds it. None when the
-    /// wizard is not on for `f`, and then there is no frame form.
-    fn frame_parents(&self, f: &str) -> Option<(String, &str)> {
-        let (auth, w) = (self.auth.get()?, self.wizard.get()?);
-        if !w.serves(f) {
-            return None;
-        }
-        let dashboard = settings::dashboard_origin(&auth.sites.site(false), f)?;
-        Some((dashboard, w.origin.as_str()))
+    /// Who asks about a ticket of `f`: the person its cookie signs in.
+    fn asker<B>(&self, _f: &str, req: &Request<B>) -> Result<Asker, Box<Response<Out>>> {
+        let person = self
+            .person(req)
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
+        Ok(Asker { person })
     }
 
-    /// Who asks about a ticket of `f`. The frame form takes the frame's
-    /// session header alone, and a cookie is nothing there; the page as
-    /// people open it takes its cookie alone.
-    fn asker<B>(&self, f: &str, req: &Request<B>) -> Result<Asker, Box<Response<Out>>> {
-        let unknown = || refuse(StatusCode::UNAUTHORIZED, "sign in first");
-        if !framed(req.uri().query().unwrap_or("")) {
-            let person = self.person(req).ok_or_else(unknown)?;
-            return Ok(Asker {
-                person,
-                session: None,
-            });
-        }
-        if self.frame_parents(f).is_none() {
-            return Err(Box::new(not_found()));
-        }
-        let auth = self.auth.get().ok_or_else(unknown)?;
-        let session = req
-            .headers()
-            .get("x-industry-session")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(unknown)?;
-        let person = auth
-            .frame_person(Seat::Wizard, session, now())
-            .ok_or_else(unknown)?;
-        Ok(Asker {
-            person,
-            session: Some(session.to_owned()),
-        })
-    }
-
-    /// The ticket page's JSON for `a`. Where the wizard is on for the
-    /// factory, it also says whether Withdraw and "Change it" are offered, as
-    /// the workshop's `who` would, and never while a cycle, a planning turn or a
-    /// refresh runs. "Change it" needs the assistant, which proposes the new
-    /// text.
+    /// The ticket page's JSON for `a`.
     async fn view_for(
         &self,
         t: &Tickets,
@@ -4685,157 +4417,16 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
-        let walks = self.wizard.get().is_some_and(|w| w.serves(&setup.factory));
-        // What GitHub says of the person needs no issue, so it is read
-        // alongside the view's reads.
-        let (v, triage) = tokio::join!(
-            self.ticket_view(t, setup, n, &a.person.login, Age::Any),
-            async {
-                if walks {
-                    self.triage_of(&a.person, &setup.factory).await
-                } else {
-                    None
-                }
-            },
-        );
-        let (mut v, issue, now_is) = v?;
-        if walks {
-            let free = v["lock"].is_null();
-            let (withdraw, change) = triage.map_or((false, false), |triage| {
-                wizard_api::walk_back(&issue, &now_is, &a.person.login, triage)
-            });
-            let helped = self.assistant.get().is_some();
-            v["walk"] = json!({
-                "may_withdraw": withdraw && free,
-                "may_change": change && free && helped,
-            });
-        }
+        let (v, _, _) = self
+            .ticket_view(t, setup, n, &a.person.login, Age::Any)
+            .await?;
         Ok(v)
     }
 
-    /// Whether `person` may triage `f`'s repository, for Withdraw and
-    /// "Change it" on the ticket page; None when they may not read it or
-    /// GitHub could not tell. Fail closed: None offers neither. A press
-    /// reads again.
-    async fn triage_of(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(_), Some(w)) = (self.auth.get(), self.wizard.get()) else {
-            return None;
-        };
-        let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
-            kept: &self.wizard_kept,
-            people: self.people(),
-            store: &self.store,
-            repos: &repos,
-            sites: self.tickets.get().map(|t| &t.sites),
-            access: w,
-            now: now(),
-        };
-        wizard_api::triage(&env, person, f).await.ok().flatten()
-    }
-
-    /// Withdraw or "Change it" from the ticket page, in either form: the
-    /// wizard's own route `what`, `/wizard/withdraw` or `/wizard/change`,
-    /// with the same checks, written with the person's token. A change
-    /// names a change the assistant proposed in the person's own chat, and
-    /// the title and text saved are that row's, never ones the page sends.
-    /// The answer is the page's view, read afresh.
-    async fn ticket_walk<B>(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        what: &str,
-        req: Request<B>,
-    ) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        if let Err(r) = self.ticket_of(f, n) {
-            return *r;
-        }
-        let a = match self.asker(f, &req) {
-            Ok(a) => a,
-            Err(r) => return *r,
-        };
-        if let Err(r) = self.check_origin(&req) {
-            return *r;
-        }
-        let body = match read_body(req).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        match self.walk_as(f, n, what, &a, &body).await {
-            Ok(v) => pressed(v),
-            Err(r) => *r,
-        }
-    }
-
-    /// [`App::ticket_walk`] once the asker and the body are known.
-    async fn walk_as(
-        &self,
-        f: &str,
-        n: &str,
-        what: &str,
-        a: &Asker,
-        body: &[u8],
-    ) -> Result<Value, Box<Response<Out>>> {
-        let (t, setup, n) = self.ticket_of(f, n)?;
-        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
-            return Err(Box::new(not_found()));
-        };
-        let Some(mut asked) = serde_json::from_slice::<Value>(body)
-            .ok()
-            .filter(Value::is_object)
-        else {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "the body is not a JSON object",
-            ));
-        };
-        let mut edit_row = None;
-        if what == "/wizard/change" {
-            let Some(id) = asked["row"].as_i64() else {
-                return Err(refuse(
-                    StatusCode::BAD_REQUEST,
-                    "the press names no proposed change",
-                ));
-            };
-            let kept = match self.store.chat_row(f, n, &a.person.login, id) {
-                Ok(Some(r)) if r.kind == ChatKind::Propose => {
-                    serde_json::from_str::<assistant::KeptEdit>(&r.text).ok()
-                }
-                Ok(_) => None,
-                Err(e) => return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &e)),
-            };
-            let Some(k) = kept else {
-                return Err(refuse(
-                    StatusCode::NOT_FOUND,
-                    "That is not a change proposed in your chat.",
-                ));
-            };
-            asked = json!({ "title": k.edit.title, "body": k.edit.body });
-            edit_row = Some(id);
-        }
-        let walk = Walk {
-            access: w,
-            kept: &self.wizard_kept,
-            auth,
-        };
-        self.walk(&walk, t, setup, n, what, asked, &a.person)
-            .await?;
-        if let Some(id) = edit_row
-            && let Err(e) = self.store.chat_logged(id, "saved")
-        {
-            eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
-        }
-        self.view_for(t, setup, n, a).await
-    }
-
-    /// Withdraw or change ticket `n` as `person`, through the wizard's
-    /// route `what` with the checks of `walk.access`, the wizard's or
-    /// Obeya's: the wizard's answer when GitHub took it. The factory and
-    /// the number are the caller's, never the body's. GitHub refusing the
+    /// Withdraw or change ticket `n` as `person`, `which` of them, with the
+    /// checks of `walk.access`, Obeya's: the person acts' answer when GitHub
+    /// took it. The factory and the number are the caller's, never the
+    /// body's. GitHub refusing the
     /// token ends the person's sessions, so every page asks for a sign-in.
     /// The ticket is read afresh after, and every stream of it hears.
     #[allow(clippy::too_many_arguments)]
@@ -4845,14 +4436,14 @@ impl App {
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        what: &str,
+        which: ticket_acts::Walk,
         mut asked: Value,
         person: &auth::Person,
     ) -> Result<Value, Box<Response<Out>>> {
         asked["factory"] = json!(setup.factory);
         asked["number"] = json!(n);
         let repos = lock(&self.board.known).repos.clone();
-        let env = wizard_api::Env {
+        let env = ticket_acts::Env {
             kept: walk.kept,
             people: self.people(),
             store: &self.store,
@@ -4862,11 +4453,7 @@ impl App {
             now: now(),
         };
         let asked = asked.to_string();
-        let Some(r) =
-            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), person).await
-        else {
-            return Err(Box::new(not_found()));
-        };
+        let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
                 walk.auth.end_login(&person.login);
@@ -5627,7 +5214,7 @@ impl App {
     /// press posted.
     ///
     /// A token GitHub no longer takes (`Outcome::SignedOut`) ends the
-    /// person's sessions everywhere, as the wizard's writes do; the site
+    /// person's sessions everywhere, as Obeya's writes do; the site
     /// drops it, so a press that finds it after that sends nothing. A press
     /// cut after its note is in the logbook and not whole on the ticket: it
     /// is kept in the chats as written, waits as nothing, and is said as
@@ -5968,9 +5555,6 @@ impl App {
                         shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
-                if !app.frame_live(&a, &tx).await {
-                    return None;
-                }
                 match app.view_for(t, setup, n, &a).await {
                     Ok(v) => {
                         let working = !v["lock"].is_null();
@@ -5993,9 +5577,6 @@ impl App {
             // out, a failed full read keeps it, as a later one would.
             let mut painted = false;
             if let Some(v) = app.first_view(&f, n, &login) {
-                if !app.frame_live(&a, &tx).await {
-                    return;
-                }
                 if send_view(&tx, &sent, &v).await.is_err() {
                     return;
                 }
@@ -6029,9 +5610,6 @@ impl App {
                         Err(broadcast::error::RecvError::Closed) => return,
                     },
                     _ = tick.tick() => {
-                        if !app.frame_live(&a, &tx).await {
-                            return;
-                        }
                         if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
                             return;
                         }
@@ -6064,21 +5642,6 @@ impl App {
         );
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         r
-    }
-
-    /// Whether a stream's frame session is still live. One that ended, by a
-    /// sign-out on the landing site, ends its stream with `signed_out`, so
-    /// the page asks for a sign-in. A cookie's stream is not a frame's.
-    async fn frame_live(&self, a: &Asker, tx: &mpsc::Sender<Bytes>) -> bool {
-        let (Some(s), Some(auth)) = (&a.session, self.auth.get()) else {
-            return true;
-        };
-        if auth.frame_alive(Seat::Wizard, s, now()) {
-            return true;
-        }
-        let why = json!({ "error": "sign in first" });
-        let _ = tx.send(event("signed_out", None, &why)).await;
-        false
     }
 
     fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
@@ -6889,7 +6452,7 @@ impl App {
 
 /// The body, or the answer when it is too big or cannot be read. The
 /// arms take both request types, the door's and the table's, so the body
-/// is generic as the wizard's landed arms have it (#2090).
+/// is generic (#2090).
 async fn read_body<B>(req: Request<B>) -> Result<Bytes, Box<Response<Out>>>
 where
     B: Body<Data = Bytes>,
@@ -7252,21 +6815,15 @@ mod tests {
             .collect()
     }
 
-    /// No factory offers a page: the bar draws neither Releases nor New
-    /// ticket.
+    /// No factory offers a page: the bar draws no Releases.
     fn none(_: &str, _: Offer) -> Option<OfferedAt> {
         None
     }
 
-    /// The wizard's origin in the tests of the bar.
-    const WIZARD_AT: &str = "https://wizard.example.org";
-
-    /// `acme-web` has milestones and the wizard; `acme-api` only the
-    /// wizard.
+    /// `acme-web` has milestones; `acme-api` none.
     fn offers(f: &str, offer: Offer) -> Option<OfferedAt> {
         match (f, offer) {
             ("acme-web", Offer::Releases) => Some(OfferedAt::Landing),
-            (_, Offer::Wizard) => Some(OfferedAt::Origin(WIZARD_AT.to_owned())),
             _ => None,
         }
     }
@@ -7595,13 +7152,11 @@ mod tests {
         assert_eq!(orders, [100, 200, 300, 400, 500, 600, 700]);
     }
 
-    /// Releases (600) and New ticket (700) are core items after Room
-    /// (#2104): signed in, one entry per factory that offers the page,
-    /// Releases on the landing site to today's Releases view and New
-    /// ticket to the wizard's page on its own origin. One factory's entry
-    /// is labelled by the item's name, several by the factory too.
+    /// Releases (600) is a core item after Room (#2104): signed in, one
+    /// entry per factory that offers the page, on the landing site to
+    /// today's Releases view.
     #[test]
-    fn the_shell_bar_draws_releases_and_new_ticket_for_the_factories_that_offer_them() {
+    fn the_shell_bar_draws_releases_for_the_factories_that_offer_it() {
         let got = shell_entries("/", Some("jules"), "", ["acme-web"], &offers, &[], &[]);
         assert_eq!(
             drawn(&got),
@@ -7611,12 +7166,10 @@ mod tests {
                 ("acme-web", "/factory/acme-web", false),
                 ("Room", "/room", false),
                 ("Releases", "/factory/acme-web/releases", false),
-                ("New ticket", "https://wizard.example.org/f/acme-web", false),
             ]
         );
-        // Two factories: Releases for the one with milestones, New ticket
-        // for both, each named; off the landing site Releases carries the
-        // landing's origin and New ticket keeps the wizard's.
+        // Two factories: Releases for the one with milestones; off the
+        // landing site it carries the landing's origin.
         const AT: &str = "http://industry.example.org";
         let got = shell_entries(
             "/chat",
@@ -7629,42 +7182,15 @@ mod tests {
         );
         assert_eq!(
             drawn(&got)[5..],
-            [
-                (
-                    "Releases",
-                    "http://industry.example.org/factory/acme-web/releases",
-                    false
-                ),
-                (
-                    "acme-api · New ticket",
-                    "https://wizard.example.org/f/acme-api",
-                    false
-                ),
-                (
-                    "acme-web · New ticket",
-                    "https://wizard.example.org/f/acme-web",
-                    false
-                ),
-            ]
+            [(
+                "Releases",
+                "http://industry.example.org/factory/acme-web/releases",
+                false
+            )]
         );
-        // Signed out, neither is drawn; the wizard's page is never marked,
-        // even where its path is the page's.
+        // Signed out, it is not drawn.
         let got = shell_entries("/signin", None, "", ["acme-web"], &offers, &[], &[]);
-        assert!(
-            !got.iter()
-                .any(|e| e.label == "Releases" || e.label == "New ticket"),
-            "{got:?}"
-        );
-        let got = shell_entries(
-            "/f/acme-web",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &offers,
-            &[],
-            &[],
-        );
-        assert!(got.iter().all(|e| !e.current), "{got:?}");
+        assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
         // A part's copy of the core's Releases, label and link, is drawn
         // once, where the core's number puts it.
         let kept = [menu_view(
@@ -7684,25 +7210,14 @@ mod tests {
             &[],
         );
         let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Industry",
-                "Chat",
-                "acme-web",
-                "Room",
-                "Releases",
-                "New ticket"
-            ]
-        );
+        assert_eq!(labels, ["Industry", "Chat", "acme-web", "Room", "Releases"]);
     }
 
-    /// Both factories have milestones and the wizard's page: the core
-    /// draws Releases and New ticket for each (#2491).
+    /// Both factories have milestones: the core draws Releases for each
+    /// (#2491).
     fn both_offers(_: &str, offer: Offer) -> Option<OfferedAt> {
         match offer {
             Offer::Releases => Some(OfferedAt::Landing),
-            Offer::Wizard => Some(OfferedAt::Origin(WIZARD_AT.to_owned())),
         }
     }
 
@@ -7741,16 +7256,6 @@ mod tests {
                 ("Room", "/room", false),
                 ("Releases", "/factory/acme-api/releases", false),
                 ("acme-web · Releases", "/factory/acme-web/releases", false),
-                (
-                    "acme-api · New ticket",
-                    "https://wizard.example.org/f/acme-api",
-                    false
-                ),
-                (
-                    "acme-web · New ticket",
-                    "https://wizard.example.org/f/acme-web",
-                    false
-                ),
             ]
         );
         // Each factory's Releases is drawn exactly once, and it is the
@@ -7826,22 +7331,18 @@ mod tests {
                 "Room",
                 "B Releases",
                 "acme-web · Releases",
-                "acme-api · New ticket",
-                "acme-web · New ticket",
             ]
         );
     }
 
-    /// The core's Releases and New ticket keep the host bridge's names, and
-    /// the bridge still offers both while the factory's dashboard is
-    /// legacy (#2104).
+    /// The core's Releases keeps the host bridge's name, and the bridge
+    /// still offers it while the factory's dashboard is legacy (#2104).
     #[test]
-    fn the_core_items_and_the_host_bridge_offer_releases_and_new_ticket_alike() {
-        let names: Vec<&str> = CORE_MENU[5..].iter().map(|i| i.name).collect();
-        assert_eq!(names, [RELEASES_LABEL, WIZARD_LABEL]);
+    fn the_core_item_and_the_host_bridge_offer_releases_alike() {
+        let names: Vec<&str> = CORE_MENU[5..6].iter().map(|i| i.name).collect();
+        assert_eq!(names, [RELEASES_LABEL]);
         let answer = bridge_answer(
             false,
-            Some("https://wizard.example.org/f/acme-web"),
             Some("http://industry.example.org/factory/acme-web/releases"),
             0,
         );
@@ -7849,7 +7350,7 @@ mod tests {
             .as_array()
             .map(|m| m.iter().filter_map(|i| i["id"].as_str()).collect())
             .unwrap_or_default();
-        assert_eq!(ids, [WIZARD_ITEM, RELEASES_ITEM]);
+        assert_eq!(ids, [RELEASES_ITEM]);
     }
 
     /// The kept list's views are signed-in views: a signed-out page, and
@@ -7985,45 +7486,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_tickets_page_and_routes_have_a_frame_form() {
-        let form = |path: &str, query: &str| {
-            let parts = site::segments(path);
-            is_frame_form(&parts, query)
-        };
-        for path in [
-            "/acme/ticket/398",
-            "/api/acme/ticket/398",
-            "/api/acme/ticket/398/events",
-            "/api/acme/ticket/398/withdraw",
-        ] {
-            assert!(form(path, "frame=1"), "{path}");
-            assert!(!form(path, ""), "{path}");
-            assert!(!form(path, "frame=0"), "{path}");
-            assert!(!form(path, "frame=yes"), "{path}");
-        }
-        // A factory named `ticket` has routes of its own, which keep the
-        // cookie's gate.
-        for path in [
-            "/api/ticket/lines",
-            "/api/ticket/queue",
-            "/",
-            "/api/acme/lines",
-            "/acme/ticket",
-            "/api/acme/ticket/398/events/more",
-        ] {
-            assert!(!form(path, "frame=1"), "{path}");
-        }
-    }
-
-    #[test]
-    fn the_frame_policy_names_the_dashboard_and_the_wizard_alone() {
-        let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
-        assert!(p.ends_with("; frame-ancestors http://acme.tehas http://wizard.tehas"));
-        assert_eq!(p.matches("frame-ancestors").count(), 1);
-        assert!(p.starts_with("default-src 'self'; script-src 'self';"));
-    }
-
-    #[test]
     fn no_viewer_from_afar_is_refused() {
         assert_eq!(mover_of(None, AFAR), Err("X-Viewer is missing"));
         let v6 = "2001:db8::7".parse().unwrap();
@@ -8085,7 +7547,7 @@ mod tests {
         assert!(manifest.lines().any(|l| l == line), "{line}");
         assert_eq!(
             include_str!("../../../vendor/tehas/PIN").trim(),
-            "v2.1.0-beta.4"
+            "v2.1.0-beta.5"
         );
         let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
         for limit in [
@@ -8242,9 +7704,6 @@ mod tests {
             }
         }
         assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
-        // The frame form's and the Releases view's policies keep their shape.
-        let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
-        assert!(!p.contains("frame-src"), "{p}");
     }
 
     /// Whether the url `url` matches the CSP source expression `source`

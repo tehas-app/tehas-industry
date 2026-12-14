@@ -841,10 +841,10 @@ pub fn locked(now: &Ticket) -> Option<String> {
     ))
 }
 
-/// Whether the person who filed a ticket may still withdraw it (spec
-/// `2026-11-06-ticket-wizard.md`, "Walking back"): until production starts,
-/// and never while a planning turn or a refresh runs. A question waits
-/// between planning turns, so it counts as planning that is not running.
+/// Whether the person who filed a ticket may still withdraw it: until
+/// production starts, and never while a planning turn or a refresh runs. A
+/// question waits between planning turns, so it counts as planning that is
+/// not running.
 pub fn may_withdraw(now: &Ticket, has_pr: bool, cycle_started: bool) -> bool {
     !has_pr
         && !cycle_started

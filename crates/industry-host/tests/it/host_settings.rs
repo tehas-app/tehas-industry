@@ -444,42 +444,6 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     );
 }
 
-#[test]
-fn init_generates_the_wizard_s_key() {
-    let (_root, l) = host();
-    let dir = l.settings();
-    let toml = dir.join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(
-        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\nwizard = true\n\
-         \n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-    );
-    std::fs::write(&toml, text).unwrap();
-    let factory = dir.join("factories/acme-web");
-    std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let h = Host::default();
-    absent_bridge(&h);
-    let mut said = Vec::new();
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
-    assert!(
-        !needs.secrets.iter().any(|s| s == "INDUSTRY_WIZARD_KEY"),
-        "generated, not asked: {:?}",
-        needs.secrets
-    );
-    let written = h
-        .input_text("systemd-creds encrypt --name=industry.env")
-        .unwrap();
-    let key = settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY")
-        .unwrap_or_else(|| panic!("no wizard key in {written}"));
-    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
-    assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
-}
-
 /// Settings with Obeya in 2.1's names: its entry, its plant table and
 /// the workshop's annex list.
 fn obeya_in_2_1_names(l: &Layout) {
@@ -519,7 +483,7 @@ fn init_generates_obeyas_key() {
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
-    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
+    assert!(key.len() >= settings::GATEWAY_KEY_MIN, "{key}");
     assert!(
         said.iter()
             .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY")
@@ -527,10 +491,6 @@ fn init_generates_obeyas_key() {
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").is_none(),
         "2.0's variable is not generated: {written}"
-    );
-    assert!(
-        settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY").is_none(),
-        "no wizard, no wizard key: {written}"
     );
 }
 

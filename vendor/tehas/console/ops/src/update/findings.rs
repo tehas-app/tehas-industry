@@ -467,18 +467,18 @@ mod tests {
     }
 
     #[test]
-    fn the_held_plugins_switch_is_listed_and_its_settings_are_not() {
-        let (d, vars) = instance(&[
+    fn the_lifted_plugins_switch_and_its_settings_are_listed_by_nothing() {
+        let (_d, vars) = instance(&[
             (
                 "instance.env",
                 "TEHAS_REPO=acme/widget\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS_MAX=5\n",
             ),
             ("models.json", MODELS),
         ]);
-        let file = format!("{}/instance.env", inst(&d));
-        let line = format!("tehas: TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {file})");
-        let said = findings(vars, &me(), "bash", |_| Err(line.clone()));
-        assert_eq!(said, std::slice::from_ref(&line));
+        // The hold is lifted: the load takes these lines and the update
+        // has nothing to list.
+        let said = findings(vars, &me(), "bash", loads(&[]));
+        assert_eq!(said, Vec::<String>::new(), "{said:?}");
     }
 
     #[test]

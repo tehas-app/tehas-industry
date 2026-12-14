@@ -39,16 +39,11 @@
 //! on the bridge, so people on the tailnet reach it by name. Every call there
 //! needs a key, as it does from a factory.
 //!
-//! With `[wizard]` (spec `2026-11-06-ticket-wizard.md`), `wizard.<suffix>`
-//! goes to its own container on `[wizard] listen`'s port. The wizard reaches
-//! the workshop through Caddy, as the landing site: the workshop's site lets the
-//! wizard's one fixed address in on `/wizard/*` and nothing else, and every
-//! other site answers that address with 403.
-//!
-//! With `[annex.obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`), the same holds
-//! for Obeya: `obeya.<suffix>` goes to its own container on `[annex.obeya]
-//! listen`'s port, the workshop's site lets Obeya's one fixed address in on
-//! `/annex/obeya/*` alone, and every other site answers that address with 403.
+//! With `[annex.obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`),
+//! `obeya.<suffix>` goes to its own container on `[annex.obeya] listen`'s
+//! port. Obeya reaches the workshop through Caddy, as the landing site: the
+//! workshop's site lets Obeya's one fixed address in on `/annex/obeya/*`
+//! alone, and every other site answers that address with 403.
 //!
 //! With an annex the settings register with a release (#2528), its view
 //! site, `<annex>-view.<suffix>`, goes to the workshop whole, behind the
@@ -89,10 +84,9 @@ pub const REFUSED: &str = "refused";
 ///
 /// `programs` are the exceptions besides `ip`: each a program's fixed
 /// address, and only for its own paths, the routes it calls with its key:
-/// the wizard's on `/wizard/...`, Obeya's on `/annex/obeya/...`. A regular
-/// expression, as Caddy's `path` matcher ignores case and would let
-/// `/WIZARD/` through too. Caddy matches the cleaned path, so `/wizard/../x`
-/// is `/x` and refused.
+/// Obeya's on `/annex/obeya/...`. A regular expression, as Caddy's `path`
+/// matcher ignores case and would let `/ANNEX/OBEYA/` through too. Caddy
+/// matches the cleaned path, so `/annex/obeya/../x` is `/x` and refused.
 fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, &str)], pad: usize) -> String {
     let p = " ".repeat(pad);
     // The network is the address masked by the prefix, whatever the prefix,
@@ -113,11 +107,8 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, &str)], pad: u
     )
 }
 
-/// What of the workshop's the wizard calls (`crates/wizard/src/workshop.rs`), as
-/// Caddy's `path_regexp`, which is case-sensitive.
-pub const WIZARD_PATHS: &str = "^/wizard/";
-/// What of the workshop's Obeya calls, the same way: its annex door
-/// (#2263).
+/// What of the workshop's Obeya calls, its annex door (#2263), as Caddy's
+/// `path_regexp`, which is case-sensitive.
 pub const OBEYA_PATHS: &str = "^/annex/obeya/";
 
 /// The snippet that compresses a site's answers.
@@ -146,8 +137,6 @@ fn compress_snippet() -> String {
     )
 }
 
-/// The snippet that shuts a site to the wizard.
-const WIZARD_GUARD: &str = "not_the_wizard";
 /// The snippet that shuts a site to Obeya.
 const OBEYA_GUARD: &str = "not_the_obeya";
 
@@ -170,27 +159,12 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
 /// The Caddyfile of `sites`.
 pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
     let (chat, gateway) = (sites.chat.as_ref(), sites.gateway);
-    let wizard = sites.wizard.as_ref();
     let obeya = sites.obeya.as_ref();
     let guard = |pad: usize| {
         let p = " ".repeat(pad);
         let mut out = String::new();
-        if wizard.is_some() {
-            out.push_str(&format!("{p}import {WIZARD_GUARD}\n"));
-        }
         if obeya.is_some() {
             out.push_str(&format!("{p}import {OBEYA_GUARD}\n"));
-        }
-        out
-    };
-    // On a program's own site, the guards of the others.
-    let others = |me: &str| {
-        let mut out = String::new();
-        if wizard.is_some() && me != WIZARD_GUARD {
-            out.push_str(&format!("    import {WIZARD_GUARD}\n"));
-        }
-        if obeya.is_some() && me != OBEYA_GUARD {
-            out.push_str(&format!("    import {OBEYA_GUARD}\n"));
         }
         out
     };
@@ -202,12 +176,6 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         )
     };
     let mut snippet = compress_snippet();
-    if let Some(w) = wizard {
-        snippet.push_str(&format!(
-            "({WIZARD_GUARD}) {{\n    @wizard remote_ip {}\n    respond @wizard 403\n}}\n\n",
-            w.address
-        ));
-    }
     if let Some(o) = obeya {
         snippet.push_str(&format!(
             "({OBEYA_GUARD}) {{\n    @obeya remote_ip {}\n    respond @obeya 403\n}}\n\n",
@@ -221,12 +189,11 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         site("*.*", 8081)
     );
     if let Some(c) = chat {
-        // The wizard and Obeya are let in by the door alone, each on its own
-        // paths: their guards here would shut those too.
-        let programs: Vec<(Ipv4Addr, &str)> = wizard
-            .map(|w| (w.address, WIZARD_PATHS))
+        // Obeya is let in by the door alone, on its own paths: its guard
+        // here would shut those too.
+        let programs: Vec<(Ipv4Addr, &str)> = obeya
+            .map(|o| (o.address, OBEYA_PATHS))
             .into_iter()
-            .chain(obeya.map(|o| (o.address, OBEYA_PATHS)))
             .collect();
         out.push_str(&format!(
             "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
@@ -236,19 +203,10 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
             proxy(CONTAINER, c.port, ip, 4)
         ));
     }
-    if let Some(w) = wizard {
-        out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-            settings::WIZARD_NAME,
-            others(WIZARD_GUARD),
-            proxy(crate::wizard::CONTAINER, w.port, ip, 4)
-        ));
-    }
     if let Some(o) = obeya {
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
+            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}}}\n",
             settings::view::annex::NAME,
-            others(OBEYA_GUARD),
             proxy(settings::view::annex::NAME, o.port, ip, 4)
         ));
     }
@@ -256,8 +214,8 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     for f in chat_factories {
         let mcp_guard = guard(8);
         // The host bridge's paths go to the workshop, behind its own door.
-        // Only a factory of [workshop] has ticket pages; the wizard's
-        // exception is left out, as no path here is one of its own.
+        // Only a factory of [workshop] has ticket pages; Obeya's exception
+        // is left out, as no path here is one of its own.
         let host = chat
             .filter(|c| c.factories.contains(f))
             .map_or_else(String::new, |c| {

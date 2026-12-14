@@ -5,7 +5,7 @@
   "license": "Apache-2.0 AND MIT",
   "asks": ["skill:grill", "skill:spec"],
   "skills": [
-    {"id": "grill", "about": "Interview the person until the ticket has no open decision", "path": "skills/grill.md", "chats": ["obeya", "wizard"]},
-    {"id": "spec", "about": "Write the agreed ticket as a specification", "path": "skills/spec.md", "chats": ["obeya", "wizard", "assistant"]}
+    {"id": "grill", "about": "Interview the person until the ticket has no open decision", "path": "skills/grill.md", "chats": ["obeya"]},
+    {"id": "spec", "about": "Write the agreed ticket as a specification", "path": "skills/spec.md", "chats": ["obeya", "assistant"]}
   ]
 }

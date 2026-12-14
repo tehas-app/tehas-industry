@@ -30,9 +30,8 @@ import { resetPage } from "../../../vendor/tehas/host/fun/kit/state.js";
 import { stream } from "../../../vendor/tehas/host/fun/kit/stream.js";
 import { Kit } from "./kit.js";
 import { Swap } from "./swap.js";
-import { HIDE_KEY, PARTS, SEND, WITHDRAW, isOrigin, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
-import { useSession } from "./industry-ticket.state.js";
-import { SIGNED_OUT, call, events, pressBody } from "./industry-ticket.wire.js";
+import { HIDE_KEY, PARTS, SEND, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
+import { call, events, pressBody } from "./industry-ticket.wire.js";
 
 function readHidden(local) {
   try {
@@ -106,12 +105,9 @@ function page(deps) {
   const factory = root.dataset.factory;
   const issue = root.dataset.issue;
   const base = root.dataset.api || "/api/" + encodeURIComponent(factory) + "/ticket/" + encodeURIComponent(issue);
-  const frame = root.dataset.frame === "1";
-  const parent = root.dataset.parent || "";
-  const q = frame ? "?frame=1" : "";
   // `chat` is the chat part as the server last rendered it, drawn again
   // with the page's state on it; `open` the form the person opened:
-  // "hold", "withdraw" or "change".
+  // "hold".
   const [s, set] = createStore({
     shown: false,
     chat: /** @type {string | null} */ (null),
@@ -119,16 +115,12 @@ function page(deps) {
     open: /** @type {string | null} */ (null),
     said: "",
     draft: "",
-    filed: false,
     statusHidden: readHidden(deps.local),
     files: /** @type {File[]} */ ([]),
   });
   // One press at a time. While it is on its way the chat's buttons grey
   // out and the one pressed, named by its label, turns.
   const [pending, setPending] = createOptimistic(/** @type {string | null} */ (null));
-  // The frame's session, which every request reads (industry-ticket.wire.js).
-  const session = useSession();
-  const signedIn = () => session.state.id !== "";
   // Not drawn: the disposer of the stream's root while the page follows
   // it, and the page's nodes while a failure stands in their place.
   let following = null;
@@ -147,7 +139,7 @@ function page(deps) {
   }
   onCleanup(() => unfollow());
 
-  const post = (path, body) => call(base + path + q, frame, session.state.id, body, signedOut);
+  const post = (path, body) => call(base + path, body);
 
   // The parts a press answered with, put in place.
   function take(v) {
@@ -172,17 +164,12 @@ function page(deps) {
       }
       take(v);
     } catch (e) {
-      if (e === SIGNED_OUT) return;
       set((d) => {
         d.said = e.message;
       });
     }
   });
   const press = (body, label) => go(() => pressing(label, "/act", body, "hold"));
-  // Withdraw, or saving a change the assistant proposed: the server checks
-  // again, writes with the person's own token, and answers with the page
-  // as it is now.
-  const walk = (path, body, label) => go(() => pressing(label, path, body, true));
 
   // The text and the files stay in the box, locked, until the server has
   // them: on a failure they are still there to send again.
@@ -198,7 +185,6 @@ function page(deps) {
       });
       take(v);
     } catch (e) {
-      if (e === SIGNED_OUT) return;
       set((d) => {
         d.said = e.message;
       });
@@ -217,15 +203,13 @@ function page(deps) {
     return p;
   }
 
-  // Opens a form of the chat, or closes it with null. "Change it" asks in
-  // the chat: the person says what to change, and the assistant shows the
-  // whole new title and text to save.
+  // Opens a form of the chat, or closes it with null.
   function open(which) {
     set((d) => {
       d.open = which;
     });
     flush();
-    const at = which === "change" ? root.querySelector(".tk-row textarea") : root.querySelector('.tk-chat [data-form="' + which + '"] input');
+    const at = root.querySelector('.tk-chat [data-form="' + which + '"] input');
     if (at) at.focus();
   }
 
@@ -280,15 +264,13 @@ function page(deps) {
     const note = props.mine
       ? "It posts to #" + issue + " on GitHub as you."
       : "These are the assistant's words. Add yours above them or change them: it posts to #" + issue + " on GitHub as you.";
-    // True when the comment is posted, or the session ended: the dialog
-    // closes then.
+    // True when the comment is posted: the dialog closes then.
     const posted = action(async function* () {
       setPosting(true);
       try {
         take(yield post("/act", { kind: "log", row: props.row, text: text.value }));
         return true;
       } catch (e) {
-        if (e === SIGNED_OUT) return true;
         setSaid(e.message);
         return false;
       }
@@ -337,7 +319,6 @@ function page(deps) {
     const pane = Swap.part(root, "chat", s.chat);
     if (!pane) return;
     retime(pane, clock());
-    framed(pane);
     // A form the workshop does not offer now is not there to open.
     const open = s.open && pane.querySelector('[data-form="' + s.open + '"]') ? s.open : null;
     if (open !== s.open) {
@@ -347,13 +328,9 @@ function page(deps) {
     }
     const forms = /** @type {NodeListOf<HTMLElement>} */ (pane.querySelectorAll("[data-form]"));
     for (const f of forms) f.hidden = f.dataset.form !== open;
-    const opening = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-opening"));
-    if (opening) opening.hidden = !s.filed;
-    const empty = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-empty"));
-    if (empty) empty.hidden = s.filed;
     const box = /** @type {HTMLTextAreaElement | null} */ (pane.querySelector(".tk-row textarea"));
     if (box) {
-      const asks = open === "change" && box.dataset.change ? box.dataset.change : box.dataset.ask;
+      const asks = box.dataset.ask;
       box.placeholder = asks;
       box.setAttribute("aria-label", asks);
       box.value = s.draft;
@@ -382,12 +359,12 @@ function page(deps) {
     const thread = pane.querySelector(".tk-thread");
     if (thread && atEnd) thread.scrollTop = thread.scrollHeight;
     if (focused === "TEXTAREA" && box) box.focus();
-    const input = open && open !== "change" ? pane.querySelector('[data-form="' + open + '"] input') : null;
+    const input = open ? pane.querySelector('[data-form="' + open + '"] input') : null;
     if (input) /** @type {HTMLInputElement} */ (input).focus();
     busy();
   }
   createEffect(
-    () => [s.chat, s.open, s.filed, s.said, pending(), s.files.length],
+    () => [s.chat, s.open, s.said, pending(), s.files.length],
     () => draw(),
   );
 
@@ -407,16 +384,6 @@ function page(deps) {
       d.said = said;
     });
     flush();
-  }
-
-  // A link followed inside the frame would leave its session behind, and
-  // no other page lets itself be framed: each opens in a tab of its own.
-  function framed(within) {
-    if (!frame || !within) return;
-    for (const a of within.querySelectorAll("a")) {
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-    }
   }
 
   // Whether the page still waits for a part of a full view.
@@ -440,8 +407,6 @@ function page(deps) {
   // on it. A part from a first view never replaces one a full view drew
   // (`Swap.part` keeps it).
   function part(name, markup) {
-    // Once signed out in the frame, nothing more is drawn over that.
-    if (frame && !signedIn()) return;
     restore();
     if (name === "chat") {
       const fresh = Swap.nodes(markup).firstElementChild;
@@ -460,7 +425,6 @@ function page(deps) {
     });
     busy();
     retime(fresh, clock());
-    framed(fresh);
     if (name === "progress") showStatus();
     if (name === "logbook") {
       const tab = root.querySelector('.tk-switch [data-show="logbook"]');
@@ -489,22 +453,13 @@ function page(deps) {
     root.replaceChildren(/** @type {Node} */ (html`<p class="tk-error" role="alert">${message}</p>`));
   }
   function restore() {
-    if (!kept || (frame && !signedIn())) return;
+    if (!kept) return;
     root.replaceChildren(...kept);
     kept = null;
   }
 
-  // The session ended: in the frame the wizard's page shows its sign-in,
-  // and this page keeps nothing of it.
-  function signedOut() {
-    session.actions.end();
-    unfollow();
-    if (frame) deps.parent.postMessage({ signed_out: true }, parent);
-    fail(SIGNED_OUT.message);
-  }
-
   // Follows the ticket's stream (kit/stream.js), in a root of its own so a
-  // sign-out ends it. The server sends each part as HTML in an event of its
+  // refusal ends it. The server sends each part as HTML in an event of its
   // name, the first view at once, and `failed` when it could not build the
   // first. The kit connects again when the stream ends or breaks, slower
   // each time, and ends it on a refusal (industry-ticket.wire.js). A
@@ -514,14 +469,13 @@ function page(deps) {
     unfollow();
     createRoot((dispose) => {
       following = dispose;
-      const live = stream(base + "/events" + q, { ...events(frame), on: onEvent });
+      const live = stream(base + "/events", { ...events(), on: onEvent });
       createEffect(
         () => live.error(),
         (e) => {
           const { status, data } = /** @type {{ status?: number, data?: unknown }} */ (e || {});
           if (!status) return;
-          if (frame && status === 401) signedOut();
-          else if (status < 500) {
+          if (status < 500) {
             unfollow();
             fail(refusal(status, data));
           } else if (!s.shown) fail(refusal(status, data));
@@ -538,8 +492,7 @@ function page(deps) {
   // One event of the stream, its data read as JSON by the kit: one that does
   // not read never comes here.
   function onEvent(e) {
-    if (e.type === "signed_out") signedOut();
-    else if (PARTS.includes(e.type)) {
+    if (PARTS.includes(e.type)) {
       if (typeof e.data === "string") part(e.type, e.data);
     } else if (e.type === "failed" && !s.shown) fail((e.data && e.data.error) || "The ticket could not be read.");
   }
@@ -568,24 +521,13 @@ function page(deps) {
         st.files.splice(Number(d.unattach), 1);
       });
       flush();
-    } else if (d.save !== undefined) walk("/change", { row: Number(d.save) }, b.textContent);
-    else if (d.log !== undefined) openLog(Number(d.log), d.text || "", d.mine !== undefined);
+    } else if (d.log !== undefined) openLog(Number(d.log), d.text || "", d.mine !== undefined);
   }
 
   function submitted(form) {
     const input = form.querySelector("input");
     const reason = input ? input.value : "";
     if (form.dataset.form === "hold") press({ kind: "hold", reason }, "Hold");
-    else if (form.dataset.form === "withdraw") {
-      if (!reason.trim()) {
-        set((d) => {
-          d.said = "Say why you withdraw it.";
-        });
-        flush();
-        return;
-      }
-      walk("/withdraw", { reason: reason.trim() }, WITHDRAW);
-    }
   }
 
   // The skeleton is the server's (ticket.html); its switch, the status
@@ -659,36 +601,6 @@ function page(deps) {
       send();
     }
   });
-  if (!frame) {
-    follow();
-    return { state: s, press, say };
-  }
-
-  // ---- in the wizard's frame ----
-
-  // Fail closed: without the wizard's origin there is no one to take a
-  // session from.
-  if (!isOrigin(parent) || !deps.parent) {
-    fail("This page opens only in the ticket wizard.");
-    return { state: s, press, say };
-  }
-  // The session is taken from the wizard's page that framed this one, and
-  // only from it.
-  deps.listen((event) => {
-    if (event.origin !== parent || event.source !== deps.parent) return;
-    const data = event.data;
-    if (!data || typeof data !== "object" || typeof data.session !== "string" || !data.session) return;
-    const first = !signedIn();
-    session.actions.set(data.session);
-    if (data.filed === true) {
-      set((d) => {
-        d.filed = true;
-      });
-    }
-    // The session lands before the stream reads it.
-    flush();
-    if (first) follow();
-  });
-  deps.parent.postMessage({ ready: true }, parent);
-  return { state: s, press, say, walk };
+  follow();
+  return { state: s, press, say };
 }

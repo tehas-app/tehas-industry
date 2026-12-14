@@ -58,10 +58,10 @@ async fn past_the_deadline_a_kept_token_is_not_answered() {
 #[tokio::test]
 async fn past_the_deadline_a_given_token_is_not_answered() {
     let r = rig(|_| {});
-    let given = Token::new(Secret::new("ghs_givenbythewizard"), from_now(3600));
-    r.keyring.give(PersonKey::new("wizard"), given, Scope::Read);
+    let given = Token::new(Secret::new("ghs_givenbyanother"), from_now(3600));
+    r.keyring.give(PersonKey::new("given"), given, Scope::Read);
     let past = r.site.until(from_now(-5));
-    let answer = token_of_view(&r.site, past, Actor::Given(PersonKey::new("wizard"))).await;
+    let answer = token_of_view(&r.site, past, Actor::Given(PersonKey::new("given"))).await;
     assert_eq!(answer, Err(timeout()));
     assert_eq!(r.requests(), 0);
     assert_eq!(r.told(), 0, "a timeout signs nobody out");

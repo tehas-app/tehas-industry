@@ -393,6 +393,17 @@ mod tests {
             "tehas-dispatch.timer tehas-dispatch.path \
              tehas-preview.timer tehas-preview-sweep.timer"
         );
+        // The shell case's own values, with previews spelled "1": the old
+        // energy setting still enables nothing.
+        assert_eq!(
+            units(&[
+                ("TEHAS_DOMAIN", "widget.test"),
+                ("TEHAS_PREVIEWS", "1"),
+                ("TEHAS_ENERGY", "on"),
+            ],),
+            "tehas-dispatch.timer tehas-dispatch.path \
+             tehas-preview.timer tehas-preview-sweep.timer"
+        );
     }
 
     #[test]
@@ -408,9 +419,12 @@ mod tests {
     #[test]
     fn a_first_install_enables_the_plugins_gate() {
         let base = "tehas-dispatch.timer tehas-dispatch.path";
-        assert_eq!(units(&[("TEHAS_PLUGIN", "on")]), base);
-        let on = [("TEHAS_PLUGIN", "on"), ("TEHAS_TEST_FEATURES", "plugins")];
-        assert_eq!(units(&on), format!("{base} tehas-plugin-gate.service"));
+        // The switch alone turns the feature on in a release.
+        assert_eq!(
+            units(&[("TEHAS_PLUGIN", "on")]),
+            format!("{base} tehas-plugin-gate.service")
+        );
+        assert_eq!(units(&[("TEHAS_PLUGIN", "off")]), base);
     }
 
     fn get(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> String {
@@ -456,9 +470,17 @@ mod tests {
             ),
             adapter
         );
-        // A release holds plugins off: its switch on with no test variable
-        // installs no gate, and the adapter stays.
-        assert_eq!(featured(root, &get(&[("TEHAS_PLUGIN", "on")])), adapter);
+        // The switch alone turns plugins on in a release: the gate's
+        // program and unit join what is installed.
+        assert_eq!(
+            featured(root, &get(&[("TEHAS_PLUGIN", "on")])),
+            [
+                "program tehas-plugin-gate",
+                "program tehas-adapter",
+                "file libexec/adapter/adapter.wasm",
+                "unit tehas-plugin-gate.service"
+            ]
+        );
         // The adapter's selector given a value turns it off: nothing for it.
         assert!(featured(root, &get(&[("TEHAS_ADAPTER", "on")])).is_empty());
         // On, the gate's program and unit are installed.

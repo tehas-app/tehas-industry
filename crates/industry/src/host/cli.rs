@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use industry_host::creds::{self, elevate, elevate_annex, elevate_wizard, elevate_workshop};
+use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -90,8 +90,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run that died left. status says what holds the industry.
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, workshop create, wizard
-  create and annex apply as root with millwright's";
+  run as industry with that factory's secrets, workshop create and annex
+  apply as root with millwright's";
 
 // The statuses the host commands end with, named: 1, 64, 77 and 78, the
 // same statuses as the binary's own in main.rs, with the meanings
@@ -159,9 +159,19 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_workshop)
 }
 
-/// `wizard create` on a host init set up: run as root, without `--repo`.
-fn wizard(rest: &[String]) -> Option<ExitCode> {
-    as_root(rest, elevate_wizard)
+/// What `industry wizard create` answers, whatever follows it: 2.1 removed
+/// the ticket wizard (#2745), and a script of a 2.0 host that still runs
+/// the command learns why it fails. Deprecated: this answer is for removal
+/// in v3.0, when the command is unknown as any other.
+const WIZARD_REMOVED: &str = "wizard create: the ticket wizard was removed in industry 2.1, \
+    and there is nothing to create; Obeya files tickets \
+    (deploy/README.md, \"The ticket wizard from 2.0\")";
+
+/// `industry wizard create`: [`WIZARD_REMOVED`] and a failure. Deprecated:
+/// for removal in v3.0.
+fn wizard_removed() -> ExitCode {
+    say(WIZARD_REMOVED);
+    ExitCode::from(EX_FAILED)
 }
 
 /// `annex apply [<name>]` on a host init set up: run as root, without
@@ -1273,7 +1283,9 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        "wizard" => return wizard(rest),
+        "wizard" if rest.first().map(String::as_str) == Some("create") => {
+            return Some(wizard_removed());
+        }
         "annex" => return annex(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
@@ -1315,6 +1327,28 @@ mod tests {
     }
 
     const LINK: &str = "factories is a symbolic link";
+
+    /// The removed wizard's command answers that it was removed, and fails,
+    /// with the 2.0 flags or without them. Deprecated: for removal in v3.0.
+    #[test]
+    fn wizard_create_says_the_wizard_was_removed_and_fails() {
+        for args in [
+            &["wizard", "create"][..],
+            &["wizard", "create", "--repo", "r", "--secrets", "s"],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = main(&args);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", Some(ExitCode::from(EX_FAILED))),
+                "{args:?}"
+            );
+            assert_eq!(said, [WIZARD_REMOVED], "{args:?}");
+        }
+        assert!(WIZARD_REMOVED.contains("removed in industry 2.1"));
+    }
 
     /// `run` on the host as root sees it, init's answers kept, and what it
     /// said.

@@ -1,6 +1,6 @@
-//! `cargo xtask web`: the scripts and styles of the workshop and the wizard
-//! get names that hold a hash of their bytes, written to a
-//! generated `assets.rs` in each crate that its pages and server read. A changed file gets a new name, so the server can let a
+//! `cargo xtask web`: the scripts and styles of the workshop get names that
+//! hold a hash of their bytes, written to a generated `assets.rs` in the
+//! crate that its pages and server read. A changed file gets a new name, so the server can let a
 //! browser keep every file for good, and a page never runs a stale script.
 //!
 //! The scripts are JavaScript modules that import each other by relative
@@ -125,40 +125,8 @@ pub const WORKSHOP: Target = Target {
     ],
 };
 
-/// The workshop's helpers, its one-off reads through the kit's feed, and
-/// industry's additions to the theme, which the wizard's pages share. Its
-/// scripts import the
-/// helpers from the repository's root
-/// (`../../../crates/workshop/assets/kit.js`), so a browser asks for them
-/// at their path in the repository, from `/assets/` as from anywhere.
-pub const HELPERS: Source = Source {
-    dir: WORKSHOP_ASSETS,
-    only: &["kit.js", "industry-ask.render.js", "theme-industry.css"],
-    pick: &[],
-    keep_path: true,
-};
-
-/// The wizard serves under `/assets/` its own files, the theme, the
-/// workshop's files its page shares and the kit.
-pub const WIZARD: Target = Target {
-    generated: "crates/wizard/src/assets.rs",
-    prefix: "/assets/",
-    sources: &[
-        Source {
-            dir: "crates/wizard/assets",
-            only: &[],
-            pick: &[],
-            keep_path: false,
-        },
-        HELPERS,
-        THEME,
-        KIT,
-        SOLID,
-    ],
-};
-
 /// Every generated file `cargo xtask web` writes.
-pub const TARGETS: [Target; 2] = [WORKSHOP, WIZARD];
+pub const TARGETS: [Target; 1] = [WORKSHOP];
 
 /// One file a page loads: its name, the folder it lies in, the path
 /// `include_bytes!` reads it by from the generated file, and its bytes.
@@ -560,7 +528,7 @@ pub fn read_assets(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 }
 
 /// `to` as a path from the folder `from`, both from the repository's root:
-/// `crates/workshop/assets` from `crates/wizard/src` is
+/// `crates/workshop/assets` from `crates/other/src` is
 /// `../../workshop/assets`.
 pub fn relative(from: &str, to: &str) -> String {
     let from: Vec<&str> = from.split('/').filter(|p| !p.is_empty()).collect();

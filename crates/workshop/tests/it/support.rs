@@ -10,8 +10,7 @@ use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 pub const FACTORY: &str = "acme-web";
 pub const REPO: &str = "acme/acme-web";
 pub const LANDING: &str = "industry.example.org";
-/// A factory the workshop knows, which Obeya is not on for and whose
-/// dashboard does not show the wizard.
+/// A factory the workshop knows, which Obeya is not on for.
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
@@ -30,8 +29,6 @@ pub fn obeya_keys() -> AnnexKeys {
         .with_key("obeya".into(), OBEYA_KEY.into())
         .with_grants("obeya".into(), person_grants())
 }
-pub const WIZARD: &str = "http://wizard.tehas";
-pub const WIZARD_KEY: &str = "wizard-key-not-real";
 
 /// Stands in for the session: keeps what it is handed.
 #[derive(Default)]

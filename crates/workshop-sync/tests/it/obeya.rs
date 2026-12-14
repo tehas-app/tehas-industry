@@ -869,7 +869,7 @@ fn an_epics_address_is_its_new_parts_neighbour() {
 }
 
 #[test]
-fn obeyas_drafts_are_kept_apart_from_the_wizards() {
+fn obeyas_drafts_are_kept_apart_from_each_other() {
     assert_eq!(obeya::draft_id("d1", None), "obeya-p-d1");
     assert_eq!(obeya::draft_id("d1", Some(3)), "obeya-s3-d1");
     assert!(obeya::draft_id(&"x".repeat(48), Some(10)).len() <= 64);

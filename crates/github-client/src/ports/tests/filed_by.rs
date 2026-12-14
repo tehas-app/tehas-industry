@@ -1,8 +1,8 @@
 //! `Tickets::filed_by` on GitHub (I4 slice 20b), over replays: the
 //! account's login by its id, then REST's list of the issues it opened,
-//! newest first, page by page until one older than the time asked. The
-//! ticket wizard asks it when a press's answer was lost, to find the issue
-//! that press made. tehas-ports holds no law of `filed_by` itself, so the
+//! newest first, page by page until one older than the time asked. Obeya's
+//! filing asks it when a press's answer was lost, to find the issue that
+//! press made. tehas-ports holds no law of `filed_by` itself, so the
 //! list's law runs over it: `lists::past_the_bound_is_unread`.
 
 use std::time::{Duration, Instant};
