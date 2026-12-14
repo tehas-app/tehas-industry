@@ -481,8 +481,8 @@ mod tests {
     }
 
     /// The kit's words with the adapter upstream's word taken out: the
-    /// fixture of a kit that keeps the upstream closed, as the vendored kit
-    /// did before v2.1.0-beta.3.
+    /// fixture of a kit that keeps the upstream closed, as every kit did
+    /// before its words listed the upstream.
     fn closed() -> Vec<&'static str> {
         provision::kit_words()
             .into_iter()
