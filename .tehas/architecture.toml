@@ -1017,3 +1017,35 @@ files = ["crates/workshop/assets/*.model.js"]
 comment = "//"
 max = 5
 why = "5 at #2745, unchanged: the scope drops the ticket wizard's models, gone with its crate; the places counted are the workshop's, the same. Before: 5 at the move to v3, measured, a floor: industry-ticket.model.js has two new Date() and industry-chat-talk.model.js has two, each to format the time from the nowMs the model is given, which R13 answers by taking the clock from outside (a pure formatter over a broken-out date, or the parts page passes). The fifth is HIDE_KEY in industry-ticket.model.js: its name holds tehas. as text, a key named for the tehas ticket page, not a call. The models read no document, window, storage or fetch. The front-end clean-up (tehas-industry#2374) takes these to 0. The aim: 0."
+
+# std5 (tehas-standard std5/coding.md R11, R13): the three checks std5
+# adds. Their counts at the move are departures held as ratchets.
+
+[[check]]
+id = "kit-dom-outside-render"
+rule = "R11"
+what = "std5 R11: a page draws only in its render files and the kit: no createElement, appendChild, insertBefore, replaceChildren, .append(, .prepend(, .style. or setAttribute( elsewhere"
+pattern = '''\b(createElement|createElementNS|appendChild|insertBefore|replaceChildren|setAttribute)\s*\(|\.(append|prepend)\s*\(|\.style\.'''
+files = ["crates/workshop/assets/*.js"]
+allowed = ["crates/workshop/assets/*.render.js", "crates/workshop/assets/kit.js"]
+comment = "//"
+max = 44
+why = "At the std5 move (v2.2.0-alpha.1), measured: milestones.js draws its page by hand (34), chat.js (7), landing.js (2) and swap.js (1). The workshop's own kit.js holds the page helpers the pages share and is allowed, as kit-raw-html allows it. The front-end clean-up (tehas-industry#2374) moves these draws into render files; a ratchet that only falls."
+
+[[check]]
+id = "model-imports"
+rule = "R13"
+what = "std5 R13: a model or pure module imports only models and pure modules, so it is pure through every import"
+standard = "js-inward"
+files = ["crates/workshop/assets/*.model.js", "crates/workshop/assets/*.pure.js"]
+only = ["crates/workshop/assets/*.model.js", "crates/workshop/assets/*.pure.js"]
+max = 0
+
+[[check]]
+id = "model-property-test"
+rule = "R13"
+what = "std5 R13: every model and pure module has a property test (fast-check, crates/workshop/tests/fast_check.mjs)"
+standard = "js-property-test"
+files = ["crates/workshop/assets/*.model.js", "crates/workshop/assets/*.pure.js"]
+only = ["crates/workshop/tests/*.test.mjs"]
+max = 0

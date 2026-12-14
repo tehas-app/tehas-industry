@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
-"""The architecture test: the mechanical checks of tehas-standard v2, v3 and std4.
+"""The architecture test: the mechanical checks of tehas-standard v2, v3, std4 and std5.
 
     scripts/architecture.py [--config FILE] [--base REF] [--summary FILE] [--root DIR] [--force]
 
 The rules are tehas-standard's coding standard
 (https://github.com/tehas-app/tehas-standard: `v2/coding.md` sections 4
-and 5, `v3/coding.md` and `std4/coding.md` sections 4 and 5,
-`std4/architecture-script.md`). This
+and 5, `v3/coding.md`, `std4/coding.md` and `std5/coding.md` sections 4
+and 5, `std5/architecture-script.md`). This
 script is one file, the same in every repository that follows v2 or later:
 tehas-standard's `tools/architecture.py`, copied byte for byte to
 `scripts/architecture.py`, its sha256 the one in
@@ -86,25 +86,29 @@ and a symlink are refused. `[platform]` names the toolchains, each at a
 major the standard allows; the other tables of `tehas.toml` have other
 owners. Both files are read once.
 
-The versions this script knows are the majors `v1`, `v2`, `v3` and
-`std4`, and every minor of v2, v3 and std4: `vN.M` or `stdN.M`, M a whole
-number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for the
-living lines v3 and std4, whose first stamps are `v3.0` and `std4.0`
+The versions this script knows are the majors `v1`, `v2`, `v3`, `std4`
+and `std5`, and every minor of v2, v3, std4 and std5: `vN.M` or `stdN.M`, M
+a whole number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for
+the living lines v3, std4 and std5, whose first stamps are `v3.0`, `std4.0`
+and `std5.0`
 (`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has no minors. From std4
 a major is named `stdN`, never `vN`, so a version of the standard is not
 read as a product's release: `v4` is refused, naming `std4`. `std2` and
 `std3` are read as `v2` and `v3`, the same lines, and `AGENTS.md` may
 name either spelling. They are ordered by number (`v2.9` < `v2.10` <
-`v3` < `std4`). A later major (`std5`, `std5.1`) is refused by name:
-this script is tehas-standard std4, and std5 brings its own. std4 adds
-no mechanical check: its rules run in the release gate and in review, so
-a repository at std4 is checked as one at v3. A minor is enforced as its major, with what each
+`v3` < `std4` < `std5`). A later major (`std6`, `std6.1`) is refused by
+name: this script is tehas-standard std5, and std6 brings its own. std4
+adds no mechanical check: its rules run in the release gate and in
+review, so a repository at std4 is checked as one at v3. std5 requires
+three more checks where they apply (std5/coding.md R11, R13):
+`kit-dom-outside-render`, `model-imports` and `model-property-test`. A minor is enforced as its major, with what each
 version up to it adds (`REQUIRED`); a minor that adds a check comes with
 the script of its tag, which the `architecture` job holds by its sha256.
 The checks run at `v2` and every later version, in order:
 
 - from v2, a check's `rule` is one of its version's rules: R1 to R10 at
-  v2 and its minors, R1 to R14 at v3, std4 and their minors. A rule the version
+  v2 and its minors, R1 to R14 at v3 and std4, R1 to R16 at std5, and their
+  minors. A rule the version
   does not have is refused by name.
 - from v3, `architecture.toml` holds R11 to R14's checks where they apply
   (`REQUIRED`), each a `[[check]]` under its rule, at any `max` with a
@@ -189,7 +193,7 @@ Exit codes: 0 every check holds or the test is skipped, 1 a check fails, 2 the c
 the repository cannot be read. Needs python3 (3.11 or later) and git. No
 network.
 """
-# tehas-standard std4
+# tehas-standard std5
 
 import argparse
 import datetime
@@ -236,11 +240,11 @@ PROFILE = re.compile(r"[a-z][a-z0-9-]*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STANDARD_KEYS = {"url", "version", "stamp"}
 STANDARD_URL = "https://github.com/tehas-app/tehas-standard"  # the standard this script checks
-PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std4
-SCRIPT = "std4"  # this script's tag: the highest major it knows
-STANDARDS = ("v1", "v2", "v3", "std4")  # the majors it knows, in order
-MINORED = ("v2", "v3", "std4")  # the majors whose minors (v2.1, v3.1, std4.1, ...) it knows
-RULES = {"v2": 10, "v3": 14, "std4": 14}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule)
+PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std5
+SCRIPT = "std5"  # this script's tag: the highest major it knows
+STANDARDS = ("v1", "v2", "v3", "std4", "std5")  # the majors it knows, in order
+MINORED = ("v2", "v3", "std4", "std5")  # the majors whose minors (v2.1, v3.1, std4.1, std5.1, ...) it knows
+RULES = {"v2": 10, "v3": 14, "std4": 14, "std5": 16}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule), R1 to R16 (std5 files R15 and R16's checks under them)
 ENFORCED = "v2"  # the lowest standard whose checks run; every later one runs them too
 VERSION = re.compile(r"(v|std)([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")  # vN before std4, stdN from it
 STD_FROM = 4  # majors from here are named stdN, never vN, so a version of the
@@ -277,6 +281,13 @@ REQUIRED = {
         ("sh-escape", "R12", "shell"),
         ("model-pure", "R13", "web or plugin"),
         ("plugin-provider", "R14", "plugin"),
+    ),
+    # std5/coding.md: a model pure through every import, its property test,
+    # and a view drawn only in render files (tehas-app/tehas-standard#128)
+    "std5": (
+        ("kit-dom-outside-render", "R11", "web"),
+        ("model-imports", "R13", "web or plugin"),
+        ("model-property-test", "R13", "web or plugin"),
     ),
 }
 # Where a requirement applies, by the tracked files' extensions. Files under
@@ -968,6 +979,25 @@ def cargo_deps(path, text, entry, read=None):
     return hits
 
 
+def js_property_test(path, text, entry, read=None, files=()):
+    """A model or pure module that no test names (std5 R13,
+    `model-property-test`): one place, at its first line, unless a file
+    matching the check's `only` globs (the test files) names the module's
+    file name and imports the pinned property-based testing library,
+    fast-check: by its package name, or by a specifier naming a vendored
+    copy or a wrapper of it (`./fast_check.mjs`)."""
+    tests = [glob_re(g) for g in entry["only"]]
+    name = posixpath.basename(path)
+    stem = name.split(".")[0]
+    for f in files:
+        if f == path or not matches_any(f, tests):
+            continue
+        t = read(f) if read else None
+        if t and re.search(r"""(from|import|require\s*\()\s*\(?\s*["'][^"']*fast[-_]check[^"']*["']""", t) and (name in t or re.search(rf"\b{re.escape(stem)}\.(model|pure)\b", t)):
+            return []
+    return [(1, text.split("\n", 1)[0])]
+
+
 STANDARD_PATTERNS = {
     "rust-untyped-signature": {"count": rust_untyped_signature},
     "rust-untyped-field": {"count": rust_untyped_field},
@@ -975,6 +1005,7 @@ STANDARD_PATTERNS = {
     "rust-inward": {"count": rust_inward, "only": True},
     "js-inward": {"count": js_inward, "only": True},
     "cargo-deps": {"count": cargo_deps, "only": True},
+    "js-property-test": {"count": js_property_test, "only": True, "files": True},
 }
 
 
@@ -995,8 +1026,9 @@ def count(entry, files, read):
         if by_list:
             # shown as written, not as the standard read it
             lines = text.split("\n")
+            found = by_list(path, text, entry, read, files) if std.get("files") else by_list(path, text, entry, read)
             hits += [(path, n, shown((lines[n - 1] if 0 < n <= len(lines) else line).strip()))
-                     for n, line in by_list(path, text, entry, read)]
+                     for n, line in found]
             continue
         for n, line in units(text, entry):
             if pattern.search(line):

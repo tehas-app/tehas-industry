@@ -2,7 +2,7 @@
 # owner; [standard] and [platform] are scripts/architecture.py's for now.
 [standard]
 url = "https://github.com/tehas-app/tehas-standard"
-version = "std4"
+version = "std5"
 
 # The toolchains this repository builds or checks with, at the majors the
 # standard allows. List only the ones the repository uses.
@@ -30,5 +30,5 @@ profiles = []
 "prototype/oracle/kit/scenario.js" = "8197de794f566eebdfcde15efd6c27842d17f483773935a5d96e890b9dc9cbe5"
 "prototype/oracle/kit/serve.js" = "dd6e1f4c09c485dd4fa79bff3afaf3927ddfd11427363e7209538d95733ac680"
 "prototype/oracle/kit/types.js" = "33d2072c48ee3859c13c04e2c156ef270a871aa30ca5d42f5e716310c33fb8c6"
-"scripts/architecture.py" = "1b9ccd939e121564b18ea315e4816a4b625265677ba23dcab0447ea4cafee9ee"
-"scripts/architecture_test.py" = "2ba94f661b81bb5c19671a0c33bbbe8e5f31d4ad684595a59b2cf48537a5f5a3"
+"scripts/architecture.py" = "a18e4dff34468ccb1762b2e0c76940de35c85013c4005502eccefd472e361907"
+"scripts/architecture_test.py" = "425fdb769f33b0e1724eb77ca10b2460b47a7aa664371a0f811afd98c0eba8eb"
