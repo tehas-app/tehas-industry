@@ -4,6 +4,13 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.1 (2026-12-14)
+
+The first 2.2 alpha, cut from v2.1.0-beta.5 to prepare 2.2's work: it carries the 2.1 line as at v2.1.0-beta.5 and only these two changes, and is brought up to date with v2.1.0 when that final is out. Like a beta, it goes on a test host only, named by its tag.
+
+- The repository follows tehas-standard std5 (`.tehas/tehas.toml`, `version = "std5"`) with std5's architecture script; std5's three checks join `.tehas/architecture.toml`: `kit-dom-outside-render` at 44 (four workshop pages draw by hand; tehas-app/tehas-industry#2374 moves them), `model-imports` and `model-property-test` at 0.
+- The repository keeps jigs (tehas-standard std5 repository.md §10): `.tehas/jigs/jigs.toml` names the standard's jigs, binary, contract, feature, record, port and jig, and `tehas-jig check` (tehas-jig 0.4.0) holds what they write to their specs. No product code changes. (tehas-app/tehas-industry#2761)
+
 ## v2.1.0-beta.5 (2026-12-14)
 
 The fifth 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.5`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.5 kit, and it carries everything on the v2.1 line since v2.1.0-beta.4.
