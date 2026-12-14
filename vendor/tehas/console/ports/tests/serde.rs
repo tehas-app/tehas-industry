@@ -1014,6 +1014,9 @@ fn tickets_read_back() {
         carrying_any: vec![Mark::State(State::Running), Mark::Epic],
         kind: Some(Kind::Feature),
         target: Some(TargetId::new("t")),
+        blocker: Some(TicketKey::Number(nz(7))),
+        part: Some(TicketKey::Key(KeyText::new("part-1").unwrap())),
+        mention: Some(TicketKey::Number(nz(9))),
     });
     round(NewTicket {
         title: "new".into(),

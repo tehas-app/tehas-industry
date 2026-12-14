@@ -594,7 +594,7 @@ mod tests {
         let library = fs::read_to_string(host.join(LIBRARY)).unwrap();
         let dts = fs::read_to_string(host.join(TYPES)).unwrap();
         assert_eq!(types(&library, &dts), Vec::<String>::new());
-        assert_eq!(declared(&dts).len(), 41);
+        assert_eq!(declared(&dts).len(), 43);
     }
 
     /// The helpers Solid 2's compiler imports from `@solidjs/web` for a
@@ -622,7 +622,7 @@ mod tests {
         ] {
             assert!(exported.iter().any(|e| e == name), "{name}");
         }
-        assert_eq!(exported.len(), 41);
+        assert_eq!(exported.len(), 43);
     }
 
     /// The kit exports `mergeProps` for compiled views, which are not under
