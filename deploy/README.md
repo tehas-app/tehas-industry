@@ -2234,10 +2234,11 @@ them back in 2.1's names after it:
   have the host pull it now, as above.
 - Upgrade, with the names gone: the run goes through as step 1 shows.
 - Then write Obeya's settings in 2.1's names from what you took out, as
-  step 2 tells, and check your clone before the merge. Obeya is down from step 1 to step 5. Its own state,
-`/var/lib/tehas-obeya` in the container `obeya`, is kept throughout:
-turning the unit off and on again touches neither the container nor its
-state.
+  step 2 tells, and check your clone before the merge.
+
+Obeya is down from step 1 to step 5. Its own state, `/var/lib/tehas-obeya`
+in the container `obeya`, is kept throughout: turning the unit off and on
+again touches neither the container nor its state.
 
 The carry changes the checkout, which is the settings repository's copy:
 it takes `[obeya]`, `[obeya.limits]` and `[obeya.release]` out of
