@@ -1,0 +1,27 @@
+# {{ title | md }}
+
+Status: {{ status }}
+Date: {{ date }}.{% if issue is defined %} Issue {{ issue }}.{% endif %}
+
+
+{% if kind == "plan" %}
+**Goal:** TODO(jig): what this plan delivers, in a sentence or two.
+
+## Tasks
+
+| Task | What | Done when |
+| --- | --- | --- |
+| T1 | TODO(jig): the first task | TODO(jig): how a reviewer sees it is done |
+{% else %}
+## What and why
+
+TODO(jig): what this spec settles, and why now.
+
+## The design
+
+TODO(jig): the design, as decided.
+
+## Open
+
+None yet.
+{% endif %}

@@ -1,0 +1,117 @@
+{{ marker }}
+//! `Faulty`: wraps any `{{ name | pascal }}` and answers chosen calls with an
+//! error, for tests of the code that calls the port.
+
+#[allow(unused_imports)]
+use super::*;
+
+/// A method of `{{ name | pascal }}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum {{ name | pascal }}Op {
+{% for m in methods %}
+{% set p = m | split("|") | map("trim") | list %}
+    /// `{{ name | pascal }}::{{ p[0] }}`.
+    {{ p[0] | pascal }},
+{% endfor %}
+}
+
+#[derive(Debug, Clone)]
+struct Rule {
+    op: {{ name | pascal }}Op,
+    error: {{ error }},
+    skip: u32,
+    times: Option<u32>,
+}
+
+/// Wraps an implementation. A call whose rule matches answers the rule's
+/// error and does not reach the inner implementation; every other call does.
+#[derive(Debug, Clone)]
+pub struct Faulty<H> {
+    inner: H,
+    rules: Vec<Rule>,
+    calls: Vec<({{ name | pascal }}Op, u32)>,
+}
+
+impl<H> Faulty<H> {
+    /// A wrapper that fails nothing yet.
+    pub fn new(inner: H) -> Self {
+        Self {
+            inner,
+            rules: Vec::new(),
+            calls: Vec::new(),
+        }
+    }
+
+    /// Every call of `op` answers `error`.
+    pub fn fail(self, op: {{ name | pascal }}Op, error: {{ error }}) -> Self {
+        self.fail_after(op, 0, None, error)
+    }
+
+    /// After `skip` calls of `op` reach the inner implementation, the next
+    /// `times` calls (all of them for `None`) answer `error`. The first rule
+    /// that matches a call wins.
+    pub fn fail_after(
+        mut self,
+        op: {{ name | pascal }}Op,
+        skip: u32,
+        times: Option<u32>,
+        error: {{ error }},
+    ) -> Self {
+        self.rules.push(Rule {
+            op,
+            error,
+            skip,
+            times,
+        });
+        self
+    }
+
+    /// How many calls of `op` were made, failed ones included.
+    pub fn calls(&self, op: {{ name | pascal }}Op) -> u32 {
+        self.calls
+            .iter()
+            .find(|(o, _)| *o == op)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// The wrapped implementation.
+    pub fn inner(&self) -> &H {
+        &self.inner
+    }
+
+    /// The wrapped implementation, the wrapper gone.
+    pub fn into_inner(self) -> H {
+        self.inner
+    }
+
+    fn fault(&mut self, op: {{ name | pascal }}Op) -> Option<{{ error }}> {
+        let n = match self.calls.iter_mut().find(|(o, _)| *o == op) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.calls.push((op, 1));
+                1
+            }
+        };
+        self.rules
+            .iter()
+            .find(|r| r.op == op && n > r.skip && r.times.is_none_or(|t| n <= r.skip + t))
+            .map(|r| r.error.clone())
+    }
+}
+
+#[rustfmt::skip]
+impl<H: {{ name | pascal }}> {{ name | pascal }} for Faulty<H> {
+{% for m in methods %}
+{% set p = m | split("|") | map("trim") | list %}
+{% set args = (p[1] | split(",") | map("split", ":") | map("first") | map("trim") | list) if p[1] else [] %}
+    fn {{ p[0] }}(&mut self{{ (", " ~ p[1]) if p[1] else "" }}) -> Result<{{ p[2] }}, {{ error }}> {
+        if let Some(e) = self.fault({{ name | pascal }}Op::{{ p[0] | pascal }}) {
+            return Err(e);
+        }
+        self.inner.{{ p[0] }}({{ args | join(", ") }})
+    }
+{% endfor %}
+}

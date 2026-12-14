@@ -1,0 +1,17 @@
+{{ marker }}
+//! The `{{ name | pascal }}` port's trait. Its methods come from the spec.
+
+#[allow(unused_imports)]
+use super::*;
+
+{% for line in doc %}
+///{{ (" " ~ line) if line else "" }}
+{% endfor %}
+#[rustfmt::skip]
+pub trait {{ name | pascal }} {
+{% for m in methods %}
+{% set p = m | split("|") | map("trim") | list %}
+    /// {{ p[3][:1] | upper }}{{ p[3][1:] }}.
+    fn {{ p[0] }}(&mut self{{ (", " ~ p[1]) if p[1] else "" }}) -> Result<{{ p[2] }}, {{ error }}>;
+{% endfor %}
+}

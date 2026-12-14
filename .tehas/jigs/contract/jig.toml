@@ -1,0 +1,16 @@
+name = "contract"
+version = "1"
+use = "a JSON Schema in api/ for an object that crosses an external seam, with its first sample (std5 C2)"
+key = "name"
+
+# Both written once, then the author's: the shape is designed by a person;
+# the jig gives the header every schema of ours has, and the sample beside it.
+[[output]]
+kind = "scaffold"
+path = "api/{{ name }}.schema.json"
+template = "schema.json.j2"
+
+[[output]]
+kind = "scaffold"
+path = "api/{{ name }}.sample.json"
+template = "sample.json.j2"

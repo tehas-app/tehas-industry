@@ -1,0 +1,33 @@
+[fields.name]
+type = "ident"
+doc = "the port, snake case: the trait is its Pascal case, the wrapper's enum <Trait>Op"
+example = "harness"
+
+[fields.dir]
+type = "path"
+doc = "the module's folder, such as console/cycle/src/harness; the crate declares `mod <name>;` itself"
+example = "console/cycle/src/harness"
+
+[fields.doc]
+type = "list"
+of = "string"
+doc = "what the port is for, one item a line: the trait's doc comment"
+example = ["The agent program that works a cycle inside its container."]
+
+[fields.error]
+type = "string"
+doc = "the error type every method answers in Err; it must be Clone, and is written in mod.rs"
+example = "HarnessError"
+
+[fields.methods]
+type = "list"
+of = "string"
+doc = "each `<name> | <arguments> | <answer> | <what it does>`; the receiver is &mut self, the arguments as Rust writes them (no comma inside a type), the answer the Ok type"
+example = ["start | attempt: &Attempt | Start | the image and command line for an attempt", "features | | Features | what this harness can do"]
+
+[fields.laws]
+type = "list"
+of = "string"
+default = []
+doc = "each `<name>: <what every implementation keeps>`; one function each in laws.rs"
+example = ["a_start_names_an_image: every start names the image it runs"]

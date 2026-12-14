@@ -1,0 +1,22 @@
+[features.{{ name }}]
+state = {{ state | toml_str }}
+{% if default %}
+default = true
+{% endif %}
+description = {{ description | toml_str }}
+added = {{ added }}
+{% if retire_by is defined %}
+retire-by = {{ retire_by }}
+{% endif %}
+{% if why is defined %}
+why = {{ why | toml_str }}
+{% endif %}
+{% if removal is defined %}
+removal = {{ removal | toml_str }}
+{% endif %}
+{% if not seam %}
+seam = false
+{% endif %}
+{% if replaces is defined %}
+replaces = {{ replaces | toml_str }}
+{% endif %}

@@ -1,0 +1,37 @@
+[fields.name]
+type = "ident"
+doc = "the new jig's name, and its folder in .tehas/jigs/"
+example = "route"
+
+[fields.use]
+type = "string"
+doc = "what the jig writes, one line, for `list`"
+example = "an axum route's handler file under src/routes/"
+
+[fields.kind]
+type = "enum"
+values = ["generated", "scaffold"]
+default = "generated"
+doc = "its first output: generated (the jig's, never edited) or scaffold (written once, then the author's); add outputs and regions by hand"
+
+[fields.path]
+type = "string"
+doc = "where its first output goes, a template over the spec's fields, such as src/routes/{{ name }}.rs"
+example = "src/routes/{{ name }}.rs"
+
+[fields.comment]
+type = "string"
+default = "//"
+doc = "how a generated output's marker line starts: //, #, --"
+
+[fields.key]
+type = "ident"
+default = "name"
+doc = "the spec field that names each spec file; an ident field, made first"
+
+[fields.fields]
+type = "list"
+of = "string"
+default = []
+doc = "the spec's other fields, each `<field> | <type> | <what it is>`; a type is ident, string, bool, int, path, date, or `list of <type>`"
+example = ["handler | ident | the handler function", "methods | list of string | the HTTP methods it answers"]
