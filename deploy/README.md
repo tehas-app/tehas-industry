@@ -90,6 +90,20 @@ a factory on a release at or past the kit's tag: its create and upgrade
 stop with 78 while the pair is not named, a file does not read, or the
 certificate's key is none of the factory's `adapter_spki` pins.
 
+Where the certificate lives: a certificate named by a path inside the
+settings checkout is read from each reader's own copy of that checkout.
+Track the listener's certificate in the settings repository and name
+`adapter_cert`, and `adapter_cert_next` when set, by paths inside the
+checkout: the workshop's own clone, the host's checkout and every other
+reader then read the certificate they hold, with nothing to copy into a
+container by hand and nothing lost when a clone is refreshed. A name that
+leaves the checkout is refused. An absolute path is still taken, read
+from the host's filesystem alone, so a certificate kept outside the
+checkout serves the host's gateway and nothing else. The key,
+`adapter_cert_key`, is named by an absolute path alone: a private key
+never enters a container, a clone or the settings repository, and the
+load reads no key.
+
 The workshop and millwright are refused by the settings while their pool
 has no servers.
 
