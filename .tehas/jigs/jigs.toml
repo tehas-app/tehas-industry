@@ -1,0 +1,21 @@
+[jigs.binary]
+source = "std5"
+
+[jigs.contract]
+source = "std5"
+
+[jigs.feature]
+source = "std5"
+
+[jigs.record]
+source = "std5"
+
+[jigs.port]
+source = "std5"
+
+[jigs.jig]
+source = "std5"
+
+# The repository's own jigs, written by `tehas-jig new jig`.
+# @jig:begin jigs
+# @jig:end jigs
