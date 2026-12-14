@@ -7,7 +7,7 @@
   "required": ["corpus", "operations"],
   "additionalProperties": false,
   "properties": {
-    "corpus": {"const": 1},
+    "corpus": {"const": 2},
     "operations": {
       "type": "array",
       "minItems": 1,

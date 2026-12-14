@@ -103,8 +103,11 @@ fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Got<Vec<T
     Ok(all)
 }
 
-/// Does the filter take the item?
-fn takes(filter: &Filter, i: &super::state::ItemRec) -> bool {
+/// Does the filter take the item? The three shapes are read of the site:
+/// a blocker of the item's own waiting list, a part among the named
+/// ticket's parts, and a mention among the tickets the item's text
+/// names.
+fn takes(s: &State, filter: &Filter, i: &super::state::ItemRec) -> bool {
     filter.open.is_none_or(|o| i.open == o)
         && filter.carrying.iter().all(|m| i.marks.contains(m))
         && (filter.carrying_any.is_empty()
@@ -117,6 +120,20 @@ fn takes(filter: &Filter, i: &super::state::ItemRec) -> bool {
             .target
             .as_ref()
             .is_none_or(|t| i.target.as_ref() == Some(t))
+        && filter
+            .blocker
+            .as_ref()
+            .is_none_or(|b| i.blockers.contains(&Item::Ticket(b.clone())))
+        && filter.part.as_ref().is_none_or(|p| {
+            i.ticket.as_ref().is_some_and(|t| {
+                s.ticket_at(p)
+                    .is_some_and(|at| s.items[at].parts.contains(t))
+            })
+        })
+        && filter
+            .mention
+            .as_ref()
+            .is_none_or(|m| i.mentions.contains(m))
 }
 
 /// Newest `updated` first; ties in reverse list order, so the order is the
@@ -131,7 +148,7 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
 /// close it where ticket and blueprint are one item; none in a split world.
 fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Got<Vec<ClosedTicket>> {
     Ok(listed(s, |i| {
-        !i.open && i.closed.is_some_and(&when) && takes(filter, i)
+        !i.open && i.closed.is_some_and(&when) && takes(s, filter, i)
     })?
     .into_iter()
     .filter_map(|d| {
@@ -321,13 +338,13 @@ impl Tickets for Handle {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            whole(listed(s, |i| takes(filter, i))?, bound)
+            whole(listed(s, |i| takes(s, filter, i))?, bound)
         })
     }
 
     fn recent(&mut self, filter: &Filter, n: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = listed(s, |i| takes(filter, i))?;
+            let mut all = listed(s, |i| takes(s, filter, i))?;
             newest_first(&mut all, |d| d);
             Ok(first(all, n.get()))
         })
@@ -353,7 +370,7 @@ impl Tickets for Handle {
                     Outcome::Refused(Refusal::Unsupported)
                 });
             }
-            Ok(listed(s, |i| takes(filter, i))?.len() as u64)
+            Ok(listed(s, |i| takes(s, filter, i))?.len() as u64)
         })
     }
 

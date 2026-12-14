@@ -6,6 +6,12 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 - A host that runs Obeya on 2.0 now reaches 2.1 through `industry upgrade` (tehas-app/tehas-industry#2335): the rewrite module gained a carry, the upgrade plans its copy through it, and the new release's check of the copy the upgrade made in root's folder judges it carried and, once every gate has passed, writes the carried form into the settings checkout itself: `[obeya]` with its tables and the `obeya` line under `[workshop]` are taken out, each taken line quoted in what the run says, so the person writes the values back in `[annex.obeya]` and `[workshop] annexes` names from the run's own answer. A plain `industry settings check` stays strict: a tree handed to it, the checkout included, still refuses 2.0's names with the load's own sentences, and a checkout whose carried form would load nothing is refused with nothing written. The deploy guide's "Obeya from 2.0" lost the two steps that took the names out by hand: the upgrade, then writing the names back in 2.1's forms, is the path.
 
+## v2.1.0-beta.6 (2026-12-14)
+
+The sixth 2.1 beta, the feature complete one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.6`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-beta.5.
+
+- The vendored tehas kit moves to the factory's signed tehas v2.1.0-beta.6 release (tehas-app/tehas-industry#2764), whose feature words still list `adapter-upstream`: a create or an upgrade of a factory on 2.1 writes the upstream pair and no App key, and a factory below the kit's tag stays on the App key path, each proven on the kit's own words. The deploy guide and the contract name the factory release a host needs on the path before the client file rules.
+
 ## v2.1.0-beta.5 (2026-12-14)
 
 The fifth 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.5`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.5 kit, and it carries everything on the v2.1 line since v2.1.0-beta.4.

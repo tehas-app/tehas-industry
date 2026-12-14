@@ -895,6 +895,15 @@ interface outcome {
     kind: option<kind>,
     /// Tickets of this target.
     target: option<target-id>,
+    /// Tickets that wait on the named one: the items it blocks. These
+    /// are the tickets whose own blockers hold the named ticket.
+    blocker: option<ticket-key>,
+    /// Tickets that are parts of the named one: its parts. These are the
+    /// tickets whose parent is the named ticket.
+    part: option<ticket-key>,
+    /// Tickets whose text mentions the named one. What the site reads as
+    /// a mention of the ticket is the site's own.
+    mention: option<ticket-key>,
   }
 
   /// What a finish of a stopped cycle did.
@@ -1000,6 +1009,18 @@ interface outcome {
     %from: string,
     /// The title after.
     to: string,
+  }
+
+  /// What the host says of the one project this component serves. The
+  /// component builds its web words from these: the cite of an item, its
+  /// page, the page that files a ticket, the files a text links to on the
+  /// site's own store, and the meter. It holds them as the host gives
+  /// them, and reads no word of its own into one.
+  record instance-words {
+    /// The repository's owner, as the host spells it.
+    owner: string,
+    /// The repository's name, as the host spells it.
+    name: string,
   }
 
   /// What a number names where tickets, blueprints and changes share one
@@ -2343,6 +2364,9 @@ interface outcome {
     target: option<target-name>,
     /// Who filed it; None where the site names nobody.
     author: option<account>,
+    /// How its author stands to the project, as the site records it with
+    /// the item; None where the site does not say.
+    author-relation: option<relation>,
     /// The ticket it is a part of: P exactly when the `parts` read of P
     /// holds this ticket. None when it is a part of none.
     parent: option<ref-ticket-key>,
@@ -2672,8 +2696,17 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-release, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-release-id, posted-ticket-key, priority, proposal, proposal-part, proposed, realm, release, release-id, repo-path, report, rev, review-comment, revision, sign-in-state, standing, status, step, step-part, sum, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-release, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-release-id, posted-ticket-key, priority, proposal, proposal-part, proposed, realm, release, release-id, repo-path, report, rev, review-comment, revision, sign-in-state, standing, status, step, step-part, sum, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
+
+  /// The words of the one project this copy serves, named by the host
+  /// before the first handle opens. A host that names none keeps every
+  /// web word of the site answering unwired: an empty cite, no link,
+  /// the reserved new ticket link, no file named in a text, and no row
+  /// in the meter. A host names the project once; what it names a
+  /// second time changes nothing, and the words are held as it gives
+  /// them.
+  configure-instance: func(words: instance-words);
 
   /// The realms this site serves: a code host serves all three where
   /// issues and tickets come from its own tracker.
