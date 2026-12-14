@@ -1,5 +1,6 @@
-# on-2.0 after step 1 of deploy/README.md, "Obeya from 2.0": Obeya is off
-# everywhere and [obeya] is kept, so 2.0 turns its unit off.
+# on-2.0 with Obeya turned off everywhere on 2.0 and [obeya] kept, so
+# 2.0 turns its unit off: a state the tests hold beside the guide's (the
+# guide's carry leaves no [obeya] to turn off).
 
 [github]
 app_id = 123456

@@ -5662,18 +5662,20 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
 
 /// One state of deploy/README.md, "Obeya from 2.0", as a settings
 /// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
-/// industry.toml's flag, acme-api off by its own), `off` after step 1,
-/// `out` after step 2 and `on-2.1` after step 4. The gate's hop step
-/// holds the same trees to the released 2.0 program.
+/// industry.toml's flag, acme-api off by its own), `out` as the
+/// upgrade's carry leaves it, `on-2.1` after the guide's step 2, and
+/// `off` a 2.0 host with Obeya off everywhere and `[obeya]` kept. The
+/// gate's hop step holds the same trees to the released 2.0 program.
 fn hop(state: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/obeya-from-2.0")
         .join(state)
 }
 
-/// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
-/// kept): 2.1 refuses both with the sentences that name the guide, so a
-/// host on 2.0 that upgrades too early is told where to read. The two
+/// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
+/// 2.1 refuses both with the sentences that name the guide, so a tree
+/// that still holds 2.0's names is told where to read, before the carry
+/// or after it. The two
 /// files' lines are named in the one run (#2443): acme-api holds its own
 /// 2.0 flag in both states, and its sentence comes beside the others.
 #[test]
@@ -5726,9 +5728,10 @@ fn the_refusals_name_a_heading_of_the_deploy_guide() {
     }
 }
 
-/// After step 2, with 2.0's names out, 2.1 loads the settings as they are:
-/// Obeya off, no annex listed for any factory. So the upgrade, run by
-/// 2.0, passes its check, and a rollback to 2.0 reads them too.
+/// The form the upgrade carries to, with 2.0's names out: 2.1 loads the
+/// settings as they are, Obeya off, no annex listed for any factory. So
+/// the copy 2.0's program hands over passes the new release's check, and
+/// a rollback to 2.0 reads the carried checkout too.
 #[test]
 fn obeya_taken_out_loads_with_obeya_off() {
     let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
@@ -5740,7 +5743,8 @@ fn obeya_taken_out_loads_with_obeya_off() {
     }
 }
 
-/// After step 4, 2.1's names give Obeya what 2.0's meant on the same host:
+/// After the guide's step 2, 2.1's names give Obeya what 2.0's meant on the
+/// same host:
 /// the section, written out here as 2.0 loaded it, and acme-web alone,
 /// as acme-api's `obeya = false` became `annexes = []`.
 #[test]
