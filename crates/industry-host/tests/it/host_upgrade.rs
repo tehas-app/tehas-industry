@@ -336,11 +336,12 @@ fn the_new_releases_refusal_says_each_reason() {
     assert!(e.contains(why), "{e}");
 }
 
-/// A host whose settings still hold 2.0's `[obeya]` is refused by the new
-/// release's check, which reads no part of it (#2263): the upgrade says
-/// the check's sentence, changes nothing, and swaps no program. The
-/// sentence the fake check answers is this release's own load of the
-/// checkout, what 2.1's `settings check` prints before it exits 78.
+/// A host whose settings still hold 2.0's `[obeya]`, and whose check
+/// refuses anyway (#2263): the upgrade says the check's sentences,
+/// changes nothing, and swaps no program. The sentence the fake check
+/// answers is this release's own load of the checkout, the refusal the
+/// check keeps for any tree it is given by hand: it carries only the
+/// copy the upgrade itself made.
 #[test]
 fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     let (_r, l, h) = host();
@@ -371,12 +372,12 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     );
 }
 
-/// A host on 2.0 that took Obeya out before the upgrade (deploy/README.md,
-/// "Obeya from 2.0", steps 1 and 2): the settings hold neither of 2.0's
-/// names, and industry's secrets still hold 2.0's Obeya key. The upgrade
+/// A host whose settings hold neither of 2.0's names, the form the
+/// upgrade's carry leaves (deploy/README.md, "Obeya from 2.0"), and
+/// industry's secrets still hold 2.0's Obeya key. The upgrade
 /// goes through to the new release's units, nothing refuses or says the
 /// key, and the secrets are not written: the key stays as it is, as the
-/// guide's step 5 says. The settings are the guide's own state, the tree
+/// guide's step 3 says. The settings are the guide's own state, the tree
 /// the gate also holds to the released 2.0 program.
 #[test]
 fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {

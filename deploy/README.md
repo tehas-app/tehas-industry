@@ -1231,8 +1231,8 @@ then run `sudo industry upgrade --version vX.Y.Z --force` with the same
 version, which finishes the upgrade from whichever program is in place,
 and `sudo industry doctor` to see what runs.
 
-A host that runs Obeya on 2.0 takes Obeya out before it upgrades to 2.1:
-see "Obeya from 2.0".
+A host that runs Obeya on 2.0 upgrades with its names in place: the
+upgrade carries them out and says the lines it took. See "Obeya from 2.0".
 
 ### Skills from other repositories
 
@@ -2054,9 +2054,12 @@ Each 2.0 name has its 2.1 name:
   `obeya = true` is `annexes = ["obeya"]` and `obeya = false` is
   `annexes = []`.
 
-A host that runs Obeya on 2.0 takes Obeya out before `industry upgrade` and
-puts it back in 2.1's names after: "Obeya from 2.0" below gives the steps.
-A host whose settings hold neither 2.0 name upgrades as before.
+A host that runs Obeya on 2.0 upgrades with those names in place: the
+upgrade's check judges the settings with them taken out, the upgrade takes
+them out of the settings checkout itself once every gate has passed, and
+the person writes them back in 2.1's names after: "Obeya from 2.0" below
+gives the steps. A host whose settings hold neither 2.0 name upgrades as
+before.
 
 Obeya is released from its own repository, `tehas-app/tehas-annex-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
@@ -2210,11 +2213,22 @@ it out.
 Industry 2.0 writes Obeya's settings as `[obeya]` and `[workshop] obeya`;
 2.1 writes them as `[annex.obeya]` and `[workshop] annexes`. Neither reads
 the other's, and `industry upgrade` reads the settings with the release it
-runs from, then asks the new release to check them. So a host that runs
-Obeya on 2.0 takes Obeya out, upgrades, and puts it back in 2.1's names.
-Obeya is down from step 1 to step 7. Its own state, `/var/lib/tehas-obeya`
-in the container `obeya`, is kept throughout: turning the unit off and on
-again touches neither the container nor its state.
+runs from, then asks the new release to check them. The upgrade carries a
+host over: its check judges the copy 2.0 made with 2.0's names for Obeya
+taken out, and once every gate has passed, the upgrade writes that carried
+form into the settings checkout, saying the lines it took. So the host
+upgrades with Obeya's settings where they are, and writes them in 2.1's
+names after. Obeya is down from step 1 to step 5. Its own state,
+`/var/lib/tehas-obeya` in the container `obeya`, is kept throughout:
+turning the unit off and on again touches neither the container nor its
+state.
+
+The carry changes the checkout, which is the settings repository's copy:
+it takes `[obeya]`, `[obeya.limits]` and `[obeya.release]` out of
+`industry.toml`, and the `obeya` line under `[workshop]` out of
+`industry.toml` and of each `factory.toml`. Every line it took it quotes
+in what it says, so nothing is lost; the checkout's own git holds them
+too, until step 2 writes the values back in 2.1's names.
 
 Each step that changes the settings is a merge into the settings
 repository. After it, have the host pull it now and see that it did:
@@ -2224,44 +2238,29 @@ sudo systemctl start industry-pull.service
 sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
 ```
 
-1. Turn Obeya off, on 2.0. In `industry.toml`, and in each `factory.toml`
-   that has an `obeya` line under `[workshop]`, set `obeya = false`. Keep
-   `[obeya]` and its tables. Merge and pull, then:
-
-   ```
-   sudo industry obeya create
-   ```
-
-   With Obeya off for every factory, it turns Obeya's unit off and removes
-   its record of what was applied.
-
-2. Take 2.0's names out, still on 2.0. Delete `[obeya]`, `[obeya.limits]`
-   and `[obeya.release]` from `industry.toml`, and the `obeya` line under
-   `[workshop]` in `industry.toml` and in each `factory.toml` (a
-   `[workshop]` table left empty may go too). Keep Obeya's public key file.
-   Keep a copy of the deleted lines, and of which files said `true` before
-   step 1 and which said `false`, for step 4. Check your clone with 2.0's
-   program, then merge and pull:
-
-   ```
-   industry settings check --repo <your clone>
-   ```
-
-   2.0 reads these settings and so does 2.1: neither release's names for
-   Obeya are left in them.
-
-3. Upgrade:
+1. Upgrade, with Obeya's 2.0 names in place:
 
    ```
    sudo industry upgrade --version v2.1.0
    ```
 
-   If a 2.0 name is left, 2.1's check refuses it with a sentence that says
-   `is not read since 2.1` and names this section, and nothing is changed:
-   go back to step 2. If 2.1 fails its check after the swap, 2.0 is put
-   back, and the settings of step 2 are ones 2.0 reads.
+   Keep what the upgrade says when it carries the checkout: each change,
+   the file it is in, and the lines it took out of it. Step 2 writes them
+   in 2.1's names. The upgrade also says that the
+   checkout now differs from the repository, and how to bring it back
+   into line once step 2 is merged. If 2.1's check refuses the settings,
+   nothing is changed and each refusal is said: the carry touches the
+   checkout only after every gate has passed, and a checkout whose
+   carried form would load nothing is refused with nothing written. If
+   2.1 fails its check after the swap, 2.0 is put back: the carried
+   settings are ones 2.0 reads, with nothing of Obeya left in them.
 
-   A host that goes back to 2.0 after this step or step 4 with Obeya's
+   Until step 2 is merged and step 4 has run, the workshop reads the
+   settings from its own clone of the settings repository, and the
+   upgrade's own workshop bring-up can report that the workshop did not
+   take it. Step 4 gives the workshop the new names and restarts it.
+
+   A host that goes back to 2.0 after this step or step 2 with Obeya's
    2.0 settings restored starts Obeya again when 2.0 has kept its pinned
    release: 2.0 keeps its releases under `/var/lib/industry/obeya`, and
    its start reads a kept release before it asks GitHub, so no download
@@ -2273,52 +2272,51 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    on 2.0 until the host moves to 2.1 again, or the operator places a
    release's files by hand.
 
-4. Write Obeya's settings in 2.1's names, from the lines of step 2 ("Obeya"
-   above lists each name's place): `[annex.obeya]` with `url`,
-   `listen` and the `grants` shown there, which 2.0 did not have;
+2. Write Obeya's settings in 2.1's names, from the lines the upgrade
+   quoted ("Obeya" above lists each name's place): `[annex.obeya]` with
+   `url`, `listen` and the `grants` shown there, which 2.0 did not have;
    `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
    `memory`; `[annex.obeya.limits]`; `[annex.obeya.release]` with the
    release this industry names (step 2 of "Obeya" above), not 2.0's tag,
-   which 2.1's check refuses as below its floor, and the same key file.
-   Under `[workshop]`, write `annexes = ["obeya"]` in each file whose
-   `obeya` was `true`. In a `factory.toml` whose `obeya` was `false`, write
-   `annexes = []`: a factory with no list of its own takes `industry.toml`'s,
-   so leaving the line out would turn Obeya on there. In `industry.toml`, a
-   `false` needs no line. Check your clone with 2.1's program, then merge
-   and pull:
+   which 2.1's check refuses as below its floor, and the same key file,
+   still in the repository. Under `[workshop]`, write `annexes = ["obeya"]`
+   in each file whose `obeya` was `true`. In a `factory.toml` whose
+   `obeya` was `false`, write `annexes = []`: a factory with no list of its
+   own takes `industry.toml`'s, so leaving the line out would turn Obeya on
+   there. In `industry.toml`, a `false` needs no line. Check your clone with 2.1's program, then merge and pull:
 
    ```
    industry settings check --repo <your clone>
    ```
 
-   To go back to 2.0 after this step, first put the settings back as they
-   were after step 2: 2.0 refuses `annexes` and `[annex.obeya]`, so a
-   downgrade with them stops before anything changes.
+   To go back to 2.0 after this step, first put the settings back as the
+   upgrade left them, 2.0's names out: 2.0 refuses `annexes` and
+   `[annex.obeya]`, so a downgrade with them stops before anything changes.
 
-5. Write Obeya's name and its door into the workshop again. 2.1 reads
+3. Write Obeya's name and its door into the workshop again. 2.1 reads
    Obeya's key from `INDUSTRY_ANNEX_OBEYA_KEY` alone, which this generates
    and says so; the `INDUSTRY_OBEYA_KEY` that 2.0 generated is read no more
-   and stays until step 8:
+   and stays until step 6:
 
    ```
    sudo industry init
    ```
 
-6. Give the workshop Obeya again. It restarts the workshop, which signs
+4. Give the workshop Obeya again. It restarts the workshop, which signs
    people out:
 
    ```
    sudo industry workshop create
    ```
 
-7. Start Obeya again, with its release, its key and its `config.json`,
+5. Start Obeya again, with its release, its key and its `config.json`,
    by 2.1's command, which takes the place of 2.0's `obeya create`:
 
    ```
    sudo industry annex apply obeya
    ```
 
-8. Unset 2.0's key, which nothing reads since step 5, and remove the copy
+6. Unset 2.0's key, which nothing reads since step 3, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
    workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
    create` leaves that copy where it is:
@@ -2331,7 +2329,7 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `secrets unset` restarts the units that read the shared layer:
    `industry-gateway.service` and `industry-loop.service`, so run it when
    that suits, as for any secret change. The workshop and Obeya do not
-   restart: the workshop read its key at step 6 and reads no other.
+   restart: the workshop read its key at step 4 and reads no other.
    `secrets unset` keeps the previous copy of the shared layer at
    `/etc/credstore.encrypted/industry.env.previous`, which still holds
    `INDUSTRY_OBEYA_KEY`: delete it with
@@ -2346,6 +2344,8 @@ incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<su
 ```
 
 The settings of each state are in this repository, under
-`crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before step 1,
-`off` after it, `out` after step 2 and `on-2.1` after step 4. The tests
-hold 2.1 to them, and the gate holds the released 2.0 program to them.
+`crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before the
+upgrade, `out` as the upgrade's carry leaves it, `on-2.1` after step 2,
+and `off` a 2.0 host with Obeya turned off everywhere and `[obeya]` kept.
+The tests hold 2.1 to them, and the gate holds the released 2.0 program
+to them.
