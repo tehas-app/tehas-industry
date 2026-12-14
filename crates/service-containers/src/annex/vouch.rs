@@ -13,7 +13,6 @@ use std::path::Path;
 
 use base64::Engine;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 /// The top-level folder every embedded plugin item lives in, apart from the
 /// annex core (docs/specs/2026-12-01-ui-layer.md, section 7.1).
@@ -120,13 +119,7 @@ struct Requires {
     annex: Option<BTreeMap<String, String>>,
 }
 
-/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+pub(crate) use settings::sha256sum_of as hex;
 
 /// Whether `s` is 64 lowercase hex digits, the shape every digest of the
 /// format is written in.

@@ -529,14 +529,7 @@ fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
     std::fs::read(&at).ok()
 }
 
-/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
-fn hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use settings::sha256sum_of as hex;
 
 #[cfg(test)]
 mod tests {
