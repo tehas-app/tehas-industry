@@ -34,19 +34,11 @@ const NOT_ROOT_FILES: [(&str, &str); 1] = [(
 
 /// The direct reads that read a copy root already made, by file and line,
 /// each with why.
-const COPIES: [(&str, &str, &str); 2] = [
-    (
-        "crates/industry/src/host/cli.rs",
-        "match settings::rewrite(dir) {",
-        "the settings check's look at the app ID, in the check's own copy (check_scratch)",
-    ),
-    (
-        "crates/industry/src/host/cli.rs",
-        "let written = match settings::load(&folder) {",
-        "the carry's look at the copy root made in its own upgrade folder, before it writes \
-         the carried form back (carry_checkout, #2335)",
-    ),
-];
+const COPIES: [(&str, &str, &str); 1] = [(
+    "crates/industry/src/host/cli.rs",
+    "match settings::rewrite(dir) {",
+    "the settings check's look at the app ID, in the check's own copy (check_scratch)",
+)];
 
 /// The direct loads: the loader's entries, and the rewrite's read of a
 /// tree, named through the settings crate.
