@@ -9,7 +9,11 @@
 # the release tag= names and carries them inside its own tarball at
 # libexec/engine/. These bytes carry build provenance made for the tag
 # engine-componentize-js-0.23.0 by the former tag run of
-# .github/workflows/engine.yml. Only a reviewed change sets this pin, and
+# .github/workflows/engine.yml. That tag path is gone: the workflow now
+# publishes nothing, and no workflow can make new attested bytes until
+# tehas-app/tehas-factory#4734 lands a publish path, so moving this pin
+# today can only name an engine release that is already published. Only a
+# reviewed change sets this pin, and
 # whoever moves it verifies the component and its WIT listing against the
 # release tag= names, as host/docs/tools-releases.md says.
 # A change to the engine's WIT moves wit_sha256 in its own change and

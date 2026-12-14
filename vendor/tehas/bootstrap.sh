@@ -487,7 +487,8 @@ do_clock() {
 #   - the system users tehas-ad-<id> and tehas-op-<id>, each with a group of
 #     its own name, no home and no shell
 #   - /var/lib/tehas/<id>, root's, with: view (the login user's, group
-#     tehas-op-<id>, 0750: the views the operator reads), sock (the adapter
+#     tehas-op-<id>, 2750: setgid, so what the login user writes there takes
+#     the operator's group; the views the operator reads), sock (the adapter
 #     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
 #     the login user writes, the fetch-only run reads), staged (the adapter
 #     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
@@ -503,7 +504,9 @@ do_clock() {
 # every recorded instance, every entry that already exists, and every parent
 # of the view root and of the programs' directory. It writes nothing until all
 # of it passes, and stops naming the entry that failed. Run again, it changes
-# nothing. Root reads nothing of the login user's but the name of its
+# nothing, but for what it mends: a directory of the instance not at its mode
+# is set back to it, so a view left at 0750 by an earlier release becomes
+# 2750. Root reads nothing of the login user's but the name of its
 # instance directory and its drop ins, and reads and writes those as the
 # login user, so a link the user planted reaches only what it could itself.
 plugin_etc=${BOOTSTRAP_ETC:-/etc}
@@ -1024,7 +1027,7 @@ plugin_rule_user() { # <id>
 # The directories of the instance: "<path> <owner> <group> <mode>".
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
-  printf '%s\n' "$d/view $2 tehas-op-$1 750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+  printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
     "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
 }
 
@@ -1249,12 +1252,15 @@ plugin_apply() { # <user>
   esac
   install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
   while read -r d owner group mode; do
-    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    # 700 at birth, so no moment has a fresh directory readable by others.
+    [ -d "$d" ] || mkdir -m 700 "$d" || die "could not make $d"
     uid=$(passwd_of "$owner" | cut -d: -f3)
     gid=$(group_of "$group" | cut -d: -f3)
     o=$(owner_of "$d")
     [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
-    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+    # Five digits, so a stray setuid or setgid bit goes too: a shorter
+    # numeric mode keeps the setuid bit, as the real chmod shows.
+    [ "${o##* }" = "$mode" ] || chmod "00$mode" "$d" || die "could not set the mode of $d"
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do

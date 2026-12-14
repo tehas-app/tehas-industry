@@ -550,7 +550,13 @@ fn poll_interval() -> Result<Option<String>, String> {
 /// The follow-ups of a run: the lines install.sh printed and the ones its record
 /// holds, which are not the same list, since a run that died partway records
 /// what it copied and prints no report.
-fn follow_ups(run: &mut Run, plan: &Plan, out: &str) -> u8 {
+fn follow_ups(
+    run: &mut Run,
+    plan: &Plan,
+    out: &str,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
+) -> u8 {
     let mut given: Vec<String> = Vec::new();
     let mut add = |line: &str| {
         let Some(line) = steps::current(line) else {
@@ -622,7 +628,7 @@ fn follow_ups(run: &mut Run, plan: &Plan, out: &str) -> u8 {
     // A refused plugin is skipped, not fatal: the rest of the update goes
     // on, and it exits 1 at the end.
     let plugins_refused = plan.mode == Mode::Update && ran == steps.len() && {
-        let said = crate::plugin::update_step(&run.host.home);
+        let said = crate::plugin::update_step(&run.host.home, fetch, check);
         said.lines.iter().for_each(|l| say(l));
         said.refused
     };
@@ -675,8 +681,10 @@ fn follow_ups(run: &mut Run, plan: &Plan, out: &str) -> u8 {
 
 /// `console update finish --plan <file> --install-out <file> --install-err
 /// <file> --install-rc <n>`, by the console install.sh left. --pending runs no
-/// install.sh, so of those it gives only the plan. Exit: the status of the run.
-pub fn main(given: &[String]) -> u8 {
+/// install.sh, so of those it gives only the plan. `fetch` and `check` carry
+/// the signed vetted list: the caller brings the network and the verifier,
+/// as it does for the rest of the update. Exit: the status of the run.
+pub fn main(given: &[String], fetch: &crate::ListFetch, check: &crate::ListCheck) -> u8 {
     let (mut file, mut out, mut err, mut rc) = (None, None, None, None);
     let mut words = given.iter();
     while let Some(word) = words.next() {
@@ -718,7 +726,7 @@ pub fn main(given: &[String]) -> u8 {
             .iter()
             .map(|l| format!("next: {l}\n"))
             .collect();
-        return follow_ups(&mut run, &plan, trimmed(&lines));
+        return follow_ups(&mut run, &plan, trimmed(&lines), fetch, check);
     }
     let rc: i32 = rc.and_then(|n| n.parse().ok()).unwrap_or(1);
     let raw = out.and_then(|f| fs::read(f).ok()).unwrap_or_default();
@@ -732,7 +740,7 @@ pub fn main(given: &[String]) -> u8 {
         let unknown = plan.unknown.clone();
         return install_failed(&run, &plan, rc, text, &unknown);
     }
-    follow_ups(&mut run, &plan, text)
+    follow_ups(&mut run, &plan, text, fetch, check)
 }
 
 #[cfg(test)]

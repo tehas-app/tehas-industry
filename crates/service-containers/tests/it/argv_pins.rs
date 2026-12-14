@@ -469,9 +469,9 @@ exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodej
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
 exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(pi --version)" = 1.9.0 [ask, within 25s]
-say install pi 1.9.0
-exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.9.0 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(pi --version)" = 1.10.0 [ask, within 25s]
+say install pi 1.10.0
+exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0 [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/pi-rukas/.git [ask, within 25s]
 say clone pi-rukas
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git clone --quiet https://github.com/trail-openers/pi-rukas.git /home/millwright/pi-rukas [stream, within 1800s, limit 1710s]
@@ -775,9 +775,9 @@ exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodej
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
 exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(pi --version)" = 1.9.0 [ask, within 25s]
-say install pi 1.9.0
-exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.9.0 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(pi --version)" = 1.10.0 [ask, within 25s]
+say install pi 1.10.0
+exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0 [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/pi-rukas/.git [ask, within 25s]
 say clone pi-rukas
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git clone --quiet https://github.com/trail-openers/pi-rukas.git /home/millwright/pi-rukas [stream, within 1800s, limit 1710s]

@@ -45,7 +45,7 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "The output's files, a path under the run's out folder to its text."
+      "description": "The output's files, keyed by each file's name relative to the run's out folder, with no leading /, no /out/ prefix, no .. step and folder names separated by /, so every name stays inside the out folder; the run's /out/_tehas is left out. Each value is the file's text."
     },
     "next": {
       "type": "string",
