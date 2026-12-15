@@ -48,7 +48,7 @@ workshop-sync = { path = "../workshop-sync" }
 jsonschema = { version = "0.64.0", default-features = false }
 testing = { path = "../testing", features = ["schema"] }
 # The reader's own parser, for the factory's catalog document (#2189).
-a2ui = { path = "../a2ui" }
+a2ui.workspace = true
 
 [lints]
 workspace = true
