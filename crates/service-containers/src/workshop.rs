@@ -3,8 +3,8 @@
 //! factories, that runs `industry-workshop`.
 //!
 //! Like `factory create` it works the steps out first and runs them in
-//! order, each skipped when what it makes is there. It runs in three parts,
-//! because two of them need what the one before made:
+//! order, each skipped when what it makes is there. It runs in two parts,
+//! because the second needs what the first made:
 //!
 //! 1. [`container_steps`]: the container, its user and directories, its
 //!    tools, node, bun, pi and the pi-rukas clone at the versions the factory pins ([`crate::toolchain`]),
@@ -12,11 +12,7 @@
 //!    and, once the clone's engines are met, [`rukas_steps`]:
 //!    pi-rukas's install and the gate's key pair, made in the container so
 //!    the private key never leaves it.
-//! 2. [`clone_steps`], only while the container has no clone of the
-//!    settings: the pull's gh files with a token that only reads the
-//!    settings, and the clone. The pull timer keeps it fresh after that with
-//!    the token serve renews in the pull's directory.
-//! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
+//! 2. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, programs, skills and units. Those are written as one: when the container says it
 //!    has applied exactly them (a digest), they are left alone and the workshop
@@ -84,8 +80,8 @@ pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own gh configuration, with a token that only reads
-/// the settings repository: `industry-workshop-pull.service` names it, the
-/// first clone writes it and serve keeps it fresh.
+/// the settings repository: `industry-workshop-pull.service` names it and
+/// serve keeps it fresh.
 pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
@@ -240,8 +236,6 @@ pub struct WorkshopMachine<'a> {
     /// The skills from other repositories among them, from
     /// [`repo_skill_names`].
     pub repo_skills: Vec<String>,
-    /// The settings repository, as the clone reaches it.
-    pub settings_url: String,
     /// The gate as industry runs it, from [`gate_command`].
     pub gate_command: String,
     /// The gate user's `authorized_keys`.
@@ -590,45 +584,6 @@ pub fn rukas_steps() -> Built<Vec<Step>> {
             )?,
             ON,
             root(&["test", "-s", &gate_key])?,
-        ),
-    ])
-}
-
-/// The settings pull's gh files with `token`, the app's token that only
-/// reads the settings repository, and the clone of the settings. git asks gh
-/// for the token, so it is in no URL and no config. pi's gh directory is not
-/// touched: its token covers the factories only.
-pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Built<Vec<Step>> {
-    let [config, hosts] = github_client::ports::gh_files(token)?.map(|(name, text)| {
-        put(&Put {
-            path: format!("{PULL_GH}/{name}"),
-            owner: USER,
-            mode: "0600",
-            text,
-        })
-    });
-    Ok(vec![
-        config?,
-        hosts?,
-        // A push URL that is no repository: the workshop only reads the clone.
-        unless(
-            user_step(
-                "clone the settings",
-                HOME,
-                &[("GH_CONFIG_DIR", PULL_GH)],
-                &git_argv(&[
-                    "clone",
-                    "--quiet",
-                    "--config",
-                    "credential.helper=!gh auth git-credential",
-                    "--config",
-                    "remote.origin.pushurl=read-only",
-                    &c.settings_url,
-                    CLONE,
-                ]),
-            )?,
-            ON,
-            root(&["test", "-d", &format!("{CLONE}/.git")])?,
         ),
     ])
 }
@@ -1172,16 +1127,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// `https://github.com/<owner>/<name>.git` for a GitHub remote, as git
-/// clones it over SSH or HTTPS, including the `ssh.github.com` form GitHub
-/// documents for SSH over HTTPS (port 443 or default). None for anything else.
-pub fn github_https(remote: &str) -> Option<String> {
-    let path = github_client::remote_repo_path(remote.trim())?;
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    queue::login::is_repo(path).then(|| format!("https://github.com/{path}.git"))
-}
-
 /// An ed25519 public key, `ssh-ed25519 <base64>`, from a `.pub` line.
 pub fn ed25519(line: &str) -> Option<String> {
     let mut words = line.split_whitespace();
@@ -1207,18 +1152,12 @@ fn workshop_secrets(
     let mut problems = settings::refused_secrets(tokens);
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    // The app's key is the industry's.
+    // The app's key is the industry's. Its shape is checked by none here:
+    // the check of a key the App signs with goes with the App itself.
     let key_name = settings::GITHUB_APP_KEY;
     match value_of(tokens, key_name) {
         None => problems.push(missing(key_name)),
-        // github-client's App setup reads the key as an RSA key the App
-        // signs with, with no clock and no request.
-        Some(b64) => match github_client::app::pem_of_base64(&b64) {
-            Ok(pem) => out.push((key_name.to_owned(), pem)),
-            Err(_) => problems.push(format!(
-                "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
-            )),
-        },
+        Some(v) => out.push((key_name.to_owned(), v)),
     }
     let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
     match value_of(tokens, &gateway) {
@@ -1496,7 +1435,6 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let app_id = settings::app_id(s).map_err(Stop::Settings)?;
     let secret_files = workshop_secrets(&tokens, chat, s.obeya_on())?;
     gate_user(r)?;
     let tools = toolchain_of(toolchain::VENDORED)?;
@@ -1508,11 +1446,6 @@ pub fn create<R: Runner>(
     };
     let (node_url, node_sha) = tools.node_tarball(arch).ok_or_else(|| pinned_for("node"))?;
     let (bun_url, bun_sha) = tools.bun_zip(arch).ok_or_else(|| pinned_for("bun"))?;
-    let pem = secret_files
-        .iter()
-        .find(|(n, _)| n == settings::GITHUB_APP_KEY)
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
     let models =
         settings::view::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
             .map_err(Stop::Settings)?;
@@ -1554,23 +1487,6 @@ pub fn create<R: Runner>(
                 host_key_file.display()
             ))
         })?;
-    let repo_s = repo.display().to_string();
-    // The checkout belongs to the industry user, who can change it and the
-    // git config that reaches it. Root asks no git of it: both reads run as
-    // that user, on the one host line the machine port owns for a run as a
-    // user (`provision::host_as_user`), where git reads a checkout of its
-    // own user and needs no `safe.directory` (#2357).
-    let words = provision::host_as_user(
-        HOST_USER,
-        &strings(&git_argv(&["-C", &repo_s, "remote", "get-url", "origin"])),
-    );
-    let remote = asked(r, words.program, &words.args)
-        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
-    let settings_url = github_https(&remote).ok_or_else(|| {
-        Stop::Settings(format!(
-            "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
-        ))
-    })?;
     let settings_dir = settings_in_clone(r, repo)?;
     let gate_keys_at = l.gate_home().join(".ssh/authorized_keys");
     let industry_keys_at = l.home().join(".ssh/authorized_keys");
@@ -1587,7 +1503,6 @@ pub fn create<R: Runner>(
         bin: &bin,
         skills,
         repo_skills,
-        settings_url,
         gate_command,
         gate_keys: gate_keys_at,
         industry_keys: industry_keys_at,
@@ -1615,25 +1530,6 @@ pub fn create<R: Runner>(
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     rukas(r, &tools, say)?;
-    let cloned = machine::holds(
-        r,
-        ON,
-        &root(&["test", "-d", &format!("{CLONE}/.git")]).map_err(Stop::Failed)?,
-    );
-    if cloned {
-        say("the settings clone: already there");
-    } else {
-        let app = github_client::app::App { id: app_id, pem };
-        let settings_repo = c
-            .settings_url
-            .strip_prefix("https://github.com/")
-            .and_then(|p| p.strip_suffix(".git"))
-            .unwrap_or_default();
-        // The workshop's setup is a host command's: a token that reads the
-        // settings' code alone, over that one repository.
-        let token = provision::github::mint_read(r, &app, settings_repo).map_err(Stop::Failed)?;
-        run_steps(r, &clone_steps(&c, &token).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
-    }
     let public = machine::read(r, ON, &format!("{SECRETS}/{GATE_KEY}.pub"))
         .ok()
         .flatten()
