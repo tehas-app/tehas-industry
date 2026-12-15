@@ -23,10 +23,13 @@ on:
 permissions:
   contents: read
 # A new push to a pull request cancels the run it supersedes. Runs on main are
-# never cancelled, so every commit on main gets a result.
+# never cancelled, so every commit on main gets a result. A labeled event
+# never cancels: its job skips itself for any label but express-lane, and a
+# skipped run that cancelled the real in-progress verify would leave the
+# commit with no check at all.
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 jobs:
   verify:
     # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
