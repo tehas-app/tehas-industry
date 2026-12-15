@@ -6,7 +6,7 @@
 //!
 //! The schema is the cut at `src/fake/schema.graphql`. When a question asks
 //! for a field the cut does not hold, make the cut again from the schema
-//! GitHub publishes (<https://docs.github.com/public/fpt/schema.docs.graphql>):
+//! GitHub publishes at `SOURCE`, with `TAKEN` the day it was fetched:
 //! `INDUSTRY_GITHUB_SCHEMA=<the file> cargo test -p github-client --lib
 //! cut_the_schema_again -- --ignored`. It holds every question to the whole
 //! schema first.
@@ -22,6 +22,12 @@ use super::super::{code_host_writes, deltas, edit_writes, kinds, link_writes, se
 use super::super::{pools::GRAPHQL, ticket_writes, wire::Ask};
 use super::board::{bound, n};
 use crate::fake::schema::{Schema, Used, refusal, refusal_of};
+
+/// Where GitHub publishes the schema the cut is made from.
+const SOURCE: &str = "https://docs.github.com/public/fpt/schema.docs.graphql";
+
+/// The day the schema was fetched from there.
+const TAKEN: &str = "2026-12-15";
 
 /// Holds a request a test sends to the schema, when it is a question.
 pub(in super::super) fn fits_the_schema(ask: &Ask) {
@@ -225,5 +231,8 @@ fn cut_the_schema_again() {
         }
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fake/schema.graphql");
-    std::fs::write(path, whole.cut(&used)).expect("the cut written");
+    let header = format!(
+        "# GitHub's published GraphQL schema, cut down by industry to what its questions name.\n# Source: {SOURCE}\n# Taken: {TAKEN}\n# Written by cut_the_schema_again in ports/tests/questions.rs, never by hand.\n"
+    );
+    std::fs::write(path, header + &whole.cut(&used)).expect("the cut written");
 }

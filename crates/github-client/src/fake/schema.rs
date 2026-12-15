@@ -333,8 +333,7 @@ impl Schema {
             });
             each.collect::<Vec<_>>().join(", ")
         };
-        let mut out =
-            "# Cut from GitHub's published schema by ports/tests/questions.rs.\n".to_owned();
+        let mut out = String::new();
         for (name, fields) in used.iter().filter(|(n, _)| !BUILT_IN.contains(&n.as_str())) {
             let t = &self.0[name];
             let names = t.names.iter().map(String::as_str).collect::<Vec<_>>();

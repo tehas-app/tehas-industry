@@ -1,4 +1,7 @@
-# Cut from GitHub's published schema by ports/tests/questions.rs.
+# GitHub's published GraphQL schema, cut down by industry to what its questions name.
+# Source: https://docs.github.com/public/fpt/schema.docs.graphql
+# Taken: 2026-12-15
+# Written by cut_the_schema_again in ports/tests/questions.rs, never by hand.
 interface Actor {
   login: String!
 }
