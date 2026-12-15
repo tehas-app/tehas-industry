@@ -361,7 +361,8 @@ the checked tarball, and pushes it with the files into the machine. Root
 runs the installer there (which prepares the machine and places the
 release). `create` then pushes the instance directory and the tokens,
 and runs `tehas setup` as the factory's user with the values of
-`instance.env` and `install.sh --check`.
+`instance.env`, then `tehas update --pending`, which runs the follow-ups
+the install recorded, and `install.sh --check`.
 Before it starts the enabled timers and paths, it enables
 `tehas-clean.timer`, which tehas installs and leaves off. The cleaner runs
 every hour and makes the state store's daily backup in `state/backup/`.
@@ -1318,8 +1319,13 @@ bootstrap moves it. As the factory's user, in the machine:
 Then `industry factory undrain <project>`. Industry never patches a
 factory's files itself.
 
-**`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.** Run
-`tehas update --pending` as the factory's user, then `create` again.
+**`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.**
+`create` runs `tehas update --pending` as the factory's user before that
+check, and stops at that step when a follow-up fails: the lines tehas printed
+name it. Fix that and run `create` again. Industry v2.1.0-rc.2 and older do
+not run the follow-ups, so the first `create` of a factory stops at the check
+there: run `tehas update --pending` as the factory's user, then `create`
+again.
 
 **A factory gave back a slot, and another factory waits a turn or more
 for it.** A slot a factory gives back is given in the same turn when the

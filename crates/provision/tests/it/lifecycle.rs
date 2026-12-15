@@ -2078,6 +2078,7 @@ async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check
             "/home/tehas/tehas/current/bin/tehas setup",
             "./install.sh --check",
             "./bootstrap.sh user",
+            "/home/tehas/tehas/bin/tehas update --pending",
             "./install.sh --check",
             "tehas@a limit clear",
         ],
