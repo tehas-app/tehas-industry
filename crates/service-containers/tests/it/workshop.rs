@@ -375,6 +375,7 @@ fn steps_in_order() {
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
         "/var/lib/industry-gate/.ssh/authorized_keys",
+        "rm -f -- /var/lib/industry-workshop/applied",
         "/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
@@ -392,7 +393,7 @@ fn steps_in_order() {
         "systemctl restart industry-workshop-relay.service",
         "systemctl enable industry-workshop.service",
         "systemctl restart industry-workshop.service",
-        "/var/lib/industry-workshop/applied",
+        "put workshop:/var/lib/industry-workshop/applied",
     ];
     let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
     for (i, pair) in at.windows(2).enumerate() {
@@ -522,6 +523,81 @@ fn second_run_changes_nothing() {
         0,
         "no token is minted when the clone is there"
     );
+}
+
+/// The sign-in file that a run left in the secrets, whole, half written or
+/// as a link, keeps the service from starting, so the same digest does not
+/// count as applied: the run writes everything again, and takes it away.
+#[test]
+fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, &applied);
+    again.answer(
+        &["for f; do if [ -e", "INDUSTRY_GITHUB_CLIENT_ID"],
+        0,
+        "/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID\n",
+    );
+    let said = run(&again, &w).unwrap();
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let ran = again.ran();
+    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop/applied");
+    let key = position(
+        &ran,
+        "put workshop:/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_CLIENT_ID",
+    );
+    let take = position(
+        &ran,
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new",
+    );
+    let unit = position(&ran, "/etc/systemd/system/industry-workshop.service");
+    let start = position(&ran, "systemctl restart industry-workshop.service");
+    let record = position(&ran, "put workshop:/var/lib/industry-workshop/applied");
+    let order = [forget, key, take, unit, start, record];
+    assert!(order.is_sorted(), "{order:?} in {ran:#?}");
+}
+
+/// A container that does not say what stands in the secrets stops the run
+/// before it writes anything.
+#[test]
+fn secrets_that_do_not_answer_stop_the_run() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, &applied);
+    again.answer(&["for f; do if [ -e"], 1, "");
+    let Err(Stop::Failed(e)) = run(&again, &w) else {
+        panic!("the run went on");
+    };
+    assert!(e.contains("/var/lib/industry-workshop/secrets"), "{e}");
+    assert!(again.ran().is_empty(), "{:#?}", again.ran());
 }
 
 #[test]
@@ -774,8 +850,7 @@ fn a_changed_secret_is_applied_again() {
 
 /// The workshop mints its own tokens in its container (it is a long-running
 /// service that outlives a token), so the container is given the industry's
-/// key as a file, and nothing else of the app's. It is root's, not the
-/// user's: serve reads it as root, before it becomes that user.
+/// key as a file, and nothing else of the app's. Serve reads it as root.
 #[test]
 fn the_workshop_gets_the_industry_key_as_a_private_file() {
     let mut s = all_secrets();

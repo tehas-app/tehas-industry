@@ -550,6 +550,8 @@ say let the gate's key run the gate, and nothing else
 host input: sh -c $PUT_SH put /home/industry-gate/.ssh/authorized_keys root:root 0644 <<< "restrict,command=\"sudo -n -u industry /opt/industry/bin/industry millwright-gate\" ssh-ed25519 AAAAgate industry-workshop-gate\n"
 say take the gate's key off the industry user
 host run: sed -i -e / industry-workshop-gate[[:space:]]*$/d /home/industry/.ssh/authorized_keys
+say forget what was applied before
+exec workshop: rm -f -- /var/lib/industry-workshop/applied [stream, within 1800s, limit 1710s]
 say write /var/lib/industry-workshop/secrets/A_TOKEN
 put workshop:/var/lib/industry-workshop/secrets/A_TOKEN millwright:millwright 0600 <<< "a-secret\n"
 say write /var/lib/industry-workshop-relay/gateway-key
@@ -557,11 +559,11 @@ put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:worksho
 say take the gateway key out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
 say take the App's key out of workshop's secrets
-exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY [stream, within 1800s, limit 1710s]
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_APP_KEY.new [stream, within 1800s, limit 1710s]
 say take the App's client id out of workshop's secrets
-exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID [stream, within 1800s, limit 1710s]
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new [stream, within 1800s, limit 1710s]
 say take the App's client secret out of workshop's secrets
-exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET [stream, within 1800s, limit 1710s]
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_SECRET.new [stream, within 1800s, limit 1710s]
 say take away 1.x's industry-patrol on the host
 host run: rm -f -- /opt/industry/bin/industry-patrol /opt/industry/bin/industry-patrol.prev
 say push industry-workshop
