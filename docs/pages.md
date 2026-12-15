@@ -48,9 +48,22 @@ rm .cargo/interface.toml && git checkout Cargo.lock
 It cannot come along in a commit by accident. Git ignores the file.
 `Cargo.lock` is the part that can be committed: without the file, `--locked`
 refuses it, here and in CI, and with the file
-`crates/xtask/tests/it/interface.rs` does. That test also refuses a `[patch]`
-or a path in `Cargo.toml`, a branch or a commit in place of the tag, and two
-tags.
+`crates/xtask/tests/it/interface.rs` does. Those tests also refuse:
+
+- a `[patch]` or a path in `Cargo.toml`, a branch or a commit in place of the
+  tag, two tags, and two commits;
+- a build whose four crates are not cargo's own checkout of the pin, as
+  `cargo metadata` says, such as a `paths` in `.cargo/interface.toml` or in a
+  parent folder's `.cargo/config.toml`, which leaves `Cargo.lock` as it was;
+- a commit in `Cargo.lock` that is not the tag's, as
+  `cargo update --precise` writes.
+
+The last needs the tag in cargo's copy of the repository. A `--locked` build
+in an empty `CARGO_HOME` fetches the commit alone: the test then says
+`SKIPPED the Interface's pin` and how to fetch the tag, and passes, unless
+`INDUSTRY_TEST_PIN` is set. They do not see an edit made by hand inside
+cargo's checkout, or a `paths` given on one command's line with `--config`,
+but for the pages' crate.
 
 ## 3. Tag it
 
