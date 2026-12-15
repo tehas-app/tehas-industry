@@ -935,8 +935,18 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.5 kit's do, so it writes
-  them: with no upstream to give, create and upgrade stop with 78 before
+  list `adapter-upstream` and the factory asked for the path: a factory
+  takes it only where its own `factory.toml` names its adapter client
+  pair, one of `adapter_client_cert` and `adapter_client_key` named
+  means it asked. One of the two named means everything else stands as
+  it was, refused by name when the other half is missing: never half the
+  lines, and never a fall back while the factory asked. A factory that
+  names neither is given no upstream whatever the words and the release,
+  and takes the App key path as on 2.0: the path is still being built,
+  the GitHub plugin cannot yet serve the reads a factory makes to poll,
+  and it is no path for a factory that works. The v2.1.0-beta.5 kit's do
+  list the word, so it writes them for a factory that asked: with no
+  upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
   only to a release at or past the vendored kit's tag,
   which takes it: industry reads no factory's own words for this, so a
@@ -949,8 +959,9 @@ generator's `NOT_PUBLIC` as building.
   update` for the tag it moves to, and in the push before the update
   only when the release the factory runs then is at or past the kit's
   tag too: an older one stops on it. That push gives back the lines the
-  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed and no
-  upstream to give (no `[gateway]`, no `adapter_listen`, or
+  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed, a
+  factory that named its client pair, and no upstream to give (no
+  `[gateway]`, no `adapter_listen`, or
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
@@ -1032,8 +1043,11 @@ generator's `NOT_PUBLIC` as building.
   the word too).
 - The client certificate and key a factory is given for the adapter
   upstream (#2634), on the path the previous entry names: the vendored
-  kit's words list `adapter-upstream` and the factory's release is at or
-  past the kit's tag. The operator makes them, and industry makes none
+  kit's words list `adapter-upstream`, the factory's release is at or
+  past the kit's tag, and the factory asked by naming one of the two
+  settings below: the two settings are the ask itself, and a factory
+  whose `factory.toml` names neither never takes the path and keeps its
+  App key. The operator makes them, and industry makes none
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
