@@ -2153,6 +2153,7 @@ pub struct UpgradeFiles {
 /// its `tehas update` reads that copy and wants the key, so the pushes
 /// give it where the install gives it ([`app_key_on_machine`]); `None`
 /// whenever the run owes none.
+#[allow(clippy::too_many_arguments)]
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,

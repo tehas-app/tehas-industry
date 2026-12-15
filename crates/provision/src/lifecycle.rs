@@ -1258,7 +1258,8 @@ async fn move_at<R: Runner, B: Backend>(
                 && f.adapter_client_key.is_none()
                 && from.as_deref().is_some_and(create::takes_upstream) =>
         {
-            let p = pre.ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
+            let p =
+                pre.ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
             Some(settings::app_key(&p.tokens).map_err(|e| format!("{name}: {e}"))?)
         }
         _ => None,

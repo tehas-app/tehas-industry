@@ -4275,11 +4275,10 @@ async fn upgraded_with_the_pair_taken_out(
 /// the factory comes back at the new tag.
 #[tokio::test]
 async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_update() {
-    let u =
-        upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
-            update_wants_the_app_key(f, "v2.31.0");
-        })
-        .await;
+    let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        update_wants_the_app_key(f, "v2.31.0");
+    })
+    .await;
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
     let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
@@ -4289,7 +4288,11 @@ async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_updat
         "the App key goes up before tehas update: {:#?}",
         u.calls
     );
-    assert!(!u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", u.envs[0]);
+    assert!(
+        !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "{}",
+        u.envs[0]
+    );
 }
 
 /// The retry of an upgrade that stopped finds the four lines gone from the
