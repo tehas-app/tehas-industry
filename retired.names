@@ -1704,3 +1704,20 @@ service_containers::wizard	#2745
 \bisOrigin\b	#2745
 \bMINTS_PER_HOUR\b	#2745
 \bTOKEN_RENEW\b	#2745
+
+# The reads of App facts cut from provision (tehas-app/tehas-industry#2817):
+# the mint and its read, the whose-key-is-this login, the installation ask,
+# the app login method, the labels prepare, the bot login lookup of the
+# upgrade, and the kit word constant of the login line. The three common
+# words name live things elsewhere (the App installations, the ports login
+# and prepare, the mint counts of the fake), and two callers of the mints
+# stand until the siblings that delete them land, so each line names the
+# deleted definition itself and bot_login_of and the constant by name.
+pub fn mint<R: Runner	#2817
+pub fn mint_read<R: Runner	#2817
+pub fn login<R: Runner	#2817
+pub fn installation<R: Runner	#2817
+fn prepare_labels<R	#2817
+fn app_login(&self	#2817
+\bbot_login_of\b	#2817
+\bADAPTER_UPSTREAM_LOGIN\b	#2817

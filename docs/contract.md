@@ -2365,7 +2365,8 @@ without an App of their own post as, through the adapter's
 `Identity::me`, as the batch run's agent on the first factory's site (I4
 slice 21's millwright glue). Before, it was the App's setup through the
 host's runner (`provision::github::login`, `Runner::app_login`, since slice
-22c), which reads `GET /app`.
+22c), which reads `GET /app`; #2817 retired both with the other reads of
+App facts.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -2374,7 +2375,8 @@ host's runner (`provision::github::login`, `Runner::app_login`, since slice
 
 No public name of the surface changes. `millwright::act_as` takes the
 first factory's site in place of a runner and the App; it is not in the
-surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
+surface. `provision::github::login` stood for provision's own callers
+until #2817 cut the reads of App facts; it is in `retired.names`. No `factory-api` item changes, so the end-to-end tests are not
 affected.
 
 ### om's field reports file through tehas's ports
@@ -2747,8 +2749,9 @@ with no credential when a stranger sees the repository (`CodeHost::facts`
 as `Actor::Anonymous`), else as the App with a token that reads code over
 that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
 as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
-The App's tokens (`provision::github::mint`) come from the identity port
-(`Identity::token`, `token_over`), and the App's setup (the manifest's
+The App's tokens come from the identity port
+(`Identity::token`, `token_over`); the runner wrapper that carried them
+(`provision::github::mint`) is retired at #2817, in `retired.names`, and the App's setup (the manifest's
 code traded for the App, its installations, its login, its installation
 on an owner, an owner's kind) is github-client's App setup
 (`github_client::app`), not a port. The operator may write a change's
@@ -2778,7 +2781,8 @@ end-to-end tests are not affected.
 
 `industry workshop create` reads the App's key with github-client's App
 setup and mints the settings clone's token through the identity port, as
-22b's `provision::github::mint_read` (I4 slice 22c). The fleet crate's
+22b's `provision::github::mint_read` (I4 slice 22c) did before #2817
+retired it. The fleet crate's
 library had a release check and a pull request on the ports too, which no
 command called; they went before 2.0 (slice 23's preparation), and a
 rollout's pull request is a 2.1 feature on the ports.
@@ -2787,7 +2791,8 @@ No public name of the surface changes. `provision::github::app`,
 `blocking` and `get_anonymous` and `fleet::github::blocking` go; they are
 in `retired.names`. testing's shared fake GitHub of the host's commands
 (`fake_github_app`) goes: the tests read from tehas's fake site over a
-`World`, and the App's login is asked through `Runner::app_login`. No
+`World`, and the App's login was then asked through `Runner::app_login`,
+a method #2817 retired with the other reads of App facts. No
 `factory-api` item changes, so the end-to-end tests are not affected.
 ### The millwright reaches a factory through factory-api's handle
 
