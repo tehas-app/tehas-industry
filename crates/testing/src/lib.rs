@@ -121,8 +121,10 @@ const LISTENER_CERT: &[u8] =
 /// the copy carries [`LISTENER_CERT`] beside the settings and names it.
 /// `set` is the settings' own edit of the line, `settings::adapter_cert_set`
 /// at each caller: this crate writes the PEM and asks the caller's edit to
-/// name it. Nothing else of the copied tree is touched: the settings are
-/// read as the example ships them.
+/// name it. That edit serves the copy as a tree trying the adapter upstream:
+/// it first brings back the commented ask lines the shipped example leaves
+/// out (tehas-app/tehas-industry#2834). Nothing else of the copied tree is
+/// touched: the settings are read as the example ships them.
 pub fn give_example_listener_cert(
     repo: &Path,
     set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
@@ -131,8 +133,9 @@ pub fn give_example_listener_cert(
     std::fs::write(&cert, LISTENER_CERT).expect("listener certificate: cannot write the PEM");
     // The caller brings the settings' edit: the settings own the name of
     // their file and the write, and this crate names no crate of the
-    // workspace. The edit sets the line the example holds to the path of
-    // the certificate written beside the copy. An example that names no
+    // workspace. The edit first brings back the commented adapter ask
+    // lines of the copy, then sets the line the copy holds to the path of
+    // the certificate written beside it. A copy that still names no
     // listener certificate is refused there, by its own words.
     set(repo, &cert).expect("listener certificate: cannot set the line");
 }
