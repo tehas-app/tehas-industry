@@ -59,7 +59,7 @@ fn running(issue: u64, since: &str) -> factory_api::Running {
     let attempt = if since.ends_with("11:19:00Z") { 1 } else { 2 };
     factory_api::Running {
         issue,
-        since: at(since),
+        since: Some(at(since)),
         step: None,
         step_number: None,
         step_total: None,
@@ -240,6 +240,22 @@ fn with_no_cycle_id_nothing_is_raised() {
     r.cycle = None;
     let mut w = Witness::default();
     assert!(w.running(&[r]).events.is_empty());
+}
+
+/// A running cycle the factory gave no start is one running with no age:
+/// from status it raises no start fact, the way a cycle with no id does
+/// not, and the rest of the status reads (tehas-industry#2838).
+#[test]
+fn a_running_cycle_with_no_start_raises_no_start() {
+    let mut r = running(12, "2025-10-17T11:20:00Z");
+    r.since = None;
+    let mut w = Witness::default();
+    let s = w.running(&[r]);
+    assert!(s.events.is_empty());
+    assert!(
+        !s.left,
+        "a cycle with no age seen for the first time left nothing"
+    );
 }
 
 #[test]

@@ -522,10 +522,19 @@ pub fn line(f: &Facts<'_>) -> Line {
         Ticket::Refreshing => {
             let mut row = vec![what("The factory is updating the pull request")];
             if let Some(run) = f.run {
-                row.push(Part::Since {
-                    pre: "this update ".to_owned(),
-                    at: run.since.timestamp(),
-                });
+                match run.since {
+                    Some(since) => row.push(Part::Since {
+                        pre: "this update ".to_owned(),
+                        at: since.timestamp(),
+                    }),
+                    // A cycle the factory gave no start is one running
+                    // with no age: the line shows the age as unknown
+                    // rather than lose the update or the view
+                    // (tehas-industry#2838).
+                    None => row.push(text(
+                        "The factory did not say when this update started.",
+                    )),
+                }
             }
             Line {
                 stages: r.stages(REVIEW, Mark::Now, fact("updating")),

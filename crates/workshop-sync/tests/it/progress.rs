@@ -42,7 +42,7 @@ fn facts(now: &Ticket) -> Facts<'_> {
 fn running() -> Running {
     Running {
         issue: 398,
-        since: at(T0),
+        since: Some(at(T0)),
         step: Some("lens-review".to_owned()),
         step_number: Some(9),
         step_total: Some(11),
@@ -819,6 +819,33 @@ fn the_factory_updating_its_pull_request() {
     assert_eq!(part(&parts(&v), "since").unwrap()["at"], T0);
     let v = shown(&facts(&Ticket::Refreshing));
     assert!(part(&parts(&v), "since").is_none(), "no run, no time");
+}
+
+/// A cycle the factory gave no start is one running with no age: the
+/// status view shows the age as unknown and keeps the rest of the line
+/// (tehas-industry#2838).
+#[test]
+fn an_updating_cycle_with_no_start_shows_its_age_as_unknown() {
+    let run = Running {
+        since: None,
+        ..running()
+    };
+    let v = shown(&Facts {
+        run: Some(&run),
+        ..facts(&Ticket::Refreshing)
+    });
+    assert_eq!(what(&v), "The factory is updating the pull request");
+    assert!(part(&parts(&v), "since").is_none(), "no age is shown");
+    assert_eq!(
+        part(&parts(&v), "text")
+            .map(|p| p["text"].as_str().unwrap().to_owned())
+            .as_deref(),
+        Some("The factory did not say when this update started.")
+    );
+    // The other fields of the cycle still hold the line: it is an update
+    // running, not a lost one.
+    assert_eq!(marks(&v), ["done", "done", "done", "done", "now", "todo"]);
+    assert_eq!(v["detail"]["tone"], "review");
 }
 
 #[test]
