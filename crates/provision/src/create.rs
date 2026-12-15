@@ -3839,7 +3839,7 @@ pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 /// part is missing. A factory that names neither is given None whatever
 /// the words and the release, and keeps the App key path as on 2.0: the
 /// path is still being built, the GitHub plugin cannot yet serve the reads
-/// a factory makes to poll, and it is no path for a factory that works.
+/// a factory makes to poll, and a factory that has to work names neither.
 /// None while the words lack
 /// [`factory_api::ADAPTER_UPSTREAM`], as the kits of the closed days do:
 /// the factory keeps the App key path. The vendored kit lists the word, so

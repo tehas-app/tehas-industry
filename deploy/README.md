@@ -75,21 +75,23 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
-The adapter listener's settings must be there before that first `create`
-too. While the vendored kit's feature words list `adapter-upstream`,
-`[gateway]` in `industry.toml` names the listener: `adapter_listen`,
-`adapter_name`, `adapter_cert` and `adapter_cert_key`, and each factory
-names its own client certificate and key, `adapter_client_cert` and
+Nothing of the adapter upstream is needed before that first `create`:
+the factory uses its App key. The listener's settings are only for
+someone who tries the path that is still being built. While the vendored
+kit's feature words list `adapter-upstream`, `[gateway]` in
+`industry.toml` names the listener: `adapter_listen`, `adapter_name`,
+`adapter_cert` and `adapter_cert_key`, and each factory that asks for the
+path names its own client certificate and key, `adapter_client_cert` and
 `adapter_client_key`, in its `factory.toml` (see "The adapter upstream's
 client files" below, and `example/industry.toml` and
-`example/factories/acme-web/factory.toml`, which now ship these lines).
-`factory create` and `factory upgrade` stop with 78 while the factory
-asked and the listener is not named or its certificate does not read,
-whatever the factory's tag, and nothing falls back to the App key for a
-factory that asked. The pair in the factory's `factory.toml` is the
-ask: a factory that names neither `adapter_client_cert` nor
-`adapter_client_key` keeps the App key path as it did on 2.0, and the
-path is no path for a factory that works. The client pair is asked of a
+`example/factories/acme-web/factory.toml`, which leave these lines
+commented out). `factory create` and `factory upgrade` stop with 78 while
+the factory asked and the listener is not named or its certificate does
+not read, whatever the factory's tag, and nothing falls back to the App
+key for a factory that asked. The pair in the factory's `factory.toml` is
+the ask: a factory that names neither `adapter_client_cert` nor
+`adapter_client_key` keeps the App key path as it did on 2.0, and a
+factory that has to work names neither. The client pair is asked of a
 factory that named it, on a release at or past the kit's tag: its
 create and upgrade stop with 78 while the other half of the pair is not
 named, a file does not read, or the certificate's key is none of the
@@ -998,7 +1000,7 @@ repository.
 
 This is building: the path is still being built, it is asked for by the
 pair in the factory's `factory.toml`, everything else keeps the App key,
-and the path is not for a factory that works. The vendored
+and a factory that has to work names neither. The vendored
 v2.1.0-beta.6 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
