@@ -2221,7 +2221,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
 dependencies = [
  "serde",
  "serde_json",
@@ -2229,8 +2229,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-alpha.4"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+version = "2.3.0-alpha.5"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
 dependencies = [
  "chrono",
  "serde",
@@ -2239,8 +2239,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-alpha.4"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+version = "2.3.0-alpha.5"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
 dependencies = [
  "askama",
  "chrono",
@@ -2252,8 +2252,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-alpha.4"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+version = "2.3.0-alpha.5"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
 dependencies = [
  "askama",
  "chrono",
