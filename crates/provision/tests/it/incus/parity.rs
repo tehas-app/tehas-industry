@@ -172,17 +172,18 @@ impl Runner for Rec {
     }
 }
 
-/// The parity laws run the destroy on a stopped machine, which asks the
-/// factory nothing: the backend says so and is never reached.
-impl provision::Backend for Rec {
-    // Not `async fn`: the runner holds a `RefCell`, so a future borrowing
-    // it could not be sent; this one borrows nothing.
-    #[allow(refining_impl_trait_internal)]
-    fn run(&self, _factory: &str, _args: &[String]) -> std::future::Ready<io::Result<Output>> {
-        std::future::ready(Err(io::Error::new(
+/// The parity laws run the destroy where the factory is never asked: the
+/// machine is stopped, or its state answer already says what the port's
+/// delete answers. This backend holds nothing and says so; it is never
+/// reached, and it borrows no runner, so its answer crosses threads.
+struct NoFactory;
+
+impl provision::Backend for NoFactory {
+    async fn run(&self, _factory: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the parity runner answers machine lines, not the factory",
-        )))
+            "the parity laws ask the machine, not the factory",
+        ))
     }
 }
 
@@ -288,7 +289,7 @@ fn start_asks_as_lifecycle_did() {
 async fn delete_asks_as_lifecycle_did() {
     let today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
     let r = stopped();
-    lifecycle::destroy(&r, &r, "a", true, &mut quiet())
+    lifecycle::destroy(&r, &NoFactory, "a", true, &mut quiet())
         .await
         .unwrap();
     assert_eq!(r.take(), today);
@@ -560,7 +561,7 @@ async fn the_delete_fails_in_lifecycle_s_words() {
     let failed = Rec::answering(&stopped).with("incus delete a", 1, "", BOOM);
     let want = format!("incus delete: exit 1: {BOOM}");
     assert_eq!(
-        lifecycle::destroy(&failed, &failed, "a", true, &mut quiet())
+        lifecycle::destroy(&failed, &NoFactory, "a", true, &mut quiet())
             .await
             .unwrap_err(),
         want,
@@ -580,7 +581,7 @@ async fn the_delete_fails_in_lifecycle_s_words() {
         "incus: broken",
     );
     assert_eq!(
-        lifecycle::destroy(&broken, &broken, "a", true, &mut quiet())
+        lifecycle::destroy(&broken, &NoFactory, "a", true, &mut quiet())
             .await
             .unwrap_err(),
         "incus: broken",
