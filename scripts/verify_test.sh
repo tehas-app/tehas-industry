@@ -61,6 +61,7 @@ run
 check "the whole gate passes and runs every step" [ "$rc" = 0 ]
 check "the cheap steps run before the tests" [ "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" -lt "$(grep -n '^nextest run' <<<"$calls" | cut -d: -f1)" ]
 check "the whole gate runs the property tests and the hop" has "$calls" "-- hop"
+check "the whole gate runs the property tests at their larger numbers" has "$calls" "the_property_files_run_at_their_larger_numbers"
 check "the whole gate runs the millwright cases" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the whole gate filters no test" lacks "$(grep '^nextest run' <<<"$calls")" " -E "
 check "the whole gate runs every test after a failure" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
@@ -85,7 +86,7 @@ printf '%s\n' millwright serde >"$T/deps"
 run --changed
 check "the light check runs the selection and xtask with nextest" has "$calls" "-E rdeps(=settings) | rdeps(=workshop) | rdeps(=xtask)"
 check "a selection that does not reach a program runs none of its checks" lacks "$calls" "-- hop"
-check "nor the property tests" lacks "$calls" "INDUSTRY_PROPERTY_RUNS"
+check "nor the property tests" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
 check "nor the millwright cases" lacks "$calls" "ran skills/millwright"
 check "the light check passes" [ "$rc" = 0 ]
 check "the light check stops at the first failed test" lacks "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
@@ -136,6 +137,15 @@ check "and the gate passes off CI" [ "$rc" = 0 ]
 CI=true run
 check "under CI a missing nextest fails the gate" has "$out" "FAIL  the test runner"
 check "with exit 1" [ "$rc" = 1 ]
+
+fresh
+run --alpha
+check "an alpha's gate passes" [ "$rc" = 0 ]
+check "and runs every test" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
+check "but not the property tests at their larger numbers" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
+check "nor the hop" lacks "$calls" "-- hop"
+check "and says so" has "$out" "skip  the property tests at their larger numbers and the hop"
+check "the millwright cases still run" has "$calls" "ran skills/millwright/scripts/test.sh"
 
 fresh
 run --all
