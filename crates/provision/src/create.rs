@@ -3831,15 +3831,24 @@ pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
-/// that reads the pushed file. None while the words lack
+/// that reads the pushed file. The factory opts in first, from its own
+/// `factory.toml`: the path is taken only where the factory names its
+/// adapter client pair ([`settings::Factory::adapter_client_cert`] or
+/// [`settings::Factory::adapter_client_key`]). One of the two named means
+/// the factory asked, and everything below stands, refused by name when a
+/// part is missing. A factory that names neither is given None whatever
+/// the words and the release, and keeps the App key path as on 2.0: the
+/// path is still being built, the GitHub plugin cannot yet serve the reads
+/// a factory makes to poll, and it is no path for a factory that works.
+/// None while the words lack
 /// [`factory_api::ADAPTER_UPSTREAM`], as the kits of the closed days do:
 /// the factory keeps the App key path. The vendored kit lists the word, so
-/// a create writes the four lines for a factory on a release at or past
-/// the kit's tag. With the word, `Err` naming the
+/// a create writes the four lines for a factory that asked, on a release
+/// at or past the kit's tag. With the word, `Err` naming the
 /// factory and why there is no upstream to give, whatever the release, and
 /// the create or the upgrade stops on it before anything is pushed: never
 /// half the lines, and never a fall back to the App key while the word is
-/// open.
+/// open and the factory has asked.
 /// Then the [`Upstream`] only when `release` is at or past the vendored
 /// kit's tag ([`takes_upstream`]), and None for an older release, which
 /// would stop on it and keeps the App key path. On the path the factory's
@@ -3855,6 +3864,15 @@ pub fn upstream_push(
     words: &[&str],
     release: &str,
 ) -> Result<Option<Upstream>, String> {
+    // The opt in, asked of the factory's own settings first: a factory
+    // takes the adapter upstream only where its `factory.toml` names its
+    // client certificate or its client key. One of the two named means it
+    // asked, and everything below stands, refused by name when a part is
+    // missing. A factory that names neither is on the App key path, and
+    // no line, file or step of the path reaches its machine.
+    if f.adapter_client_cert.is_none() && f.adapter_client_key.is_none() {
+        return Ok(None);
+    }
     if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
         return Ok(None);
     }

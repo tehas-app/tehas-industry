@@ -4303,13 +4303,20 @@ async fn with_the_vendored_kit_s_own_words_a_no_drain_upgrade_stops_with_64() {
 /// With the word open and no upstream to give, the upgrade stops with 78
 /// and why, before the drain and before any push, and writes neither
 /// line: no gateway, a gateway with no adapter listener, and a listener
-/// with no name. It never falls back to the App key path.
+/// with no name. It never falls back to the App key path: each factory
+/// names its client pair, so it asked for the path.
 #[tokio::test]
 async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() {
     for case in 0..3 {
         let mut d = Dirs::release("v2.31.0");
         match case {
-            0 => d.settings.gateway = None,
+            0 => {
+                // The factory names its client pair: it asked for the
+                // path, so the absence of the upstream stops the upgrade
+                // and does not fall back to the App key.
+                beside_a_listener(&mut d, None);
+                d.settings.gateway = None;
+            }
             1 => {
                 beside_a_listener(&mut d, None);
                 let g = d.settings.gateway.as_mut().unwrap();
@@ -4375,13 +4382,20 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_
 /// With the vendored kit's own words and no upstream to give, the upgrade
 /// stops with 78 and why, before the drain and before any push, and never
 /// falls back to the App key path: no gateway, a gateway with no adapter
-/// listener, and a listener with no name.
+/// listener, and a listener with no name. Each factory names its client
+/// pair, so it asked for the path.
 #[tokio::test]
 async fn with_the_vendored_kit_s_own_words_and_no_upstream_an_upgrade_stops_with_78() {
     for case in 0..3 {
         let mut d = Dirs::release("v2.31.0");
         match case {
-            0 => d.settings.gateway = None,
+            0 => {
+                // The factory names its client pair: it asked for the
+                // path, so the absence of the upstream stops the upgrade
+                // and does not fall back to the App key.
+                beside_a_listener(&mut d, None);
+                d.settings.gateway = None;
+            }
             1 => {
                 beside_a_listener(&mut d, None);
                 let g = d.settings.gateway.as_mut().unwrap();
@@ -4430,11 +4444,13 @@ fn kit_login_block(pin_hex: &str) -> String {
 
 /// A factory held at a release before the kit's, with industry's gateway
 /// naming its adapter listener and `with_files` saying whether
-/// `factories/a/factory.toml` also names its client certificate and key:
-/// the settings on disk, as a `--tag` upgrade reads them again after the
-/// bump, and their loaded form joined to the `Dirs` the command reads
-/// first. Returns the directories, and the loaded factory's pin of the
-/// client certificate.
+/// `factories/a/factory.toml` names its client certificate and key or only
+/// its key, the certificate left unnamed so the refusal of the push names
+/// it: the factory asked for the path either way, and none of its half
+/// stands as the whole. The settings on disk, as a `--tag` upgrade reads
+/// them again after the bump, and their loaded form joined to the `Dirs`
+/// the command reads first. Returns the directories, and the loaded
+/// factory's pin of the client certificate.
 fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
     let mut d = Dirs::release("v2.1.0-beta.1");
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4475,6 +4491,11 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
             client.cert.display(),
             client.key.display()
         ));
+    } else {
+        // The factory asked for the path and holds only half the pair:
+        // the key is named, the certificate is not, and the refusal of
+        // the push names the certificate.
+        toml.push_str(&format!("adapter_client_key = \"{}\"\n", client.key.display()));
     }
     std::fs::write(d.repo.join("factories/a/factory.toml"), toml).unwrap();
     let loaded =
@@ -4496,12 +4517,13 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
 /// The vendored kit opens the word, so an upgrade of a factory held at a
 /// release before the kit's to one at or past it with `--tag` is asked for
 /// the four lines before anything is touched: a factory beside a named
-/// listener with no client certificate and key stops with 78 naming the
-/// setting and the file that holds it, before the drain, before any push
-/// and before `tehas update`, as `create` does and the contract promises
-/// ("On the path, `factory create` and `factory upgrade` read and check
-/// each file before anything is touched, and stop with `78`"). What is
-/// checked is the target of the `--tag`, not the tag `factory.toml` held.
+/// listener that asked for the path and holds only its key, the
+/// certificate unnamed, stops with 78 naming the missing setting and the
+/// file that holds it, before the drain, before any push and before `tehas
+/// update`, as `create` does and the contract promises ("On the path,
+/// `factory create` and `factory upgrade` read and check each file before
+/// anything is touched, and stop with `78`"). What is checked is the
+/// target of the `--tag`, not the tag `factory.toml` held.
 #[tokio::test]
 async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drain() {
     let (d, _pin) = tagged_onto_the_path(false);
@@ -4586,7 +4608,7 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_l
 
 /// A rollback the file has made but the machine has not: `factory.toml`
 /// names a release off the path while the machine still runs one on it,
-/// with no client certificate and key named. The checks of the target and
+/// with only its key named, the certificate unnamed. The checks of the target and
 /// of the tag the file names pass, as both name releases off the path; it
 /// is the release the machine runs now that the push before `tehas update`
 /// gives the four lines back to, and it needs both files. The upgrade
@@ -4776,10 +4798,11 @@ async fn a_plain_upgrade_onto_the_path_checks_the_client_files_before_the_drain(
 }
 
 /// A factory on a release before the vendored kit's tag is asked for no
-/// client certificate and key: with none named it upgrades as it always
-/// did, and neither push carries the upstream's lines. "Whatever the tag"
-/// holds of the listener alone, not of the pair (the example's own comment
-/// says the pair is for a release at or past the kit's tag).
+/// client certificate: with its certificate unnamed it upgrades as it
+/// always did, whatever its key says, and neither push carries the
+/// upstream's lines. "Whatever the tag" holds of the listener alone, not
+/// of the pair (the example's own comment says the pair is for a release
+/// at or past the kit's tag).
 #[tokio::test]
 async fn an_upgrade_tagged_onto_a_release_before_the_kit_needs_no_client_pair() {
     let (d, _pin) = tagged_onto_the_path(false);
@@ -5535,10 +5558,11 @@ async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
         setup_of(&u.calls)
     );
     assert!(
-        !u.calls
-            .iter()
-            .any(|c| c.contains("rm -f") && c.contains("github-app.pem")),
-        "the App key is never taken away: {:#?}",
+        !u.calls.iter().any(|c| {
+            c.contains("rm -f")
+                && (c.contains("github-app.pem ") || c.ends_with("github-app.pem"))
+        }),
+        "the App key itself is never taken away: {:#?}",
         u.calls
     );
     assert_eq!(

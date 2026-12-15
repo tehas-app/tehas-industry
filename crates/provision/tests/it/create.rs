@@ -6543,8 +6543,8 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
 /// With the word open and no upstream to give, a create stops with why,
 /// before anything is asked or pushed, and writes neither line: no
 /// gateway, a gateway with no adapter listener, and a listener with no
-/// name. It never falls back to the App key path: the factory named one
-/// part of its client pair, so it asked.
+/// name. It never falls back to the App key path: the factory named its
+/// client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6555,6 +6555,7 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6638,7 +6639,8 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_t
 /// With the vendored kit's own words and no upstream to give, a create
 /// stops with why before anything is asked or pushed, and never falls back
 /// to the App key path: no gateway, a gateway with no adapter listener,
-/// and a listener with no name.
+/// and a listener with no name. The factory named its client pair, so it
+/// asked for the path.
 #[test]
 fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6649,6 +6651,7 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, None);
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6659,12 +6662,14 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
 
 /// The command's create (`industry factory create`) says the same with 78,
 /// a setting to fix, before anything is asked: the install's own stop
-/// would be a failure, exit 1, after the release's download had begun.
+/// would be a failure, exit 1, after the release's download had begun. The
+/// factory named its client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
+    d.client().give(s.factories.get_mut("acme-web").unwrap());
     let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
