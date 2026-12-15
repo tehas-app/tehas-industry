@@ -2082,7 +2082,6 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 name = "site"
 version = "0.1.0"
 dependencies = [
- "askama",
  "base64",
  "bytes",
  "flate2",
@@ -2091,6 +2090,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tehas-interface-site",
  "tokio",
 ]
 
@@ -2223,6 +2223,17 @@ name = "tehas-interface-a2ui"
 version = "0.1.0"
 source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tehas-interface-site"
+version = "2.3.0-alpha.4"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+dependencies = [
+ "askama",
+ "chrono",
  "serde",
  "serde_json",
 ]

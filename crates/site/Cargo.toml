@@ -1,19 +1,19 @@
 [package]
 name = "site"
 version = "0.1.0"
-description = "What the web servers share: the reply helpers, bearer parsing, the theme, gzip, the pages' modules and the Markdown renderer"
+description = "What the web servers share: the reply helpers, bearer parsing, gzip, the pages' modules and, from the Interface, the theme and the Markdown renderer"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-askama.workspace = true
 base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
+interface-site.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
