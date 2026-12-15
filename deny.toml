@@ -63,8 +63,9 @@ ignore = true
 # Crates come from crates.io, and from the one git repository below: no
 # other registry and no other git dependency, so every crate is one cargo can
 # check against Cargo.lock. The Interface holds the pages' crates and is not
-# on crates.io. Industry pins it by tag, and Cargo.lock records the commit, so
-# --locked refuses a tag that moved.
+# on crates.io. Industry pins it by tag, and Cargo.lock records the commit:
+# --locked builds that commit even when the tag moves, and fails when the
+# commit is gone. So a tag that is pinned here is never deleted or moved.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
