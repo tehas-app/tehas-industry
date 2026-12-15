@@ -1,0 +1,501 @@
+# Cut from GitHub's published schema by ports/tests/questions.rs.
+interface Actor {
+  login: String!
+}
+input AddBlockedByInput { blockingIssueId: ID!, clientMutationId: String, issueId: ID! }
+type AddBlockedByPayload {
+  blockingIssue: Issue
+  issue: Issue
+}
+input AddSubIssueInput { clientMutationId: String, issueId: ID!, replaceParent: Boolean, subIssueId: ID, subIssueUrl: String }
+type AddSubIssuePayload {
+  issue: Issue
+  subIssue: Issue
+}
+type AddedToProjectEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type AssignedEvent implements Node {
+  actor: Actor
+  assignee: Assignee
+  createdAt: DateTime!
+}
+union Assignee = Bot | Mannequin | Organization | User
+type AutoMergeDisabledEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type AutoMergeEnabledEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type BaseRefChangedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type BaseRefForcePushedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type BlockedByAddedEvent implements Node {
+  actor: Actor
+  blockingIssue: Issue
+  createdAt: DateTime!
+}
+type BlockedByRemovedEvent implements Node {
+  actor: Actor
+  blockingIssue: Issue
+  createdAt: DateTime!
+}
+type Bot implements Actor & Node & UniformResourceLocatable {
+  databaseId: Int
+  login: String!
+}
+type ClosedEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  closer: Closer
+  createdAt: DateTime!
+  stateReason: IssueStateReason
+}
+union Closer = Commit | ProjectV2 | PullRequest
+enum CommentAuthorAssociation { COLLABORATOR CONTRIBUTOR FIRST_TIMER FIRST_TIME_CONTRIBUTOR MANNEQUIN MEMBER NONE OWNER }
+type Commit implements GitObject & Node & Subscribable & UniformResourceLocatable {
+  author: GitActor
+  committedDate: DateTime!
+  message: String!
+  oid: GitObjectID!
+  parents(after: String, before: String, first: Int, last: Int): CommitConnection!
+  tree: Tree!
+}
+type CommitConnection {
+  nodes: [Commit]
+  totalCount: Int!
+}
+type ConvertToDraftEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  createdAt: DateTime!
+}
+type CrossReferencedEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  createdAt: DateTime!
+  source: ReferencedSubject!
+}
+scalar DateTime
+type DemilestonedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  milestoneTitle: String!
+}
+type DeployedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type GitActor {
+  date: GitTimestamp
+  user: User
+}
+interface GitObject {
+  oid: GitObjectID!
+}
+scalar GitObjectID
+scalar GitTimestamp
+type HeadRefDeletedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type HeadRefForcePushedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type HeadRefRestoredEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Issue implements Assignable & Closable & Comment & Deletable & Labelable & Lockable & Node & ProjectV2Owner & Reactable & RepositoryNode & Subscribable & SubscribableThread & UniformResourceLocatable & Updatable & UpdatableComment {
+  assignees(after: String, before: String, first: Int, last: Int): UserConnection!
+  author: Actor
+  authorAssociation: CommentAuthorAssociation!
+  blockedBy(after: String, before: String, first: Int, last: Int, orderBy: IssueDependencyOrder = { field : DEPENDENCY_ADDED_AT direction : DESC }): IssueConnection!
+  body: String!
+  closedAt: DateTime
+  closedByPullRequestsReferences(after: String, before: String, excludeUserLinked: Boolean = false, first: Int, includeClosedPrs: Boolean = false, last: Int, orderByState: Boolean = false, userLinkedOnly: Boolean = false): PullRequestConnection
+  comments(after: String, before: String, first: Int, last: Int, orderBy: IssueCommentOrder): IssueCommentConnection!
+  createdAt: DateTime!
+  editor: Actor
+  id: ID!
+  issueType: IssueType
+  labels(after: String, before: String, first: Int, last: Int, orderBy: LabelOrder = { field : CREATED_AT direction : ASC }): LabelConnection
+  lastEditedAt: DateTime
+  milestone: Milestone
+  number: Int!
+  parent: Issue
+  repository: Repository!
+  state: IssueState!
+  stateReason(enableDuplicate: Boolean = false): IssueStateReason
+  subIssues(after: String, before: String, first: Int, last: Int): IssueConnection!
+  timelineItems(after: String, before: String, first: Int, itemTypes: [IssueTimelineItemsItemType!], last: Int, since: DateTime, skip: Int): IssueTimelineItemsConnection!
+  title: String!
+  updatedAt: DateTime!
+  url: URI!
+}
+type IssueComment implements Comment & Deletable & Minimizable & Node & Pinnable & Reactable & RepositoryNode & Updatable & UpdatableComment {
+  author: Actor
+  body: String!
+  createdAt: DateTime!
+  databaseId: Int
+  editor: Actor
+  issue: Issue!
+  lastEditedAt: DateTime
+  url: URI!
+}
+type IssueCommentConnection {
+  nodes: [IssueComment]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+type IssueConnection {
+  nodes: [Issue]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+input IssueFilters { assignee: String, createdBy: String, issueFieldValues: [IssueFieldValueFilter!], labels: [String!], mentioned: String, milestone: String, milestoneNumber: String, since: DateTime, states: [IssueState!], type: String, viewerSubscribed: Boolean = false }
+union IssueOrPullRequest = Issue | PullRequest
+input IssueOrder { direction: OrderDirection!, field: IssueOrderField! }
+enum IssueOrderField { COMMENTS CREATED_AT UPDATED_AT }
+enum IssueState { CLOSED OPEN }
+enum IssueStateReason { COMPLETED DUPLICATE NOT_PLANNED REOPENED }
+union IssueTimelineItems = AddedToProjectEvent | AddedToProjectV2Event | AssignedEvent | BlockedByAddedEvent | BlockedByRemovedEvent | BlockingAddedEvent | BlockingRemovedEvent | ClosedEvent | CommentDeletedEvent | ConnectedEvent | ConvertedFromDraftEvent | ConvertedNoteToIssueEvent | ConvertedToDiscussionEvent | CrossReferencedEvent | DemilestonedEvent | DisconnectedEvent | IssueComment | IssueCommentPinnedEvent | IssueCommentUnpinnedEvent | IssueFieldAddedEvent | IssueFieldChangedEvent | IssueFieldRemovedEvent | IssueTypeAddedEvent | IssueTypeChangedEvent | IssueTypeRemovedEvent | LabeledEvent | LockedEvent | MarkedAsDuplicateEvent | MentionedEvent | MilestonedEvent | MovedColumnsInProjectEvent | ParentIssueAddedEvent | ParentIssueRemovedEvent | PinnedEvent | ProjectV2ItemStatusChangedEvent | ReferencedEvent | RemovedFromProjectEvent | RemovedFromProjectV2Event | RenamedTitleEvent | ReopenedEvent | SubIssueAddedEvent | SubIssueRemovedEvent | SubscribedEvent | TransferredEvent | UnassignedEvent | UnlabeledEvent | UnlockedEvent | UnmarkedAsDuplicateEvent | UnpinnedEvent | UnsubscribedEvent | UserBlockedEvent
+type IssueTimelineItemsConnection {
+  nodes: [IssueTimelineItems]
+  pageInfo: PageInfo!
+}
+enum IssueTimelineItemsItemType { ADDED_TO_PROJECT_EVENT ADDED_TO_PROJECT_V2_EVENT ASSIGNED_EVENT BLOCKED_BY_ADDED_EVENT BLOCKED_BY_REMOVED_EVENT BLOCKING_ADDED_EVENT BLOCKING_REMOVED_EVENT CLOSED_EVENT COMMENT_DELETED_EVENT CONNECTED_EVENT CONVERTED_FROM_DRAFT_EVENT CONVERTED_NOTE_TO_ISSUE_EVENT CONVERTED_TO_DISCUSSION_EVENT CROSS_REFERENCED_EVENT DEMILESTONED_EVENT DISCONNECTED_EVENT ISSUE_COMMENT ISSUE_COMMENT_PINNED_EVENT ISSUE_COMMENT_UNPINNED_EVENT ISSUE_FIELD_ADDED_EVENT ISSUE_FIELD_CHANGED_EVENT ISSUE_FIELD_REMOVED_EVENT ISSUE_TYPE_ADDED_EVENT ISSUE_TYPE_CHANGED_EVENT ISSUE_TYPE_REMOVED_EVENT LABELED_EVENT LOCKED_EVENT MARKED_AS_DUPLICATE_EVENT MENTIONED_EVENT MILESTONED_EVENT MOVED_COLUMNS_IN_PROJECT_EVENT PARENT_ISSUE_ADDED_EVENT PARENT_ISSUE_REMOVED_EVENT PINNED_EVENT PROJECT_V2_ITEM_STATUS_CHANGED_EVENT REFERENCED_EVENT REMOVED_FROM_PROJECT_EVENT REMOVED_FROM_PROJECT_V2_EVENT RENAMED_TITLE_EVENT REOPENED_EVENT SUBSCRIBED_EVENT SUB_ISSUE_ADDED_EVENT SUB_ISSUE_REMOVED_EVENT TRANSFERRED_EVENT UNASSIGNED_EVENT UNLABELED_EVENT UNLOCKED_EVENT UNMARKED_AS_DUPLICATE_EVENT UNPINNED_EVENT UNSUBSCRIBED_EVENT USER_BLOCKED_EVENT }
+type IssueType implements Node {
+  isEnabled: Boolean!
+  name: String!
+}
+type IssueTypeAddedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  issueType: IssueType
+}
+type IssueTypeChangedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  issueType: IssueType
+}
+type IssueTypeConnection {
+  nodes: [IssueType]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+type IssueTypeRemovedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Label implements Node {
+  color: String!
+  description: String
+  id: ID!
+  name: String!
+}
+type LabelConnection {
+  nodes: [Label]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+input LabelOrder { direction: OrderDirection!, field: LabelOrderField! }
+enum LabelOrderField { CREATED_AT ISSUE_COUNT NAME }
+type LabeledEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  label: Label!
+}
+type LockedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Mannequin implements Actor & Node & UniformResourceLocatable {
+  login: String!
+}
+type MarkedAsDuplicateEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type MentionedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+enum MergeStateStatus { BEHIND BLOCKED CLEAN DIRTY DRAFT HAS_HOOKS UNKNOWN UNSTABLE }
+enum MergeableState { CONFLICTING MERGEABLE UNKNOWN }
+type MergedEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Milestone implements Closable & Node & UniformResourceLocatable {
+  createdAt: DateTime!
+  dueOn: DateTime
+  issues(after: String, before: String, filterBy: IssueFilters, first: Int, labels: [String!], last: Int, orderBy: IssueOrder, states: [IssueState!]): IssueConnection!
+  number: Int!
+  state: MilestoneState!
+  title: String!
+}
+type MilestoneConnection {
+  nodes: [Milestone]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+input MilestoneOrder { direction: OrderDirection!, field: MilestoneOrderField! }
+enum MilestoneOrderField { CREATED_AT DUE_DATE NUMBER UPDATED_AT }
+enum MilestoneState { CLOSED OPEN }
+type MilestonedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  milestoneTitle: String!
+}
+type Mutation {
+  addBlockedBy(input: AddBlockedByInput!): AddBlockedByPayload
+  addSubIssue(input: AddSubIssueInput!): AddSubIssuePayload
+  removeBlockedBy(input: RemoveBlockedByInput!): RemoveBlockedByPayload
+  removeSubIssue(input: RemoveSubIssueInput!): RemoveSubIssuePayload
+}
+interface Node
+enum OrderDirection { ASC DESC }
+type Organization implements Actor & MemberStatusable & Node & PackageOwner & ProfileOwner & ProjectOwner & ProjectV2Owner & ProjectV2Recent & RepositoryDiscussionAuthor & RepositoryDiscussionCommentAuthor & RepositoryOwner & Sponsorable & UniformResourceLocatable {
+  login: String!
+}
+type PageInfo {
+  endCursor: String
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+}
+type PinnedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type PullRequest implements Assignable & Closable & Comment & Labelable & Lockable & Node & ProjectV2Owner & Reactable & RepositoryNode & Subscribable & UniformResourceLocatable & Updatable & UpdatableComment {
+  additions: Int!
+  author: Actor
+  authorAssociation: CommentAuthorAssociation!
+  baseRefName: String!
+  baseRefOid: GitObjectID!
+  body: String!
+  changedFiles: Int!
+  closedAt: DateTime
+  closingIssuesReferences(after: String, before: String, excludeUserLinked: Boolean = false, first: Int, last: Int, orderBy: IssueOrder, userLinkedOnly: Boolean = false): IssueConnection
+  comments(after: String, before: String, first: Int, last: Int, orderBy: IssueCommentOrder): IssueCommentConnection!
+  commits(after: String, before: String, first: Int, last: Int): PullRequestCommitConnection!
+  createdAt: DateTime!
+  deletions: Int!
+  editor: Actor
+  files(after: String, before: String, first: Int, last: Int): PullRequestChangedFileConnection
+  headRefName: String!
+  headRefOid: GitObjectID!
+  isCrossRepository: Boolean!
+  isDraft: Boolean!
+  labels(after: String, before: String, first: Int, last: Int, orderBy: LabelOrder = { field : CREATED_AT direction : ASC }): LabelConnection
+  lastEditedAt: DateTime
+  mergeCommit: Commit
+  mergeStateStatus: MergeStateStatus!
+  mergeable: MergeableState!
+  merged: Boolean!
+  mergedAt: DateTime
+  mergedBy: Actor
+  number: Int!
+  repository: Repository!
+  reviews(after: String, author: String, before: String, first: Int, last: Int, states: [PullRequestReviewState!]): PullRequestReviewConnection
+  state: PullRequestState!
+  timelineItems(after: String, before: String, first: Int, itemTypes: [PullRequestTimelineItemsItemType!], last: Int, since: DateTime, skip: Int): PullRequestTimelineItemsConnection!
+  title: String!
+  updatedAt: DateTime!
+  url: URI!
+}
+type PullRequestChangedFile {
+  additions: Int!
+  deletions: Int!
+  path: String!
+}
+type PullRequestChangedFileConnection {
+  nodes: [PullRequestChangedFile]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+type PullRequestCommit implements Node & UniformResourceLocatable {
+  commit: Commit!
+}
+type PullRequestCommitConnection {
+  nodes: [PullRequestCommit]
+  totalCount: Int!
+}
+type PullRequestConnection {
+  nodes: [PullRequest]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+enum PullRequestMergeMethod { MERGE REBASE SQUASH }
+type PullRequestReview implements Comment & Deletable & Minimizable & Node & Reactable & RepositoryNode & Updatable & UpdatableComment {
+  author: Actor
+  body: String!
+  comments(after: String, before: String, first: Int, last: Int): PullRequestReviewCommentConnection!
+  createdAt: DateTime!
+  databaseId: Int
+  id: ID!
+  pullRequest: PullRequest!
+  state: PullRequestReviewState!
+  submittedAt: DateTime
+}
+type PullRequestReviewComment implements Comment & Deletable & Minimizable & Node & Reactable & RepositoryNode & Updatable & UpdatableComment {
+  author: Actor
+  body: String!
+  databaseId: Int
+  path: String!
+}
+type PullRequestReviewCommentConnection {
+  nodes: [PullRequestReviewComment]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+type PullRequestReviewConnection {
+  nodes: [PullRequestReview]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+enum PullRequestReviewState { APPROVED CHANGES_REQUESTED COMMENTED DISMISSED PENDING }
+enum PullRequestState { CLOSED MERGED OPEN }
+union PullRequestTimelineItems = AddedToMergeQueueEvent | AddedToProjectEvent | AddedToProjectV2Event | AddedToStackEvent | ArchivedEvent | AssignedEvent | AutoMergeDisabledEvent | AutoMergeEnabledEvent | AutoRebaseEnabledEvent | AutoSquashEnabledEvent | AutomaticBaseChangeFailedEvent | AutomaticBaseChangeSucceededEvent | BaseRefChangedEvent | BaseRefDeletedEvent | BaseRefForcePushedEvent | BlockedByAddedEvent | BlockedByRemovedEvent | BlockingAddedEvent | BlockingRemovedEvent | ClosedEvent | CommentDeletedEvent | ConnectedEvent | ConvertToDraftEvent | ConvertedFromDraftEvent | ConvertedNoteToIssueEvent | ConvertedToDiscussionEvent | CrossReferencedEvent | DemilestonedEvent | DeployedEvent | DeploymentEnvironmentChangedEvent | DisconnectedEvent | HeadRefDeletedEvent | HeadRefForcePushedEvent | HeadRefRestoredEvent | IssueComment | IssueCommentPinnedEvent | IssueCommentUnpinnedEvent | IssueFieldAddedEvent | IssueFieldChangedEvent | IssueFieldRemovedEvent | IssueTypeAddedEvent | IssueTypeChangedEvent | IssueTypeRemovedEvent | LabeledEvent | LockedEvent | MarkedAsDuplicateEvent | MentionedEvent | MergedEvent | MilestonedEvent | MovedColumnsInProjectEvent | ParentIssueAddedEvent | ParentIssueRemovedEvent | PinnedEvent | ProjectV2ItemStatusChangedEvent | PullRequestCommit | PullRequestCommitCommentThread | PullRequestReview | PullRequestReviewThread | PullRequestRevisionMarker | ReadyForReviewEvent | ReferencedEvent | RemovedFromMergeQueueEvent | RemovedFromProjectEvent | RemovedFromProjectV2Event | RemovedFromStackEvent | RenamedTitleEvent | ReopenedEvent | ReviewDismissedEvent | ReviewRequestRemovedEvent | ReviewRequestedEvent | SubIssueAddedEvent | SubIssueRemovedEvent | SubscribedEvent | TransferredEvent | UnarchivedEvent | UnassignedEvent | UnlabeledEvent | UnlockedEvent | UnmarkedAsDuplicateEvent | UnpinnedEvent | UnsubscribedEvent | UserBlockedEvent
+type PullRequestTimelineItemsConnection {
+  nodes: [PullRequestTimelineItems]
+  totalCount: Int!
+}
+type Query implements Node {
+  node(id: ID!): Node
+  repository(followRenames: Boolean = true, name: String!, owner: String!): Repository
+  search(after: String, before: String, first: Int, last: Int, query: String!, type: SearchType!): SearchResultItemConnection!
+  viewer: User!
+}
+type ReadyForReviewEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Ref implements Node {
+  name: String!
+  target: GitObject
+}
+type RefConnection {
+  nodes: [Ref]
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+input RefOrder { direction: OrderDirection!, field: RefOrderField! }
+enum RefOrderField { ALPHABETICAL TAG_COMMIT_DATE }
+type ReferencedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+union ReferencedSubject = Issue | PullRequest
+input RemoveBlockedByInput { blockingIssueId: ID!, clientMutationId: String, issueId: ID! }
+type RemoveBlockedByPayload {
+  blockingIssue: Issue
+  issue: Issue
+}
+input RemoveSubIssueInput { clientMutationId: String, issueId: ID!, subIssueId: ID! }
+type RemoveSubIssuePayload {
+  issue: Issue
+  subIssue: Issue
+}
+type RemovedFromProjectEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type RenamedTitleEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  currentTitle: String!
+  previousTitle: String!
+}
+type ReopenedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Repository implements Node & PackageOwner & ProjectOwner & ProjectV2Recent & RepositoryInfo & Starrable & Subscribable & UniformResourceLocatable {
+  databaseId: Int
+  issueOrPullRequest(number: Int!): IssueOrPullRequest
+  issueTypes(after: String, before: String, first: Int, last: Int, orderBy: IssueTypeOrder = { field : CREATED_AT direction : ASC }): IssueTypeConnection
+  issues(after: String, before: String, filterBy: IssueFilters, first: Int, labels: [String!], last: Int, orderBy: IssueOrder, states: [IssueState!]): IssueConnection!
+  label(name: String!): Label
+  labels(after: String, before: String, first: Int, last: Int, orderBy: LabelOrder = { field : CREATED_AT direction : ASC }, query: String): LabelConnection
+  milestones(after: String, before: String, first: Int, last: Int, orderBy: MilestoneOrder, query: String, states: [MilestoneState!]): MilestoneConnection
+  nameWithOwner: String!
+  object(expression: String, oid: GitObjectID): GitObject
+  pullRequest(number: Int!): PullRequest
+  pullRequests(after: String, baseRefName: String, before: String, first: Int, headRefName: String, labels: [String!], last: Int, orderBy: IssueOrder, states: [PullRequestState!]): PullRequestConnection!
+  ref(qualifiedName: String!): Ref
+  refs(after: String, before: String, direction: OrderDirection, first: Int, last: Int, orderBy: RefOrder, query: String, refPrefix: String!): RefConnection
+  viewerDefaultMergeMethod: PullRequestMergeMethod!
+}
+type ReviewDismissedEvent implements Node & UniformResourceLocatable {
+  actor: Actor
+  createdAt: DateTime!
+}
+type ReviewRequestRemovedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type ReviewRequestedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+union SearchResultItem = App | Discussion | Issue | MarketplaceListing | Organization | PullRequest | Repository | User
+type SearchResultItemConnection {
+  nodes: [SearchResultItem]
+  pageInfo: PageInfo!
+}
+enum SearchType { DISCUSSION ISSUE ISSUE_ADVANCED ISSUE_HYBRID ISSUE_SEMANTIC REPOSITORY USER }
+type SubscribedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type Tag implements GitObject & Node {
+  tagger: GitActor
+  target: GitObject!
+}
+type Tree implements GitObject & Node {
+  oid: GitObjectID!
+}
+scalar URI
+type UnassignedEvent implements Node {
+  actor: Actor
+  assignee: Assignee
+  createdAt: DateTime!
+}
+type UnlabeledEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+  label: Label!
+}
+type UnlockedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type UnmarkedAsDuplicateEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type UnpinnedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type UnsubscribedEvent implements Node {
+  actor: Actor
+  createdAt: DateTime!
+}
+type User implements Actor & Agentic & Node & PackageOwner & ProfileOwner & ProjectOwner & ProjectV2Owner & ProjectV2Recent & RepositoryDiscussionAuthor & RepositoryDiscussionCommentAuthor & RepositoryOwner & Sponsorable & UniformResourceLocatable {
+  databaseId: Int
+  login: String!
+}
+type UserConnection {
+  nodes: [User]
+  totalCount: Int!
+}
