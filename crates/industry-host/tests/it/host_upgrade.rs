@@ -1810,6 +1810,156 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
     );
 }
 
+/// The stub of a program that is gone is not put in place by this
+/// program's own upgrade. On the way back to an older release the name is
+/// put in place, since 2.0 carries the program itself.
+#[test]
+fn a_program_that_is_gone_is_put_in_place_only_on_the_way_back() {
+    for (tag, force, put) in [("v9.0.0", false, false), ("v1.0.0", true, true)] {
+        let (_r, l, h) = host();
+        let (bin, _, new) = paths(&l);
+        for p in ["industry-wizard", "industry-fleet"] {
+            std::fs::write(format!("{new}/{p}"), "new").unwrap();
+        }
+        run(&h, &l, CURRENT, Some(tag), force, signed, &mut quiet()).unwrap();
+        let ran = |p: &str| h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}"));
+        assert_eq!(ran("industry-wizard"), put, "{tag}");
+        assert!(!ran("industry-fleet"), "{tag}");
+    }
+}
+
+/// A host before an upgrade, in files: `programs` and a skill in place, and
+/// the new release of `carried` unpacked in `new`.
+fn in_files(l: &Layout, programs: &[String], new: &Path, carried: &[String]) {
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in programs {
+        std::fs::write(l.bin().join(p), "old").unwrap();
+    }
+    for p in carried {
+        std::fs::create_dir_all(new).unwrap();
+        std::fs::write(new.join(p), "new").unwrap();
+    }
+    for (dir, text) in [(l.skills(), "old"), (new.join("skills"), "new")] {
+        std::fs::create_dir_all(dir.join("millwright")).unwrap();
+        std::fs::write(dir.join("millwright/SKILL.md"), text).unwrap();
+    }
+}
+
+/// Run an upgrade's command lines for real on the files of a host, the
+/// units step as this release's program does it. Every line must work: an
+/// upgrade stops at the first that does not.
+fn replay(l: &Layout, lines: &[String]) {
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    for line in lines {
+        if *line == units {
+            let listed = industry_host::host_programs().unwrap();
+            industry_host::init::take_away_left_behind(l, &listed, &mut quiet());
+            continue;
+        }
+        let words: Vec<&str> = line.split(' ').collect();
+        if !["cp", "install", "rm"].contains(&words[0]) {
+            continue;
+        }
+        let out = std::process::Command::new(words[0])
+            .args(&words[1..])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// The host is as [`in_files`] left it: each of `programs` and the skill.
+fn as_before(l: &Layout, programs: &[String]) {
+    for p in programs {
+        let text = std::fs::read_to_string(l.bin().join(p)).unwrap();
+        assert_eq!(text, "old", "{p}");
+    }
+    let skill = l.skills().join("millwright/SKILL.md");
+    assert_eq!(std::fs::read_to_string(skill).unwrap(), "old");
+}
+
+/// The upgrade from 2.0 is driven by 2.0's program. These are the lines of
+/// v2.0.2's `swap`, its units step, which runs this release's program, and
+/// its `restore`, in its order, for a check that fails after the units
+/// (#2868): a `.prev` the units step took away would stop the way back
+/// before the skills.
+#[test]
+fn an_upgrade_driven_by_2_0_whose_check_fails_puts_the_programs_and_skills_back() {
+    let r = testing::TestDir::new("industry-upgrade-2-0");
+    let l = Layout::under(&r);
+    let of_2_0 = crate::host_release::host_programs_of_2_0();
+    let carried: Vec<String> = industry_host::programs()
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p.to_owned())
+        .collect();
+    // Where 2.0 unpacks a release.
+    let work = l.home().join("upgrade");
+    let new = work.join("new");
+    in_files(&l, &of_2_0, &new, &carried);
+    let (bin, skills, new) = (
+        l.bin().display().to_string(),
+        l.skills().display().to_string(),
+        new.display().to_string(),
+    );
+    let each = |line: &dyn Fn(&str) -> String| of_2_0.iter().map(|p| line(p)).collect::<Vec<_>>();
+    let mut there = each(&|p| format!("cp -p {bin}/{p} {bin}/{p}.prev"));
+    there.push(format!("rm -rf {skills}.prev"));
+    there.push(format!("cp -a {skills} {skills}.prev"));
+    there.extend(each(&|p| format!("install -m 0755 {new}/{p} {bin}/{p}")));
+    there.push(format!("rm -rf {skills}"));
+    there.push(format!("cp -a {new}/skills {skills}"));
+    there.push(format!("{bin}/industry init --units-only"));
+    replay(&l, &there);
+    assert!(!l.bin().join("industry-wizard").exists(), "the stub stays");
+    // The restart of industry-pull.timer may run the units step once more
+    // before the check has ended.
+    replay(&l, &there[there.len() - 1..]);
+    let mut back = each(&|p| format!("install -m 0755 {bin}/{p}.prev {bin}/{p}"));
+    back.push(format!("rm -rf {skills}"));
+    back.push(format!("cp -a {skills}.prev {skills}"));
+    replay(&l, &back);
+    as_before(&l, &of_2_0);
+
+    // The same upgrade once its check passes: 2.0 clears its folder, and
+    // the next units step leaves nothing of the program that is gone.
+    replay(&l, &there);
+    replay(&l, &[format!("rm -rf {}", work.display())]);
+    replay(&l, &there[there.len() - 1..]);
+    for p in ["industry-wizard", "industry-wizard.prev"] {
+        assert!(!l.bin().join(p).exists(), "{p} stays on the host");
+    }
+    assert!(l.bin().join("industry.prev").is_file());
+}
+
+/// The same for an upgrade this release's program drives, when the host and
+/// the release have a program that the units step takes away.
+#[test]
+fn an_upgrade_driven_by_this_release_whose_check_fails_puts_them_back_too() {
+    let (_r, l, h) = host();
+    let programs: Vec<String> = industry_host::host_programs()
+        .unwrap()
+        .into_iter()
+        .chain(["industry-concierge"])
+        .map(str::to_owned)
+        .collect();
+    in_files(&l, &programs, &work(&l).join("new"), &programs);
+    unpacked_by_root(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).unwrap();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let last = calls.iter().rposition(|c| *c == units).unwrap();
+    assert!(at(&units) < last, "the units step of the way back");
+    replay(&l, &calls[at("cp -p ")..last]);
+    as_before(&l, &programs);
+}
+
 /// The settings with a table this release does not know, as a newer
 /// release's settings are when they are merged before the upgrade.
 fn with_an_unknown_table(l: &Layout) {
