@@ -7825,13 +7825,16 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     assert!(check < said.len(), "{said:#?}");
 }
 
-/// With the word open, the create runs the plugins part after the
-/// installer and its directory are done and before `tehas setup`: the
-/// adapter host and the operator must stand when the setup mints its
-/// token through the upstream, which is what stopped every first create
-/// of such a factory (tehas-app/tehas-industry#2803).
+/// With the word open, the create runs the plugins part once the instance
+/// stands on the machine: after the pushes that make the instance
+/// directory and put its pointer where the release's bootstrap looks it
+/// up, and before `tehas setup`. Run before the instance exists, the
+/// bootstrap finds no instance at all and ends green having installed
+/// nothing, and the setup is left with no adapter host to mint its token
+/// through, which is what stopped every first create of such a factory
+/// (tehas-app/tehas-industry#2803, the order repinned).
 #[test]
-fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_before_the_setup() {
+fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_after_the_instance_stands() {
     let d = Dirs::new();
     let (fake, s) = on_the_key_path(&d);
     *fake.words.borrow_mut() = Some(upstream_open());
@@ -7841,11 +7844,47 @@ fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_before_the_setup() {
     let at = |part: &str| call_at(&calls, part);
     let installed = at(&format!("sh {RELEASE_FOLDER}/install"));
     let removed = at(&format!("rm -rf -- {RELEASE_WORK}"));
+    let pointer = at(&format!(" acme-web{CONFIG}/instance-dir"));
     let plugins = at("bootstrap.sh plugins tehas");
     let setup = at("/bin/tehas setup");
     assert!(
-        installed < removed && removed < plugins && plugins < setup,
-        "the plugins part stands between the install and the setup: {calls:#?}"
+        installed < removed && removed < pointer && pointer < plugins && plugins < setup,
+        "the plugins part stands after the instance's pushes and before the setup: {calls:#?}"
+    );
+}
+
+/// A create whose plugins part fails puts the files it pushed back, as a
+/// failure of the pushes themselves does, and `tehas setup` never runs:
+/// the instance the part was to complete goes back out with it, and its
+/// pointer with it (tehas-app/tehas-industry#2803, the rollback words
+/// true of the new place too).
+#[test]
+fn a_create_whose_plugins_part_fails_puts_the_pushed_files_back_and_never_sets_up() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    fake.exits(
+        &format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh plugins"),
+        1,
+        "the plugin gate refused",
+    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("the plugin gate refused"), "{e}");
+    assert!(
+        e.contains("the previous files are back in place"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup")),
+        "setup never ran: {calls:#?}"
+    );
+    // The part's own work directory is removed with the failure, as it
+    // is when the part succeeds.
+    assert!(
+        calls.iter().any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
+        "the part's work directory is gone: {calls:#?}"
     );
 }
 

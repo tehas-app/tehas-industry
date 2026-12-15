@@ -1952,15 +1952,20 @@ pub fn as_user_fed(
     })
 }
 
-/// The install in three parts, for what a failure puts back.
+/// The install in parts, for what a failure puts back.
 pub struct Parts {
     /// tehas's checkout and the directories: before any file of the
     /// factory's is replaced.
     pub prepare: Vec<Step>,
-    /// The instance and the tokens pushed, through the tehas command that
-    /// takes them (`tehas setup`, or `install.sh` from a checkout). A failure
-    /// here puts the factory's previous files back.
+    /// The instance and the tokens pushed. A failure here puts the
+    /// factory's previous files back.
     pub apply: Vec<Step>,
+    /// The tehas command that takes the pushed files, split out of the
+    /// apply part so the create's own plugins part can run after the
+    /// instance stands and before the command: `tehas setup` from a
+    /// release, empty otherwise (tehas-app/tehas-industry#2803). A
+    /// failure here puts the factory's previous files back too.
+    pub setup: Vec<Step>,
     /// After tehas has taken the files.
     pub finish: Vec<Step>,
 }
@@ -1968,10 +1973,12 @@ pub struct Parts {
 /// Put tehas, the instance and the tokens in place, then run tehas's own
 /// commands: for a checkout `bootstrap.sh` and `install.sh`, as root and
 /// then as the factory's user; for a release `tehas setup` as the user, the
-/// release itself having been installed by [`release_steps`].
+/// release itself having been installed by [`release_steps`]. The recorded
+/// sequence is the parts in their order; [`apply`] runs them the same way,
+/// with the create's plugins call between the pushes and the setup.
 pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Vec<Step>, String> {
     let p = install_parts(m, ids, src)?;
-    Ok([p.prepare, p.apply, p.finish].concat())
+    Ok([p.prepare, p.apply, p.setup, p.finish].concat())
 }
 
 /// The instance files tehas reads, and where each is taken from. Only what
@@ -2266,6 +2273,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.extend(client_dir_steps(m)?);
     }
     let prepare = std::mem::take(&mut steps);
+    // The tehas command that takes the pushed files, run by [`apply`]
+    // after the create's plugins part and before the finish part
+    // (tehas-app/tehas-industry#2803).
+    let mut setup_part = Vec::new();
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
     // restore: every enabled timer and path. A unit
@@ -2434,7 +2445,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.push(
+            setup_part.push(
                 user(&home, "tehas setup", &cmd)?
                     .within(SETUP_BOUND)?
                     .last_line(),
@@ -2493,6 +2504,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     Ok(Parts {
         prepare,
         apply: steps,
+        setup: setup_part,
         finish,
     })
 }
@@ -2848,6 +2860,20 @@ fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Ste
     )?])
 }
 
+/// The create's own plugins call, given to [`apply`] to run once the
+/// instance files are on the machine and before the setup is asked: the
+/// adapter host and the operator must stand when `tehas setup` mints its
+/// token through them (tehas-app/tehas-industry#2803). `ran` records that
+/// the call ended well, so the create's rollback words name exactly what
+/// stands.
+struct PluginsRun<'a> {
+    dir: &'a Path,
+    tag: &'a str,
+    p: Plugins<'a>,
+    rendered: &'a std::cell::Cell<bool>,
+    ran: &'a std::cell::Cell<bool>,
+}
+
 /// Run the install, keeping the factory's previous files until tehas has
 /// taken the new ones, and putting them back when it does not: tehas reads
 /// the instance on every command, so a refused one left in place stops the
@@ -2858,6 +2884,7 @@ fn apply<R: Runner>(
     m: &Machine<'_>,
     ids: Ids,
     src: &Sources<'_>,
+    plugins: Option<PluginsRun<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     // The client's files went on first ([`client_first`]): a failure
@@ -2890,21 +2917,23 @@ fn apply<R: Runner>(
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(match (run_steps(runner, &restore, say), kept.is_empty()) {
-            (Ok(()), false) => format!(
-                "{e}; the previous files are back in place ({})",
-                kept.join(", ")
-            ),
-            (Ok(()), true) => {
-                format!("{e}; nothing was there before, so the files pushed are removed")
-            }
-            (Err(r), false) => format!(
-                "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
-                kept_on_machine(m.user),
-                m.name
-            ),
-            (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
-        });
+        return Err(put_back(runner, m, &restore, &kept, e, say));
+    }
+    // The create's plugins part stands here: the pushes above have made
+    // the instance directory and put its pointer where the release's
+    // bootstrap looks it up, and the setup has not been asked yet. Run
+    // before the instance exists, the bootstrap finds no instance and
+    // ends green having installed nothing, and the setup is left without
+    // the adapter host it mints its token through
+    // (tehas-app/tehas-industry#2803).
+    if let Some(p) = &plugins {
+        if let Err(e) = plugins_step(runner, m, p.dir, p.tag, p.p, p.rendered, say) {
+            return Err(put_back(runner, m, &restore, &kept, e, say));
+        }
+        p.ran.set(true);
+    }
+    if let Err(e) = run_steps(runner, &parts.setup, say) {
+        return Err(put_back(runner, m, &restore, &kept, e, say));
     }
     run_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
@@ -2912,6 +2941,35 @@ fn apply<R: Runner>(
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
+}
+
+/// The words of a failure of the pushed files, of the create's plugins
+/// part or of the setup: the copies kept before the pushes go back in
+/// place, or the removal of what was pushed is said, with the machine's
+/// own words when the putting back fails too.
+fn put_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    restore: &[Step],
+    kept: &[String],
+    e: String,
+    say: &mut impl FnMut(&str),
+) -> String {
+    match (run_steps(runner, restore, say), kept.is_empty()) {
+        (Ok(()), false) => format!(
+            "{e}; the previous files are back in place ({})",
+            kept.join(", ")
+        ),
+        (Ok(()), true) => {
+            format!("{e}; nothing was there before, so the files pushed are removed")
+        }
+        (Err(r), false) => format!(
+            "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
+            kept_on_machine(m.user),
+            m.name
+        ),
+        (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
+    }
 }
 
 /// The steps of [`apply`], made and its prepare steps run before any file
@@ -3939,7 +3997,7 @@ fn plugins_step<R: Runner>(
     dir: &Path,
     tag: &str,
     p: Plugins<'_>,
-    rendered: &mut bool,
+    rendered: &std::cell::Cell<bool>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let made = "make the root step's work directory";
@@ -3995,7 +4053,7 @@ fn plugins_step<R: Runner>(
         ])
     })();
     let done = steps.and_then(|steps| run_steps(runner, &steps, say));
-    *rendered = done.is_ok();
+    rendered.set(done.is_ok());
     let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
         .and_then(|step| run_steps(runner, &[step], say));
     match (done, removed) {
@@ -4628,7 +4686,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say)
+            apply(runner, &m, ids, &src, None, say)
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given. The release's console checks each
@@ -4721,40 +4779,45 @@ pub fn install<R: Runner>(
             // Once the root step succeeded, the root's unit carries what
             // the release rendered, and a later failure puts back the files
             // and the lines but not the unit: the error says so.
-            let mut rendered = false;
-            // On the upstream's path the create runs the release's plugins
-            // part itself, which the installer's bootstrap work leaves out:
-            // with no adapter host and no operator standing, `tehas setup`
-            // has no host to mint its token through, and the first create
-            // of such a factory always stops at the product clone
-            // (tehas-app/tehas-industry#2803). The call is the upgrade's
-            // own, proven shape: plugins_step unpacks a fresh root's own
-            // copy of the release this run fetched and checked, checks it
-            // root's alone and removes it after, with the upstream values
-            // the run already derives for the factory. Off that path
-            // nothing changes: the filter leaves every plain create as it
-            // was, its plugins_due or none.
+            let rendered = std::cell::Cell::new(false);
             let on_path = upstream.is_some() && takes_upstream(&f.tag);
-            let mut plugins_ran = false;
+            let plugins_ran = std::cell::Cell::new(false);
+            // On the upstream's path the create runs the release's plugins
+            // part itself, which the installer's bootstrap work leaves out,
+            // and it runs inside the apply below: the pushes there make the
+            // instance directory and put its pointer where that bootstrap
+            // looks it up, so a plugins part run before them found no
+            // instance at all and ended green having installed nothing, and
+            // `tehas setup` was left with no adapter host to mint its token
+            // through (tehas-app/tehas-industry#2803). The call is the
+            // upgrade's own, proven shape: plugins_step unpacks a fresh
+            // root's own copy of the release this run fetched and checked,
+            // checks it root's alone and removes it after, with the
+            // upstream values the run already derives for the factory. Off
+            // that path nothing changes: the filter leaves every plain
+            // create as it was, its plugins_due or none, and a failure of
+            // the part puts the pushed files back as a failure of the
+            // pushes themselves does.
+            let plugins_run = if upgrade {
+                None
+            } else {
+                plugins.filter(|_| on_path).map(|p| PluginsRun {
+                    dir,
+                    tag: &f.tag,
+                    p,
+                    rendered: &rendered,
+                    ran: &plugins_ran,
+                })
+            };
             let ready = (|| {
                 if upgrade {
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
+                        plugins_step(runner, &m, dir, &f.tag, p, &rendered, say)?;
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
-                    // With the installer done and before the user manager
-                    // runs again, before the ids are asked and before
-                    // `tehas setup`: the adapter host must answer when the
-                    // setup mints its token through it, and the user's
-                    // units of the plugins part take their groups from the
-                    // manager that runs after them (#2682).
-                    if let Some(p) = plugins.filter(|_| on_path) {
-                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
-                        plugins_ran = true;
-                    }
                 }
                 if first {
                     // The release's installer, or on an upgrade the root
@@ -4777,13 +4840,13 @@ pub fn install<R: Runner>(
                 Ok(ids)
             })();
             let after_root = |e: String| {
-                if rendered {
+                if rendered.get() {
                     // What the create's own plugins call installed stands
                     // with the unit it rendered until a run puts it right:
                     // the words say exactly what is left, so a stopped
                     // create never hides an adapter host and an operator
                     // nobody asked for (tehas-app/tehas-industry#2803).
-                    let left = if plugins_ran {
+                    let left = if plugins_ran.get() {
                         ", and the plugins part has left the adapter host and the operator installed, with their units"
                     } else {
                         ""
@@ -4831,7 +4894,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say).map_err(after_root)
+            apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)
         }
     }
 }
