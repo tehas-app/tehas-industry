@@ -1517,15 +1517,25 @@ mod release {
     /// pointing at it. On the adapter upstream's path, `upstream`, the
     /// installer is given its options before the user, which it passes to
     /// `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
-    /// none. `work` is taken only from [`super::release_install`], which
-    /// made it with `mktemp` this run, checked it and removes it after.
+    /// none. `work` and `staging` are taken only from
+    /// [`super::release_install`], which made each with `mktemp` this run,
+    /// checks them and removes them after. `staging` is where the
+    /// installer's own `mktemp` lands, its `TMPDIR`: root's at mode 0755
+    /// under parents root alone writes, so the factory's login user can
+    /// reach the staged tree its part of the bootstrap runs from
+    /// (tehas-app/tehas-industry#2796).
     pub fn steps(
         m: &Machine<'_>,
         dir: &Path,
         tag: &str,
         upstream: Option<&Upstream>,
         work: &str,
+        staging: &str,
     ) -> Result<Vec<Step>, String> {
+        let stage_chain = parent_chain(STAGE_TEMPLATE);
+        if stage_chain.is_empty() {
+            return Err("the staging template names no parent".to_owned());
+        }
         let folder = format!(
             "{work}/{}",
             dir.file_name()
@@ -1554,17 +1564,34 @@ mod release {
             // `mktemp -d "${TMPDIR:-/tmp}/tehas-install.XXXXXX"` and runs
             // that release's `bootstrap.sh` from the staging, whose
             // root-only laws refuse a staging the machine's group can
-            // write, which `/tmp` is (tehas-app/tehas-industry#2796).
-            // TMPDIR points that mktemp into this run's release directory:
-            // the check step above has just proved it and its parents
-            // root's alone, and the run removes the directory when the
-            // install ends, so the staging is root's alone and dies with
-            // the run.
+            // write, which `/tmp` is. The staging must also be reachable
+            // by the factory's login user, whose part of that bootstrap
+            // runs from the staged tree, which rules out the release
+            // directory itself: it is, and must stay, of root's alone
+            // (tehas-app/tehas-industry#2796). TMPDIR therefore names this
+            // run's staging directory under `/var/lib`: root opens it and
+            // the check proves it 0755 root's under parents root alone
+            // writes, and the run removes it when the install ends
+            // either way.
+            root_step(
+                m,
+                "open the staging directory to the machine",
+                &["chmod", "755", "--", staging],
+            )?,
+            {
+                let mut check = vec!["sh", "-c", STAGE_SH, "sh", staging];
+                check.extend(stage_chain.iter().map(String::as_str));
+                root_step(
+                    m,
+                    "check the staging directory is root's open to the machine",
+                    &check,
+                )?
+            },
             {
                 let what = format!("install tehas {tag}");
                 let bad = |e: Invalid| format!("{what}: {e}");
-                let staging = vec![(EnvName::new("TMPDIR").map_err(bad)?, work.to_owned())];
-                root_step_env(m, &what, &installer, staging)?.within(INSTALL_BOUND)?
+                let env = vec![(EnvName::new("TMPDIR").map_err(bad)?, staging.to_owned())];
+                root_step_env(m, &what, &installer, env)?.within(INSTALL_BOUND)?
             },
         ])
     }
@@ -1586,8 +1613,13 @@ pub use release::steps as release_steps;
 /// shape, checks it and its parents are root's alone, pushes the checked
 /// release in, runs that release's installer from it, and removes the
 /// directory whether the install succeeded or not, by the name this run
-/// made. A release the fetch refused never reaches this: its bytes are
-/// checked before any machine is touched.
+/// made. A second fresh directory, of the staging template's shape, is
+/// made the same way and given to the installer as `TMPDIR`, the place
+/// its own `mktemp` stages under (tehas-app/tehas-industry#2796); the
+/// steps open it to the machine and check it, and this removes it by its
+/// name whether the install succeeded or not, together with the release
+/// directory. A release the fetch refused never reaches this: its bytes
+/// are checked before any machine is touched.
 fn release_install<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -1621,14 +1653,68 @@ fn release_install<R: Runner>(
             Err(r) => format!("{e}; {r}"),
         });
     };
-    let steps = release_steps(m, dir, tag, upstream, &work);
-    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    // The staging directory of the installer's own `mktemp`, made the same
+    // careful way (tehas-app/tehas-industry#2796). Where it cannot be
+    // made the release directory this run already made is still removed:
+    // the removal tail below does it whatever the install made of itself.
+    let staged = "make the installer's staging directory";
+    say(staged);
+    let mut staging = None;
+    let staged_err = match m.ask_root(runner, "mktemp", &["-d", STAGE_TEMPLATE]) {
+        Err(e) => Some(format!("{staged}: {e}")),
+        Ok(ran) if !ran.ended.ok() => Some(format!("{staged}: {}", ran.failure())),
+        Ok(ran) => match work_dir(&ran.stdout, STAGE_TEMPLATE) {
+            Some(dir) => {
+                staging = Some(dir);
+                None
+            }
+            None => {
+                let e =
+                    format!("{staged}: mktemp did not answer with a directory of {STAGE_TEMPLATE}");
+                // What root made is removed where the answer names it
+                // safely: a word of it of the template's shape, and
+                // nothing else.
+                let named = named_work_dirs(&ran.stdout, STAGE_TEMPLATE);
+                if named.is_empty() {
+                    Some(e)
+                } else {
+                    let mut argv = vec!["rm", "-rf", "--"];
+                    argv.extend(named.iter().map(String::as_str));
+                    let removed = root_step(m, "remove the staging directory", &argv)
+                        .and_then(|step| run_steps(runner, &[step], say));
+                    Some(match removed {
+                        Ok(()) => e,
+                        Err(r) => format!("{e}; {r}"),
+                    })
+                }
+            }
+        },
+    };
+    let done = match (&staging, staged_err) {
+        (Some(staging), None) => {
+            let steps = release_steps(m, dir, tag, upstream, &work, staging);
+            steps.and_then(|steps| run_steps(runner, &steps, say))
+        }
+        (Some(_), Some(e)) | (None, Some(e)) => Err(e),
+        (None, None) => Err(format!("{staged}: the staging was not made")),
+    };
     let removed = root_step(
         m,
         "remove the release directory",
         &["rm", "-rf", "--", &work],
     )
     .and_then(|step| run_steps(runner, &[step], say));
+    let removed = match &staging {
+        Some(staging) => removed.and_then(|()| {
+            root_step(
+                m,
+                "remove the staging directory",
+                &["rm", "-rf", "--", staging],
+            )
+            .and_then(|step| run_steps(runner, &[step], say))
+        }),
+        None => removed,
+    };
     match (done, removed) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(e), Ok(())) => Err(e),
@@ -3844,10 +3930,13 @@ enum Plugins<'a> {
 /// the word open the install runs it: on the path with the four options;
 /// off it with `--upstream direct` from a release that takes the upstream
 /// and the plain call from one before, which refuses any option of the
-/// upstream's. With the word closed there is no step. A create never runs
-/// it: its installer renders the root's unit itself. What the machine's
-/// `instance.env` says is not asked: a file the factory's user can write
-/// does not decide what root runs.
+/// upstream's. With the word closed there is no step. A create runs it
+/// only on the adapter upstream's path, between the instance files and
+/// `tehas setup`, so the adapter host stands when the setup mints its
+/// token (tehas-app/tehas-industry#2803); off that path a create runs
+/// none of it: its installer renders the root's unit itself. What the
+/// machine's `instance.env` says is not asked: a file the factory's user
+/// can write does not decide what root runs.
 fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
     match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
@@ -3871,6 +3960,34 @@ const WORK_TEMPLATE: &str = "/root/tehas-plugins.XXXXXXXXXX";
 const WORK_SH: &str = "w=$1; shift; \
     [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
     { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The `mktemp` template of the directory the installer stages its unpack
+/// in, and so the one name of that place: the installer's own `mktemp`
+/// takes it from `TMPDIR` (tehas-app/tehas-industry#2796). Not root's
+/// home: the release's `bootstrap.sh` runs the user's part as the
+/// factory's login user from the staged tree, and that user cannot
+/// traverse a directory of root's alone, which the release directory
+/// provably is. Not `/run` either: images commonly mount it noexec, while
+/// `bootstrap.sh` is run from the staged tree. `/var/lib` is root's,
+/// written by root alone, and mounted to run from on every image.
+const STAGE_TEMPLATE: &str = "/var/lib/tehas-stage.XXXXXXXXXX";
+
+/// The check of the staging directory, `$1`, and of each of its parents
+/// after it, which the caller gives as the whole chain of
+/// [`parent_chain`]: the directory is root's with mode EXACTLY 0755, each
+/// parent root's and written by root alone, none of them a link. The one
+/// thing this differs from [`WORK_SH`] on is the mode of the directory
+/// itself: root still writes it and its parents alone, but the factory's
+/// login user must read and traverse it, because its own part of the
+/// release's bootstrap runs from the tree staged inside it
+/// (tehas-app/tehas-industry#2796).
+const STAGE_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)\" ] || \
+    { echo \"$w is not a directory of root's open to the machine\" >&2; exit 1; }; \
     for d in \"$@\"; do \
     [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
     { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
@@ -3908,6 +4025,27 @@ fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
         .split_ascii_whitespace()
         .filter_map(|w| work_dir(format!("{w}\n").as_bytes(), template))
         .collect()
+}
+
+/// Every parent of a directory of `template`'s shape, nearest first, up
+/// to and including `/`: the template stripped of its last path segment,
+/// then that parent stripped of its own, again and again. The check of
+/// the staging takes the whole chain, so deepening the template can only
+/// ever add a parent to the check, never silently leave one out — the
+/// chain of the `/var/lib` staging must reach `/var` too
+/// (tehas-app/tehas-industry#2796).
+fn parent_chain(template: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut rest = template;
+    while let Some((parent, _)) = rest.rsplit_once('/') {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        if chain.last().is_some_and(|last| last == parent) {
+            break;
+        }
+        chain.push(parent.to_owned());
+        rest = parent;
+    }
+    chain
 }
 
 /// The plugins call of the release `tag` unpacked in `work`, for `user`,
@@ -5182,9 +5320,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
-        trusted_tehas_keys, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
+        WORK_SH, WORK_TEMPLATE, is_plain_path, named_work_dirs, parent_chain, plugins_argv,
+        plugins_due, trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -5367,6 +5505,31 @@ mod tests {
         assert!(ok, "{said}");
         assert!(work.join("tehas-v9/bootstrap.sh").is_file());
         assert!(!work.join("other").exists());
+    }
+
+    /// The chain of a template is its whole way up, nearest parent first,
+    /// ending at `/`: the staging check is given every directory above
+    /// the fresh one, so a deeper template adds parents to the check and
+    /// none is ever silently left out. The staging's own chain names
+    /// `/var` beside `/var/lib`, and the work directory's agrees with the
+    /// two arguments that check has always taken.
+    #[test]
+    fn the_parent_chain_walks_a_template_up_to_the_root() {
+        assert_eq!(parent_chain(STAGE_TEMPLATE), ["/var/lib", "/var", "/"]);
+        assert_eq!(
+            parent_chain("/var/lib/tehas-stage.X"),
+            ["/var/lib", "/var", "/"]
+        );
+        assert_eq!(
+            parent_chain("/srv/app/data/run.X"),
+            ["/srv/app/data", "/srv/app", "/srv", "/"]
+        );
+        assert_eq!(parent_chain("/root/tehas-release.X"), ["/root", "/"]);
+        assert_eq!(parent_chain("/x"), ["/"]);
+        assert!(
+            parent_chain("without-a-parent").is_empty(),
+            "no parent to walk"
+        );
     }
 
     /// The check of the work directory, run for real, refuses one that is
