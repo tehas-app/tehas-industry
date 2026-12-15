@@ -330,10 +330,18 @@ fn issues_not_parked_or_busy_are_not_millwright_s() {
     let mut i = parked();
     i.open = false;
     assert_eq!(skip(&i), Skip::NotParked);
-    for busy in facts::BUSY {
+    // Each busy mark, pushed on as the label that names it: the words are
+    // queue's own, each held to tehas's table by queue's tests.
+    for (busy, label) in facts::BUSY.iter().zip([
+        queue::ticket::RUNNING,
+        queue::ticket::READY,
+        queue::ticket::PLAN,
+        queue::ticket::PLANNING,
+        queue::ticket::REFINE,
+    ]) {
         let mut i = parked();
-        i.labels.push(github_client::ports::label_of(&busy));
-        assert_eq!(skip(&i), Skip::Busy(busy));
+        i.labels.push(label.into());
+        assert_eq!(skip(&i), Skip::Busy(busy.clone()));
     }
 }
 
