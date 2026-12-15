@@ -64,7 +64,7 @@ const ASKED: [(&str, &str); 16] = [
     (CHAT, "/acme-web/ticket/9"),
     (CHAT, "/api/factories"),
     (CHAT, "/api/acme-web/waits"),
-    (CHAT, "/api/acme-web/events"),
+    (CHAT, "/api/acme-web/events?viewer=w1"),
     ("acme-web.example.org", "/host/bridge.json"),
 ];
 
@@ -130,10 +130,7 @@ pub(super) fn run(root: &Path, tag: &str, tarball: &[u8], scratch: &Path) -> Res
             Err(format!("settings or secrets changed: {changed:?}"))
         }
     };
-    hop().map_err(|why| {
-        println!("FAIL from {tag}: {why}");
-        format!("from {tag} to this tree: {why}")
-    })
+    hop().map_err(|why| format!("FAIL from {tag} to this tree: {why}"))
 }
 
 fn ok(said: &str) {
