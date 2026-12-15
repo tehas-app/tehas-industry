@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 63] = [
+pub const NOT_PUBLIC: [(&str, Why); 64] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -124,6 +124,7 @@ pub const NOT_PUBLIC: [(&str, Why); 63] = [
     ("factory-api fn start_args", Why::Internal),
     ("factory-api method OrderSet::args", Why::Internal),
     ("factory-api fn factory::update_args", Why::Internal),
+    ("factory-api fn factory::update_pending_args", Why::Internal),
     ("factory-api fn factory::state_pack_args", Why::Internal),
     ("factory-api fn factory::state_unpack_args", Why::Internal),
     ("factory-api fn disk_cycles_args", Why::Internal),

@@ -2469,7 +2469,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         &[
             "bash",
             "-c",
-            &format!(". {home}/tehas/env.sh && exec {home}/tehas/bin/tehas update --pending"),
+            &crate::incus::factory::installed_tehas_script(
+                &home,
+                &factory_api::factory::update_pending_args().join(" "),
+            ),
         ],
     )?
     .within(INSTALL_BOUND)?

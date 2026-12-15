@@ -212,7 +212,7 @@ const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enab
 const START_ROUTER: &str = "bash -c systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
                             . /home/tehas/tehas/env.sh && \
                             docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d";
-const FOLLOW_UPS: &str = "timeout --kill-after=30s 7110 bash -c . /home/tehas/tehas/env.sh && \
+const FOLLOW_UPS: &str = "timeout --kill-after=30s 7110 bash -c . /home/tehas/tehas/env.sh; \
                           exec /home/tehas/tehas/bin/tehas update --pending";
 const RESTART_MCP: &str = "sh -c systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
                            exec systemctl --user try-restart tehas-mcp.service";

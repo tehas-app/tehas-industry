@@ -5381,7 +5381,7 @@ fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
 
 /// The command that runs what the install left owed, as the create runs it.
 const PENDING: &str =
-    "bash -c . /home/tehas/tehas/env.sh && exec /home/tehas/tehas/bin/tehas update --pending";
+    "bash -c . /home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas update --pending";
 
 /// The machine's `install.sh --check` fails while a follow-up is owed, so the
 /// follow-ups run after everything that can record or need one, and before
@@ -5453,11 +5453,7 @@ fn a_create_over_a_healthy_factory_asks_for_the_follow_ups_once() {
     let d = Dirs::new();
     let fake = running_factory();
     run_create(&fake, &d, &d.release()).unwrap();
-    let asked = fake
-        .calls()
-        .iter()
-        .filter(|c| c.contains("tehas update"))
-        .count();
+    let asked = fake.calls().iter().filter(|c| c.ends_with(PENDING)).count();
     assert_eq!(asked, 1, "{:#?}", fake.calls());
 }
 
