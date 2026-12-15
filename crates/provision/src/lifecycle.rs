@@ -1240,6 +1240,30 @@ async fn move_at<R: Runner, B: Backend>(
         }
         _ => None,
     };
+    // The App key the pushes before `tehas update` owe a factory that is
+    // plain again while the release it runs took the adapter upstream's
+    // path: the copy they push names no upstream, so the update reads the
+    // machine on the App key path and ends 78 for want of a token when it
+    // holds no key. Made before the drain, as the tokens are. The answer
+    // reads the settings, the kit's words and the release the machine runs
+    // only, never the machine's own file: on a retry of a run that stopped
+    // the four lines are already gone, and the same key pushed twice does
+    // no harm. A factory naming its pair asked for the path and is refused
+    // without it, never keyed; one running a release before the kit's kept
+    // its key all along.
+    let key = match (no_drain, source, runner.kit_words()) {
+        (false, settings::Source::Release { .. }, words)
+            if words.contains(&factory_api::ADAPTER_UPSTREAM)
+                && f.adapter_client_cert.is_none()
+                && f.adapter_client_key.is_none()
+                && from.as_deref().is_some_and(create::takes_upstream) =>
+        {
+            let p =
+                pre.ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
+            Some(settings::app_key(&p.tokens).map_err(|e| format!("{name}: {e}"))?)
+        }
+        _ => None,
+    };
     let before = if no_drain {
         Held::No
     } else {
@@ -1391,9 +1415,30 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                // The login the caller looked up before the bump comes
-                // with the four lines as one, never alone.
-                was.as_ref().map(|was| (was, bot_login)),
+                // The machine is given its lines or its key, never both:
+                // the settings that name the pair owe the four lines, and
+                // the login the caller looked up before the bump comes
+                // with them as one, never alone; the settings that name
+                // neither half owe the key before the update, for a
+                // factory plain again on a release that took the path.
+                // None in every other shape, where the machine keeps
+                // whatever it holds. The two can no longer be given
+                // together, and the settings answer says at most one is
+                // owed: a run that finds otherwise stops, it does not
+                // choose.
+                match (was.as_ref(), key.as_deref()) {
+                    (Some(lines), None) => Some(create::MachineTake::FourLines {
+                        lines,
+                        login: bot_login,
+                    }),
+                    (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "{name}: the upgrade owed both the four lines and the App key: {stays}"
+                        ));
+                    }
+                },
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)
