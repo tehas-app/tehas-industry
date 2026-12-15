@@ -20,6 +20,7 @@ members = [
     "crates/millwright",
     "crates/model-client",
     "crates/net",
+    "crates/port-site",
     "crates/provision",
     "crates/queue",
     "crates/redact",
