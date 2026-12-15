@@ -2870,6 +2870,7 @@ struct PluginsRun<'a> {
     dir: &'a Path,
     tag: &'a str,
     p: Plugins<'a>,
+    repo: Option<&'a str>,
     rendered: &'a std::cell::Cell<bool>,
     ran: &'a std::cell::Cell<bool>,
 }
@@ -2927,7 +2928,7 @@ fn apply<R: Runner>(
     // the adapter host it mints its token through
     // (tehas-app/tehas-industry#2803).
     if let Some(p) = &plugins {
-        if let Err(e) = plugins_step(runner, m, p.dir, p.tag, p.p, p.rendered, say) {
+        if let Err(e) = plugins_step(runner, m, p.dir, p.tag, p.p, p.repo, p.rendered, say) {
             return Err(put_back(runner, m, &restore, &kept, e, say));
         }
         p.ran.set(true);
@@ -3969,8 +3970,21 @@ fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
 }
 
 /// The plugins call of the release `tag` unpacked in `work`, for `user`,
-/// each value one argument.
-fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> Vec<String> {
+/// each value one argument. `repo` names the instance's repository: the
+/// adapter host unit that would otherwise carry it is what this very call
+/// exists to make, and an instance coming from 2.0 has none either, so
+/// `plugin_plan` refuses the call without the repository in every mode,
+/// upstream or not (tehas-app/tehas-industry#2803). A release that takes
+/// the option is given it, whoever the upstream is; one before the option
+/// refuses it with 64 and is given none, which is the caller's
+/// [`takes_repo`] tie to the tag.
+fn plugins_argv<'a>(
+    work: &'a str,
+    tag: &str,
+    user: &'a str,
+    p: Plugins<'a>,
+    repo: Option<&str>,
+) -> Vec<String> {
     let mut argv = vec![
         format!("{work}/tehas-{tag}/bootstrap.sh"),
         "plugins".to_owned(),
@@ -3981,14 +3995,18 @@ fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> 
         Plugins::Direct => argv.extend(["--upstream".to_owned(), "direct".to_owned()]),
         Plugins::Plain => {}
     }
+    if let Some(repo) = repo {
+        argv.extend(["--repo".to_owned(), repo.to_owned()]);
+    }
     argv
 }
 
 /// The upgrade's root step (decision 1311): root makes a fresh work
 /// directory, checks it and its parents are root's alone, takes the
 /// checked tarball of `tag` from `dir` into it as root's, unpacks it there
-/// and runs that release's `bootstrap.sh plugins` with `p`'s options. The
-/// directory is removed whether the step succeeds or not. `rendered` is set
+/// and runs that release's `bootstrap.sh plugins` with `p`'s options and
+/// `repo`'s repository ([`plugins_argv`]). The directory is removed whether
+/// the step succeeds or not. `rendered` is set
 /// once the plugins call succeeded, so a removal that fails after it still
 /// counts the unit as rendered.
 fn plugins_step<R: Runner>(
@@ -3997,6 +4015,7 @@ fn plugins_step<R: Runner>(
     dir: &Path,
     tag: &str,
     p: Plugins<'_>,
+    repo: Option<&str>,
     rendered: &std::cell::Cell<bool>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4027,7 +4046,7 @@ fn plugins_step<R: Runner>(
     };
     let tarball = crate::layout::tehas_tarball(tag);
     let release = format!("tehas-{tag}");
-    let argv = plugins_argv(&work, tag, m.user, p);
+    let argv = plugins_argv(&work, tag, m.user, p, repo);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let steps = (|| {
         Ok::<_, String>(vec![
@@ -4309,6 +4328,28 @@ fn takes_upstream(release: &str) -> bool {
         _ => false,
     }
 }
+
+/// The first tehas release whose plugins part takes the instance's
+/// repository as an option of its own: the option first answers in
+/// tag `v2.1.0-beta.3` on the factory's own way up. The script of
+/// `v2.1.0-beta.2` still reads `do_plugins() { # <user> [--move <id>
+/// <path>]` and refuses the option with 64, while beta.3's usage names
+/// `[--repo <owner/name>]` and its reader takes it. A tag that parses as
+/// no release answers false, keeping such a call option-free like the
+/// plain one.
+fn takes_repo(release: &str) -> bool {
+    match (
+        queue::milestone::Tag::parse(release),
+        queue::milestone::Tag::parse(REPO_OPTION_SINCE),
+    ) {
+        (Some(release), Some(since)) => release >= since,
+        _ => false,
+    }
+}
+
+/// The tag [`takes_repo`] measures against, named in the words of its
+/// own comment: the first release whose script reads the option.
+const REPO_OPTION_SINCE: &str = "v2.1.0-beta.3";
 
 /// The most bytes of the machine tree's `./bootstrap.sh` the question of
 /// the direct option reads: 1 MiB, ample for a file far below it (89085
@@ -4744,6 +4785,33 @@ pub fn install<R: Runner>(
                     f.tag
                 ));
             }
+            // The repository the plugins call is given, from the HOST's
+            // settings of the factory ([`settings::Factory::repo`]): never
+            // what the machine's `instance.env` says, a file the factory's
+            // user can write (the demand of the comment on [`plugins_due`]).
+            // The adapter host unit that would otherwise carry it is what
+            // the call exists to make, and an instance coming from 2.0 has
+            // none either, so the script's `plugin_plan` refuses the call
+            // without a repository in every mode, upstream or not
+            // (tehas-app/tehas-industry#2803). A release that takes the
+            // option is given it wherever its call runs; one before the
+            // option refuses it with 64 and is given none
+            // ([`takes_repo`]). A factory whose settings name none is
+            // refused here, with its name, before anything is pushed.
+            let on_path = upstream.is_some() && takes_upstream(&f.tag);
+            let runs = if upgrade { plugins.is_some() } else { on_path };
+            let repo = if runs && takes_repo(&f.tag) {
+                if f.repo.trim().is_empty() {
+                    return Err(format!(
+                        "{name}: its settings name no TEHAS_REPO, so the plugins call of \
+                         release {} cannot be given the instance's repository",
+                        f.tag
+                    ));
+                }
+                Some(f.repo.as_str())
+            } else {
+                None
+            };
             // The create's own copy of the release, fetched and checked
             // here over the bytes as they were downloaded: its sum, its
             // signature and the installer taken out of it. The installer
@@ -4780,7 +4848,6 @@ pub fn install<R: Runner>(
             // the release rendered, and a later failure puts back the files
             // and the lines but not the unit: the error says so.
             let rendered = std::cell::Cell::new(false);
-            let on_path = upstream.is_some() && takes_upstream(&f.tag);
             let plugins_ran = std::cell::Cell::new(false);
             // On the upstream's path the create runs the release's plugins
             // part itself, which the installer's bootstrap work leaves out,
@@ -4805,6 +4872,7 @@ pub fn install<R: Runner>(
                     dir,
                     tag: &f.tag,
                     p,
+                    repo,
                     rendered: &rendered,
                     ran: &plugins_ran,
                 })
@@ -4814,7 +4882,7 @@ pub fn install<R: Runner>(
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, dir, &f.tag, p, &rendered, say)?;
+                        plugins_step(runner, &m, dir, &f.tag, p, repo, &rendered, say)?;
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
@@ -5246,7 +5314,7 @@ impl Drop for Scratch {
 mod tests {
     use super::{
         Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
+        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due, takes_repo,
         trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
@@ -5275,7 +5343,7 @@ mod tests {
     #[test]
     fn each_create_or_upgrade_gets_its_plugins_call() {
         let u = upstream();
-        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p).join(" ");
+        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p, None).join(" ");
         let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
         for (open, takes) in [(false, true), (true, true)] {
             let p = plugins_due(open, Some(&u), takes).unwrap();
@@ -5287,7 +5355,7 @@ mod tests {
                      --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
                 )
             );
-            let one = plugins_argv("/w", "v9.0.0", "tehas", p);
+            let one = plugins_argv("/w", "v9.0.0", "tehas", p, None);
             assert_eq!(one[6], "aa bb", "the pins are one argument");
         }
         let direct = plugins_due(true, None, true).unwrap();
@@ -5298,6 +5366,161 @@ mod tests {
         for takes in [true, false] {
             assert!(plugins_due(false, None, takes).is_none());
         }
+    }
+
+    /// The repository rides the plugins call in every mode, last of the
+    /// options: the factory's `plugin_plan` asks for the instance's
+    /// repository before it looks at the upstream at all, and refuses on
+    /// a machine whose instance has no installed unit to read one from,
+    /// upstream or plain alike (tehas-app/tehas-industry#2803). `None`
+    /// is the release before the option: it must leave no `--repo`
+    /// behind, for that reader exits 64 on an option it does not know.
+    #[test]
+    fn the_plugins_call_carries_the_repository_in_every_mode() {
+        let u = upstream();
+        for p in [
+            plugins_due(true, Some(&u), true).unwrap(),
+            plugins_due(true, None, true).unwrap(),
+            plugins_due(true, None, false).unwrap(),
+        ] {
+            let with = plugins_argv("/w", "v9.0.0", "tehas", p, Some("acme/web"));
+            assert_eq!(&with[with.len() - 2..], ["--repo", "acme/web"], "{with:?}");
+            let without = plugins_argv("/w", "v9.0.0", "tehas", p, None);
+            assert_eq!(without.len(), with.len() - 2, "{with:?}");
+            assert!(!without.iter().any(|a| a == "--repo"), "{without:?}");
+        }
+    }
+
+    /// The option joined the factory's bootstrap between beta.2 and
+    /// beta.3: beta.2's script prints a plugins usage that stops at
+    /// `--move` and exits 64 on the option, beta.3's names it. A name
+    /// that parses as no release takes nothing, so an odd tag is given
+    /// a plain call rather than one its script would refuse with 64.
+    #[test]
+    fn the_repository_option_is_given_only_to_a_release_that_takes_it() {
+        assert!(
+            takes_repo("v2.1.0-beta.3"),
+            "the tag its option first stood under"
+        );
+        assert!(takes_repo("v2.1.0-beta.6"), "the kit's own tag");
+        assert!(takes_repo("v2.31.0"), "far up the line");
+        assert!(
+            !takes_repo("v2.1.0-beta.2"),
+            "its bootstrap knows no --repo: its usage stops at --move"
+        );
+        assert!(!takes_repo("v2.1.0-alpha.1"));
+        assert!(!takes_repo("v2.0.0"));
+        assert!(
+            !takes_repo("not a tag"),
+            "a name that parses as no tag takes nothing"
+        );
+    }
+
+    /// The argv the create builds meets the factory's own option reader,
+    /// never a stand-in: the vendored bootstrap.sh takes the whole
+    /// plugins call, the repository beside the upstream options, and
+    /// gets as far as its own demand to be root (exit 1, its root
+    /// words); it refuses an option it does not know, and the
+    /// repository set twice, with 64 and its usage. And the reader from
+    /// before the upstream options — the older fixture staged in a
+    /// folder with the versions file its top line sources — takes
+    /// `--repo` yet refuses `--upstream` with 64, which is why each
+    /// option is tied to its own tag ([`takes_repo`],
+    /// [`super::takes_upstream`]).
+    #[test]
+    fn the_vendored_reader_takes_the_repository_beside_the_upstream() {
+        let vendored = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/tehas/bootstrap.sh"
+        );
+        let pin_a = "a".repeat(64);
+        let pin_b = "b".repeat(64);
+        let spki = format!("{pin_a} {pin_b}");
+        let run = |script: &str, argv: &[&str]| -> (i32, String) {
+            let out = Command::new("bash")
+                .arg(script)
+                .args(argv)
+                .output()
+                .expect("bash runs the bootstrap");
+            (
+                out.status.code().expect("the run ends"),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        let (code, err) = run(
+            vendored,
+            &[
+                "plugins",
+                "tehas",
+                "--upstream",
+                "https://gw.example.org:8481",
+                "--upstream-spki",
+                spki.as_str(),
+                "--upstream-cert",
+                "/etc/tehas/upstream/tehas/client.pem",
+                "--upstream-cert-key",
+                "/etc/tehas/upstream/tehas/client.key",
+                "--repo",
+                "acme/web",
+            ],
+        );
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("the plugins part must run as root"),
+            "the whole call, repository beside the upstream, parses and stands at the \
+             root demand: {err}"
+        );
+        let (code, err) = run(vendored, &["plugins", "tehas", "--repository", "acme/web"]);
+        assert_eq!(code, 64, "{err}");
+        assert!(err.contains("usage: sudo ./bootstrap.sh plugins"), "{err}");
+        let (code, err) = run(
+            vendored,
+            &["plugins", "tehas", "--repo", "a/b", "--repo", "c/d"],
+        );
+        assert_eq!(code, 64, "the repository is taken once: {err}");
+        // The reader from before the upstream options lives in a folder
+        // of its own: the fixture holds bootstrap.sh alone, so the
+        // versions file its top line sources is staged beside it, the
+        // six pins the loop above the parts demands of it.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("tehas-plugins-reader-{nonce}"));
+        std::fs::create_dir_all(dir.join("host")).expect("the staging folder stands");
+        let stub = "PI_VERSION=9.9.9\nPI_LOCK_SHA256=a\nCTX7_VERSION=9.9.9\n\
+                    CTX7_LOCK_SHA256=b\nPARALLEL_CLI_VERSION=9.9.9\nPARALLEL_CLI_LOCK_SHA256=c\n";
+        std::fs::write(dir.join("host/versions.env"), stub).unwrap();
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/factory-bootstrap/pre-part-e/bootstrap.sh"
+        );
+        let staged = dir.join("bootstrap.sh");
+        std::fs::write(&staged, std::fs::read(fixture).expect("the fixture reads")).unwrap();
+        let staged = staged.to_str().expect("a path bash can take");
+        let (code, err) = run(staged, &["plugins", "tehas", "--repo", "acme/web"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("the plugins part must run as root"),
+            "the older reader takes the repository: {err}"
+        );
+        let (code, err) = run(
+            staged,
+            &[
+                "plugins",
+                "tehas",
+                "--repo",
+                "acme/web",
+                "--upstream",
+                "direct",
+            ],
+        );
+        assert_eq!(code, 64, "{err}");
+        assert!(
+            err.contains("usage: sudo ./bootstrap.sh plugins"),
+            "the older reader refuses the upstream options: {err}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Of an answer `work_dir` refuses, only the words of the template's

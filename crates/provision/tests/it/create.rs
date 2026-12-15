@@ -7773,6 +7773,13 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
         "tehas".to_owned(),
     ];
     want.extend(upstream_options(&values));
+    // The release stands past the tag the factory first took the option
+    // with, so the instance's repository rides the call too: the
+    // factory's plugin_plan refuses the plugins part without one on a
+    // machine whose instance has no installed unit yet to carry it
+    // (tehas-app/tehas-industry#2803).
+    want.push("--repo".to_owned());
+    want.push("acme/web".to_owned());
     assert_eq!(
         plugins,
         [want],
@@ -7850,6 +7857,46 @@ fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_after_the_instance_stan
     assert!(
         installed < removed && removed < pointer && pointer < plugins && plugins < setup,
         "the plugins part stands after the instance's pushes and before the setup: {calls:#?}"
+    );
+    assert!(
+        calls[plugins].contains("--repo acme/web"),
+        "the plugins call carries the instance's repository from the factory's \
+         settings: {}",
+        calls[plugins]
+    );
+}
+
+/// A release that takes the repository option is given the one the
+/// HOST's settings of the factory name, never the machine's instance.env
+/// a factory user could write. A factory whose settings name none is
+/// refused with its own name before anything reaches the machine: the
+/// plugins call could not be completed, and the part exists to make the
+/// very unit that would otherwise carry the repository
+/// (tehas-app/tehas-industry#2803, the refusal ahead of the pushes).
+#[test]
+fn a_create_refuses_a_factory_that_names_no_repository() {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    s.factories.get_mut("acme-web").unwrap().repo.clear();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("acme-web: its settings name no TEHAS_REPO"),
+        "the factory's own name stands at the front: {e}"
+    );
+    assert!(
+        e.contains("cannot be given the instance's repository"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("port push")),
+        "nothing was pushed: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("bootstrap.sh plugins")),
+        "no plugins call was made: {calls:#?}"
     );
 }
 
