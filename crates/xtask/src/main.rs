@@ -43,10 +43,13 @@
 //! each loaded factory's pushed form into `<out>/<factory>/`
 //! ([`xtask::config_check`]); it exits 78 when `--render` has no
 //! value, or names a path inside the checkout or one that is not empty.
-//! `cargo xtask hop` runs industry's signed v2.0.0 release, kept in
-//! `~/.cache/tehas-industry-hop` by tag, on the settings of each state of
-//! deploy/README.md, "Obeya from 2.0", and fails when it does not read
-//! them as the guide says (#2335). It needs the network the first time.
+//! `cargo xtask hop` runs industry's signed releases, kept in
+//! `~/.cache/tehas-industry-hop` by tag: the 2.0 one on the settings of each
+//! state of deploy/README.md, "Obeya from 2.0", which it must read as the
+//! guide says (#2335), and the 2.1 one on a host's settings, whose state
+//! this tree's programs then go on from (tehas-app/tehas-interface#24).
+//! `cargo xtask hop 2.0` and `cargo xtask hop 2.1` run one of them. Each
+//! needs the network the first time.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -59,8 +62,9 @@ use std::process::ExitCode;
 /// library surface.
 mod oracle;
 
-/// The 2.0 program on the states of the guide from 2.0: a gate step of
-/// `scripts/verify.sh`, binary-only like the oracle's fixture.
+/// The released programs a host upgrades from, on settings and state this
+/// tree reads too: a gate step of `scripts/verify.sh`, binary-only like the
+/// oracle's fixture.
 mod hop;
 
 /// The served APIs' records: `api-versions` and its check, binary-only
@@ -83,7 +87,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop
+       cargo xtask hop [2.0 | 2.1]
        cargo xtask quick [base]
        cargo xtask oracle-fixture <scratch-dir>";
 
@@ -116,7 +120,8 @@ fn main() -> ExitCode {
         ["api-versions"] => api_versions(false),
         ["api-versions", "--rewrite"] => api_versions(true),
         ["api-versions", "check"] => api_versions_check(),
-        ["hop"] => hop::run(),
+        ["hop"] => hop::run(None),
+        ["hop", from @ ("2.0" | "2.1")] => hop::run(Some(from)),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["oracle-fixture", dir] => oracle(dir),

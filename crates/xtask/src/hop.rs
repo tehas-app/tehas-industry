@@ -1,19 +1,27 @@
-//! `cargo xtask hop`: the released 2.0 program reads the settings of each
-//! state of deploy/README.md, "Obeya from 2.0" (#2335), as the guide says
-//! it does. The settings tests hold 2.1 to the same trees; this holds the
-//! program a host on 2.0 runs, so the guide's order is a checked fact,
-//! not a reading of 2.0's code.
+//! `cargo xtask hop`: what a host's released program and this tree make of
+//! the same settings and state, in two hops.
 //!
-//! The program is industry's signed v2.0.0 release for this machine, from
-//! the object storage hosts download it from, with the upgrade's own
-//! download: its `.sha256` and its signature checked against
-//! deploy/minisign.pub, the trusted comment naming that file of that tag.
-//! The three files are kept in `~/.cache/tehas-industry-hop/<tag>`, as the
-//! gate keeps its node, and checked again on every run; only files that
-//! do not pass are downloaded again. Each run downloads and unpacks into
-//! directories of its own beside them, made new, never into a shared name.
-//! Without the network and with nothing kept, it fails and says why: the
-//! step never passes unrun.
+//! From 2.0: the released 2.0 program reads the settings of each state of
+//! deploy/README.md, "Obeya from 2.0" (#2335), as the guide says it does.
+//! The settings tests hold 2.1 to the same trees; this holds the program a
+//! host on 2.0 runs, so the guide's order is a checked fact, not a reading
+//! of 2.0's code.
+//!
+//! From 2.1 ([`from_2_1`]): the released 2.1 programs write a host's state
+//! on 2.1's settings, and this tree's programs go on from there.
+//!
+//! The programs are industry's signed releases for this machine
+//! ([`Release`]), from the object storage hosts download them from, with the
+//! upgrade's own download: the tarball's `.sha256` and its signature checked
+//! against deploy/minisign.pub, the trusted comment naming that file of that
+//! tag, and its SHA-256 the one written here. The three files are kept in
+//! `~/.cache/tehas-industry-hop/<tag>`, as the gate keeps its node, and
+//! checked again on every run; only files that do not pass are downloaded
+//! again. Each run downloads and unpacks into directories of its own beside
+//! them, made new, never into a shared name. Without the network and with
+//! nothing kept, it fails and says why: the step never passes unrun.
+
+mod from_2_1;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,9 +29,50 @@ use std::process::Command;
 use provision::create::System;
 use provision::layout::{arch, download, files, sum_matches, verify_industry};
 
+/// A signed release a hop starts from: its tag, and the SHA-256 of its
+/// tarball for each architecture, so a release made again under the same
+/// tag is not taken for it.
+struct Release {
+    tag: &'static str,
+    sums: [(&'static str, &'static str); 2],
+}
+
 /// The release a host runs the guide's first steps with: v2.0.0, signed,
 /// not a later 2.0.x.
-const TAG: &str = "v2.0.0";
+const FROM_2_0: Release = Release {
+    tag: "v2.0.0",
+    sums: [
+        (
+            "x86_64",
+            "a39dedc540fd9ce1a42997b578a836e22de16bd5e49cd2a83e899b973e8ebc1b",
+        ),
+        (
+            "aarch64",
+            "f7467bed2046e8c41064b4d844835ee8968fdd37eb1e5f571a90ea65ad618019",
+        ),
+    ],
+};
+
+/// The release whose settings and state stand for 2.1's. It is a release
+/// candidate until v2.1.0 is out, and only its settings and state are
+/// claimed here: a candidate carries no upgrade path of its own.
+///
+/// When v2.1.0 is out, change the tag to `v2.1.0` and the two sums to the
+/// ones its two `industry-v2.1.0-linux-<arch>.tar.gz.sha256` files hold, and
+/// run `cargo xtask hop 2.1`. Nothing else names the release.
+const FROM_2_1: Release = Release {
+    tag: "v2.1.0-rc.3",
+    sums: [
+        (
+            "x86_64",
+            "d4e790ac17e9567e9842b8f0b944e1faee0a55b842b4f321e45802c96bf985fc",
+        ),
+        (
+            "aarch64",
+            "cd30f6f591eceedbb825f4f591f2bc93a2400335840178c21ac54707775c9ab4",
+        ),
+    ],
+};
 
 /// The guide's states, as settings repositories.
 const FIXTURES: &str = "crates/settings/tests/fixtures/obeya-from-2.0";
@@ -38,32 +87,61 @@ const STATES: [(&str, i32, &str); 4] = [
     ("on-2.1", 78, "unknown field `annexes`"),
 ];
 
-/// The step: one line for the release and one for each state, then Err
-/// naming each state whose answer was not the guide's.
-pub fn run() -> Result<(), String> {
+/// The hops `which` names, `2.0` or `2.1`, or both: one line for each
+/// release and each thing checked, then Err naming what was not as it
+/// should be. A hop that fails does not keep the other from running.
+pub fn run(which: Option<&str>) -> Result<(), String> {
     let root = xtask::root();
+    let mut wrong = Vec::new();
+    for (name, release, hop) in [
+        ("2.0", &FROM_2_0, states as Hop),
+        ("2.1", &FROM_2_1, from_2_1::run as Hop),
+    ] {
+        if which.is_some_and(|w| w != name) {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let done = kept(&root, release).and_then(|tarball| {
+            let scratch = fresh(&cache()?, "run")?;
+            let done = hop(&root, release.tag, &tarball, &scratch);
+            let _ = std::fs::remove_dir_all(&scratch);
+            done
+        });
+        println!("from {name}: {} s", started.elapsed().as_secs());
+        wrong.extend(done.err());
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// A hop: the repository, the release's tag, its tarball and a directory of
+/// this run's own.
+type Hop = fn(&Path, &str, &[u8], &Path) -> Result<(), String>;
+
+/// The release's checked tarball for this machine, kept or downloaded.
+fn kept(root: &Path, release: &Release) -> Result<Vec<u8>, String> {
+    let tag = release.tag;
     // The file whole, as the upgrade gives it (industry_host::release).
     let key = read(&root.join("deploy/minisign.pub"))?;
     let arch = arch(std::env::consts::ARCH)?;
-    let cache = cache()?.join(TAG);
-    let names = files(TAG, arch);
-    let tarball = match checked(&cache, &names, &key) {
+    let cache = cache()?.join(tag);
+    let names = files(tag, arch);
+    match checked(&cache, &names, &key, release, arch) {
         Ok(t) => {
-            println!("{TAG}: kept in {}, checked", cache.display());
-            t
+            println!("{tag}: kept in {}, checked", cache.display());
+            Ok(t)
         }
         Err(why) => {
-            println!("{TAG}: {why}; downloading");
-            fetch(&cache, &names)?;
-            let t = checked(&cache, &names, &key)?;
-            println!("{TAG}: downloaded into {}, checked", cache.display());
-            t
+            println!("{tag}: {why}; downloading");
+            fetch(tag, &cache, &names)?;
+            let t = checked(&cache, &names, &key, release, arch)?;
+            println!("{tag}: downloaded into {}, checked", cache.display());
+            Ok(t)
         }
-    };
-    let scratch = fresh(cache.parent().unwrap_or(&cache), "run")?;
-    let done = states(&root, &tarball, &scratch);
-    let _ = std::fs::remove_dir_all(&scratch);
-    done
+    }
 }
 
 /// The release's files into `kept`, each whole or not at all: the
@@ -71,11 +149,11 @@ pub fn run() -> Result<(), String> {
 /// each as a `.part` renamed once whole, and each is then renamed into
 /// `kept`. Two runs downloading at once each rename whole files, so
 /// neither reads the other's part.
-fn fetch(kept: &Path, names: &[String; 3]) -> Result<(), String> {
+fn fetch(tag: &str, kept: &Path, names: &[String; 3]) -> Result<(), String> {
     std::fs::create_dir_all(kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let into = fresh(kept.parent().unwrap_or(kept), "download")?;
-    let done = download(&System, TAG, names, &into)
-        .map_err(|e| format!("{TAG}: cannot download it: {e}"))
+    let done = download(&System, tag, names, &into)
+        .map_err(|e| format!("{tag}: cannot download it: {e}"))
         .and_then(|()| {
             names.iter().try_for_each(|n| {
                 std::fs::rename(into.join(n), kept.join(n))
@@ -111,7 +189,8 @@ fn make(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-fn states(root: &Path, tarball: &[u8], scratch: &Path) -> Result<(), String> {
+/// The hop from 2.0: each state of the guide, read by the 2.0 program.
+fn states(root: &Path, tag: &str, tarball: &[u8], scratch: &Path) -> Result<(), String> {
     let program = scratch.join("industry");
     unpack(tarball, "industry", &program)?;
     let mut wrong = Vec::new();
@@ -131,7 +210,7 @@ fn states(root: &Path, tarball: &[u8], scratch: &Path) -> Result<(), String> {
         );
         let good = code == want && said.contains(says);
         println!(
-            "{} {state}: {TAG} exits {code}, the guide wants {want} saying {says:?}",
+            "{} {state}: {tag} exits {code}, the guide wants {want} saying {says:?}",
             if good { "ok  " } else { "FAIL" }
         );
         if !good {
@@ -145,7 +224,7 @@ fn states(root: &Path, tarball: &[u8], scratch: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{TAG} does not read the guide's settings as it says: {}",
+            "{tag} does not read the guide's settings as it says: {}",
             wrong.join(", ")
         ))
     }
@@ -162,13 +241,23 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// The kept tarball, when it and its two files are there and it passes
-/// both checks; else why not.
-fn checked(dir: &Path, [tarball, sha, sig]: &[String; 3], key: &str) -> Result<Vec<u8>, String> {
+/// every check; else why not.
+fn checked(
+    dir: &Path,
+    [tarball, sha, sig]: &[String; 3],
+    key: &str,
+    release: &Release,
+    arch: &str,
+) -> Result<Vec<u8>, String> {
     let data = std::fs::read(dir.join(tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(sha)).map_err(|e| format!("{sha}: {e}"))?;
     sum_matches(&line, tarball, &data)?;
     let signature = read(&dir.join(sig))?;
-    verify_industry(key, &data, &signature, TAG, tarball)?;
+    verify_industry(key, &data, &signature, release.tag, tarball)?;
+    let pinned = release.sums.iter().find(|(a, _)| *a == arch);
+    let (_, sum) = pinned.ok_or_else(|| format!("no sum is written for {arch}"))?;
+    sum_matches(format!("{sum}  {tarball}\n").as_bytes(), tarball, &data)
+        .map_err(|_| format!("{tarball}: its SHA-256 is not the one hop.rs holds"))?;
     Ok(data)
 }
 
@@ -212,7 +301,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fresh, make};
+    use super::{FROM_2_1, Release, checked, files, fresh, make, read};
     use std::path::PathBuf;
 
     /// A parent of the test's own, made new by the code under test.
@@ -252,6 +341,35 @@ mod tests {
         assert_eq!(a.parent(), Some(p.as_path()));
         let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// Each check refuses by itself: no kept file, a `.sha256` of other
+    /// bytes, a signature that is not the key's.
+    #[test]
+    fn a_kept_release_passes_every_check_or_is_refused() {
+        let p = parent("checked");
+        let key = read(&xtask::root().join("deploy/minisign.pub")).unwrap();
+        let names = files(FROM_2_1.tag, "x86_64");
+        let refused = |release: &Release| {
+            checked(&p, &names, &key, release, "x86_64").expect_err("taken unchecked")
+        };
+        assert!(refused(&FROM_2_1).starts_with(&names[0]));
+
+        std::fs::write(p.join(&names[0]), "abc").unwrap();
+        let line = |sum: &str| format!("{sum}  {}\n", names[0]);
+        std::fs::write(p.join(&names[1]), line(&"0".repeat(64))).unwrap();
+        assert!(refused(&FROM_2_1).contains("SHA-256"));
+
+        // The SHA-256 of "abc", and a signature of nobody.
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        std::fs::write(p.join(&names[1]), line(abc)).unwrap();
+        std::fs::write(p.join(&names[2]), "untrusted comment: x\n").unwrap();
+        let why = refused(&Release {
+            tag: FROM_2_1.tag,
+            sums: [("x86_64", abc), ("aarch64", abc)],
+        });
+        assert!(!why.contains("SHA-256"), "{why}");
         std::fs::remove_dir_all(&p).unwrap();
     }
 }

@@ -1,0 +1,12 @@
+tag = "v2.0.0"
+pool = "main"
+cycles = 2
+cycle_memory = 6
+priority = "low"
+
+[budget]
+tokens_per_day = 20000000
+
+[github]
+app_id = 234567
+slug = "acme-api-factory"

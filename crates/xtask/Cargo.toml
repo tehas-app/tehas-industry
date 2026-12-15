@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0 and the signed 2.1 release before this tree on the same settings and state"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -26,12 +26,16 @@ settings = { path = "../settings" }
 # own router, served in process and seeded with a sample world. Dev-only:
 # xtask ships nothing, and no route here is reachable outside the fixture.
 bytes.workspace = true
-github-client = { path = "../github-client" }
+# With its made-up GitHub, which the hop from 2.1 serves both releases.
+github-client = { path = "../github-client", features = ["fake"] }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 tehas-ports.workspace = true
+# The made-up factory the hop from 2.1 gives both releases.
+testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 wire = { path = "../wire" }
 workshop = { path = "../workshop" }

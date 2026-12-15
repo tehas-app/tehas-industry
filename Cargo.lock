@@ -2940,6 +2940,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
+ "mcp",
  "minisign-verify",
  "proc-macro2",
  "provision",

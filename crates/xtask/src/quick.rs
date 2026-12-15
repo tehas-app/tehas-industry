@@ -110,3 +110,14 @@ pub fn executables(messages: &str) -> Vec<Executable> {
         })
         .collect()
 }
+
+/// The program `name` in cargo's JSON messages of [`BUILD`], which builds
+/// each program beside the tests that run it.
+pub fn program(messages: &str, name: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["profile"]["test"] == false)
+        .filter(|m| m["target"]["name"] == name && m["target"]["kind"][0] == "bin")
+        .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+}
