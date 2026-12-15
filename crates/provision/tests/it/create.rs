@@ -6460,10 +6460,89 @@ fn without_the_pair_a_create_leaves_the_app_key_in_place() {
     }
 }
 
+/// The release settings of `d`, the factory at [`PAST_THE_KIT`] beside
+/// industry's gateway `g`, with its client pair taken back out of the
+/// settings: a factory whose `factory.toml` names neither
+/// `adapter_client_cert` nor `adapter_client_key`, which did not ask for
+/// the adapter upstream and takes the App key path as on 2.0.
+fn beside_no_pair(d: &Dirs, g: settings::Gateway) -> settings::Settings {
+    let mut s = beside(d, g);
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.adapter_client_cert = None;
+    f.adapter_client_key = None;
+    s
+}
+
+/// A create of a factory that names neither part of the client pair at a
+/// release at or past the kit's keeps the App key path, with the fixture
+/// words and with the vendored kit's own: the pushed `instance.env` holds
+/// no upstream line and no login, setup is given the App id and key as
+/// when the word is closed, the key is pushed and removed after setup, no
+/// client file is pushed, the installer runs its plain call with none of
+/// the four options, and the create runs no plugins root step of the
+/// release: its installer renders the root's unit itself.
+#[test]
+fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
+    for words in [Some(upstream_open()), None] {
+        let d = Dirs::new();
+        let (fake, r) = create_held_to(&d, &beside_no_pair(&d, named_listener()), words.clone());
+        r.unwrap();
+        let env = Dirs::instance_env_pushed(&fake);
+        assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+        assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+        assert!(env.contains(ID_LINES), "{env}");
+        let setup = setup_line(&fake);
+        assert!(
+            setup.ends_with(
+                "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+            ),
+            "{setup}"
+        );
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+            "the key is pushed: {calls:#?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.ends_with("rm -f -- /home/tehas/.config/tehas/github-app.pem.setup")),
+            "and removed after setup: {calls:#?}"
+        );
+        assert!(
+            client_pushes(&calls).is_empty(),
+            "no client file is pushed: {calls:#?}"
+        );
+        let install = format!("{RELEASE_FOLDER}/install");
+        let ran = argv_of(&fake, &install);
+        assert_eq!(ran.len(), 1, "{ran:#?}");
+        assert!(
+            !ran[0].iter().any(|a| a.starts_with("--upstream")),
+            "the installer runs its plain call: {:?}",
+            ran[0]
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains("bootstrap.sh plugins")
+                || c.contains("mktemp -d /root/tehas-plugins.")),
+            "the create runs no plugins root step: {calls:#?}"
+        );
+        // No push writes the login's line, so the kit's own words ask no
+        // login either.
+        assert!(
+            fake.logins.borrow().is_empty(),
+            "no login asked: {:?}",
+            fake.logins.borrow()
+        );
+    }
+}
+
 /// With the word open and no upstream to give, a create stops with why,
 /// before anything is asked or pushed, and writes neither line: no
 /// gateway, a gateway with no adapter listener, and a listener with no
-/// name. It never falls back to the App key path.
+/// name. It never falls back to the App key path: the factory named its
+/// client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6474,6 +6553,7 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6557,7 +6637,8 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_t
 /// With the vendored kit's own words and no upstream to give, a create
 /// stops with why before anything is asked or pushed, and never falls back
 /// to the App key path: no gateway, a gateway with no adapter listener,
-/// and a listener with no name.
+/// and a listener with no name. The factory named its client pair, so it
+/// asked for the path.
 #[test]
 fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6568,6 +6649,7 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, None);
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6578,12 +6660,14 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
 
 /// The command's create (`industry factory create`) says the same with 78,
 /// a setting to fix, before anything is asked: the install's own stop
-/// would be a failure, exit 1, after the release's download had begun.
+/// would be a failure, exit 1, after the release's download had begun. The
+/// factory named its client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
+    d.client().give(s.factories.get_mut("acme-web").unwrap());
     let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
