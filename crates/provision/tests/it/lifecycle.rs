@@ -5359,6 +5359,280 @@ async fn at_the_kit_s_tag_the_plugins_call_takes_the_four_options() {
     );
 }
 
+/// [`upgraded`] for a factory that did not ask for the adapter upstream:
+/// the settings beside a named listener name neither `adapter_client_cert`
+/// nor `adapter_client_key`, the opt-out of the path (its machine's
+/// `instance.env` ends in `current` when given, after `set` has prepared
+/// the fake). Everything else is [`upgraded`]'s own.
+async fn upgraded_no_pair(
+    from: &str,
+    to: &str,
+    current: Option<&str>,
+    set: impl Fn(&Fake),
+) -> Upgraded {
+    let f = upgradable(from, to);
+    publish(&f, to);
+    set(&f);
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let a = d.settings.factories.get_mut("a").unwrap();
+    a.adapter_client_cert = None;
+    a.adapter_client_key = None;
+    *f.words.lock().unwrap() = Some(upstream_open());
+    if let Some(block) = current {
+        runs_on(&f, block);
+    }
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    Upgraded {
+        code,
+        e,
+        envs: pushed_envs(&f),
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        calls: f.calls(),
+        said,
+        d,
+    }
+}
+
+/// The push asks the factory's own settings alone: a factory that names
+/// neither `adapter_client_cert` nor `adapter_client_key` takes nothing of
+/// the upstream, whatever its release or the gateway beside it, and the
+/// App key path is its own. With one of the two named it asked, and the
+/// refusal is by name: the missing part, never some of the four lines and
+/// never a fall back while only half the pair is named.
+#[test]
+fn a_factory_that_names_neither_pair_part_takes_nothing_of_the_upstream() {
+    let mut named = Dirs::release("v2.31.0");
+    beside_a_listener(&mut named, Some("gw.example.org"));
+    {
+        let a = named.settings.factories.get_mut("a").unwrap();
+        a.adapter_client_cert = None;
+        a.adapter_client_key = None;
+    }
+    let a = &named.settings.factories["a"];
+    for release in [kit_tag(), "v2.31.0"] {
+        for words in [upstream_open(), factory_api::kit_words()] {
+            let r = provision::create::upstream_push(&named.settings, a, &words, release);
+            assert!(r.as_ref().is_ok_and(|u| u.is_none()), "{release}: {r:?}");
+        }
+    }
+    // No upstream to give at all, with no gateway and no listener: the
+    // factory that named neither part is asked for nothing either.
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, None);
+    {
+        let a = d.settings.factories.get_mut("a").unwrap();
+        a.adapter_client_cert = None;
+        a.adapter_client_key = None;
+    }
+    d.settings.gateway = None;
+    let a = &d.settings.factories["a"];
+    let r = provision::create::upstream_push(&d.settings, a, &upstream_open(), "v2.31.0");
+    assert!(r.as_ref().is_ok_and(|u| u.is_none()), "{r:?}");
+}
+
+/// One part of the pair named is the factory asking for the path: the push
+/// is refused BY NAME, the missing part named beside the factory's own
+/// name, and no upstream lines are given with it. The mirror case too:
+/// the key without the certificate.
+#[test]
+fn a_factory_that_names_one_part_of_the_pair_is_refused_by_name() {
+    for (half, missing) in [
+        ("adapter_client_cert", "adapter_client_key"),
+        ("adapter_client_key", "adapter_client_cert"),
+    ] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        {
+            let a = d.settings.factories.get_mut("a").unwrap();
+            if half == "adapter_client_cert" {
+                a.adapter_client_key = None;
+            } else {
+                a.adapter_client_cert = None;
+            }
+        }
+        let a = &d.settings.factories["a"];
+        let e = provision::create::upstream_push(&d.settings, a, &upstream_open(), "v2.31.0")
+            .unwrap_err();
+        assert!(e.starts_with("a: "), "{half}: {e}");
+        assert!(
+            e.contains(missing) && e.contains("is not set"),
+            "the refusal names the missing {missing} while only {half} is set: {e}"
+        );
+    }
+}
+
+/// A factory that names both parts of the pair at a release at or past the
+/// kit's keeps today's behavior byte for byte: both pushes of the upgrade
+/// write the four lines, the client's certificate and key go on the
+/// machine as root's, and the root step gives the plugins call the four
+/// options and the repository.
+#[tokio::test]
+async fn a_factory_that_names_both_pair_parts_stays_on_the_path() {
+    let kit = kit_tag();
+    let u = upgraded("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "the release the factory ran does not take the lines: {}",
+        u.envs[0]
+    );
+    assert!(u.envs[1].ends_with(&upstream_block()), "{}", u.envs[1]);
+    assert_eq!(
+        u.envs[1]
+            .lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .count(),
+        4,
+        "{}",
+        u.envs[1]
+    );
+    let certs: Vec<&String> = u
+        .pushed
+        .iter()
+        .map(|(to, _)| to)
+        .filter(|to| to.contains("/etc/tehas/upstream/tehas/client."))
+        .collect();
+    assert_eq!(
+        certs,
+        vec![&CERT.to_owned(), &KEY.to_owned()],
+        "the pair goes on the machine, as root's: {:#?}",
+        u.pushed
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY), REPO_ON)
+    );
+    assert!(!setup_of(&u.calls).contains("--app-"), "{:#?}", u.calls);
+}
+
+/// An upgrade from 2.0, whose `factory.toml` names no pair, to a tag at or
+/// past the kit's keeps the App key: nothing of it is taken away. The
+/// pushes carry no upstream line, setup is given the key as on 2.0, and no
+/// step removes it or the client files from the machine.
+#[tokio::test]
+async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
+    let kit = kit_tag();
+    let u = upgraded_no_pair("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    for env in &u.envs {
+        assert!(
+            !env.contains("TEHAS_ADAPTER_UPSTREAM"),
+            "no upstream line is written: {env}"
+        );
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "setup is given the App key: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains("rm -f") && c.contains("github-app.pem")),
+        "the App key is never taken away: {:#?}",
+        u.calls
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, " --upstream direct", REPO_ON)
+    );
+}
+
+/// The plugins call of an upgrade to a tag at or past the kit's, for a
+/// factory with no upstream: the call is made once, root's own, with
+/// `--upstream direct` and the factory's repository, and none of the four
+/// options of the path.
+#[tokio::test]
+async fn a_no_upstream_upgrade_takes_the_plugins_call_direct_and_the_repository() {
+    let kit = kit_tag();
+    let u = upgraded_no_pair("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let calls: Vec<&String> = u
+        .calls
+        .iter()
+        .filter(|c| c.contains("bootstrap.sh plugins tehas"))
+        .collect();
+    assert_eq!(calls.len(), 1, "the call is made once: {:#?}", u.calls);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, " --upstream direct", REPO_ON)
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains("--upstream-spki") || c.contains("--upstream-cert")),
+        "none of the four options: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.pushed
+            .iter()
+            .any(|(to, _)| to.contains("/etc/tehas/upstream/")),
+        "no client file is pushed: {:#?}",
+        u.pushed
+    );
+}
+
+/// A factory a previous release moved onto the path, whose machine still
+/// carries the four lines and whose settings no longer name the pair,
+/// comes back whole on its next upgrade: the App key is pushed and given
+/// to setup, the four lines are gone from both pushes, the client's files
+/// are removed from the machine, and the plugins call is made once with
+/// `--upstream direct` and the repository, so the factory takes its drop
+/// ins and socket file out with the unit that names no upstream.
+#[tokio::test]
+async fn a_factory_whose_settings_dropped_the_pair_comes_back_whole_on_its_upgrade() {
+    let block = upstream_block();
+    let u = upgraded_no_pair("v2.30.0", "v2.31.0", Some(&block), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(u.envs.len(), 2, "{:#?}", u.envs);
+    for env in &u.envs {
+        assert!(
+            !env.contains("TEHAS_ADAPTER_UPSTREAM"),
+            "the four lines are gone: {env}"
+        );
+    }
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "setup is given the App key: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        u.pushed
+            .iter()
+            .any(|(to, _)| to.contains("github-app.pem.setup")),
+        "the key is pushed: {:#?}",
+        u.pushed
+    );
+    assert!(
+        u.calls.iter().any(|c| {
+            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key")
+        }),
+        "the client's files are removed: {:#?}",
+        u.calls
+    );
+    let calls: Vec<&String> = u
+        .calls
+        .iter()
+        .filter(|c| c.contains("bootstrap.sh plugins tehas"))
+        .collect();
+    assert_eq!(calls.len(), 1, "the call is made once: {:#?}", u.calls);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of("v2.31.0", " --upstream direct", REPO_ON)
+    );
+}
+
 /// An upgrade from 2.0 meets the same demand as the create: its machine
 /// has no adapter-host unit yet to read a repository from, so the
 /// plugins call of a release that takes the option is given the one the
