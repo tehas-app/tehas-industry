@@ -304,13 +304,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     assert_eq!(said[1], "push the platform checkout: already done");
     assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
 
-    let all = [
-        parts.prepare,
-        parts.apply,
-        parts.setup,
-        parts.finish,
-    ]
-    .concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     each_fails_in_its_words(
         &all,
@@ -525,13 +519,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         ])
     );
 
-    let all = [
-        parts.prepare,
-        parts.apply,
-        parts.setup,
-        parts.finish,
-    ]
-    .concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     each_fails_in_its_words(
         &all,
         Rec::default,

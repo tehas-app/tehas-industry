@@ -7871,10 +7871,7 @@ fn a_create_whose_plugins_part_fails_puts_the_pushed_files_back_and_never_sets_u
     );
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(e.contains("the plugin gate refused"), "{e}");
-    assert!(
-        e.contains("the previous files are back in place"),
-        "{e}"
-    );
+    assert!(e.contains("the previous files are back in place"), "{e}");
     let calls = fake.calls();
     assert!(
         !calls.iter().any(|c| c.contains("/bin/tehas setup")),
@@ -7883,7 +7880,9 @@ fn a_create_whose_plugins_part_fails_puts_the_pushed_files_back_and_never_sets_u
     // The part's own work directory is removed with the failure, as it
     // is when the part succeeds.
     assert!(
-        calls.iter().any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
         "the part's work directory is gone: {calls:#?}"
     );
 }
