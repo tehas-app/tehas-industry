@@ -414,9 +414,7 @@ pub fn set_labels(world: &World, n: u64, labels: &[String]) {
 /// comments are those of `v` alone, and its marks `v`'s labels alone.
 pub fn replace(world: &World, v: &Value) -> Vec<(CommentId, String)> {
     let n = v["number"].as_u64().unwrap();
-    for id in comments_of(world, n) {
-        world.delete_comment(&id);
-    }
+    world.clear_comments(n);
     let named = put(world, v);
     let labels: Vec<String> = v["labels"]["nodes"]
         .as_array()

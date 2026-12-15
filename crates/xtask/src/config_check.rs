@@ -295,8 +295,10 @@ fn pushed_form(
             // upgrade ask of GitHub, the word as the kit will name it.
             // The command cannot ask: it renders settings, and never
             // reaches GitHub.
-            bot_login: (upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN))
-                .then_some(MILLWRIGHT_STAND_IN),
+            bot_login: (upstream.is_some()
+                && words.contains(&ADAPTER_UPSTREAM_LOGIN)
+                && provision::create::takes_login(&f.tag))
+            .then_some(MILLWRIGHT_STAND_IN),
         },
     )
     .map_err(|e| at(format!("instance.env: {e}")))?;
@@ -507,8 +509,8 @@ mod tests {
 
     /// With a kit's words that keep the upstream closed a named listener
     /// changes nothing the render writes, nor with the word open for a
-    /// factory whose tag is before the vendored kit's. With the word open
-    /// and the tag at or past the kit's the render writes the four lines
+    /// factory whose tag takes no upstream. With the word open and a tag
+    /// that takes it the render writes the four lines
     /// the install pushes, between the app's line and the size's, and
     /// nothing else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and
@@ -662,25 +664,30 @@ mod tests {
         f.adapter_client_key = Some(at.join("client.key"));
     }
 
-    /// With the word open and no upstream to give, the render of the
-    /// factory fails with why, as the install stops; with a kit's words
-    /// that keep the upstream closed the same settings render as they did.
-    /// The vendored kit's own words open the upstream, so they fail the
-    /// render too: a checkout whose listener has no name fails the check,
-    /// as the install stops on it.
+    /// A listener with no name is the path's own trouble: a factory that
+    /// names its client pair reaches the adapter listener, and its render
+    /// fails with why, as the install stops; the vendored kit's own words
+    /// open the upstream, so they fail the render too. A factory that
+    /// names neither half of the pair is no factory on the path (the opt
+    /// in of tehas-app/tehas-industry#2834): the same words render it as
+    /// they always did, with no upstream line.
     #[test]
-    fn with_the_word_open_and_no_upstream_the_render_fails() {
+    fn the_unnamed_listener_is_refused_only_of_a_factory_that_names_the_pair() {
         let (_dir, s) = acme();
         let plain = env(&s, &closed()).unwrap();
         let unnamed = listener(s, None);
+        let none = env(&unnamed, &open()).unwrap();
+        assert_eq!(none, plain, "a factory that has to work names neither");
+        assert!(!none.contains("TEHAS_ADAPTER_UPSTREAM"), "{none}");
+        assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
+        let (dir, s) = acme();
+        let mut asked = listener(s, None);
+        asked.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        client(&dir, asked.factories.get_mut("acme-web").unwrap());
         assert_eq!(
-            env(&unnamed, &open()),
+            env(&asked, &open()),
             Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        assert_eq!(
-            env(&unnamed, &provision::kit_words()),
-            env(&unnamed, &open())
-        );
-        assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
+        assert_eq!(env(&asked, &provision::kit_words()), env(&asked, &open()));
     }
 }

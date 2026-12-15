@@ -607,20 +607,6 @@ impl ChangeSpec {
         self
     }
 
-    /// A note with no file to name.
-    pub fn note_free(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
-        self.notes.push(super::state::NoteRec {
-            id,
-            login: login.to_string(),
-            at,
-            edited: None,
-            body: body.to_string(),
-            path: None,
-            line: None,
-        });
-        self
-    }
-
     /// An event of its activity, by `login`, now.
     pub fn event(mut self, login: &str, what: crate::ChangeHappened) -> Self {
         self.events.push((login.to_string(), what));

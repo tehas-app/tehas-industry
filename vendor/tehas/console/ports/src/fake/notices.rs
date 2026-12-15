@@ -27,15 +27,6 @@ impl NoticeLog {
     pub fn count(&self, what: &Health) -> usize {
         lock(&self.told).iter().filter(|n| n.what == *what).count()
     }
-
-    /// How many notices of each kind of `Health` it was told, ignoring
-    /// their content: `Spent` and `Unavailable` count as one kind each.
-    pub fn count_like(&self, what: &Health) -> usize {
-        lock(&self.told)
-            .iter()
-            .filter(|n| std::mem::discriminant(&n.what) == std::mem::discriminant(what))
-            .count()
-    }
 }
 
 impl crate::Notices for NoticeLog {

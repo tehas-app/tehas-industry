@@ -118,15 +118,20 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
 /// release's host programs, leaves out ([`release::left_behind`]), taken
 /// away with the copy an upgrade kept of it as `.prev`. Every upgrade runs
 /// `--units-only` from the program it puts in place, so this is where the
-/// host stops holding them. Each one taken away is said; one that cannot be
+/// host stops holding them. While an upgrade is under way the `.prev` stays:
+/// its check comes after this, and a rollback that misses one `.prev` stops
+/// there, before the skills (#2868). The run after the next pull of the
+/// settings takes it away. Each one taken away is said; one that cannot be
 /// is said and stops nothing.
 pub fn take_away_left_behind(l: &Layout, listed: &[&str], say: &mut impl FnMut(&str)) {
+    let under_way = super::upgrade::under_way(l);
     for p in release::left_behind(listed) {
-        for name in [p.to_owned(), format!("{p}.prev")] {
+        let prev = (!under_way).then(|| format!("{p}.prev"));
+        for name in std::iter::once(p.to_owned()).chain(prev) {
             let at = l.bin().join(&name);
             match std::fs::remove_file(&at) {
                 Ok(()) => say(&format!(
-                    "{}: taken away, since this release does not carry {p}",
+                    "{}: taken away, since a host of this release does not run {p}",
                     at.display()
                 )),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -28,11 +28,25 @@ done >"$tmp/programs"
 while read -r p; do
   grep -qx "$p" "$tmp/list" || fail "no $p in the pack"
 done <"$tmp/programs"
+# The upgrade of the last 2.0 release installs every host program of its own
+# list, whatever the new release carries (tehas-app/tehas-industry#2868).
+grep -v '^#' "$root/crates/industry-host/tests/fixtures/release-programs-2.0" | while read -r p goes; do
+  [ "$goes" != host ] || echo "$p"
+done >"$tmp/two"
+[ -s "$tmp/two" ] || fail "the list of the last 2.0 release names no host program"
+while read -r p; do
+  grep -qx "$p" "$tmp/list" || fail "no $p in the pack, which an upgrade from 2.0 installs"
+done <"$tmp/two"
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
 [ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
   [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-fleet")" = f ] ||
   fail "the programs are not where they were given"
+st=0
+"$tmp/x/industry-wizard" >"$tmp/stub-out" 2>"$tmp/stub-err" || st=$?
+[ "$st" = 1 ] || fail "the stub industry-wizard did not end with 1: $st"
+[ ! -s "$tmp/stub-out" ] && [ "$(wc -l <"$tmp/stub-err")" = 1 ] ||
+  fail "the stub industry-wizard does not say one line on standard error"
 grep -v '^#' "$root/crates/industry/src/workshop-skills" | grep . | sort >"$tmp/want"
 (cd "$tmp/x/skills" && printf '%s\n' *) | grep -vx COMMIT | sort >"$tmp/got"
 [ "$(cat "$tmp/x/skills/COMMIT")" = "$(git -C "$root" rev-parse HEAD)" ] ||
@@ -66,8 +80,8 @@ fi
 if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" 2>/dev/null; then
   fail "a pack without industry-fleet was made"
 fi
-# Six programs and no more: 1.x's industry-concierge and industry-patrol
-# and 2.0's industry-wizard are not packed.
+# Six programs are given and no more: 1.x's industry-concierge and
+# industry-patrol are not packed, and 2.0's industry-wizard is the stub.
 printf 'g\n' >"$tmp/g"
 st=0
 "$root/scripts/pack-release.sh" v0.0.1 "$tmp/seven" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null || st=$?
@@ -78,9 +92,10 @@ st=0
 # step, and the same tree once it does. An alpha and a beta are held to
 # nothing there.
 fake=$tmp/fake
-mkdir -p "$fake/scripts" "$fake/crates/industry/src" "$fake/skills/one"
+mkdir -p "$fake/scripts" "$fake/crates/industry/src" "$fake/skills/one" "$fake/deploy"
+cp -R "$root/deploy/gone" "$fake/deploy/gone"
 cp "$root/scripts/pack-release.sh" "$fake/scripts/pack-release.sh"
-printf 'industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\nindustry-fleet\n' \
+printf 'industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\nindustry-fleet\nindustry-wizard\n' \
   >"$fake/crates/industry/src/release-programs"
 printf 'one\n' >"$fake/crates/industry/src/workshop-skills"
 printf 'one skill\n' >"$fake/skills/one/SKILL.md"

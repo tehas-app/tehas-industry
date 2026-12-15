@@ -528,8 +528,11 @@ pub fn hold(p: &Open, pulls: &[Open], line: &Line) -> Option<By> {
             ordered: line.ordered,
             busy: Some(f),
         }) {
-            None => continue,
-            Some(HoldKind::NoOrder) => return Some(By::NoOrder),
+            // An unordered line was answered before the loop, and no
+            // other input answers NoOrder, so only these two answers can
+            // come back here; the kinds are named because the match must
+            // name every one.
+            None | Some(HoldKind::NoOrder) => continue,
             Some(HoldKind::Unread) => {
                 return Some(By::Unread {
                     issue: b.issue,
@@ -830,10 +833,6 @@ mod tests {
         }
     }
 
-    /// The scheduler's ask path runs through [`ask_facts`] and
-    /// [`ask_choice`]: each shape of the one pull request is asked for
-    /// exactly when the choice allows the facts the read derives of it,
-    /// and a second closer takes the ask from both pull requests.
     /// The one pull request of [`pull`] changed by `change`: `decide` must
     /// ask for it exactly when `ask_choice` allows the facts `ask_facts`
     /// reads of the same shape.
@@ -848,6 +847,10 @@ mod tests {
         );
     }
 
+    /// The scheduler's ask path runs through [`ask_facts`] and
+    /// [`ask_choice`]: each shape of the one pull request is asked for
+    /// exactly when the choice allows the facts the read derives of it,
+    /// and a second closer takes the ask from both pull requests.
     #[test]
     fn decide_asks_exactly_where_ask_choice_allows() {
         assert_eq!(asked(&[pull(1)]), [1]);
@@ -1075,8 +1078,7 @@ mod tests {
                 ordered: line.ordered,
                 busy: Some(f),
             }) {
-                None => continue,
-                Some(HoldKind::NoOrder) => return Some(By::NoOrder),
+                None | Some(HoldKind::NoOrder) => continue,
                 Some(HoldKind::Unread) => {
                     return Some(By::Unread {
                         issue: b.issue,

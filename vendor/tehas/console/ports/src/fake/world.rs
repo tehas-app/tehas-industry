@@ -736,14 +736,6 @@ impl World {
         self
     }
 
-    /// Delete a comment, as a person does between a read and a write.
-    pub fn delete_comment(&self, id: &CommentId) {
-        let mut s = self.lock();
-        if let Some(at) = s.comment_at(id) {
-            s.comments[at].gone = true;
-        }
-    }
-
     /// Rename a mark as a person with the site's settings does: it keeps
     /// its id, and every ticket and event that named it names `to`.
     pub fn rename_mark(&self, from: &Mark, to: &Mark) {

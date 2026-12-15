@@ -329,7 +329,8 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     assert!(
         said.contains(
             "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
-             a host on 2.0 takes Obeya out before the upgrade \
+             while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+             otherwise a host on 2.0 takes Obeya out before the upgrade \
              (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"
