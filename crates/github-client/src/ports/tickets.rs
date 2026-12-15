@@ -51,6 +51,10 @@ pub(crate) fn digest_fields() -> String {
     )
 }
 
+/// An assignee of an issue. GitHub lists only users there and refuses the
+/// whole question for `ACCOUNT`'s fragment on a bot (#2879).
+const USER: &str = "__typename login databaseId";
+
 /// The assignee of an event: every kind of account GitHub assigns.
 const ASSIGNEE: &str = "assignee { __typename ... on User { login databaseId } ... on Bot { login databaseId } ... on Mannequin { login } ... on Organization { login } }";
 
@@ -190,7 +194,7 @@ pub(crate) fn history_fields(only: Option<&[HappenedKind]>, window: Window) -> O
 pub(crate) fn beside_fields() -> String {
     let closed = event_nodes(&[&EVENTS[7]]);
     format!(
-        "assignees(first: 100) {{ totalCount nodes {{ {ACCOUNT} }} }} closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {closed} }} }} {} {} {}",
+        "assignees(first: 100) {{ totalCount nodes {{ {USER} }} }} closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {closed} }} }} {} {} {}",
         blockers_fields(),
         parts_fields(),
         mentions_fields("first: 100")

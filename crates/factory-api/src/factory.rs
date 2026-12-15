@@ -733,6 +733,12 @@ pub fn update_args(tag: &str) -> Vec<String> {
     words(&["update", "--to", tag])
 }
 
+/// The arguments after `tehas` for `tehas update --pending`: the follow-ups
+/// an install recorded, and nothing else.
+pub fn update_pending_args() -> Vec<String> {
+    words(&["update", "--pending"])
+}
+
 /// The arguments after `tehas` for `tehas limit --json`.
 pub(crate) fn limit_args() -> Vec<String> {
     words(&["limit", "--json"])

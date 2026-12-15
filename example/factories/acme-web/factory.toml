@@ -18,13 +18,15 @@ priority = "normal"
 # listener (#2634, deploy/README.md "The adapter upstream's client files").
 # The operator makes them; industry makes none and holds no CA. The sha256
 # of the certificate's key goes into `adapter_spki` beside them: a factory
-# on a release at or past the vendored kit's tag stops create and upgrade
-# with 78 while the pair is not set, a file does not read, or the
-# certificate's key is none of the pins. The two paths must stay under
-# this factory's own folder, /etc/industry/upstream/acme-web/.
+# that asked for the path stops create and upgrade with 78 while a half of
+# the pair is missing, a file does not read, or the certificate's key is
+# none of the pins. The two paths must stay under this factory's own
+# folder, /etc/industry/upstream/acme-web/.
+# naming them asks for the adapter upstream, which is still being built and
+# does no work in this release; leave them out.
 # adapter_spki = ["<sha256 of the client certificate's key, 64 lower case hex digits>"]
-adapter_client_cert = "/etc/industry/upstream/acme-web/client.pem"
-adapter_client_key = "/etc/industry/upstream/acme-web/client.key"
+# adapter_client_cert = "/etc/industry/upstream/acme-web/client.pem"
+# adapter_client_key = "/etc/industry/upstream/acme-web/client.key"
 
 # A person's own session on this factory's line is on once industry.toml has
 # [sandbox]. This turns it off for this factory alone.

@@ -442,12 +442,68 @@ pub(crate) fn edit_adapter_cert(text: &str, cert: &str) -> Result<String, String
 /// serves is the shipped example whose named certificate is the very file
 /// missing until the caller writes it: the settings do not load before the
 /// edit, so the load's refusal would stop the one change that lets them.
+/// The copy of a shipped example that tries the adapter upstream asks for
+/// it first: the commented lines the opt in of tehas-app/tehas-industry#2834
+/// left out ([`ask_the_copy`]) come back plain, and only then does the
+/// certificate line take its path.
 pub fn adapter_cert_set(repo: &Path, cert: &Path) -> Result<PathBuf, String> {
+    ask_the_copy(repo)?;
     let (folder, file_name) = checkout::folder(repo, "industry.toml")?;
     let (text, kept) = folder.read(&file_name)?;
     let text = edit_adapter_cert(&text, &cert.display().to_string())?;
     folder.write(&file_name, &text, &kept)?;
     Ok(repo.join("industry.toml"))
+}
+
+/// The copy asks for the adapter upstream: the lines the shipped example
+/// leaves commented (tehas-app/tehas-industry#2834) come back plain, the
+/// gateway's four listener lines in `industry.toml` and acme-web's client
+/// pair in its `factory.toml`, so a copy served by [`adapter_cert_set`] is
+/// a settings tree that asked for the path and loads. Never for a command:
+/// the opt in is the factory's own setting, asked of it by its words,
+/// never written by industry. Writes as [`adapter_cert_set`] does, without
+/// loading, for its reason: the copy's load stands on the very lines these
+/// put back. A key the copy holds in neither form stays missing, to be
+/// refused there, by the settings' own words. A tree that holds one of the
+/// two files or neither, as the certificate line alone was served before
+/// the ask, is served so still: what is not there is left out.
+fn ask_the_copy(repo: &Path) -> Result<(), String> {
+    for (name, keys) in [
+        (
+            "industry.toml",
+            [
+                "adapter_listen",
+                "adapter_name",
+                "adapter_cert",
+                "adapter_cert_key",
+            ]
+            .as_slice(),
+        ),
+        (
+            "factories/acme-web/factory.toml",
+            ["adapter_client_cert", "adapter_client_key"].as_slice(),
+        ),
+    ] {
+        let Ok((folder, file_name)) = checkout::folder(repo, name) else {
+            continue;
+        };
+        let Ok((text, kept)) = folder.read(&file_name) else {
+            continue;
+        };
+        let mut asked = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let bare = line.trim_start().strip_prefix('#').map(str::trim_start);
+            match bare {
+                Some(b) if keys.iter().any(|k| b.starts_with(&format!("{k} ="))) => {
+                    let at = line.find(b).expect("the plain text stands in its own line");
+                    asked.push_str(&line[at..]);
+                }
+                _ => asked.push_str(line),
+            }
+        }
+        folder.write(&file_name, &asked, &kept)?;
+    }
+    Ok(())
 }
 
 /// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless

@@ -38,6 +38,9 @@ pub enum Goes {
     Host,
     /// On the laptop, never a host.
     Laptop,
+    /// Nowhere: a stub of a program that is gone, packed because an older
+    /// industry's upgrade installs it by name (#2868).
+    Gone,
 }
 
 /// The programs a release carries, in the order the pack has them, from
@@ -53,8 +56,9 @@ pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
             |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
                 [name, "host"] => Ok((*name, Goes::Host)),
                 [name, "laptop"] => Ok((*name, Goes::Laptop)),
+                [name, "gone"] => Ok((*name, Goes::Gone)),
                 _ => Err(format!(
-                    "release-programs: {l:?} is not a program and host or laptop"
+                    "release-programs: {l:?} is not a program and host, laptop or gone"
                 )),
             },
         )
@@ -74,7 +78,8 @@ pub fn host_programs() -> Result<Vec<&'static str>, String> {
 /// the 1.x concierge's, which runs nowhere once its container is gone, and
 /// `industry upgrade` goes ahead only then ([`crate::upgrade::container_left`]);
 /// and the 2.0 ticket wizard's (#2745), which the host never runs: it was
-/// only copied into the wizard's container from here.
+/// only copied into the wizard's container from here. A stub of it is in
+/// the release still ([`Goes::Gone`]), and goes from the host the same way.
 const DROPPED: [&str; 2] = ["industry-concierge", "industry-wizard"];
 
 /// Of [`DROPPED`], each program `listed`, a release's host programs, does

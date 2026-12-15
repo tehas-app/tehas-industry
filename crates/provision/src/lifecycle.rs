@@ -623,7 +623,7 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-pub(crate) const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
+const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -1135,6 +1135,31 @@ async fn move_at<R: Runner, B: Backend>(
         }
         _ => None,
     };
+    // The App key the push before `tehas update` owes a factory that is
+    // plain again while the release it runs took the adapter upstream's
+    // path: the copy it pushes names no upstream, so the update reads the
+    // machine on the App key path and ends 78 for want of a token when it
+    // holds no key. It is the key of the App its settings name: the
+    // decoded key the answer read before the bump holds, the same answer
+    // the install works from. Made before the drain, as the tokens are. The answer
+    // reads the settings, the kit's words and the release the machine runs
+    // only, never the machine's own file: on a retry of a run that stopped
+    // the four lines are already gone, and the same key pushed twice does
+    // no harm. A factory naming its pair asked for the path and is refused
+    // without it, never keyed; one running a release that takes no upstream
+    // kept its key all along.
+    let key = match (no_drain, source, runner.kit_words()) {
+        (false, settings::Source::Release { .. }, words)
+            if words.contains(&factory_api::ADAPTER_UPSTREAM)
+                && f.adapter_client_cert.is_none()
+                && f.adapter_client_key.is_none()
+                && from.as_deref().is_some_and(create::takes_upstream) =>
+        {
+            let p = pre.ok_or_else(|| format!("{name}: the upgrade carried no Apps of its own"))?;
+            Some(p.apps.app.pem.clone())
+        }
+        _ => None,
+    };
     let before = if no_drain {
         Held::No
     } else {
@@ -1285,11 +1310,28 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                // The four lines, with no login beside them: the login
-                // the gateway's tokens act as was looked up as an App
-                // fact and the lookup is cut, so the fifth line goes
-                // with nothing that could write it.
-                was.as_ref().map(|was| (was, None)),
+                // The machine is given its lines or its key, never both:
+                // the settings that name the pair owe the four lines, and
+                // the login the gateway's tokens act as was looked up as
+                // an App fact and the lookup is cut, so the four lines
+                // carry no fifth line beside them; the settings that name
+                // neither half owe the key before the update, for a
+                // factory plain again on a release that took the path.
+                // None in every other shape, where the machine keeps
+                // whatever it holds. The two can no longer be given
+                // together, and the settings answer says at most one is
+                // owed: a run that finds otherwise stops, it does not
+                // choose.
+                match (was.as_ref(), key.as_deref()) {
+                    (Some(lines), None) => Some(create::MachineTake::FourLines { lines }),
+                    (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "{name}: the upgrade owed both the four lines and the App key: {stays}"
+                        ));
+                    }
+                },
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

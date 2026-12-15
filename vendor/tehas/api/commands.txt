@@ -47,6 +47,8 @@ order --json
 order clear --json
 order set --for --issues --json --only --reason --until
 pause --reason
+phase
+phase lift
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
 plugin --json
 plugin check --json

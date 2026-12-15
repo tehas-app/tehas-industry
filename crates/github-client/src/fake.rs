@@ -22,6 +22,8 @@ use hyper::{Method, Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 
+pub(crate) mod schema;
+
 pub const TOKEN: &str = "ghs_faketoken";
 /// The user token the fake gives for any sign-in code but `bad`.
 pub const USER_TOKEN: &str = "gho_fakeuser";
@@ -848,6 +850,9 @@ fn respond(
         // The fields reads and writes are told apart by their query's text:
         // each asks for a field no other query of workshop's names.
         let query = body["query"].as_str().unwrap_or("");
+        if let Some(why) = schema::refusal(query) {
+            return reply(200, json!({"errors": [{"message": why}]}));
+        }
         if query.trim_start().starts_with("mutation") {
             let field = ["updateIssueIssueType", "addBlockedBy", "removeBlockedBy"]
                 .into_iter()
