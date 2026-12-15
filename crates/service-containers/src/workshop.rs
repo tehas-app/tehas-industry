@@ -1442,10 +1442,11 @@ fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
     })
 }
 
-/// Whether one of the three [`SIGN_IN`] files, or the name a put writes
-/// first, stands in [`SECRETS`], a link that leads nowhere too. The service
-/// does not start then, so such a container has not applied what this run
-/// would write, whatever its digest says. No answer stops the verb.
+/// Whether one of the three [`SIGN_IN`] files stands in [`SECRETS`], a link
+/// that leads nowhere too, or the name a put writes first. The service does
+/// not start beside one of the three, and neither belongs there: such a
+/// container has not applied what this run would write, whatever its digest
+/// says. No answer stops the verb.
 fn sign_in_in_secrets<R: Runner>(r: &R) -> Result<bool, Stop> {
     let names: Vec<String> = SIGN_IN
         .iter()

@@ -525,9 +525,9 @@ fn second_run_changes_nothing() {
     );
 }
 
-/// The sign-in file that a run left in the secrets, whole, half written or
-/// as a link, keeps the service from starting, so the same digest does not
-/// count as applied: the run writes everything again, and takes it away.
+/// The service does not start beside a sign-in file in the secrets, so the
+/// same digest does not count as applied then: the run writes everything
+/// again, and takes the file away with the name a put writes first.
 #[test]
 fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     let w = full_world();
