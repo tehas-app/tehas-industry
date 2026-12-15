@@ -2051,8 +2051,8 @@ Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
    wizard is gone: the upgrade of 2.0 installs that name.
 
 `industry wizard create` answers `wizard create: the ticket wizard was
-removed in industry 2.1, and there is nothing to create; Obeya files
-tickets (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
+removed in industry 2.1, and there is nothing to create; file tickets
+on GitHub (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
 a script of a 2.0 host that still runs it stops. Deprecated: from v3.0 it
 is no command.
 

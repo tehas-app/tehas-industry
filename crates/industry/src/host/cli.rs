@@ -164,7 +164,7 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
 /// the command learns why it fails. Deprecated: this answer is for removal
 /// in v3.0, when the command is unknown as any other.
 const WIZARD_REMOVED: &str = "wizard create: the ticket wizard was removed in industry 2.1, \
-    and there is nothing to create; Obeya files tickets \
+    and there is nothing to create; file tickets on GitHub \
     (deploy/README.md, \"The ticket wizard from 2.0\")";
 
 /// `industry wizard create`: [`WIZARD_REMOVED`] and a failure. Deprecated:
