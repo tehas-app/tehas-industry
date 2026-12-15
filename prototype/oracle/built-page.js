@@ -21,6 +21,7 @@
 // where the fixture serves it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { realpathSync } from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,13 +30,14 @@ import { pathToFileURL } from "node:url";
 // fixture once in a run, and kept on the process's global object for the
 // reason the boot count below is. The Interface's repository lies outside
 // this one, so the kit's hook (kit/fresh.js) does not mark what its modules
-// import; fresh-pages.js does, for that repository's root.
+// import; fresh-pages.js does, for that repository's root. Node names a
+// module by its real path, so the root is the real one too.
 const SCRIPTS = Symbol.for("tehas-industry.oracle.scripts");
 const scripts = (ask, origin) => (globalThis[SCRIPTS] ||= (async () => {
   const r = await ask(origin + "/__oracle/scripts");
   if (!r.ok) throw new Error("the fixture does not say where the pages' scripts are: " + r.status);
   const { dir } = await r.json();
-  const href = pathToFileURL(dir + path.sep).href;
+  const href = pathToFileURL(realpathSync(dir) + path.sep).href;
   register("./fresh-pages.js", import.meta.url, { data: { root: new URL("../../../", href).href } });
   return href;
 })());
