@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-- A factory is put on the gateway only where its `factory.toml` names the client pair; every other factory keeps its App key on create and upgrade; a factory that v2.1.0-rc.1 moved onto the gateway comes back with its next upgrade once the pair is out of its settings (tehas-app/tehas-industry#2834).
+- A factory is put on the gateway only where its `factory.toml` names the client pair; every other factory keeps its App key on create and upgrade; a factory that v2.1.0-rc.1 moved onto the gateway comes back with its next upgrade once the pair is out of its settings; the example no longer names the pair (tehas-app/tehas-industry#2834).
 - The adapter listener's certificates may be named from inside the settings checkout: a path inside the checkout is read from each reader's own copy of that checkout, so a host that names the listener starts its workshop from its own clone with no certificate copied by hand, and stays so across a refresh of the clone. An absolute path keeps its meaning for the host's readers. The key stays an absolute host path, and no settings checkout holds a private key (tehas-app/tehas-industry#2793).
 
 ## v2.1.0-rc.1 (2026-12-14)
