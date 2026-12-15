@@ -4216,7 +4216,7 @@ const APP_KEY: &str = "/home/tehas/.config/tehas/github-app.pem";
 /// when the instance pushed under it names no upstream: without the App
 /// key on the machine it ends 78 for want of a token, and with it it
 /// builds and moves on. The answer reads the machine's own files, so the
-/// law sees the key exactly as the update does (tehas-app/tehas-industry#2841).
+/// law sees the key exactly as the update does.
 fn update_wants_the_app_key(f: &Fake, to: &str) {
     let up = update_cmd(to);
     let key = GuestPath::new(APP_KEY).unwrap();
@@ -4272,7 +4272,7 @@ async fn upgraded_with_the_pair_taken_out(
 /// upstream and wants the App key the path had taken away. The upgrade
 /// gives the machine back whole: the App key goes up before the update,
 /// owned by the factory's user at mode 0600 as the install gives it, and
-/// the factory comes back at the new tag (tehas-app/tehas-industry#2841).
+/// the factory comes back at the new tag.
 #[tokio::test]
 async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_update() {
     let u =
@@ -4296,7 +4296,7 @@ async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_updat
 /// machine, its own last push having written the copy without them: the
 /// key goes up anyway. The answer comes from the settings and the release
 /// the factory runs, never from the machine's file, so a stopped run does
-/// not close the door behind it (tehas-app/tehas-industry#2841).
+/// not close the door behind it.
 #[tokio::test]
 async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update() {
     let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", None, |f| {
