@@ -531,9 +531,7 @@ pub fn line(f: &Facts<'_>) -> Line {
                     // with no age: the line shows the age as unknown
                     // rather than lose the update or the view
                     // (tehas-industry#2838).
-                    None => row.push(text(
-                        "The factory did not say when this update started.",
-                    )),
+                    None => row.push(text("The factory did not say when this update started.")),
                 }
             }
             Line {
