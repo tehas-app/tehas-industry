@@ -241,7 +241,7 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
 fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     let [named, none, ..] = every_gateway();
     let lines = four(&named);
-    for release in [kit_tag(), "v2.1.0-rc.1", "v2.1.0", "v2.31.0", "v3.0.0"] {
+    for release in [kit_tag(), "v2.1.0", "v2.31.0", "v3.0.0"] {
         assert_eq!(
             push_for(&named, &open(), release),
             Ok(Some(lines.clone())),
@@ -255,6 +255,7 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         "v2.1.0-alpha.3",
         "v2.1.0-beta.1",
         "v2.1.0-beta.2",
+        "v2.1.0-rc.1",
         "main",
         "",
     ] {

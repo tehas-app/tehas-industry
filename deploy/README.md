@@ -426,7 +426,7 @@ Use it only for a release that updates without a drain, and only for a factory
 installed from a release. A failed upgrade adds no drain. While the vendored
 kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
 before anything is asked or touched (see the adapter upstream's client files
-below). The vendored v2.1.0-beta.6 kit lists the word, so an upgrade on the
+below). The vendored v2.1.0-rc.2 kit lists the word, so an upgrade on the
 path takes no `--no-drain`: run it without the flag, and it drains the
 factory and undrains it again on its own.
 
@@ -1001,11 +1001,11 @@ repository.
 This is building: the path is still being built, it is asked for by the
 pair in the factory's `factory.toml`, everything else keeps the App key,
 and a factory that has to work names neither. The vendored
-v2.1.0-beta.6 kit lists `adapter-upstream`, so what is written below
+v2.1.0-rc.2 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
-factory's release at or past the vendored kit's tag, tehas v2.1.0-beta.6,
+factory's release at or past the vendored kit's tag, tehas v2.1.0-rc.2,
 and the factory's `factory.toml` naming its client pair; a host whose
 factories run an older tehas keeps them on the App key path, and so does
 every factory that names neither part of the pair, then and after it)

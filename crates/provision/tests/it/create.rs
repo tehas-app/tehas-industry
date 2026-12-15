@@ -8350,9 +8350,12 @@ fn installer_stub(name: &str, answer: &str) -> String {
 /// is installed and nothing is restarted by these runs. The user and
 /// package commands belong to the release's `bootstrap.sh`, a stub here;
 /// the ones left in the PATH only answer, so a call reaches the log and
-/// never the machine.
+/// never the machine. `stat` answers the staging base as root's alone to
+/// write, which is what the law of the vendored installer's own check
+/// asks of it: the base under `$TEHAS_INSTALL_STAGE` is the test's place,
+/// and the answer lets the check pass over it as it passes on a host.
 fn write_installer_stubs(stubs: &Path) {
-    let by_name: [(&str, &str); 8] = [
+    let by_name: [(&str, &str); 9] = [
         (
             "id",
             "case \"$1\" in\n  -u) echo 0 ;;\n  -gn) echo tehas ;;\nesac\n",
@@ -8367,6 +8370,7 @@ fn write_installer_stubs(stubs: &Path) {
         ("useradd", ""),
         ("systemctl", ""),
         ("usermod", ""),
+        ("stat", "echo \"0 755\"\n"),
     ];
     for (name, answer) in by_name {
         let file = stubs.join(name);
@@ -8435,7 +8439,8 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
     let home = sandbox.join("home");
     let from = sandbox.join("from");
     let build = sandbox.join("build");
-    for dir in [&stubs, &logs, &tmp, &home, &from, &build] {
+    let stage = sandbox.join("stage");
+    for dir in [&stubs, &logs, &tmp, &home, &from, &build, &stage] {
         std::fs::create_dir_all(dir).unwrap();
     }
     write_installer_stubs(&stubs);
@@ -8503,6 +8508,7 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
             .env("TMPDIR", &tmp)
             .env("STUB_LOG", &logs)
             .env("STUB_HOME", &home)
+            .env("TEHAS_INSTALL_STAGE", &stage)
             .output()
             .expect("sh runs the installer");
         assert!(
@@ -8600,6 +8606,7 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
   upstream_sources
   # The plugin part is checked whole before the first package is installed,
   # and again just before it is made, after the slice.
+  plug_root=1
   [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
@@ -8783,8 +8790,12 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
+    [ "$unit" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
     want=$(plugin_unit_path "$unit" "$id")
-    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+    # A run that left the adapter host out renders only the fetch and operator
+    # units, which carry no repository: the placeholder keeps the check of
+    # plugin_unit_text whole for the unit that would.
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "${plug_repo:-none/none}" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
     # A unit that was there with other text is restarted, if it runs, once
@@ -8802,7 +8813,8 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -8820,9 +8832,23 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   fi
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
-  plugin_dropins_write "$user"
-  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+  # The adapter host stands where an upstream is named, and its callers reach
+  # it through the socket directory: the drop ins and the person's file come
+  # with the upstream, and a run that names none takes out what an earlier
+  # run wrote, as it does for a member who left the group.
+  if [ -n "$plug_up" ]; then
+    plugin_dropins_write "$user"
+  else
+    plugin_dropins_clear "$user" "$plug_home" "$id"
+  fi
+  if [ "$plug_no_ad" = 1 ]; then
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
+  else
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+    if [ -n "$plug_up" ]; then
+      echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    fi
+  fi
 }"##;
 
 /// `plugin_record` as read at the tag, the record `plugin_apply`
@@ -8944,7 +8970,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d",
+        "ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e",
     ),
     (
         "host/versions.env",

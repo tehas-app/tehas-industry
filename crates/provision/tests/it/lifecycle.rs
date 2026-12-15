@@ -6440,6 +6440,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
         "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
     ),
     (
+        "entry.rs",
+        "edd892f30e71502a30fcc233611bd2cae5dcd46dd478a0e2a8be8f2984a77d5f",
+    ),
+    (
         "files.rs",
         "e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a",
     ),
@@ -6469,7 +6473,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "b76b55f9f193095edd1ce6b094f34aac6f8d396a50c4bdeeac5f642666d881d7",
+        "c7129d36cbc99467cc8997cab9f6e22dd692676d302ad8fdecab17b894d5df8a",
     ),
     (
         "pages.rs",
@@ -6486,6 +6490,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "push.rs",
         "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
+    ),
+    (
+        "rehearsal.rs",
+        "b15d185c49356aa01f4f1ddcca123686fdb17707d15286cf9905bf982becf448",
     ),
     (
         "release.rs",

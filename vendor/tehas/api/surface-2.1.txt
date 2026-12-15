@@ -100,6 +100,8 @@ flag setup --app-client-id
 flag setup --app-secret-file
 setting TEHAS_BOT_LOGIN
 flag dispatch --once
+command phase
+command phase lift
 field plugin-ctx.clock
 field plugin-ctx.clock.due
 field plugin-ctx.clock.local
