@@ -3906,8 +3906,8 @@ enum Plugins<'a> {
 /// and the plain call from one before, which refuses any option of the
 /// upstream's. With the word closed there is no step. A create never runs
 /// it: its installer renders the root's unit itself. What the machine's
-/// `instance.env` says is not asked: a file the factory's user can write
-/// does not decide what root runs.
+/// own record of the setting says is not asked: a file the factory's
+/// user can write does not decide what root runs.
 fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
     match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
@@ -4792,8 +4792,9 @@ pub fn install<R: Runner>(
             }
             // The repository the plugins call is given, from the HOST's
             // settings of the factory ([`settings::Factory::repo`]): never
-            // what the machine's `instance.env` says, a file the factory's
-            // user can write (the demand of the comment on [`plugins_due`]).
+            // what the machine's own record of the setting says, a file
+            // the factory's user can write (the demand of the comment on
+            // [`plugins_due`]).
             // The adapter host unit that would otherwise carry it is what
             // the call exists to make, and an instance coming from 2.0 has
             // none either, so the script's `plugin_plan` refuses the call
@@ -5443,7 +5444,10 @@ mod tests {
     /// folder with the versions file its top line sources — takes
     /// `--repo` yet refuses `--upstream` with 64, which is why each
     /// option is tied to its own tag ([`takes_repo`],
-    /// [`super::takes_upstream`]).
+    /// [`super::takes_upstream`]). The two calls that must stand are
+    /// built by [`plugins_argv`] itself, so each reader parses what the
+    /// create builds, not a copy a test keeps; the literals stay for
+    /// the refusals, which the maker never builds.
     #[test]
     fn the_vendored_reader_takes_the_repository_beside_the_upstream() {
         let vendored = concat!(
@@ -5452,7 +5456,16 @@ mod tests {
         );
         let pin_a = "a".repeat(64);
         let pin_b = "b".repeat(64);
-        let spki = format!("{pin_a} {pin_b}");
+        let u = Upstream {
+            lines: [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+                format!("TEHAS_ADAPTER_UPSTREAM_SPKI={pin_a} {pin_b}"),
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem".to_owned(),
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
+            ],
+            cert: Vec::new(),
+            key: Vec::new(),
+        };
         let run = |script: &str, argv: &[&str]| -> (i32, String) {
             let out = Command::new("bash")
                 .arg(script)
@@ -5464,23 +5477,15 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             )
         };
-        let (code, err) = run(
-            vendored,
-            &[
-                "plugins",
-                "tehas",
-                "--upstream",
-                "https://gw.example.org:8481",
-                "--upstream-spki",
-                spki.as_str(),
-                "--upstream-cert",
-                "/etc/tehas/upstream/tehas/client.pem",
-                "--upstream-cert-key",
-                "/etc/tehas/upstream/tehas/client.key",
-                "--repo",
-                "acme/web",
-            ],
+        let made = plugins_argv(
+            "/root/tehas-plugins.a",
+            "v9.9.9",
+            "tehas",
+            Plugins::Upstream(&u),
+            Some("acme/web"),
         );
+        let argv: Vec<&str> = made.iter().skip(1).map(String::as_str).collect();
+        let (code, err) = run(vendored, &argv);
         assert_eq!(code, 1, "{err}");
         assert!(
             err.contains("the plugins part must run as root"),
@@ -5515,7 +5520,15 @@ mod tests {
         let staged = dir.join("bootstrap.sh");
         std::fs::write(&staged, std::fs::read(fixture).expect("the fixture reads")).unwrap();
         let staged = staged.to_str().expect("a path bash can take");
-        let (code, err) = run(staged, &["plugins", "tehas", "--repo", "acme/web"]);
+        let made = plugins_argv(
+            "/root/tehas-plugins.a",
+            "v9.9.9",
+            "tehas",
+            Plugins::Plain,
+            Some("acme/web"),
+        );
+        let argv: Vec<&str> = made.iter().skip(1).map(String::as_str).collect();
+        let (code, err) = run(staged, &argv);
         assert_eq!(code, 1, "{err}");
         assert!(
             err.contains("the plugins part must run as root"),
