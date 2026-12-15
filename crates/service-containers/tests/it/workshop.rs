@@ -2901,7 +2901,9 @@ fn without_github_the_old_app_id_secret_makes_no_workshop() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     let e = format!("{:?}", run(&f, &w).unwrap_err());
-    assert!(e.contains("industry github setup"), "{e}");
+    // The refusal names the settings repository, the one place the app's
+    // ID is added now that no command writes it.
+    assert!(e.contains("settings repository"), "{e}");
     assert!(
         f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
             .is_none()

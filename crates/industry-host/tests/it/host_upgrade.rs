@@ -978,7 +978,9 @@ fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
     let (_r, l, h) = host();
     without_github(&l);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    // The refusal names the settings repository, the one place the app's
+    // ID is added now that no command writes it.
+    assert!(e.contains("settings repository"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }
 
