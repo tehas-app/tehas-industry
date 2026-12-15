@@ -2154,10 +2154,10 @@ pub enum MachineTake<'a> {
         lines: &'a [String; 4],
         login: Option<&'a str>,
     },
-    /// The App key as industry's secrets hold it, for the factory whose
-    /// pushed copy names no upstream while the release it runs took the
-    /// adapter upstream's path: its `tehas update` reads that copy and
-    /// wants the key, so the push gives it where the install gives it
+    /// The key of the App its settings name, for the factory whose pushed
+    /// copy names no upstream while the release it runs took the adapter
+    /// upstream's path: its `tehas update` reads that copy and wants the
+    /// key, so the push gives it where the install gives it
     /// ([`app_key_on_machine`]).
     AppKey(&'a str),
 }

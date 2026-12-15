@@ -1240,11 +1240,13 @@ async fn move_at<R: Runner, B: Backend>(
         }
         _ => None,
     };
-    // The App key the pushes before `tehas update` owe a factory that is
+    // The App key the push before `tehas update` owes a factory that is
     // plain again while the release it runs took the adapter upstream's
-    // path: the copy they push names no upstream, so the update reads the
+    // path: the copy it pushes names no upstream, so the update reads the
     // machine on the App key path and ends 78 for want of a token when it
-    // holds no key. Made before the drain, as the tokens are. The answer
+    // holds no key. It is the key of the App its settings name: the
+    // decoded key the answer read before the bump holds, the same answer
+    // the install works from. Made before the drain, as the tokens are. The answer
     // reads the settings, the kit's words and the release the machine runs
     // only, never the machine's own file: on a retry of a run that stopped
     // the four lines are already gone, and the same key pushed twice does
@@ -1258,9 +1260,8 @@ async fn move_at<R: Runner, B: Backend>(
                 && f.adapter_client_key.is_none()
                 && from.as_deref().is_some_and(create::takes_upstream) =>
         {
-            let p =
-                pre.ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
-            Some(settings::app_key(&p.tokens).map_err(|e| format!("{name}: {e}"))?)
+            let p = pre.ok_or_else(|| format!("{name}: the upgrade carried no Apps of its own"))?;
+            Some(p.apps.app.pem.clone())
         }
         _ => None,
     };
