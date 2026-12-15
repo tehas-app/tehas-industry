@@ -380,7 +380,8 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     if top_level && top.contains_key(NAME) {
         out.push(format!(
             "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {}; \
-             a host on 2.0 takes Obeya out before the upgrade {guide}",
+             while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+             otherwise a host on 2.0 takes Obeya out before the upgrade {guide}",
             section(NAME, None)
         ));
     }
@@ -530,7 +531,8 @@ mod tests {
             [
                 format!(
                     "industry.toml: [{NAME}] is not read since 2.1: write it as \
-                     [annex.{NAME}]; a host on 2.0 takes Obeya out before the upgrade \
+                     [annex.{NAME}]; while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+                     otherwise a host on 2.0 takes Obeya out before the upgrade \
                      (deploy/README.md, \"Obeya from 2.0\")"
                 ),
                 format!(

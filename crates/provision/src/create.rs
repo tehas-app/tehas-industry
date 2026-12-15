@@ -5705,7 +5705,7 @@ mod tests {
             takes_repo("v2.1.0-beta.3"),
             "the tag its option first stood under"
         );
-        assert!(takes_repo("v2.1.0-rc.3"), "the kit's own tag");
+        assert!(takes_repo("v2.1.0"), "the kit's own tag");
         assert!(takes_repo("v2.31.0"), "far up the line");
         assert!(
             !takes_repo("v2.1.0-beta.2"),

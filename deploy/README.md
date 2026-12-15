@@ -353,6 +353,22 @@ others) runs as `industry` through `systemd-run`, with that factory's
 credentials, so a person never handles the tokens. `init` prints the `create`
 line of each factory in the settings that has no machine yet.
 
+Before you create a factory, put this line into its
+`factories/<project>/instance.env` in the settings repository:
+
+```
+TEHAS_HOST_ADDR=0.0.0.0
+```
+
+Without it the factory's dashboard listens only inside its own machine, so
+the host's Caddy cannot reach it and the workshop gets 502 from the factory.
+For a factory that runs already, merge the line and let the host pull it.
+Then run `sudo industry factory drain <project>` and wait until it says
+`drained: no cycle runs`. If it stops waiting while a cycle still runs, run
+it again, and do not go on before it has said so. Then run `sudo industry
+factory create <project>` and, once that has ended with 0, `sudo industry
+factory undrain <project>`.
+
 `create` makes a factory from the signed tehas release at the factory's tag
 (the settings' `[backend]`): it asks the release for its tarball, the
 tarball's `.sha256` and its `.minisig`, checks the tarball against the
@@ -427,7 +443,7 @@ Use it only for a release that updates without a drain, and only for a factory
 installed from a release. A failed upgrade adds no drain. While the vendored
 kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
 before anything is asked or touched (see the adapter upstream's client files
-below). The vendored v2.1.0-rc.3 kit lists the word, so an upgrade on the
+below). The vendored v2.1.0 kit lists the word, so an upgrade on the
 path takes no `--no-drain`: run it without the flag, and it drains the
 factory and undrains it again on its own.
 
@@ -1002,7 +1018,7 @@ repository.
 This is building: the path is still being built, it is asked for by the
 pair in the factory's `factory.toml`, everything else keeps the App key,
 and a factory that has to work names neither. The vendored
-v2.1.0-rc.3 kit lists `adapter-upstream`, so what is written below
+v2.1.0 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
@@ -2011,9 +2027,10 @@ person from the settings and restarting the gateway ends their key.
 
 ## The ticket wizard from 2.0
 
-Industry 2.1 has no ticket wizard (#2745): Obeya files tickets with its own
-chat, and holds its own per person limits in `[annex.obeya.limits]`. No
-limit takes the place of `[wizard.limits]`. A host that ran the wizard on
+Industry 2.1 has no ticket wizard (#2745), and nothing takes its place yet:
+Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
+"Obeya"). File tickets on GitHub. No limit takes the place of
+`[wizard.limits]`. A host that ran the wizard on
 2.0 upgrades as any other, and then:
 
 1. Its settings repository still loads with `[wizard]`, `[wizard.limits]`
@@ -2027,8 +2044,8 @@ limit takes the place of `[wizard.limits]`. A host that ran the wizard on
    `sudo industry secrets unset INDUSTRY_WIZARD_KEY`.
 3. The container `wizard` is no longer made, started or answered: the
    workshop serves no `/wizard/` route, and the bridge offers no "New
-   ticket". Stop and delete it by hand: `incus stop wizard; incus delete
-   wizard`. No factory may be named `wizard` while a host may still hold
+   ticket". Stop and delete it by hand: `sudo incus stop wizard; sudo
+   incus delete wizard`. No factory may be named `wizard` while a host may still hold
    it.
 4. The upgrade's `init --units-only` takes away
    `/usr/local/bin/industry-wizard`. Its `.prev` goes with the first pull of
@@ -2037,18 +2054,25 @@ limit takes the place of `[wizard.limits]`. A host that ran the wizard on
    wizard is gone: the upgrade of 2.0 installs that name.
 
 `industry wizard create` answers `wizard create: the ticket wizard was
-removed in industry 2.1, and there is nothing to create; Obeya files
-tickets (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
+removed in industry 2.1, and there is nothing to create; file tickets
+on GitHub (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
 a script of a 2.0 host that still runs it stops. Deprecated: from v3.0 it
 is no command.
 
 ## Obeya
 
+In industry 2.1 Obeya's room opens without data: no chat, no tickets and no
+releases (tehas-app/tehas-industry#2586). So a host whose people use Obeya
+stays on industry 2.0 for now, and the chats are kept. Obeya v2.0.0-rc.4 is
+a pre-release for a test host. A later release brings the room to life, and
+then the steps below are the way.
+
 Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
 entry's plant table. With the entry and `annexes = ["obeya"]` under
-`[workshop]` (or a factory's own `annexes` in its `factory.toml`), each
-factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
-`docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
+`[workshop]` (or a factory's own `annexes` in its `factory.toml`), the
+workshop shows Obeya's room in its bar to a person who is signed in. The
+factory's dashboard gets no Obeya item in its menu: Obeya sends none since
+v2.0.0-rc.2. It needs `[workshop]` with `url`, the
 landing site Obeya signs people in through, and `[gateway]`: Obeya shares
 millwright's pool and gateway key, as the workshop does. The plugins the
 pinned release embeds are listed by `industry status` beside it; an
@@ -2225,7 +2249,7 @@ with millwright's layer, makes the container `obeya`:
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
-menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
+ticket notes) every 30 seconds, through Caddy on the bridge's
 own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
 `INDUSTRY_ANNEX_OBEYA_KEY` in `x-industry-annex-key`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
@@ -2236,7 +2260,7 @@ workshop's journal by its kind (`timeout`, `refused`, `status <n>`,
 workshop's container:
 
 ```
-incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
+sudo incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
 # expect 401 without the key
 ```
 
@@ -2269,6 +2293,16 @@ it out.
 
 ### Obeya from 2.0
 
+In industry 2.1 Obeya's room opens without data (tehas-app/tehas-industry#2586),
+so a host whose people use Obeya stays on industry 2.0 for now. The chats
+are kept. A later release brings the room to life, and then the steps below
+are the way; until then they are for a test host, with the pre-release
+v2.0.0-rc.4 of Obeya.
+
+A host that upgrades without reading this is safe: while its settings hold
+`[obeya]` or an `obeya` line under `[workshop]`, the upgrade is refused
+before anything changes, and 2.0 and Obeya go on as they were.
+
 Industry 2.0 writes Obeya's settings as `[obeya]` and `[workshop] obeya`;
 2.1 writes them as `[annex.obeya]` and `[workshop] annexes`. Neither reads
 the other's. The upgrade from 2.0 is run by the 2.0 program, which asks 2.1
@@ -2276,8 +2310,9 @@ to check the settings first: 2.1 refuses settings that still hold 2.0's
 names for Obeya, and nothing changes. So 2.0's names come out before the
 upgrade, and 2.1's go in after it.
 
-Obeya is down from step 1 to step 5, so do those in one go. Its own state,
-`/var/lib/tehas-obeya` in the container `obeya`, is kept throughout.
+Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
+in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,
+is kept throughout.
 
 Steps 1 and 2 each change the settings with a merge into the settings
 repository. After each merge, have the host pull it now, and see that the
@@ -2335,8 +2370,9 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `obeya` was `false`, write `annexes = []`: a factory with no list of its
    own takes `industry.toml`'s, so leaving the line out would turn Obeya on
    there. In `industry.toml`, a `false` needs no line.
-   The host runs 2.1's program now, so the check can run there.
-   Check your clone with 2.1's program, then merge, and pull as in step 1:
+   Check your clone with 2.1's program, then merge, and pull as in step 1.
+   The host runs 2.1's program now, so the check runs there. On the host,
+   in a clone of the settings repository, run:
 
    ```
    industry settings check --repo <your clone>
@@ -2362,12 +2398,30 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo industry workshop create
    ```
 
-5. Start Obeya again, with its release, its key and its `config.json`,
-   by 2.1's command, which takes the place of 2.0's `obeya create`:
+5. Copy Obeya's state first. Obeya makes no copy of it, and neither does
+   industry. Stop Obeya, so that nothing is written meanwhile, and copy the
+   whole folder, not `obeya.db` alone: each person's chats and files are
+   in folders beside it. This keeps the copy on the host, in root's home:
+
+   ```
+   sudo incus exec obeya -- systemctl stop tehas-obeya
+   sudo sh -c 'umask 077; incus exec obeya -- tar -czf - -C /var/lib/tehas-obeya . > /root/tehas-obeya-1.x.tar.gz'
+   sudo tar -tzf /root/tehas-obeya-1.x.tar.gz
+   # expect ./obeya.db, and ./people/ once a person has used Obeya
+   ```
+
+   Then start Obeya again, with its release, its key and its
+   `config.json`, by 2.1's command, which takes the place of 2.0's
+   `obeya create`:
 
    ```
    sudo industry annex apply obeya
    ```
+
+   It must end with 0. If it says that the workshop could not be asked,
+   Obeya is installed but the workshop is not running: read
+   `sudo incus exec workshop -- journalctl -u industry-workshop`, fix what
+   it says, and run this command again.
 
 6. Unset 2.0's key, which nothing reads since step 3, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
@@ -2389,10 +2443,12 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `sudo rm /etc/credstore.encrypted/industry.env.previous` once the units
    run.
 
-To check, as in "Obeya" above, that Obeya answers the workshop's ask:
+To check, as in "Obeya" above, that Obeya answers the workshop's ask. Step 5
+must have ended with 0 as well: the Obeya of 2.0 also answers 401, so this
+check alone does not show that the new one runs.
 
 ```
-incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
+sudo incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
 # expect 401 without the key
 ```
 
@@ -2407,6 +2463,13 @@ fails: 2.0 asks Obeya's releases of the name the repository had before it
 moved, and GitHub answers that name with a redirect alone. Then Obeya stays
 off on 2.0 until the host moves to 2.1 again, or the operator places a
 release's files by hand.
+
+2.0 leaves the folder `/var/lib/industry-workshop-keys`, which 2.1 made, in
+the workshop's container. Remove it if you stay on 2.0:
+
+```
+sudo incus exec workshop -- rm -rf -- /var/lib/industry-workshop-keys
+```
 
 **A host that already runs 2.1.** When 2.1's own program runs the upgrade,
 to a later release, and the settings checkout still holds 2.0's names, the

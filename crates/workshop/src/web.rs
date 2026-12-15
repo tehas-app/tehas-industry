@@ -7545,10 +7545,7 @@ mod tests {
         let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
         let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
         assert!(manifest.lines().any(|l| l == line), "{line}");
-        assert_eq!(
-            include_str!("../../../vendor/tehas/PIN").trim(),
-            "v2.1.0-rc.3"
-        );
+        assert_eq!(include_str!("../../../vendor/tehas/PIN").trim(), "v2.1.0");
         let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
         for limit in [
             "export const SANDBOX = \"allow-scripts\";",

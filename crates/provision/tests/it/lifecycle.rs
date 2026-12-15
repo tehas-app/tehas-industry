@@ -6764,7 +6764,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "entry.rs",
-        "edd892f30e71502a30fcc233611bd2cae5dcd46dd478a0e2a8be8f2984a77d5f",
+        "b5f0480a83bd92aa6e8b8e2470bc1c60942db8dcd1fc5770d89119c6fcea79e9",
     ),
     (
         "files.rs",
@@ -6796,7 +6796,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "c7129d36cbc99467cc8997cab9f6e22dd692676d302ad8fdecab17b894d5df8a",
+        "6e9653b8270ce3b03db0ff4cacbeab64ab6bc748ce7cbfa62b942be95e56bc26",
     ),
     (
         "pages.rs",

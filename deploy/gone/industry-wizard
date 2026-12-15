@@ -1,5 +1,5 @@
 #!/bin/sh
 # In the release only because the upgrade of industry 2.0 installs every
 # program its own list names (tehas-app/tehas-industry#2868).
-echo "industry-wizard: the ticket wizard is gone from industry 2.1; Obeya files tickets" >&2
+echo "industry-wizard: the ticket wizard is gone from industry 2.1; file tickets on GitHub" >&2
 exit 1

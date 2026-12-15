@@ -356,7 +356,8 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     assert_eq!(
         why,
         "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
-         a host on 2.0 takes Obeya out before the upgrade \
+         while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+         otherwise a host on 2.0 takes Obeya out before the upgrade \
          (deploy/README.md, \"Obeya from 2.0\")"
     );
     h.answer_containing("/new/industry settings check", 78, &why);

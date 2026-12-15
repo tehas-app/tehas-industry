@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.1.0-rc.3
-commit 383459ed0b55451cb3e33c941010b64f5280ee9f
-release tehas-v2.1.0-rc.3-linux-x86_64.tar.gz d54605af789ca0ef7e1b978b861cb2b253cdfaf7f2e39d54825d330af2217e19
+tag v2.1.0
+commit 2519159652f89e8f80383be15cf693d374a31650
+release tehas-v2.1.0-linux-x86_64.tar.gz 74044c65728a02717c469494bdec3091a64c76200cef00aa7aec82af0b1ef007
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -14,7 +14,7 @@ file 4208b50472fc4ba8dc22f94c94f10ddbd5866a0139d15b09738d167456214338 api/adapte
 file 45327d27133b45369cadd8591873260cfee6fb018dfd75b3322f3542762a9460 api/adapter-routes.schema.json
 file 85d6bb50a80fbde420822b10ce39460c138b73820ab9c5c33c2491b9e62e76bf api/adapter/adapter.wit
 file 651f22a1b78be9332ef84d0002ec2f3e5d2e950c8cfc0769f0a47436399ad8a2 api/adapter/blobs.wit
-file 9dd7f032f57882ec723d9ce5217ac50c63874912f04eed0f614c84cada0feeda api/adapter/component.pin
+file 6d6953f6b3279a09a10672ea5c04a553fe8b80da169791717e9f345010a0c6a1 api/adapter/component.pin
 file 2d80d9634807d69a747d3b2a876d0f123b5072ed6c67e09238daf95c00646fde api/adapter/http.wit
 file 3aa8a193bb24f8c56ca6b6dc47d2d8532d7e3c4f57f13381aa9fe2840cd84a53 api/adapter/log.wit
 file a1e4622015075332547ee20939783917828aa57826dea58c4e0124d4eb4cea6f api/adapter/shapes-2.0.0.txt
@@ -278,7 +278,7 @@ file dc63b9a9fdbf4d84bc697cf5c77317d51088c6ef750f5aa51db504c2cded0a81 api/plugin
 file 60c060a03b921b2a73a1b73e8fed9bfbab253cdf9cb985bdba12cf7cbf04300e api/plugin.sample.json
 file 7265e6bf812c87387a6a42ae84436b2f5e321b3eaf039c47fc431bba1fd72ab0 api/plugin.schema.json
 file b656d7d99e8fd7962290472ef3ec2821d6d74b340ffde98007ec6087c1cf3a77 api/plugins-blessed
-file ce0734b8527ad29aed6a024645eb21ac9df43f9f58cf85524e32be1d69f96ec1 api/plugins-default
+file 2ce35a41da79cc54fd692e93f61ca7a1fd037efef5fd2682cd5c6c3512b8ab96 api/plugins-default
 file 2902770261e39be73ec2b96f4f8a7c4a45458ce863da4c3aa001146040ad4a38 api/plugins-signers
 file 2902770261e39be73ec2b96f4f8a7c4a45458ce863da4c3aa001146040ad4a38 api/plugins-signers.sample.json
 file b7273084c8041f54e2f7081bafc7d25c51353043089ce5ad6c1eb5f48fd8da7e api/plugins-signers.schema.json
@@ -355,7 +355,7 @@ file ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e bootstrap.
 file 310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a console/ops/src/update/assets.rs
 file f940f5911dd628ccde2c1d9f0be68ef70c9d85318835be37f97a4a14d504f9ae console/ops/src/update/carry.rs
 file 690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303 console/ops/src/update/checkout.rs
-file edd892f30e71502a30fcc233611bd2cae5dcd46dd478a0e2a8be8f2984a77d5f console/ops/src/update/entry.rs
+file b5f0480a83bd92aa6e8b8e2470bc1c60942db8dcd1fc5770d89119c6fcea79e9 console/ops/src/update/entry.rs
 file e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a console/ops/src/update/files.rs
 file e02b5310f6ab0347976d44c43bba0c67477449be416ab79292a62b888449ebe5 console/ops/src/update/findings.rs
 file 593fdf8bb252a727c7460c49434465754ed3fb791cc1da946d02fcef478ccc2e console/ops/src/update/finish.rs
@@ -363,7 +363,7 @@ file a47b50ea23ab1a5e6a7bd59606be989f6a1fabd0e88bfb14da6eac62edaf7b0e console/op
 file 23df44792158d9c27d77c2238e5be7589e6abba95a76ff494f29b70981304f83 console/ops/src/update/kit.rs
 file e3f219919de51ef80017b89928f29ef076e6a02f07bef343010ee2371737493f console/ops/src/update/leftovers.rs
 file ef8aaba474dc72512b26cac7edab6ec3c7b117049912add8a827e0587a9170f5 console/ops/src/update/lock.rs
-file c7129d36cbc99467cc8997cab9f6e22dd692676d302ad8fdecab17b894d5df8a console/ops/src/update/mod.rs
+file 6e9653b8270ce3b03db0ff4cacbeab64ab6bc748ce7cbfa62b942be95e56bc26 console/ops/src/update/mod.rs
 file 1fea5e389de3269c5121b7a44d4c368c242300bc5a7e0a0fcab98794a9177901 console/ops/src/update/pages.rs
 file afd0e17c48149fbbbb0c3574d742debde8c2d1829f7d5c14f3821bf0062dd50d console/ops/src/update/pi.rs
 file 7b0634de20d8bbc9db2c9c655761df2658fb2a24e8034b2e28426f6e522ebbc4 console/ops/src/update/programs.rs

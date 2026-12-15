@@ -944,7 +944,7 @@ generator's `NOT_PUBLIC` as building.
   names neither is given no upstream whatever the words and the release,
   and takes the App key path as on 2.0: the path is still being built,
   the GitHub plugin cannot yet serve the reads a factory makes to poll,
-  and a factory that has to work names neither. The v2.1.0-rc.3 kit's do
+  and a factory that has to work names neither. The v2.1.0 kit's do
   list the word, so it writes them for a factory that asked: with no
   upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
@@ -1254,7 +1254,7 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3, and the vendored kit is v2.1.0-rc.3), and an older
+  v2.1.0-beta.3, and the vendored kit is v2.1.0), and an older
   one refuses them with `64`, so a release before it is never given
   one: a factory off the path at a 2.1 release before it, whether it
   leaves the path or was never on it, gets the plain `bootstrap.sh
@@ -4032,8 +4032,8 @@ the test that reads it (#2584).
 
 ### The ticket wizard is removed
 
-The ticket wizard is an abandoned feature: Obeya files tickets with its
-own chat, through the workshop's person acts and not the wizard's routes,
+The ticket wizard is an abandoned feature: Obeya is to file tickets with
+its own chat once its room has its data (#2586), through the workshop's person acts and not the wizard's routes,
 and holds its own per person limits in `[annex.obeya.limits]`. Industry
 2.1 removes the wizard and its whole surface (#2745), the one exception
 to the add only rule its issue names; the rest of the 2.x surface stays
@@ -4063,8 +4063,8 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 
 - `industry wizard create`, with any arguments, answers `wizard create:
   the ticket wizard was removed in industry 2.1, and there is nothing to
-  create; Obeya files tickets (deploy/README.md, "The ticket wizard from
-  2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
+  create; file tickets on GitHub (deploy/README.md, "The ticket wizard
+  from 2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
   usage.
 - A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` (in
   industry.toml or a factory.toml) loads ignored, nothing in it checked,
