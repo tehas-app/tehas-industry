@@ -406,17 +406,14 @@ fn a_number_below_zero_in_the_index_refuses_its_row() {
     );
 }
 
-/// An index below the version is emptied when it is opened: the tickets,
-/// the comments and the cursors go, and the site is read again. That is
-/// what a host sees after a deleted index: the sync reads the history a
-/// bounded page a pass, `catching_up` is true while it runs, and the
-/// readers say the index partial.
+/// An index below the version is emptied when opened: the tickets, comments
+/// and cursors go, and the site is read again, one bounded page a pass,
+/// `catching_up` true while it runs and the readers saying the index partial.
 #[test]
 fn an_index_below_the_version_is_emptied_and_read_again() {
     let dir = testing::TestDir::new("millwright-tickets-emptied");
     let path = dir.join("tickets.db");
     {
-        // An index of an older schema, kept comments and all.
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(&format!(
             "CREATE TABLE tickets (project TEXT NOT NULL, number INTEGER NOT NULL,
@@ -435,27 +432,25 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
              INSERT INTO comments VALUES ('acme-web', 3, 30, 'acme-bot',
                '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', '{park}', NULL, NULL);
              INSERT INTO cursors VALUES ('acme-web', 'tickets', '2026-10-07T00:00:00Z');
-             INSERT INTO cursors VALUES ('acme-web', 'comments', '2026-10-07T00:00:00Z');
-             INSERT INTO cursors VALUES ('acme-web', 'bot-id', '42');
-             PRAGMA user_version = 1;",
+             INSERT INTO cursors VALUES ('acme-web', 'comments', '2026-10-07T00:00:00Z');",
             park = park(3),
         ))
         .unwrap();
+        db.execute_batch(
+            "INSERT INTO cursors VALUES ('acme-web', 'bot-id', '42');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
     }
     let mut i = Index::open(&path).unwrap();
-    // Nothing of the old rows answers, and the bot's id is read again by
-    // the next run: the index is empty, not partial.
+    // Nothing of the old rows answers; the bot's id is read again next run.
     assert!(!i.holds("acme-web", 3, None).unwrap());
     assert!(!i.holds("acme-web", 3, Some("30")).unwrap());
     assert_eq!(i.cursor("acme-web", "tickets").unwrap(), None);
     assert_eq!(i.cursor("acme-web", "comments").unwrap(), None);
-    assert_eq!(
-        i.cursor("acme-web", millwright::tickets::BOT_ID).unwrap(),
-        None
-    );
+    assert_eq!(i.cursor("acme-web", "bot-id").unwrap(), None);
     assert!(!i.catching_up("acme-web").unwrap());
-    // The schema is the current one: the sync's writes land, and the rows
-    // stand when the index is opened again.
+    // The schema is the current one: the sync's writes land and stand.
     i.put_tickets(
         "acme-web",
         &[ticket(

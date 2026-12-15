@@ -308,8 +308,8 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 impl Index {
-    /// The index at `path`, made or opened. An index below the version is
-    /// emptied first: what it held is read again from the site.
+    /// The index at `path`, made or opened. An index below the version
+    /// is emptied first: what it held is read again from the site.
     pub fn open(path: &Path) -> Result<Index, String> {
         let mut db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let version: i64 = db

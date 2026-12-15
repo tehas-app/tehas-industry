@@ -375,7 +375,6 @@ impl records::Records for Store {
             kind,
         ) in rows
         {
-            // Millwright's own are the App's account, `ours`.
             if kind != "ours" {
                 continue;
             }
