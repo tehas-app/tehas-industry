@@ -4072,8 +4072,12 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 The factory name `wizard` stays refused, as `concierge` is, while a host
 upgraded from 2.0 may still hold the wizard's container; it is deprecated
 with the leftovers. The bridge address the wizard had stays held, so
-Obeya's does not move. The next `init --units-only` of an upgrade takes
-`/usr/local/bin/industry-wizard` away with its `.prev`.
+Obeya's does not move. A release of 2.1 still carries an
+`industry-wizard`, a stub that says the wizard is gone and exits 1, since
+the upgrade of 2.0 installs that name from the release (#2868). No host
+keeps it: the `init --units-only` of an upgrade takes
+`/usr/local/bin/industry-wizard` away, and its `.prev` goes with the first
+`init --units-only` after the upgrade, as a rollback needs it until then.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
