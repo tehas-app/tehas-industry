@@ -163,6 +163,10 @@ impl Wire {
         if within.is_zero() {
             return Err(Fault::Past);
         }
+        // Every question a test of this crate sends fits GitHub's schema,
+        // one no list names yet among them.
+        #[cfg(test)]
+        super::tests::questions::fits_the_schema(ask);
         let answer = match self {
             Wire::Live(live) => live.send(ask, within),
             Wire::Record(live, recorder) => {

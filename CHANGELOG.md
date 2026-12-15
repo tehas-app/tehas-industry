@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The workshop reads a factory's tickets again. Its question to GitHub asked for a bot among an issue's assignees, where GitHub keeps only users, and GitHub refused the whole question, so no open or closed ticket was read. Every question industry sends to GitHub's GraphQL is now held to GitHub's published schema in the tests, and the fake GitHub of the tests refuses what GitHub would refuse. Adopter action: none beside the upgrade (tehas-app/tehas-industry#2879).
+
 ## v2.1.0-rc.3 (2026-12-15)
 
 The third release candidate of the 2.1 line: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.3`), since `latest` never points at a pre-release. It forms one set with tehas v2.1.0-rc.3, whose signed kit it is built on, and Obeya v2.0.0-rc.4. It carries everything on the v2.1 line since v2.1.0-rc.2. The path of a factory through the gateway's adapter listener is still being built and does no work in this release: a factory that has to work names no client pair.
