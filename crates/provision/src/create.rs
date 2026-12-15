@@ -1766,6 +1766,30 @@ impl FactoryApp {
             settings::view::acting_app_id(s, f)?,
             &settings::factory_app_key(tokens, &f.name)?,
         )?;
+        // Whose key a factory's secrets hold was settled by asking GitHub
+        // to answer as it and comparing the login: the ask is cut, and no
+        // offline source records which key belongs to which app. What can
+        // be said without GitHub is said here, before the bump and the
+        // drain, so a factory that copied a block instead of naming its
+        // own pair still stops where the ask stopped it: a key that is
+        // industry's key, or an app that is industry's app, answers no
+        // mint. A key of some other app cannot be told apart here; it
+        // fails at the mint, as a wrong token always has.
+        if app.pem == industry.pem {
+            return Err(format!(
+                "{}: the key of the factory's app in its secrets is industry's key: put the \
+                 key of the app its settings name, the two of one app",
+                f.name
+            ));
+        }
+        if app.id == industry.id {
+            return Err(format!(
+                "{}: the factory names industry's app (ID {}) beside a key of its own: put \
+                 the slug and the key of one app of its own, or name no app and run as \
+                 industry",
+                f.name, app.id
+            ));
+        }
         Ok(FactoryApp {
             app,
             industry,

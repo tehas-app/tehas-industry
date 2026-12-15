@@ -893,10 +893,13 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // other pre-bump checks: the Apps the factory's files name, read
     // from the settings and the tokens, the tokens they mint from, and
     // the release of the tag the machine will follow, fetched and
-    // checked into a folder of this run's own. A key that is not its
-    // App's, and a release whose sum, signature or installer is refused
-    // all stop the upgrade here, with `factory.toml` as it was and the
-    // factory undrained; the pushes take the Apps and the bytes from the
+    // checked into a folder of this run's own. A factory that copied a
+    // block instead of naming its own pair — a key that is industry's
+    // key, an app that is industry's app — and a release whose sum,
+    // signature or installer is refused all stop the upgrade here, with
+    // `factory.toml` as it was and the factory undrained; whose key a
+    // factory holds beyond that the mint tells, as a wrong token always
+    // did. The pushes take the Apps and the bytes from the
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
