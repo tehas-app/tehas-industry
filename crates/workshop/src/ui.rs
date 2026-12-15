@@ -272,6 +272,41 @@ mod tests {
         assert_eq!(drawn.lines.len(), wire.lines.len());
     }
 
+    /// Each kind of an alert, the one word of the status that both sides read
+    /// as an enum: a status with a kind the pages do not know reads as none,
+    /// and the page then draws no pool. The list and the match that holds it
+    /// whole are written from the same names, so a kind that is not here does
+    /// not compile.
+    #[test]
+    fn every_kind_of_alert_converts() {
+        macro_rules! every {
+            ($($kind:ident),+) => {{
+                let _whole = |k: wire::alerts::Kind| match k {
+                    $(wire::alerts::Kind::$kind => (),)+
+                };
+                [$(wire::alerts::Kind::$kind),+]
+            }};
+        }
+        let kinds = every![Paused, Frozen, HeldByOne, Liveness];
+        let sample = include_str!("../../../api/status.sample.json");
+        let mut wire: wire::View = serde_json::from_str(sample).unwrap();
+        wire.pools[0].factories[0].alerts = kinds
+            .map(|kind| wire::alerts::Alert {
+                kind,
+                since: 1,
+                text: "Text.".to_owned(),
+                link: String::new(),
+            })
+            .into();
+        let drawn = status(&wire).unwrap();
+        let words: Vec<&str> = drawn.pools[0].factories[0]
+            .alerts
+            .iter()
+            .map(|a| a.kind.word())
+            .collect();
+        assert_eq!(words, kinds.map(wire::alerts::Kind::word));
+    }
+
     /// A line of seconds is converted once, and a newer one takes its place.
     #[test]
     fn a_live_line_is_converted_once_until_another_comes() {
