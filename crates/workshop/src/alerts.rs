@@ -9,15 +9,7 @@ use std::collections::BTreeSet;
 use wire::View;
 use wire::alerts::{Alert, Kind};
 
-/// The kind as a person reads it.
-fn kind_word(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Paused => "Paused",
-        Kind::Frozen => "Frozen",
-        Kind::HeldByOne => "Held by one ticket",
-        other => other.word(),
-    }
-}
+use crate::ui::kind_word;
 
 /// Each factory of the status with its alerts, in the status's order.
 fn factories(status: &View) -> impl Iterator<Item = (&str, &[Alert])> {

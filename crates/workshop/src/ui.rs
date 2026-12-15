@@ -47,6 +47,19 @@ pub fn status(v: &wire::View) -> Result<View, String> {
     reread("the status", v)
 }
 
+/// An alert's kind as a person reads it, the words of the landing page's
+/// banner, for the chat's line of the same alert.
+pub fn kind_word(kind: wire::alerts::Kind) -> &'static str {
+    use interface_model::alerts::Kind;
+    use wire::alerts::Kind as Ours;
+    interface_pages::alerts::kind_word(match kind {
+        Ours::Paused => Kind::Paused,
+        Ours::Frozen => Kind::Frozen,
+        Ours::HeldByOne => Kind::HeldByOne,
+        Ours::Liveness => Kind::Liveness,
+    })
+}
+
 /// The line's table at `now`, from the records `v` carries: which rows it
 /// has and which record is stale are the queue's to say (`queue::line`).
 pub fn line_rows(v: &wire::View, now: i64) -> LineRows {
