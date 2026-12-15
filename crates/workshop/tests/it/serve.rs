@@ -4,7 +4,7 @@
 use mcp::FactoryTool;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -1470,6 +1470,63 @@ async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("has no [github]"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The App's sign-in folder is root's, and `serve` reads it only as root,
+/// before it becomes `--user`: a start that is not root cannot do that, and
+/// stops with 78 naming root. The suite never runs as root; under root the
+/// drop would go through and serve would listen, which no unprivileged test
+/// may ask of this program.
+#[tokio::test]
+async fn serve_with_keys_refuses_a_start_that_is_not_root() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    if std::fs::metadata(s.d.path()).unwrap().uid() == 0 {
+        return;
+    }
+    s.fakes();
+    let keys = s.d.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    write_mode(&keys.join("INDUSTRY_GITHUB_APP_KEY"), &app_key_pem(), 0o600);
+    write_mode(&keys.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
+    write_mode(
+        &keys.join("INDUSTRY_GITHUB_CLIENT_SECRET"),
+        "client-secret",
+        0o600,
+    );
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--user")
+        .arg("millwright")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("root"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// --keys and --user belong together: one without the other is a setting
+/// missing, and serve stops with 78 before anything runs.
+#[tokio::test]
+async fn keys_without_user_is_78() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let keys = s.d.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .arg("--keys")
+        .arg(&keys)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--keys") && err.contains("--user"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 

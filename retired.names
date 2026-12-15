@@ -1704,3 +1704,16 @@ service_containers::wizard	#2745
 \bisOrigin\b	#2745
 \bMINTS_PER_HOUR\b	#2745
 \bTOKEN_RENEW\b	#2745
+
+# 2026-12-15: the host's App setup wizard and its two commands are cut
+# (tehas-app/tehas-industry#2820); setup returns on a short lived child host.
+command industry github	#2820
+command industry github check	#2820
+command industry github setup	#2820
+flag industry github check --factory	#2820
+flag industry github setup --app-id	#2820
+flag industry github setup --app-key-file	#2820
+flag industry github setup --existing	#2820
+flag industry github setup --factory	#2820
+flag industry github setup --name	#2820
+flag industry github setup --owner	#2820

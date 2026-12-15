@@ -77,6 +77,18 @@ pub const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
 pub const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
+/// The App's sign-in: its key, client id and client secret, as files of
+/// mode 600 owned by root under [`KEYS`], a folder of mode 700 owned by
+/// root. `industry-workshop serve` starts as root, reads these three, and
+/// becomes [`USER`] before anything else runs. Every other secret is the
+/// user's own file in [`SECRETS`].
+pub const KEYS: &str = "/var/lib/industry-workshop-keys";
+/// The three files of [`KEYS`], each with what a step calls it.
+const SIGN_IN: [(&str, &str); 3] = [
+    ("key", settings::GITHUB_APP_KEY),
+    ("client id", settings::GITHUB_CLIENT_ID),
+    ("client secret", settings::GITHUB_CLIENT_SECRET),
+];
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own gh configuration, with a token that only reads
@@ -382,6 +394,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         dir(GH, "0700")?,
         dir(PULL_GH, "0700")?,
         dir(SCRATCH, "0700")?,
+        dir_of("root", KEYS, "0700")?,
         unless(
             exec(
                 "make the relay's user",
@@ -696,6 +709,13 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         .puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
+    // Cleared before the first file and written after the last step, so a
+    // run that stops between them is taken as nothing applied, by the next
+    // run of any release.
+    steps.push(exec(
+        "forget what was applied before",
+        &["rm", "-f", "--", APPLIED],
+    )?);
     for p in files {
         steps.push(put(p)?);
     }
@@ -712,6 +732,20 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
             ),
         ],
     )?);
+    // The sign-in stands in root's KEYS folder: a run that writes takes the
+    // three files out of the secrets, with the name a put writes first.
+    for (what, name) in SIGN_IN {
+        steps.push(exec(
+            &format!("take the App's {what} out of workshop's secrets"),
+            &[
+                "rm",
+                "-f",
+                "--",
+                &format!("{SECRETS}/{name}"),
+                &format!("{SECRETS}/.{name}.new"),
+            ],
+        )?);
+    }
     steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
         steps.push(machine::install(ON, c.bin, p)?);
@@ -1221,6 +1255,12 @@ fn workshop_secrets(
     }
 }
 
+/// Whether `name` is one of the three sign-in secrets the service reads as
+/// root from [`KEYS`] before it becomes [`USER`].
+fn is_sign_in(name: &str) -> bool {
+    SIGN_IN.iter().any(|(_, n)| *n == name)
+}
+
 /// The files the container gets: the secrets, the gate's SSH settings,
 /// pi's models, each factory's local settings for the skill, and the units.
 fn puts(
@@ -1238,6 +1278,10 @@ fn puts(
         .map(|(name, value)| {
             let (path, owner) = if name == gateway_key {
                 (RELAY_KEY.to_owned(), RELAY_USER)
+            } else if is_sign_in(&name) {
+                // Root's, in their one folder: serve reads these three as
+                // root and becomes the user before anything else runs.
+                (format!("{KEYS}/{name}"), "root")
             } else {
                 (format!("{SECRETS}/{name}"), USER)
             };
@@ -1335,6 +1379,33 @@ fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
             "workshop's container did not answer what it has applied ({APPLIED}): {e}"
         ))
     })
+}
+
+/// Whether one of the three [`SIGN_IN`] files stands in [`SECRETS`], a link
+/// that leads nowhere too, or the name a put writes first. The service does
+/// not start beside one of the three, and neither belongs there: such a
+/// container has not applied what this run would write, whatever its digest
+/// says. No answer stops the verb.
+fn sign_in_in_secrets<R: Runner>(r: &R) -> Result<bool, Stop> {
+    let names: Vec<String> = SIGN_IN
+        .iter()
+        .flat_map(|(_, n)| [format!("{SECRETS}/{n}"), format!("{SECRETS}/.{n}.new")])
+        .collect();
+    let mut ask = vec![
+        "sh",
+        "-c",
+        "for f; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo \"$f\"; fi; done",
+        "sh",
+    ];
+    ask.extend(names.iter().map(String::as_str));
+    let ask = root(&ask).map_err(Stop::Failed)?;
+    machine::asked(r, ON, &ask)
+        .map(|there| !there.is_empty())
+        .ok_or_else(|| {
+            Stop::Failed(format!(
+                "workshop's container did not answer what stands in {SECRETS}"
+            ))
+        })
 }
 
 /// A path that can stand in the gate's command: absolute, with nothing that
@@ -1537,12 +1608,17 @@ pub fn create<R: Runner>(
         .ok_or_else(|| {
             Stop::Failed("the gate's public key in the container is not an ed25519 key".to_owned())
         })?;
+    let mut applied = applied(r)?;
+    if applied.as_deref() == Some(digest.as_str()) && sign_in_in_secrets(r)? {
+        say("workshop's secrets hold a sign-in file that belongs in root's folder");
+        applied = None;
+    }
     let found = Found {
         gate_public: public,
         gate_keys: gate_keys_now,
         industry_keys: industry_keys_now,
         sudoers: sudoers_now,
-        applied: applied(r)?,
+        applied,
         digest,
         repo_skills: repo_skills_before(r),
     };
@@ -1609,6 +1685,7 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
         text.replace("@SETTINGS@", settings)
             .replace("@CLONE@", CLONE)
             .replace("@STATE@", STATE)
+            .replace("@KEYS@", KEYS)
             .replace("@RELAY_USER@", RELAY_USER)
             .replace("@RELAY_LISTEN@", RELAY_LISTEN)
             .replace("@RELAY_KEY@", RELAY_KEY)

@@ -315,7 +315,15 @@ fn a_spent_pool_in_the_ledger_holds_every_site_on_it() {
         "{:?}",
         ledger.states()
     );
-    assert_eq!(sink.count_like(&Health::Spent { pool, until }), 1);
+    // Counted here, over every notice told: a match on what it was, never
+    // on one whole notice, so a second one with another time is counted.
+    assert_eq!(
+        sink.all()
+            .iter()
+            .filter(|n| matches!(n.what, Health::Spent { .. }))
+            .count(),
+        1
+    );
 }
 
 /// A request that never left this side (past its deadline here) is not

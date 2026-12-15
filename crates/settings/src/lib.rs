@@ -1274,10 +1274,10 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 }
 
 /// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; add it in the settings repository and let the merge reach this host";
 
 /// The ID of the app industry acts as: `[github] app_id`, else
 /// [`NO_GITHUB`]. The one place every command and part gets the ID.
@@ -1336,20 +1336,26 @@ pub struct Gateway {
     /// mutual TLS (issue #1773, building). None: no adapter listener. Set,
     /// [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`] are too.
     pub adapter_listen: Option<std::net::SocketAddr>,
-    /// `adapter_cert`: the absolute path of the adapter listener's
-    /// certificate chain, PEM.
+    /// `adapter_cert`: the adapter listener's certificate chain, PEM, as
+    /// this reader reads it: the named absolute path, or the named path
+    /// inside the settings checkout joined to the checkout the load read.
+    /// A name inside the checkout is the shape a certificate tracked in
+    /// the settings repository is named by, so each reader finds it in
+    /// its own clone.
     pub adapter_cert: Option<PathBuf>,
     /// `adapter_cert_key`: the absolute path of that certificate's private
-    /// key, PEM. A path only: the key is never in the settings.
+    /// key, PEM. A path only: the key is never in the settings, and a
+    /// relative name is refused, so no settings checkout can hold one.
     pub adapter_cert_key: Option<PathBuf>,
     /// `adapter_name`: the host name factories reach the adapter listener
     /// by, which [`Gateway::adapter_cert`] names; a factory refuses an
     /// address. Optional: without it no factory is given the listener
     /// ([`view::adapter_upstream`]).
     pub adapter_name: Option<String>,
-    /// `adapter_cert_next`: the absolute path of the certificate the
-    /// listener moves to at its next rotation, PEM, of another key. It is
-    /// read at load for its name, its key type and its pin, as
+    /// `adapter_cert_next`: the path of the certificate the listener moves
+    /// to at its next rotation, PEM, of another key, named absolutely or
+    /// inside the settings checkout and read as [`Gateway::adapter_cert`]
+    /// is. It is read at load for its name, its key type and its pin, as
     /// `adapter_cert` is; the listener serves `adapter_cert`.
     pub adapter_cert_next: Option<PathBuf>,
     /// The sha256 of the listener's server keys, read at load from
@@ -4302,7 +4308,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
-        // made with `industry github setup` waits for the pull request that
+        // without an app waits for the pull request that
         // adds `[github]`, and each command that acts as the app asks for
         // it by [`app_id`].
         notes.push(NO_GITHUB_NOTE.to_owned());
@@ -5808,7 +5814,17 @@ fn gateway(
         }
     };
     let adapter_listen = adapter_listener(&g, problems);
-    let adapter_server_spki = adapter_server(&g, adapter_listen, problems);
+    let adapter_server_spki = adapter_server(root, &g, adapter_listen, problems);
+    // Each reader reads the certificates from the checkout it loaded: an
+    // absolute path as it stands, a name inside the checkout beside
+    // `root`. One certificate tracked in the settings repository thus
+    // reads for the host and for a workshop's own clone alike, while the
+    // key keeps an absolute host path no clone ever holds.
+    let adapter_cert = g.adapter_cert.as_ref().and_then(|p| cert_read(root, p));
+    let adapter_cert_next = g
+        .adapter_cert_next
+        .as_ref()
+        .and_then(|p| cert_read(root, p));
     Some(Gateway {
         listen: listen.ok()?,
         url,
@@ -5817,20 +5833,50 @@ fn gateway(
         models,
         catalog,
         adapter_listen,
-        adapter_cert: g.adapter_cert,
+        adapter_cert,
         adapter_cert_key: g.adapter_cert_key,
         adapter_name: g.adapter_name,
-        adapter_cert_next: g.adapter_cert_next,
+        adapter_cert_next,
         adapter_server_spki,
     })
+}
+
+/// Whether an adapter certificate path names a file inside the settings
+/// checkout: a relative path of one or more plain names, none of which
+/// leaves the checkout. Such a name is the shape a certificate tracked in
+/// the settings repository is named by, so every reader resolves it
+/// against its own checkout.
+fn in_checkout(p: &Path) -> bool {
+    p.is_relative()
+        && p.components().next().is_some()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// A configured adapter certificate path as `root`'s checkout reads it:
+/// an absolute path as it stands, a name inside the checkout joined to
+/// `root`, and nothing else. A path that leaves the checkout resolves to
+/// nothing; its own check has already refused it.
+fn cert_read(root: &Path, p: &Path) -> Option<PathBuf> {
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else if in_checkout(p) {
+        Some(root.join(p))
+    } else {
+        None
+    }
 }
 
 /// `[gateway]`'s name for the adapter listener and its next certificate,
 /// checked (#1773), and the pins a factory is given, read from the
 /// certificates: `adapter_name` a host name of the shape a factory takes
 /// (never an address), set only with `adapter_listen`, whose port a
-/// factory takes; `adapter_cert_next` an absolute path, set only with
-/// `adapter_name`; every CERTIFICATE section of each certificate file
+/// factory takes; `adapter_cert_next` an absolute path or a name inside
+/// the checkout, set only with `adapter_name`; each certificate read as
+/// this reader's checkout sees it, an absolute path as it stands and a
+/// name inside the checkout beside `root`, so one certificate tracked in
+/// the settings repository reads for the host and for a workshop's own
+/// clone alike; every CERTIFICATE section of each certificate file
 /// reading, with no other section decoded, so the load never decodes a key
 /// section; its first certificate of a key whose type, curve, RSA modulus
 /// size and exponent the load takes for the listener, and naming the host
@@ -5843,14 +5889,15 @@ fn gateway(
 /// onto it as `adapter_cert`, so for the next certificate such a key is
 /// found only then, after factories already hold its pin.
 fn adapter_server(
+    root: &Path,
     g: &GatewayFile,
     listen: Option<std::net::SocketAddr>,
     problems: &mut Vec<String>,
 ) -> Vec<[u8; 32]> {
     let next = g.adapter_cert_next.as_ref();
-    if let Some(p) = next.filter(|p| !p.is_absolute()) {
+    if let Some(p) = next.filter(|p| !(p.is_absolute() || in_checkout(p))) {
         problems.push(format!(
-            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path"
+            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path or a path inside the settings checkout"
         ));
     }
     let Some(name) = &g.adapter_name else {
@@ -5883,10 +5930,13 @@ fn adapter_server(
         ("adapter_cert_next", next),
     ];
     for (key, path) in certs {
-        let Some(path) = path.filter(|p| p.is_absolute()) else {
+        let Some(path) = path else {
             continue;
         };
-        match view::server_cert(path, name) {
+        let Some(read) = cert_read(root, path) else {
+            continue;
+        };
+        match view::server_cert(&read, name) {
             Ok((_, view::ServerNames::Wildcard)) => problems.push(format!(
                 "industry.toml: gateway {key} {path:?} holds a wildcard over {name}; a factory pins the listener by its exact name"
             )),
@@ -5904,18 +5954,25 @@ fn adapter_server(
 }
 
 /// `[gateway]`'s adapter listener keys, checked (issue #1773, building): an
-/// address and port, with both absolute paths, its certificate and key, or
-/// none of the three.
+/// address and port, with its certificate an absolute path or a name inside
+/// the checkout and its key an absolute path, or none of the three. The
+/// key's rule is stricter on purpose: the key is read by the host's
+/// gateway alone, and never a name a clone could resolve, so no settings
+/// checkout ever holds a private key.
 fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::net::SocketAddr> {
-    for (key, path) in [
-        ("adapter_cert", &g.adapter_cert),
-        ("adapter_cert_key", &g.adapter_cert_key),
-    ] {
-        if let Some(p) = path.as_ref().filter(|p| !p.is_absolute()) {
-            problems.push(format!(
-                "industry.toml: gateway {key} {p:?} is not an absolute path"
-            ));
-        }
+    if let Some(p) = g
+        .adapter_cert
+        .as_ref()
+        .filter(|p| !(p.is_absolute() || in_checkout(p)))
+    {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert {p:?} is not an absolute path or a path inside the settings checkout"
+        ));
+    }
+    if let Some(p) = g.adapter_cert_key.as_ref().filter(|p| !p.is_absolute()) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert_key {p:?} is not an absolute path"
+        ));
     }
     let both = g.adapter_cert.is_some() && g.adapter_cert_key.is_some();
     let Some(listen) = &g.adapter_listen else {

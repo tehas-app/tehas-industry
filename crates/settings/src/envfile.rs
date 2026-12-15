@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 /// sources its env with, does not expand `*`, `?` or `[` in an assignment,
 /// so a login such as `app[bot]` needs no quotes. It does expand braces
 /// after `export`: `export A=x{b,c}` sets `xc`.
-pub const SPECIAL: &str = " \t'\"\\$`;&|<>(){}~";
+pub(crate) const SPECIAL: &str = " \t'\"\\$`;&|<>(){}~";
 
 /// A line of a secrets file that is not refused.
 #[derive(Debug, PartialEq, Eq)]

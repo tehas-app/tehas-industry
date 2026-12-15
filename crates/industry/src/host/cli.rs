@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
-use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
 use industry_host::upgrade;
@@ -25,8 +24,6 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
-       industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
-       industry github check [--factory F]
        industry settings check --repo DIR [--secrets DIR]
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
@@ -58,18 +55,6 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
                   one is not a name or the layer does not set it
-  github setup    make the industry's one GitHub App from a manifest (one
-                  link to open, one code to paste back), or take one with
-                  --existing; its key, client ID and secret go into
-                  industry.env. Prints the [github] lines for industry.toml.
-                  On a host that has its app it only checks. --factory
-                  makes or takes an app of that factory alone: its key goes
-                  into <factory>.env, and it prints the [github] lines for
-                  the factory's factory.toml
-  github check    the app's login and permissions, one token made, and
-                  whether it reaches every repository the settings name;
-                  then each factory with an app of its own, on its own
-                  repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -106,12 +91,7 @@ pub const EX_CONFIG: u8 = 78;
 fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
-    // The GitHub wizard's link is pasted into a browser whole: no prefix.
-    if line.starts_with("data:text/html;base64,") {
-        eprintln!("{line}");
-    } else {
-        eprintln!("industry: {line}");
-    }
+    eprintln!("industry: {line}");
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -164,7 +144,7 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
 /// the command learns why it fails. Deprecated: this answer is for removal
 /// in v3.0, when the command is unknown as any other.
 const WIZARD_REMOVED: &str = "wizard create: the ticket wizard was removed in industry 2.1, \
-    and there is nothing to create; Obeya files tickets \
+    and there is nothing to create; file tickets on GitHub \
     (deploy/README.md, \"The ticket wizard from 2.0\")";
 
 /// `industry wizard create`: [`WIZARD_REMOVED`] and a failure. Deprecated:
@@ -244,15 +224,15 @@ fn waiting(needs: &Needs) {
     }
     if needs.github && needs.app_key {
         say(
-            "waiting for [github] app_id in industry.toml: merge the [github] lines industry \
-             github setup printed in the settings repository and let the merge reach this host \
+            "waiting for [github] app_id in industry.toml: merge the [github] app_id lines in \
+             the settings repository and let the merge reach this host \
              (sudo systemctl start industry-pull)",
         );
     } else if needs.github {
         say(
-            "waiting for [github] app_id in industry.toml: sudo industry github setup makes or \
-             takes the app and prints the lines; merge them in the settings repository and let \
-             the merge reach this host (sudo systemctl start industry-pull)",
+            "waiting for [github] app_id in industry.toml: add [github] app_id in the settings \
+             repository and let the merge reach this host \
+             (sudo systemctl start industry-pull)",
         );
     }
     if !needs.nothing() {
@@ -544,132 +524,6 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-/// `industry github setup …` and `industry github check`.
-fn github(args: &[String]) -> Option<ExitCode> {
-    let (sub, rest) = args.split_first()?;
-    let mut o = github_setup::Options::default();
-    let (mut existing, mut id, mut key) = (false, None, None);
-    let mut it = rest.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--factory" => o.factory = Some(it.next()?.clone()),
-            _ if sub != "setup" => return None,
-            "--existing" => existing = true,
-            "--app-id" => id = Some(it.next()?.parse::<u64>().ok()?),
-            "--app-key-file" => key = Some(PathBuf::from(it.next()?)),
-            "--owner" => o.owner = Some(it.next()?.clone()),
-            "--name" => o.name = Some(it.next()?.clone()),
-            _ => return None,
-        }
-    }
-    match (existing, id, key) {
-        (true, Some(id), Some(key)) => o.existing = Some((id, key)),
-        (false, None, None) => {}
-        _ => return None,
-    }
-    if sub != "setup" && sub != "check" {
-        return None;
-    }
-    if let Err(c) = root() {
-        return Some(c);
-    }
-    let (l, r) = (host(), System);
-    let a = match provision::layout::load(&l) {
-        Ok(Some(a)) => a,
-        Ok(None) => {
-            say("init has not run on this host");
-            return code(78);
-        }
-        Err(e) => {
-            say(&e);
-            return code(78);
-        }
-    };
-    let loaded = match industry_host::load(&l, &industry_host::settings_dir(&l, &a)) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            e.lines().for_each(say);
-            return code(78);
-        }
-    };
-    // Every file of the settings is read from the tree they were loaded
-    // from: root's copy.
-    let (s, dir) = (&loaded.settings, loaded.dir());
-    let secrets = match creds::read(&r, &l, &creds::layer(None)) {
-        Ok(t) => t,
-        Err(e) => {
-            say(&e);
-            return code(1);
-        }
-    };
-    let refused = settings::refused_secrets(&secrets);
-    if !refused.is_empty() {
-        refused.iter().for_each(|e| say(e));
-        return code(78);
-    }
-    if sub == "check" {
-        let industry = match &o.factory {
-            Some(_) => None,
-            None => Some(github_setup::check(&r, s, dir, &a.settings_url, &secrets)),
-        };
-        // Each factory with an app of its own, or the one --factory names.
-        let own: Vec<&String> = match &o.factory {
-            Some(name) => vec![name],
-            None => s
-                .factories
-                .iter()
-                .filter(|(_, f)| f.app.is_some())
-                .map(|(n, _)| n)
-                .collect(),
-        };
-        let mut reports = industry.into_iter().collect::<Vec<_>>();
-        for name in own {
-            reports.push(
-                creds::read(&r, &l, &creds::layer(Some(name)))
-                    .and_then(|t| github_setup::check_factory(&r, s, dir, name, &t)),
-            );
-        }
-        let mut status = 0;
-        for report in reports {
-            match report {
-                Ok(report) => {
-                    report.lines.iter().for_each(|l| say(l));
-                    if !report.ok() && status == 0 {
-                        status = 1;
-                    }
-                }
-                Err(e) => {
-                    say(&e);
-                    status = 78;
-                }
-            }
-        }
-        return code(status);
-    }
-    let done = github_setup::setup(
-        &r,
-        &l,
-        s,
-        dir,
-        &a.settings_url,
-        &o,
-        &mut Terminal,
-        &mut RealClock,
-        &mut say,
-    );
-    match done {
-        Ok(_) => code(0),
-        Err(github_setup::Stop::NoOne(e)) => {
-            say(&e);
-            code(78)
-        }
-        Err(github_setup::Stop::Failed(e)) => {
-            e.lines().for_each(say);
-            code(1)
-        }
-    }
-}
-
 fn developer(args: &[String]) -> Option<ExitCode> {
     let [sub, name] = args else { return None };
     if sub != "key" {
@@ -735,9 +589,12 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
 ///
 /// A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
 /// so the check never writes the settings it is given. The one tree this
-/// check carries is the copy the upgrade made in root's folder: it is the
-/// upgrade's own to carry, and carrying it carries the checkout too, so
-/// every part of the new release reads what this check judged (#2335).
+/// check judges carried is the copy the upgrade made in root's folder,
+/// which `industry upgrade` made in the carried form. The check writes
+/// nothing anywhere: the upgrade is the one carrier of the settings
+/// checkout, writing the carried form into it through
+/// [`settings::Rewrite::write_in`], on its own rewrite of that checkout,
+/// only once every gate it runs has passed (#2335).
 pub fn check_settings_on(
     status: &str,
     l: &Layout,
@@ -769,69 +626,26 @@ pub fn check_settings_on(
     let _ = std::fs::remove_dir_all(&scratch);
     let checked = check_rewritten(given, &scratch, secrets, upgrading);
     let _ = std::fs::remove_dir_all(&scratch);
-    // The copy passed every gate: now the checkout loses 2.0's names for
-    // Obeya too, so the settings the new release reads after the swap are
-    // the ones judged here. A checkout whose carried form would load
-    // nothing is refused with nothing written.
-    if upgrading
-        && checked.is_some_and(|c| c == ExitCode::SUCCESS)
-        && let Err(e) = carry_checkout(status, l)
-    {
-        say(&e);
-        return code(78);
-    }
+    // The check judges and writes nothing: the upgrade alone carries the
+    // checkout, on its own rewrite of that checkout, once every gate it
+    // runs has passed (#2335). A copy the upgrade made uncarried, as a
+    // released 2.0 program's upgrade makes in the home folder, is judged
+    // strictly here and refused with 2.0's names in place, sending the
+    // person to the deploy guide's manual path.
     checked
 }
 
 /// Whether `industry settings check --repo DIR`, as the process `status`
 /// describes it on the host `l`, is judging the settings copy that
-/// `industry upgrade` made in root's own folder: the upgrade's copy is the
-/// tree this check carries (#2335). Only root's run on the host sees it:
+/// `industry upgrade` made in root's own folder: that copy is the one tree
+/// this check judges carried (#2335). Only root's run on the host sees it:
 /// the copy is in a folder of root's alone, and a 1.0.x upgrade points the
-/// check at the checkout itself, never here.
+/// check at the checkout itself, never here. A released 2.0 program's
+/// upgrade makes its copy in the host's home folder instead: this says no
+/// there, so that copy is judged strictly and 2.0's names for Obeya are
+/// refused, the deploy guide's manual path for such a host.
 pub fn check_carries(status: &str, l: &Layout, given: &Path) -> bool {
     is_root(status) && given == l.upgrade().join("settings")
-}
-
-/// The host's settings checkout carried to the form 2.0 and 2.1 both read
-/// ([`settings::copy_carried`], #2335), by the check of the upgrade's own
-/// copy: read on a copy of root's folder, loaded there, and only then
-/// written back into the checkout, where nothing but the taken-out names
-/// changed. A checkout whose carried form loads nothing, or a file put in
-/// another's place since the copy, is refused with nothing written. Each
-/// change is said with the lines it took quoted, as the upgrade says its
-/// rewrite.
-pub fn carry_checkout(status: &str, l: &Layout) -> Result<(), String> {
-    if !is_root(status) {
-        return Err("only root's check of the upgrade's copy carries the settings".to_owned());
-    }
-    let a = provision::layout::load(l)?.ok_or("init has not run on this host".to_owned())?;
-    let dir = industry_host::settings_dir(l, &a);
-    let folder = l
-        .upgrade()
-        .join(format!("industry-settings-carry-{}", std::process::id()));
-    upgrade::root_only(&l.upgrade())?;
-    let _ = std::fs::remove_dir_all(&folder);
-    let carried = match settings::copy_carried(&dir, &folder) {
-        Ok(carried) => carried,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&folder);
-            return Err(format!("carrying the settings in {}: {e}", dir.display()));
-        }
-    };
-    let written = match settings::load(&folder) {
-        Ok(loaded) => {
-            let _ = loaded;
-            carried.write_in(&dir)
-        }
-        Err(problems) => Err(problems.to_string()),
-    };
-    let _ = std::fs::remove_dir_all(&folder);
-    written.map_err(|e| format!("carrying the settings in {}: {e}", dir.display()))?;
-    for change in &carried.changes {
-        say(&format!("industry upgrade carries {change}"));
-    }
-    Ok(())
 }
 
 /// The lock of the settings check's copy in root's folder, taken: the
@@ -1370,7 +1184,6 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "doctor" => doctor(rest),
         "secrets" => secrets(rest),
         "developer" => developer(rest),
-        "github" => github(rest),
         "settings" if rest.first().map(String::as_str) == Some("check") => {
             check_settings(&rest[1..])
         }
@@ -1480,18 +1293,6 @@ mod tests {
             "{said:#?}"
         );
         assert!(said.iter().any(|l| l.contains(LINK)), "{said:#?}");
-    }
-
-    #[test]
-    fn github_check_loads_the_settings_as_root() {
-        let (code, said) = on_linked_host(|_| github(&args(&["check"])));
-        stopped_on_the_link(code, &said);
-    }
-
-    #[test]
-    fn github_setup_loads_the_settings_as_root() {
-        let (code, said) = on_linked_host(|_| github(&args(&["setup"])));
-        stopped_on_the_link(code, &said);
     }
 
     #[test]
@@ -1819,12 +1620,13 @@ mod tests {
         (root, l, given)
     }
 
-    /// The check of the copy the upgrade made (#2335): root judges it
-    /// carried, says the settings are good, and carries the checkout
-    /// itself once every gate has passed: the lines it took are said
-    /// quoted, and the same settings then load.
+    /// The check of the copy the upgrade made (#2335, decision 478): root
+    /// judges it carried and says the settings are good, and writes
+    /// nothing: it says no carry line, and the checkout still holds 2.0's
+    /// names and still refuses to load. The upgrade alone is the carrier,
+    /// on its own rewrite of that checkout, once its gates have passed.
     #[test]
-    fn the_check_of_the_upgrades_copy_carries_the_checkout() {
+    fn the_check_of_the_upgrades_copy_judges_carried_and_writes_nothing() {
         let (_root, l, given) = host_with_the_upgrades_copy("industry-carry-wiring");
         HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
         SAID.with(|s| s.borrow_mut().clear());
@@ -1837,22 +1639,15 @@ mod tests {
             "{said:#?}"
         );
         assert!(
-            said.iter().any(|s| {
-                s.starts_with("industry upgrade carries industry.toml: [obeya] taken out")
-                    && s.contains("[obeya.limits]")
-            }),
-            "{said:#?}"
+            !said
+                .iter()
+                .any(|s| s.starts_with("industry upgrade carries")),
+            "the check is not a carrier: {said:#?}"
         );
         assert!(
-            said.iter().any(|s| {
-                s.starts_with("industry upgrade carries factories/acme-api/factory.toml:")
-                    && s.contains("annexes = []")
-            }),
-            "{said:#?}"
+            provision::layout::load_settings(&l, &l.settings()).is_err(),
+            "the check wrote the checkout nothing"
         );
-        let loaded =
-            provision::layout::load_settings(&l, &l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
-        assert!(!loaded.settings.obeya_on());
     }
 
     /// The check stays strict everywhere else: another user's run is no

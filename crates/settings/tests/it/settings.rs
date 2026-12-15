@@ -1770,8 +1770,12 @@ fn malformed_adapter_listener_keys_are_refused() {
             "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen",
         ),
         (
-            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "cert.pem"),
-            "industry.toml: gateway adapter_cert \"cert.pem\" is not an absolute path",
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "../escape.pem"),
+            "industry.toml: gateway adapter_cert \"../escape.pem\" is not an absolute path or a path inside the settings checkout",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "."),
+            "industry.toml: gateway adapter_cert \".\" is not an absolute path or a path inside the settings checkout",
         ),
         (
             ADAPTER_KEYS.replace("/etc/industry/adapter/key.pem", "key.pem"),
@@ -1787,6 +1791,66 @@ fn malformed_adapter_listener_keys_are_refused() {
         with_adapter_keys(&repo, &keys);
         refused(&repo, says);
     }
+}
+
+/// The blocker case (issue #2793): a host whose `[gateway]` names the
+/// listener's certificates by paths inside the settings checkout, the
+/// certificates tracked there, starts its workshop: the workshop reads
+/// the settings from its own clone and resolves each name against that
+/// clone, so nothing is copied into the container by hand and a refresh
+/// of the clone keeps the listener named. The key keeps an absolute host
+/// path, read by the gateway on the host alone, and never enters a clone
+/// or the settings repository.
+#[test]
+fn a_listener_certificate_named_inside_the_checkout_reads_from_the_readers_own_clone() {
+    let pem = |name: &str| std::fs::read_to_string(server_cert(name)).unwrap();
+    let keys = "adapter_listen = \"192.0.2.1:8481\"\n\
+                adapter_name = \"gw.example.org\"\n\
+                adapter_cert = \"adapter/listener.pem\"\n\
+                adapter_cert_next = \"adapter/next.pem\"\n\
+                adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    let fill = |repo: &Repo| {
+        repo.write("adapter/listener.pem", &pem("current"));
+        repo.write("adapter/next.pem", &pem("next"));
+        with_adapter_keys(repo, keys);
+    };
+    // The host's own checkout reads the names beside itself.
+    let host = Repo::new();
+    fill(&host);
+    let g = host.load().unwrap().gateway.unwrap();
+    let host_cert = host.path().join("adapter/listener.pem");
+    let host_next = host.path().join("adapter/next.pem");
+    assert_eq!(g.adapter_cert.as_deref(), Some(host_cert.as_path()));
+    assert_eq!(g.adapter_cert_next.as_deref(), Some(host_next.as_path()));
+    assert_eq!(
+        g.adapter_cert_key.as_deref(),
+        Some(Path::new("/etc/industry/adapter/key.pem")),
+        "the key keeps the host path it was named by"
+    );
+    assert_eq!(
+        g.adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+    // The workshop's own clone holds the same tracked text and reads its
+    // own copies: no host path is named, so the clone stands alone.
+    let clone = Repo::new();
+    fill(&clone);
+    let g = clone.load().unwrap().gateway.unwrap();
+    let clone_cert = clone.path().join("adapter/listener.pem");
+    assert_eq!(
+        g.adapter_cert.as_deref(),
+        Some(clone_cert.as_path()),
+        "each reader resolves the name against its own checkout"
+    );
+    // And a checkout without a tracked certificate is refused, naming the
+    // setting as written: no listener is served from a certificate a
+    // reader cannot see.
+    let bare = Repo::new();
+    with_adapter_keys(&bare, keys);
+    refused(
+        &bare,
+        "industry.toml: gateway adapter_cert \"adapter/listener.pem\": No such file",
+    );
 }
 
 // --- The upstream a factory is given for the adapter listener (#1773) -------
@@ -2670,8 +2734,8 @@ fn the_named_listeners_other_keys_are_refused_at_load() {
         ),
         (
             named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
-                + "adapter_cert_next = \"next.pem\"\n",
-            "industry.toml: gateway adapter_cert_next \"next.pem\" is not an absolute path".to_owned(),
+                + "adapter_cert_next = \"../next.pem\"\n",
+            "industry.toml: gateway adapter_cert_next \"../next.pem\" is not an absolute path or a path inside the settings checkout".to_owned(),
         ),
         (
             named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
@@ -5378,7 +5442,8 @@ model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 /// The sentence that refuses 2.0's section, naming the guide a host on
 /// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
+[annex.obeya]; while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+otherwise a host on 2.0 takes Obeya out before the upgrade \
 (deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in industry.toml. It names its own
@@ -7225,16 +7290,16 @@ fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
         .load()
         .expect("a missing [github] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+    let warn = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // [github] app_id is the one place: the refusal names the setup.
+    // [github] app_id is the one place: the refusal names the settings repository.
     let e = settings::app_id(&s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    assert!(e.contains("settings repository"), "{e}");
     assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();

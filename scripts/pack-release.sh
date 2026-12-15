@@ -7,7 +7,9 @@
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT and FLEET the
 # built programs. FLEET, industry-fleet, is the laptop's: a host does
-# not install it.
+# not install it. industry-wizard is packed beside them from deploy/gone: a
+# stub, since the upgrade of industry 2.0 installs it by name and stops
+# without it (tehas-app/tehas-industry#2868).
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
@@ -18,7 +20,7 @@
 # Exit: 0 packed, 64 a bad argument, 1 a failure.
 set -euo pipefail
 
-[ $# -eq 9 ] || { sed -n '2,18p' "$0" >&2; exit 64; }
+[ $# -eq 9 ] || { sed -n '2,21p' "$0" >&2; exit 64; }
 tag=$1 dist=$2 arch=$3
 # A release or a pre-release, the shape release.yml takes.
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
@@ -48,6 +50,7 @@ install -m 0755 "$6" "$stage/industry-workshop"
 install -m 0755 "$7" "$stage/industry-mcp"
 install -m 0755 "$8" "$stage/industry-millwright"
 install -m 0755 "$9" "$stage/industry-fleet"
+install -m 0755 "$root/deploy/gone/industry-wizard" "$stage/industry-wizard"
 programs=$(grep -v '^#' "$root/crates/industry/src/release-programs" | while read -r p _; do [ -z "$p" ] || echo "$p"; done)
 for p in $programs; do
   [ -f "$stage/$p" ] || { echo "release-programs names $p, which is not packed" >&2; exit 1; }
