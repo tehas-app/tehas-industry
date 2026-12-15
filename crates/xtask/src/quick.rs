@@ -1,8 +1,9 @@
 //! `cargo xtask quick`: the light check for while a change is made. The
 //! format and clippy over the workspace, a build of every test, then a run
-//! of only the tests of the crates the change touches. `scripts/verify.sh`
-//! stays the gate before a pull request: it runs every test, and so catches
-//! what a change breaks in another crate's tests.
+//! of only the tests of the crates the change touches. `scripts/verify.sh
+//! --changed` is the light check of a pull request: it adds the packages
+//! that depend on the changed ones ([`gate_tests`]). The whole gate runs
+//! every test.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -109,4 +110,44 @@ pub fn executables(messages: &str) -> Vec<Executable> {
             })
         })
         .collect()
+}
+
+/// The packages whose tests read files under docs/: the workshop takes a
+/// spec into a test with include_str!, and xtask's check of renamed names
+/// scans the documents. A change in docs/ runs their tests in
+/// the gate's selection, where the quick check runs none.
+pub const DOCS_READERS: [&str; 2] = ["workshop", "xtask"];
+
+/// The selection of `scripts/verify.sh --changed`, the light check of a pull
+/// request: the tests [`tests_for`] names, and those of [`DOCS_READERS`] for
+/// a change in docs/. nextest then runs the tests of each named package and
+/// of every package that depends on one ([`selection_line`]).
+pub fn gate_tests(changed: &[String], package: impl Fn(&str) -> Option<String>) -> Tests {
+    let docs = changed.iter().any(|p| p.starts_with("docs/"));
+    let readers = || DOCS_READERS.iter().map(|n| n.to_string());
+    match tests_for(changed, package) {
+        Tests::All => Tests::All,
+        Tests::None if docs => Tests::Packages(readers().collect()),
+        Tests::None => Tests::None,
+        Tests::Packages(mut names) => {
+            if docs {
+                names.extend(readers());
+            }
+            Tests::Packages(names)
+        }
+    }
+}
+
+/// The line `cargo xtask changed` prints for the gate: `none`, `all`, or
+/// `filter ` and a nextest filterset of the named packages and of every
+/// package that depends on one of them.
+pub fn selection_line(tests: &Tests) -> String {
+    match tests {
+        Tests::None => "none".into(),
+        Tests::All => "all".into(),
+        Tests::Packages(names) => {
+            let set: Vec<String> = names.iter().map(|n| format!("rdeps(={n})")).collect();
+            format!("filter {}", set.join(" | "))
+        }
+    }
 }

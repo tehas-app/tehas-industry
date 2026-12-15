@@ -53,6 +53,9 @@
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
+//! `cargo xtask changed <base>` prints the selection of `scripts/verify.sh
+//! --changed`: none, all, or a nextest filterset of the changed packages
+//! and of every package that depends on one.
 
 use std::process::ExitCode;
 
@@ -89,6 +92,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop
        cargo xtask quick [base]
+       cargo xtask changed <base>
        cargo xtask oracle-fixture <scratch-dir>";
 
 fn main() -> ExitCode {
@@ -119,6 +123,7 @@ fn main() -> ExitCode {
         ["hop"] => hop::run(),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
+        ["changed", base] => changed(base),
         ["oracle-fixture", dir] => oracle(dir),
         _ => {
             eprintln!("{USAGE}");
@@ -398,15 +403,15 @@ fn oracle(dir: &str) -> Result<(), String> {
     oracle::run(std::path::Path::new(dir))
 }
 
-fn quick(base: &str) -> Result<(), String> {
+/// The paths changed since the merge base with `base`, untracked files
+/// included, relative to the root of the checkout.
+fn changed_paths(root: &std::path::Path, base: &str) -> Result<Vec<String>, String> {
     use std::process::Command;
-    use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};
-    let root = root();
     let git = |args: &[&str]| -> Result<Vec<String>, String> {
         let words = argv_owners::git_argv(args);
         let out = Command::new(words[0])
             .args(&words[1..])
-            .current_dir(&root)
+            .current_dir(root)
             .output()
             .map_err(|e| format!("git: {e}"))?;
         if !out.status.success() {
@@ -425,8 +430,31 @@ fn quick(base: &str) -> Result<(), String> {
         .into_iter()
         .next()
         .ok_or_else(|| format!("no merge base with {base}"))?;
-    let mut changed = git(&["diff", "--name-only", &fork])?;
+    // Without rename detection a moved file names the folder it left as
+    // well as the one it went to.
+    let mut changed = git(&["diff", "--name-only", "--no-renames", &fork])?;
     changed.extend(git(&["ls-files", "--others", "--exclude-standard"])?);
+    Ok(changed)
+}
+
+/// `cargo xtask changed <base>`: the selection of `scripts/verify.sh
+/// --changed`, one line ([`xtask::quick::selection_line`]).
+fn changed(base: &str) -> Result<(), String> {
+    use xtask::quick::{gate_tests, package_of, selection_line};
+    let root = root();
+    let paths = changed_paths(&root, base)?;
+    println!(
+        "{}",
+        selection_line(&gate_tests(&paths, |dir| package_of(&root, dir)))
+    );
+    Ok(())
+}
+
+fn quick(base: &str) -> Result<(), String> {
+    use std::process::Command;
+    use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};
+    let root = root();
+    let changed = changed_paths(&root, base)?;
     let tests = tests_for(&changed, |dir| package_of(&root, dir));
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
