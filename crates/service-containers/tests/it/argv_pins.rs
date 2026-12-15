@@ -433,6 +433,9 @@ exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-keys [ask, within 25s]
+say make /var/lib/industry-workshop-keys
+exec workshop: install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-relay [ask, within 25s]
 say make the relay's user
 exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin workshop-relay [stream, within 1800s, limit 1710s]
@@ -553,6 +556,12 @@ say write /var/lib/industry-workshop-relay/gateway-key
 put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:workshop-relay 0600 <<< "gw-secret\n"
 say take the gateway key out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
+say take the App's key out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY [stream, within 1800s, limit 1710s]
+say take the App's client id out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID [stream, within 1800s, limit 1710s]
+say take the App's client secret out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET [stream, within 1800s, limit 1710s]
 say take away 1.x's industry-patrol on the host
 host run: rm -f -- /opt/industry/bin/industry-patrol /opt/industry/bin/industry-patrol.prev
 say push industry-workshop
@@ -739,6 +748,9 @@ exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-keys [ask, within 25s]
+say make /var/lib/industry-workshop-keys
+exec workshop: install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-relay [ask, within 25s]
 say make the relay's user
 exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin workshop-relay [stream, within 1800s, limit 1710s]
