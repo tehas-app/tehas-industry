@@ -21,17 +21,15 @@ use super::super::tickets::{self, narrow};
 use super::super::{code_host_writes, deltas, edit_writes, kinds, link_writes, search};
 use super::super::{pools::GRAPHQL, ticket_writes, wire::Ask};
 use super::board::{bound, n};
-use crate::fake::schema::{Schema, Used, refusal};
+use crate::fake::schema::{Schema, Used, refusal, refusal_of};
 
 /// Holds a request a test sends to the schema, when it is a question.
 pub(in super::super) fn fits_the_schema(ask: &Ask) {
     if ask.path != GRAPHQL {
         return;
     }
-    let body: serde_json::Value = serde_json::from_str(ask.body.as_deref().unwrap_or_default())
-        .expect("a question's body is JSON");
-    let question = body["query"].as_str().expect("a question has a text");
-    assert_eq!(refusal(question), None, "GitHub refuses {question}");
+    let body = ask.body.as_deref().unwrap_or_default();
+    assert_eq!(refusal_of(body), None, "GitHub refuses {body}");
 }
 
 const KINDS: [HappenedKind; 13] = [
@@ -209,58 +207,6 @@ fn every_question_fits_githubs_schema() {
         .filter_map(|(name, text)| Some(format!("{name}: {}", refusal(text)?)))
         .collect();
     assert!(refused.is_empty(), "{}", refused.join("\n"));
-}
-
-/// GitHub's refusals, each in the words it answers or near them: the
-/// fragment that lost the workshop every ticket first.
-#[test]
-fn a_question_github_refuses_is_refused() {
-    let of = |fields: &str| refusal(&of_item("", fields)).unwrap_or_default();
-    let account = super::super::issue_reads::ACCOUNT;
-    for (fields, why) in [
-        (
-            format!("assignees(first: 1) {{ nodes {{ {account} }} }}"),
-            "Fragment on Bot can't be spread inside User",
-        ),
-        (
-            "author { databaseId }".to_owned(),
-            "Field 'databaseId' doesn't exist on type 'Actor'",
-        ),
-        (
-            "labels(number: 1) { totalCount }".to_owned(),
-            "'labels' doesn't accept argument 'number'",
-        ),
-        (
-            "labels(first: $cursor) { totalCount }".to_owned(),
-            "Variable $cursor is used but not declared",
-        ),
-        (
-            "labels(first: $name) { totalCount }".to_owned(),
-            "Type mismatch on variable $name and argument first",
-        ),
-        (
-            "timelineItems(first: 1, itemTypes: [CLOSED]) { nodes { __typename } }".to_owned(),
-            "Argument 'itemTypes' has an invalid value CLOSED, not a IssueTimelineItemsItemType",
-        ),
-        (
-            "author".to_owned(),
-            "Field 'author' of type Actor must have selections",
-        ),
-        (
-            "title { name }".to_owned(),
-            "Field 'title' of type String has no selections",
-        ),
-    ] {
-        assert_eq!(of(&fields), why, "{fields}");
-    }
-    assert_eq!(
-        refusal("query($name: String!) { repository(name: $name) { name } }").as_deref(),
-        Some("'repository' is missing required argument 'owner'")
-    );
-    assert_eq!(
-        refusal("query($a: Int) { viewer { databaseId } }").as_deref(),
-        Some("Variable $a is declared but not used")
-    );
 }
 
 /// Holds every question to the whole schema GitHub publishes, and writes

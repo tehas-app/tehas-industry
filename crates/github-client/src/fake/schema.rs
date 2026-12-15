@@ -22,6 +22,13 @@ pub(crate) fn refusal(question: &str) -> Option<String> {
     SCHEMA.check(question).err()
 }
 
+/// `refusal` of the question a request's `body` asks.
+#[cfg(test)]
+pub(crate) fn refusal_of(body: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(body).expect("a question's body is JSON");
+    refusal(body["query"].as_str().expect("a question has a text"))
+}
+
 type Checked<T> = Result<T, String>;
 
 /// The types every GraphQL schema has and none defines.
@@ -546,5 +553,67 @@ impl<'a> Check<'a> {
                 "Argument '{of}' has an invalid value {word}, not a {ty}"
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal;
+
+    /// GitHub's refusals, each in the words it answers or near them: the
+    /// fragment that lost the workshop every ticket first.
+    #[test]
+    fn a_question_github_refuses_is_refused() {
+        let of = |fields: &str| {
+            let question = format!(
+                "query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issueOrPullRequest(number: $number) {{ ... on Issue {{ {fields} }} }} }} }}"
+            );
+            refusal(&question).unwrap_or_default()
+        };
+        let account = "login ... on User { databaseId } ... on Bot { databaseId }";
+        for (fields, why) in [
+            (
+                format!("assignees(first: 1) {{ nodes {{ {account} }} }}"),
+                "Fragment on Bot can't be spread inside User",
+            ),
+            (
+                "author { databaseId }".to_owned(),
+                "Field 'databaseId' doesn't exist on type 'Actor'",
+            ),
+            (
+                "labels(number: 1) { totalCount }".to_owned(),
+                "'labels' doesn't accept argument 'number'",
+            ),
+            (
+                "labels(first: $cursor) { totalCount }".to_owned(),
+                "Variable $cursor is used but not declared",
+            ),
+            (
+                "labels(first: $name) { totalCount }".to_owned(),
+                "Type mismatch on variable $name and argument first",
+            ),
+            (
+                "timelineItems(first: 1, itemTypes: [CLOSED]) { nodes { __typename } }".to_owned(),
+                "Argument 'itemTypes' has an invalid value CLOSED, not a IssueTimelineItemsItemType",
+            ),
+            (
+                "author".to_owned(),
+                "Field 'author' of type Actor must have selections",
+            ),
+            (
+                "title { name }".to_owned(),
+                "Field 'title' of type String has no selections",
+            ),
+        ] {
+            assert_eq!(of(&fields), why, "{fields}");
+        }
+        assert_eq!(
+            refusal("query($name: String!) { repository(name: $name) { name } }").as_deref(),
+            Some("'repository' is missing required argument 'owner'")
+        );
+        assert_eq!(
+            refusal("query($a: Int) { viewer { databaseId } }").as_deref(),
+            Some("Variable $a is declared but not used")
+        );
     }
 }
