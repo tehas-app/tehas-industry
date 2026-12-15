@@ -41,6 +41,7 @@ Before the upgrade:
 
 After the upgrade:
 
+- Move each factory to tehas v2.1.0: `sudo industry factory upgrade <project> --tag v2.1.0`. `industry upgrade` does not touch a factory. The command drains the factory, undrains it again, and writes the tag into its `factory.toml`: commit that change.
 - Put `TEHAS_HOST_ADDR=0.0.0.0` into the `instance.env` of each factory that does not have it. Without it the workshop cannot reach the factory and gets 502. "[Factories](https://github.com/tehas-app/tehas-industry/blob/v2.1.0/deploy/README.md#factories)" says how to bring it to a running factory.
 - If the host ran the wizard, follow "[The ticket wizard from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1.0/deploy/README.md#the-ticket-wizard-from-20)": take its settings out, unset its key and delete its container.
 - If the host ran a 2.1 pre-release, take `adapter_client_cert` and `adapter_client_key` out of each `factory.toml` and upgrade the factory to tehas v2.1.0. If it runs tehas v2.1.0-rc.1 or an older 2.1 pre-release, first give the App "Commit statuses: Read and write" for this one upgrade (tehas-app/tehas-industry#2834, tehas-app/tehas-factory#5113).

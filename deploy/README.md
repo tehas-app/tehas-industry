@@ -363,8 +363,11 @@ TEHAS_HOST_ADDR=0.0.0.0
 Without it the factory's dashboard listens only inside its own machine, so
 the host's Caddy cannot reach it and the workshop gets 502 from the factory.
 For a factory that runs already, merge the line and let the host pull it.
-Then run `sudo industry factory drain <project>`, `sudo industry factory
-create <project>` and `sudo industry factory undrain <project>`.
+Then run `sudo industry factory drain <project>` and wait until it says
+`drained: no cycle runs`. If it stops waiting while a cycle still runs, run
+it again, and do not go on before it has said so. Then run `sudo industry
+factory create <project>` and, once that has ended with 0, `sudo industry
+factory undrain <project>`.
 
 `create` makes a factory from the signed tehas release at the factory's tag
 (the settings' `[backend]`): it asks the release for its tarball, the
@@ -2041,8 +2044,8 @@ Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
    `sudo industry secrets unset INDUSTRY_WIZARD_KEY`.
 3. The container `wizard` is no longer made, started or answered: the
    workshop serves no `/wizard/` route, and the bridge offers no "New
-   ticket". Stop and delete it by hand: `incus stop wizard; incus delete
-   wizard`. No factory may be named `wizard` while a host may still hold
+   ticket". Stop and delete it by hand: `sudo incus stop wizard; sudo
+   incus delete wizard`. No factory may be named `wizard` while a host may still hold
    it.
 4. The upgrade's `init --units-only` takes away
    `/usr/local/bin/industry-wizard`. Its `.prev` goes with the first pull of
@@ -2257,7 +2260,7 @@ workshop's journal by its kind (`timeout`, `refused`, `status <n>`,
 workshop's container:
 
 ```
-incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
+sudo incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
 # expect 401 without the key
 ```
 
