@@ -187,17 +187,23 @@ fn this_build_s_interface_is_the_tag_s_commit() {
     let repository = checkout.parent().unwrap();
     let db = repository.ancestors().nth(2).unwrap().join("db");
     let db = db.join(repository.file_name().unwrap());
-    match git(&db, &format!("refs/remotes/origin/tags/{tag}")) {
-        Ok(tagged) => assert_eq!(commit, tagged, "Cargo.lock's commit is not {tag}'s"),
-        Err(_) => {
-            let line = format!(
-                "SKIPPED the Interface's pin: cargo has not fetched {tag} here, so whether \
+    // Cargo keeps a tag it fetched alone under the first name, and under the
+    // second after it fetched everything, as `--precise` makes it.
+    let tagged: Vec<String> = ["refs/remotes/origin/tags", "refs/tags"]
+        .iter()
+        .filter_map(|at| git(&db, &format!("{at}/{tag}")).ok())
+        .collect();
+    for tagged in &tagged {
+        assert_eq!(commit, tagged, "Cargo.lock's commit is not {tag}'s");
+    }
+    if tagged.is_empty() {
+        let line = format!(
+            "SKIPPED the Interface's pin: cargo has not fetched {tag} here, so whether \
                  {commit} is its commit was not checked and the gate is not whole. \
                  cargo update -p {PREFIX}pages --dry-run fetches it.\n"
-            );
-            assert!(std::env::var_os(MUST).is_none(), "{line}");
-            tell(&line);
-        }
+        );
+        assert!(std::env::var_os(MUST).is_none(), "{line}");
+        tell(&line);
     }
 }
 
