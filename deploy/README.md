@@ -2331,18 +2331,18 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    in each file whose `obeya` was `true`. In a `factory.toml` whose
    `obeya` was `false`, write `annexes = []`: a factory with no list of its
    own takes `industry.toml`'s, so leaving the line out would turn Obeya on
-   there. In `industry.toml`, a `false` needs no line. Check your clone
-   with 2.1's program, which the host now runs:
+   there. In `industry.toml`, a `false` needs no line.
+   Check your clone with 2.1's program, then merge, and pull as in step 1:
 
    ```
    industry settings check --repo <your clone>
    ```
 
+   The host runs 2.1's program now, so the check can run there.
+
    To go back to 2.0 after this step, first put the settings back as
    step 1 left them, with no name of Obeya: 2.0 refuses `annexes` and
    `[annex.obeya]`, so a downgrade with them stops before anything changes.
-
-   Merge, and have the host pull it now, as in step 1.
 
 3. Write Obeya's name and its door into the workshop again. 2.1 reads
    Obeya's key from `INDUSTRY_ANNEX_OBEYA_KEY` alone, which this generates
