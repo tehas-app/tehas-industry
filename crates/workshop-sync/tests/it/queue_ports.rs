@@ -507,7 +507,7 @@ async fn a_spent_budget_is_one_failed_sync() {
     ));
     let site: Arc<dyn Site> = faulty.clone();
     let err = sync_over(site, &BTreeSet::new()).await.unwrap_err();
-    assert!(github_client::limit::is_spent(&err), "{err}");
+    assert!(queue::is_spent(&err), "{err}");
 }
 
 /// Two Worlds as one site, the way a split setup is one (`Setup::Split`):

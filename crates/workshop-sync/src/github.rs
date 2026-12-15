@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::app::epoch_of;
+pub use github_client::agent_scope;
 use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of, mark_of};
-pub use github_client::{agent_scope, split_repo};
 use queue::Mark as PullMark;
+use queue::epoch_of;
+pub use queue::split_repo;
 use queue::ticket::{self, Hold, Said};
 use queue::{BlockedLink, Held, Linked, Note, Says, held_by, last_marker, links};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
@@ -226,9 +227,9 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
     .await
 }
 
-/// A failed read in a plain clause for the log and the tab: never GitHub's
-/// words. A spent budget and an outage read as `github_client::limit`'s, so
-/// a loop's `Notice` says each once.
+/// A failed read in a plain clause for the log and the tab: never the
+/// product's words. A spent budget and an outage read as `queue`'s words,
+/// so a loop's `queue::Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
     format!("{what}: {}", outcome_clause(o, Speaker::Operator))
 }
@@ -266,10 +267,8 @@ impl Speaker {
 pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
     let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => {
-            github_client::limit::spent_named(speaker.host_s(), until.secs())
-        }
-        Outcome::Unavailable { .. } => github_client::limit::unreachable_named(host),
+        Outcome::Spent { until, .. } => queue::spent_named(speaker.host_s(), until.secs()),
+        Outcome::Unavailable { .. } => queue::unreachable_named(host),
         Outcome::SignedOut => format!("{host} no longer takes the App's token"),
         Outcome::Forbidden => format!("{host} does not allow it"),
         Outcome::NotFound => format!("{host} has no such project"),
