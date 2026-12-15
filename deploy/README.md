@@ -92,7 +92,7 @@ key for a factory that asked. The pair in the factory's `factory.toml` is
 the ask: a factory that names neither `adapter_client_cert` nor
 `adapter_client_key` keeps the App key path as it did on 2.0, and a
 factory that has to work names neither. The client pair is asked of a
-factory that named it, on a release at or past the kit's tag: its
+factory that named it, on tehas v2.1.0-beta.3 or later: its
 create and upgrade stop with 78 while the other half of the pair is not
 named, a file does not read, or the certificate's key is none of the
 factory's `adapter_spki` pins.
@@ -1006,7 +1006,7 @@ v2.1.0-rc.3 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
-factory's release at or past the vendored kit's tag, tehas v2.1.0-rc.3,
+factory's release tehas v2.1.0-beta.3 or later, the first that takes it,
 and the factory's `factory.toml` naming its client pair; a host whose
 factories run an older tehas keeps them on the App key path, and so does
 every factory that names neither part of the pair, then and after it)
@@ -1160,10 +1160,13 @@ by root alone, takes the tarball into it as root's, unpacks it there with
 its own. On the path the call is given `--upstream`, `--upstream-spki`,
 `--upstream-cert` and `--upstream-cert-key`, and a factory off the path at
 a release that takes the upstream would be given `--upstream direct`. A
-release before the vendored kit's tag refuses those options with 64, so a
+2.1 release before v2.1.0-beta.3 refuses those options with 64, so a
 factory off the path at one, whether it leaves the path or was never on
-it, gets the plain `bootstrap.sh plugins <user>`. With the word closed
-there is no root step. When `mktemp` answers with something other than a
+it, gets the plain `bootstrap.sh plugins <user>`. A 2.0 release has no
+`plugins` part, so a move to one runs no root step: the units, users and
+folders the part of a 2.1 release made stay on the machine, 2.0 reads
+none of them, and a later move to 2.1 takes them up again. With the word
+closed there is no root step. When `mktemp` answers with something other than a
 directory its template makes, the step stops before anything is pushed,
 and root removes any directory of the template's shape the answer names.
 The directory is removed whether the step succeeds or not. A failed step

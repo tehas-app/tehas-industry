@@ -3908,6 +3908,15 @@ fn client_key_on_machine(user: &str) -> String {
 /// [`upstream_push`] has given the four and the words hold this word.
 pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
+/// The first tehas release that reads the login's line: v2.1.0-beta.3 takes
+/// the four lines and stops with 78 on a file that holds the fifth.
+const LOGIN_SINCE: &str = "v2.1.0-beta.4";
+
+/// Whether tehas `release` reads the login's line beside the four.
+pub fn takes_login(release: &str) -> bool {
+    at_or_past(release, LOGIN_SINCE)
+}
+
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
@@ -3924,13 +3933,13 @@ pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 /// [`factory_api::ADAPTER_UPSTREAM`], as the kits of the closed days do:
 /// the factory keeps the App key path. The vendored kit lists the word, so
 /// a create writes the four lines for a factory that asked, on a release
-/// at or past the kit's tag. With the word, `Err` naming the
+/// that takes them. With the word, `Err` naming the
 /// factory and why there is no upstream to give, whatever the release, and
 /// the create or the upgrade stops on it before anything is pushed: never
 /// half the lines, and never a fall back to the App key while the word is
 /// open and the factory has asked.
-/// Then the [`Upstream`] only when `release` is at or past the vendored
-/// kit's tag ([`takes_upstream`]), and None for an older release, which
+/// Then the [`Upstream`] only when `release` takes it
+/// ([`takes_upstream`]), and None for an older release, which
 /// would stop on it and keeps the App key path. On the path the factory's
 /// client certificate and key are read and checked too, and the paths
 /// they go to on the machine must pass the factory's path rule: a refusal
@@ -4076,31 +4085,34 @@ enum Plugins<'a> {
     /// Leaving the path for a release that takes the upstream:
     /// `--upstream direct`.
     Direct,
-    /// Leaving the path for a release before the kit's, whose plugins
-    /// slice refuses the options with 64 and renders no upstream line.
+    /// Off the path for a release whose plugins slice refuses the options
+    /// with 64 and renders no upstream line.
     Plain,
 }
 
 /// Whether the upgrade's install runs the root step, and with what
 /// (decision 1329): `open` says the words open the adapter upstream,
 /// `now` is the upstream the settings give the factory at its tag, and
-/// `takes` says that tag takes the upstream ([`takes_upstream`]). With
-/// the word open the install runs it: on the path with the four options;
-/// off it with `--upstream direct` from a release that takes the upstream
-/// and the plain call from one before, which refuses any option of the
-/// upstream's. With the word closed there is no step. A create runs it
+/// `release` is that tag. With the word open the install runs it: on the
+/// path with the four options; off it with `--upstream direct` from a
+/// release that takes the upstream ([`takes_upstream`]) and the plain call
+/// from one before, which refuses any option of the upstream's. A release
+/// with no plugins part ([`has_plugins_part`]) gets no step: its script
+/// ends the call with 64. What the root's part of a 2.1 release left on the
+/// machine stays, and 2.0 reads none of it. With the word closed there is
+/// no step. A create runs it
 /// only on the adapter upstream's path, between the instance files and
 /// `tehas setup`, so the adapter host stands when the setup mints its
 /// token (tehas-app/tehas-industry#2803); off that path a create runs
 /// none of it: its installer renders the root's unit itself. What the
 /// machine's own record of the setting says is not asked: a file the
 /// factory's user can write does not decide what root runs.
-fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
-    match (now, open, takes) {
-        (Some(u), _, _) => Some(Plugins::Upstream(u)),
-        (None, true, true) => Some(Plugins::Direct),
-        (None, true, false) => Some(Plugins::Plain),
-        (None, false, _) => None,
+fn plugins_due<'a>(open: bool, now: Option<&'a Upstream>, release: &str) -> Option<Plugins<'a>> {
+    match now {
+        Some(u) => Some(Plugins::Upstream(u)),
+        None if !open || !has_plugins_part(release) => None,
+        None if takes_upstream(release) => Some(Plugins::Direct),
+        None => Some(Plugins::Plain),
     }
 }
 
@@ -4555,19 +4567,39 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
     }
 }
 
-/// Whether tehas `release` takes what the vendored kit's words open: it is
-/// at or past the kit's tag. The words are the kit's, not the live
-/// factory's `tehas api`, so an older release is taken not to, and a tag
-/// that is no release (a branch of a checkout), or a kit pinned by a
-/// commit, opens nothing: such a factory keeps the App key path.
-pub(crate) fn takes_upstream(release: &str) -> bool {
+/// Whether tehas `release` is `since` or a later one. A tag that is no
+/// release (a branch of a checkout) answers false. `since` is the fixed tag
+/// of the first release that takes a thing, never the vendored kit's: the
+/// kit moves with every release of industry, and a factory on an earlier
+/// release that takes the thing would be left out.
+fn at_or_past(release: &str, since: &str) -> bool {
     match (
         queue::milestone::Tag::parse(release),
-        queue::milestone::Tag::parse(crate::lifecycle::PULLED.trim()),
+        queue::milestone::Tag::parse(since),
     ) {
-        (Some(release), Some(kit)) => release >= kit,
+        (Some(release), Some(since)) => release >= since,
         _ => false,
     }
+}
+
+/// The first tehas release whose `bootstrap.sh` has the `plugins` part.
+const PLUGINS_PART_SINCE: &str = "v2.1.0-alpha.1";
+
+/// Whether the `bootstrap.sh` of tehas `release` has the `plugins` part: the
+/// one of every 2.0 release prints its usage and exits 64 when asked for it.
+fn has_plugins_part(release: &str) -> bool {
+    at_or_past(release, PLUGINS_PART_SINCE)
+}
+
+/// The first tehas release that takes the adapter upstream: its plugins
+/// part reads the upstream options and its settings load the four lines.
+const UPSTREAM_SINCE: &str = "v2.1.0-beta.3";
+
+/// Whether tehas `release` takes what the vendored kit's words open. The
+/// words are the kit's, not the live factory's `tehas api`, so an older
+/// release is taken not to, and keeps the App key path.
+pub(crate) fn takes_upstream(release: &str) -> bool {
+    at_or_past(release, UPSTREAM_SINCE)
 }
 
 /// The first tehas release whose plugins part takes the instance's
@@ -4579,13 +4611,7 @@ pub(crate) fn takes_upstream(release: &str) -> bool {
 /// no release answers false, keeping such a call option-free like the
 /// plain one.
 fn takes_repo(release: &str) -> bool {
-    match (
-        queue::milestone::Tag::parse(release),
-        queue::milestone::Tag::parse(REPO_OPTION_SINCE),
-    ) {
-        (Some(release), Some(since)) => release >= since,
-        _ => false,
-    }
+    at_or_past(release, REPO_OPTION_SINCE)
 }
 
 /// The tag [`takes_repo`] measures against, named in the words of its
@@ -4795,29 +4821,30 @@ pub fn install<R: Runner>(
     // arms below name one login, never two. The create asks GitHub for
     // it here, before anything is touched, as every other read of the
     // create is.
-    let bot_login = if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) {
-        match bot_login {
-            // The upgrade's gate and this install's disagree: the upgrade
-            // found that no push was to write the line, and this install
-            // is to write it. Nothing here can say which side is wrong,
-            // so the install refuses instead of writing the four lines
-            // silently with no fifth, and before anything is pushed.
-            Some(None) => {
-                return Err(format!(
-                    "{name}: this install is to write the adapter upstream's lines with the \
+    let bot_login =
+        if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) && takes_login(&f.tag) {
+            match bot_login {
+                // The upgrade's gate and this install's disagree: the upgrade
+                // found that no push was to write the line, and this install
+                // is to write it. Nothing here can say which side is wrong,
+                // so the install refuses instead of writing the four lines
+                // silently with no fifth, and before anything is pushed.
+                Some(None) => {
+                    return Err(format!(
+                        "{name}: this install is to write the adapter upstream's lines with the \
                      login's word open, and the upgrade passed that no push was to write the \
                      login's line: the two gates disagree, and nothing was pushed"
-                ));
+                    ));
+                }
+                Some(Some(asked)) => Some(asked.to_owned()),
+                None => Some(match &apps.millwright {
+                    Some(login) => login.clone(),
+                    None => crate::github::login(runner, &apps.industry)?,
+                }),
             }
-            Some(Some(asked)) => Some(asked.to_owned()),
-            None => Some(match &apps.millwright {
-                Some(login) => login.clone(),
-                None => crate::github::login(runner, &apps.industry)?,
-            }),
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
     let pushed_env = settings::view::instance_env(
@@ -5011,7 +5038,7 @@ pub fn install<R: Runner>(
             // what the vendored script is built for. The upgrade installs
             // nothing: its update moved the machine, and the root step
             // renders the root's unit from the release.
-            let plugins = plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag));
+            let plugins = plugins_due(client.touched(), upstream.as_ref(), &f.tag);
             if upgrade && plugins.is_some() && !updated {
                 return Err(format!(
                     "the upgrade ran no `tehas update` of {name} to {} that exited 0: \
@@ -5568,8 +5595,9 @@ impl Drop for Scratch {
 mod tests {
     use super::{
         Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
-        WORK_SH, WORK_TEMPLATE, is_plain_path, named_work_dirs, parent_chain, plugins_argv,
-        plugins_due, takes_repo, trusted_tehas_keys, work_dir,
+        WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
+        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, trusted_tehas_keys,
+        work_dir,
     };
     use std::process::Command;
 
@@ -5591,16 +5619,15 @@ mod tests {
     /// The plugins call each create or upgrade at the machine's tag gets
     /// (decisions 1311 and 1329): with the word open, the four options on
     /// the path, `--upstream direct` off it for a release that takes the
-    /// upstream, the plain call off it for one before; with the word
-    /// closed, no call. A release before the kit's never gets an option of
-    /// the upstream's.
+    /// upstream, the plain call off it for one before, and no call for one
+    /// with no plugins part; with the word closed, no call.
     #[test]
     fn each_create_or_upgrade_gets_its_plugins_call() {
         let u = upstream();
         let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p, None).join(" ");
         let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
-        for (open, takes) in [(false, true), (true, true)] {
-            let p = plugins_due(open, Some(&u), takes).unwrap();
+        for open in [false, true] {
+            let p = plugins_due(open, Some(&u), "v2.1.0").unwrap();
             assert_eq!(
                 argv(p),
                 format!(
@@ -5612,14 +5639,36 @@ mod tests {
             let one = plugins_argv("/w", "v9.0.0", "tehas", p, None);
             assert_eq!(one[6], "aa bb", "the pins are one argument");
         }
-        let direct = plugins_due(true, None, true).unwrap();
+        let direct = plugins_due(true, None, "v2.1.0-beta.3").unwrap();
         assert!(matches!(direct, Plugins::Direct));
         assert_eq!(argv(direct), format!("{call} --upstream direct"));
-        let plain = plugins_due(true, None, false).unwrap();
+        let plain = plugins_due(true, None, "v2.1.0-beta.2").unwrap();
         assert_eq!(argv(plain), call);
-        for takes in [true, false] {
-            assert!(plugins_due(false, None, takes).is_none());
+        assert!(plugins_due(true, None, "v2.0.1").is_none());
+        for release in ["v2.1.0", "v2.1.0-beta.2", "v2.0.1"] {
+            assert!(plugins_due(false, None, release).is_none());
         }
+    }
+
+    /// The first tags are the ones of the published releases: each line of
+    /// the table says what that release's own `bootstrap.sh` takes.
+    #[test]
+    fn the_first_tags_are_the_ones_the_released_scripts_show() {
+        let table = include_str!("../tests/fixtures/factory-bootstrap/released-parts.tsv");
+        let mut rows = 0;
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let row: Vec<&str> = line.split('\t').collect();
+            let [tag, _, parts, options] = row[..] else {
+                panic!("four fields: {line}");
+            };
+            let has = |list: &str, word: &str| list.split(' ').any(|w| w == word);
+            assert_eq!(has_plugins_part(tag), has(parts, "plugins"), "{tag}");
+            assert_eq!(takes_upstream(tag), has(options, "--upstream"), "{tag}");
+            assert_eq!(takes_repo(tag), has(options, "--repo"), "{tag}");
+            rows += 1;
+        }
+        assert!(rows > 2, "the table holds the releases");
+        assert!(!takes_login("v2.1.0-beta.3") && takes_login("v2.1.0-beta.4"));
     }
 
     /// The repository rides the plugins call in every mode, last of the
@@ -5633,9 +5682,9 @@ mod tests {
     fn the_plugins_call_carries_the_repository_in_every_mode() {
         let u = upstream();
         for p in [
-            plugins_due(true, Some(&u), true).unwrap(),
-            plugins_due(true, None, true).unwrap(),
-            plugins_due(true, None, false).unwrap(),
+            plugins_due(true, Some(&u), "v2.1.0").unwrap(),
+            plugins_due(true, None, "v2.1.0").unwrap(),
+            plugins_due(true, None, "v2.1.0-beta.2").unwrap(),
         ] {
             let with = plugins_argv("/w", "v9.0.0", "tehas", p, Some("acme/web"));
             assert_eq!(&with[with.len() - 2..], ["--repo", "acme/web"], "{with:?}");
