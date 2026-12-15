@@ -450,6 +450,9 @@ pub struct App {
     /// When each sender's messages to each factory were taken, by (sender,
     /// factory), within the last `MESSAGE_WINDOW`.
     sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
+    /// The moment the landing and factory pages are drawn at when a test
+    /// names one ([`App::draw_at`]), else the clock's.
+    drawn_at: OnceLock<i64>,
 }
 
 /// A program that may message sessions with a key of its own (spec
@@ -2206,7 +2209,21 @@ impl App {
             consoles: OnceLock::new(),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
+            drawn_at: OnceLock::new(),
         })
+    }
+
+    /// From now on the landing page, the factories' pages and their panels
+    /// are drawn as of `at`, for the test that compares their whole HTML
+    /// (`tests/it/pages_frozen.rs`). Sessions and reads keep the clock.
+    #[doc(hidden)]
+    pub fn draw_at(&self, at: i64) {
+        let _ = self.drawn_at.set(at);
+    }
+
+    /// The moment a page's ages are counted from.
+    fn drawing_at(&self) -> i64 {
+        self.drawn_at.get().copied().unwrap_or_else(now)
     }
 
     /// The factories whose ticket pages this serves, each one's site to read
@@ -3331,7 +3348,7 @@ impl App {
         let k = lock(&self.board.usage);
         match &k.last {
             Some((read, at)) => {
-                let age = now().saturating_sub(*at).max(0);
+                let age = self.drawing_at().saturating_sub(*at).max(0);
                 let view = Panel::Read {
                     usage: read,
                     book: &k.book,
@@ -3367,7 +3384,7 @@ impl App {
         then(&Panel::Read {
             usage: &read,
             book: &book,
-            age: now().saturating_sub(*at).max(0),
+            age: self.drawing_at().saturating_sub(*at).max(0),
             failed: k.failed,
             live: live.as_ref(),
         })
@@ -5648,7 +5665,7 @@ impl App {
         let status = self.board.status();
         let known = lock(&self.board.known).clone();
         let chat: Vec<String> = self.board.tabs.keys().cloned().collect();
-        let at = now();
+        let at = self.drawing_at();
         let site = self.landing_site();
         let links = pages::TicketLinks {
             landing: site.as_deref(),
@@ -5695,7 +5712,7 @@ impl App {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
-        let at = now();
+        let at = self.drawing_at();
         let known = lock(&self.board.known).clone();
         // The whole section, not its body: a factory's page holds the panel in
         // its own template, which writes it out as it stands, and the poll's
@@ -5809,7 +5826,7 @@ impl App {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
-        let at = now();
+        let at = self.drawing_at();
         let known = lock(&self.board.known).clone();
         // The body alone: the page already holds the section, and the script
         // swaps the block inside it rather than the section around it.

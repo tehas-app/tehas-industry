@@ -384,7 +384,12 @@ impl Rig {
 /// nonce cookie; the landing site, signed in with `cookie`, passes and
 /// gives back the one-use code. Returns the asking site's nonce cookie and
 /// the code, for [`take_hand_off`] or a case to trade.
-async fn hand_off(addr: SocketAddr, cookie: &str, site_host: &str, path: &str) -> (String, String) {
+pub(crate) async fn hand_off(
+    addr: SocketAddr,
+    cookie: &str,
+    site_host: &str,
+    path: &str,
+) -> (String, String) {
     let (status, headers, _) = raw(addr, "GET", site_host, path, &[], None).await;
     assert_eq!(status, 303, "the asking site hands off");
     let nonce = set_cookie_value(&headers, NONCE);
@@ -436,7 +441,12 @@ async fn hand_off_state(addr: SocketAddr, site_host: &str, path: &str) -> String
 
 /// The asking site takes a hand-off the way its own arm does: with its
 /// nonce cookie. Returns the session cookie it is given.
-async fn take_hand_off(addr: SocketAddr, site_host: &str, nonce: &str, code: &str) -> String {
+pub(crate) async fn take_hand_off(
+    addr: SocketAddr,
+    site_host: &str,
+    nonce: &str,
+    code: &str,
+) -> String {
     let (status, headers, _) = raw(
         addr,
         "GET",
@@ -512,7 +522,7 @@ async fn frame_session(
 }
 
 /// One request apart from the table: the status, the headers and the body.
-async fn raw(
+pub(crate) async fn raw(
     addr: SocketAddr,
     method: &str,
     host: &str,
