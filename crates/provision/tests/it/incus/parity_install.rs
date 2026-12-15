@@ -87,8 +87,13 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 /// template's shape, as `release_install` hands it.
 const WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
 
+/// The fresh staging directory the installer's own `mktemp` makes under
+/// the `TMPDIR` the run gives it: a name of the staging template's shape,
+/// root's open to the machine (tehas-app/tehas-industry#2796).
+const STAGE: &str = "/var/lib/tehas-stage.t7Hq2Nxv4P";
+
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK).unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK, STAGE).unwrap()
 }
 
 #[test]
@@ -101,8 +106,13 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {WORK} /root /",
         crate::create::WORK_SH
     );
+    let open = format!("incus exec a -- timeout --kill-after=30s 1710 chmod 755 -- {STAGE}");
+    let stage_check = format!(
+        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {STAGE} /var/lib /var /",
+        crate::create::STAGE_SH
+    );
     let install = format!(
-        "incus exec a --env TMPDIR={WORK} -- timeout --kill-after=30s 7110 sh \
+        "incus exec a --env TMPDIR={STAGE} -- timeout --kill-after=30s 7110 sh \
          {folder}/install --version v1.0.0 --from {folder} tehas"
     );
     assert_eq!(
@@ -117,6 +127,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
                 PUSH_RUN,
                 &format!("incus file push --recursive /tmp/release a{WORK}/")
             ),
+            (S_RUN, open.as_str()),
+            (S_RUN, stage_check.as_str()),
             (L_RUN, install.as_str()),
         ])
     );
@@ -126,6 +138,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             "check the release directory and its parents are root's alone",
             "refresh the package index",
             "push the release",
+            "open the staging directory to the machine",
+            "check the staging directory is root's open to the machine",
             "install tehas v1.0.0",
         ]
     );
@@ -143,7 +157,15 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             ),
             ("incus file push", "push the release"),
             (
-                "incus exec a --env TMPDIR=/root/tehas-release.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
+                "incus exec a -- timeout --kill-after=30s 1710 chmod",
+                "open the staging directory to the machine",
+            ),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 sh -c w=$1; shift; [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)",
+                "check the staging directory is root's open to the machine",
+            ),
+            (
+                "incus exec a --env TMPDIR=/var/lib/tehas-stage.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
                 "install tehas v1.0.0",
             ),
         ],
@@ -169,10 +191,10 @@ fn files() -> Vec<String> {
     vec!["instance.env".to_owned(), "models.json".to_owned()]
 }
 
-/// Runs the three parts in turn, as `apply` does when nothing fails.
+/// Runs the parts in turn, as `apply` does when nothing fails.
 fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
     let mut said = Vec::new();
-    for part in [&parts.prepare, &parts.apply, &parts.finish] {
+    for part in [&parts.prepare, &parts.apply, &parts.setup, &parts.finish] {
         let (done, s) = run_saying(r, part);
         done.unwrap();
         said.extend(s);
@@ -304,7 +326,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     assert_eq!(said[1], "push the platform checkout: already done");
     assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     each_fails_in_its_words(
         &all,
@@ -519,7 +541,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         ])
     );
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     each_fails_in_its_words(
         &all,
         Rec::default,
@@ -969,8 +991,10 @@ fn a_run_past_its_bound_may_have_happened() {
     .unwrap();
     // As the install runs it: the files applied, setup past its bound, then
     // the previous files put back, and nothing of the rest.
-    let step = parts.apply.last().unwrap();
     let (done, _) = run_saying(&r, &parts.apply);
+    done.unwrap();
+    let step = parts.setup.last().unwrap();
+    let (done, _) = run_saying(&r, &parts.setup);
     assert_eq!(done.unwrap_err(), "tehas setup: incus: no answer in 7200s");
     let kept = ["env".to_owned()];
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());

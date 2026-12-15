@@ -1517,15 +1517,25 @@ mod release {
     /// pointing at it. On the adapter upstream's path, `upstream`, the
     /// installer is given its options before the user, which it passes to
     /// `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
-    /// none. `work` is taken only from [`super::release_install`], which
-    /// made it with `mktemp` this run, checked it and removes it after.
+    /// none. `work` and `staging` are taken only from
+    /// [`super::release_install`], which made each with `mktemp` this run,
+    /// checks them and removes them after. `staging` is where the
+    /// installer's own `mktemp` lands, its `TMPDIR`: root's at mode 0755
+    /// under parents root alone writes, so the factory's login user can
+    /// reach the staged tree its part of the bootstrap runs from
+    /// (tehas-app/tehas-industry#2796).
     pub fn steps(
         m: &Machine<'_>,
         dir: &Path,
         tag: &str,
         upstream: Option<&Upstream>,
         work: &str,
+        staging: &str,
     ) -> Result<Vec<Step>, String> {
+        let stage_chain = parent_chain(STAGE_TEMPLATE);
+        if stage_chain.is_empty() {
+            return Err("the staging template names no parent".to_owned());
+        }
         let folder = format!(
             "{work}/{}",
             dir.file_name()
@@ -1554,17 +1564,34 @@ mod release {
             // `mktemp -d "${TMPDIR:-/tmp}/tehas-install.XXXXXX"` and runs
             // that release's `bootstrap.sh` from the staging, whose
             // root-only laws refuse a staging the machine's group can
-            // write, which `/tmp` is (tehas-app/tehas-industry#2796).
-            // TMPDIR points that mktemp into this run's release directory:
-            // the check step above has just proved it and its parents
-            // root's alone, and the run removes the directory when the
-            // install ends, so the staging is root's alone and dies with
-            // the run.
+            // write, which `/tmp` is. The staging must also be reachable
+            // by the factory's login user, whose part of that bootstrap
+            // runs from the staged tree, which rules out the release
+            // directory itself: it is, and must stay, of root's alone
+            // (tehas-app/tehas-industry#2796). TMPDIR therefore names this
+            // run's staging directory under `/var/lib`: root opens it and
+            // the check proves it 0755 root's under parents root alone
+            // writes, and the run removes it when the install ends
+            // either way.
+            root_step(
+                m,
+                "open the staging directory to the machine",
+                &["chmod", "755", "--", staging],
+            )?,
+            {
+                let mut check = vec!["sh", "-c", STAGE_SH, "sh", staging];
+                check.extend(stage_chain.iter().map(String::as_str));
+                root_step(
+                    m,
+                    "check the staging directory is root's open to the machine",
+                    &check,
+                )?
+            },
             {
                 let what = format!("install tehas {tag}");
                 let bad = |e: Invalid| format!("{what}: {e}");
-                let staging = vec![(EnvName::new("TMPDIR").map_err(bad)?, work.to_owned())];
-                root_step_env(m, &what, &installer, staging)?.within(INSTALL_BOUND)?
+                let env = vec![(EnvName::new("TMPDIR").map_err(bad)?, staging.to_owned())];
+                root_step_env(m, &what, &installer, env)?.within(INSTALL_BOUND)?
             },
         ])
     }
@@ -1586,8 +1613,13 @@ pub use release::steps as release_steps;
 /// shape, checks it and its parents are root's alone, pushes the checked
 /// release in, runs that release's installer from it, and removes the
 /// directory whether the install succeeded or not, by the name this run
-/// made. A release the fetch refused never reaches this: its bytes are
-/// checked before any machine is touched.
+/// made. A second fresh directory, of the staging template's shape, is
+/// made the same way and given to the installer as `TMPDIR`, the place
+/// its own `mktemp` stages under (tehas-app/tehas-industry#2796); the
+/// steps open it to the machine and check it, and this removes it by its
+/// name whether the install succeeded or not, together with the release
+/// directory. A release the fetch refused never reaches this: its bytes
+/// are checked before any machine is touched.
 fn release_install<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -1621,14 +1653,68 @@ fn release_install<R: Runner>(
             Err(r) => format!("{e}; {r}"),
         });
     };
-    let steps = release_steps(m, dir, tag, upstream, &work);
-    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    // The staging directory of the installer's own `mktemp`, made the same
+    // careful way (tehas-app/tehas-industry#2796). Where it cannot be
+    // made the release directory this run already made is still removed:
+    // the removal tail below does it whatever the install made of itself.
+    let staged = "make the installer's staging directory";
+    say(staged);
+    let mut staging = None;
+    let staged_err = match m.ask_root(runner, "mktemp", &["-d", STAGE_TEMPLATE]) {
+        Err(e) => Some(format!("{staged}: {e}")),
+        Ok(ran) if !ran.ended.ok() => Some(format!("{staged}: {}", ran.failure())),
+        Ok(ran) => match work_dir(&ran.stdout, STAGE_TEMPLATE) {
+            Some(dir) => {
+                staging = Some(dir);
+                None
+            }
+            None => {
+                let e =
+                    format!("{staged}: mktemp did not answer with a directory of {STAGE_TEMPLATE}");
+                // What root made is removed where the answer names it
+                // safely: a word of it of the template's shape, and
+                // nothing else.
+                let named = named_work_dirs(&ran.stdout, STAGE_TEMPLATE);
+                if named.is_empty() {
+                    Some(e)
+                } else {
+                    let mut argv = vec!["rm", "-rf", "--"];
+                    argv.extend(named.iter().map(String::as_str));
+                    let removed = root_step(m, "remove the staging directory", &argv)
+                        .and_then(|step| run_steps(runner, &[step], say));
+                    Some(match removed {
+                        Ok(()) => e,
+                        Err(r) => format!("{e}; {r}"),
+                    })
+                }
+            }
+        },
+    };
+    let done = match (&staging, staged_err) {
+        (Some(staging), None) => {
+            let steps = release_steps(m, dir, tag, upstream, &work, staging);
+            steps.and_then(|steps| run_steps(runner, &steps, say))
+        }
+        (Some(_), Some(e)) | (None, Some(e)) => Err(e),
+        (None, None) => Err(format!("{staged}: the staging was not made")),
+    };
     let removed = root_step(
         m,
         "remove the release directory",
         &["rm", "-rf", "--", &work],
     )
     .and_then(|step| run_steps(runner, &[step], say));
+    let removed = match &staging {
+        Some(staging) => removed.and_then(|()| {
+            root_step(
+                m,
+                "remove the staging directory",
+                &["rm", "-rf", "--", staging],
+            )
+            .and_then(|step| run_steps(runner, &[step], say))
+        }),
+        None => removed,
+    };
     match (done, removed) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(e), Ok(())) => Err(e),
@@ -1952,15 +2038,20 @@ pub fn as_user_fed(
     })
 }
 
-/// The install in three parts, for what a failure puts back.
+/// The install in parts, for what a failure puts back.
 pub struct Parts {
     /// tehas's checkout and the directories: before any file of the
     /// factory's is replaced.
     pub prepare: Vec<Step>,
-    /// The instance and the tokens pushed, through the tehas command that
-    /// takes them (`tehas setup`, or `install.sh` from a checkout). A failure
-    /// here puts the factory's previous files back.
+    /// The instance and the tokens pushed. A failure here puts the
+    /// factory's previous files back.
     pub apply: Vec<Step>,
+    /// The tehas command that takes the pushed files, split out of the
+    /// apply part so the create's own plugins part can run after the
+    /// instance stands and before the command: `tehas setup` from a
+    /// release, empty otherwise (tehas-app/tehas-industry#2803). A
+    /// failure here puts the factory's previous files back too.
+    pub setup: Vec<Step>,
     /// After tehas has taken the files.
     pub finish: Vec<Step>,
 }
@@ -1968,10 +2059,12 @@ pub struct Parts {
 /// Put tehas, the instance and the tokens in place, then run tehas's own
 /// commands: for a checkout `bootstrap.sh` and `install.sh`, as root and
 /// then as the factory's user; for a release `tehas setup` as the user, the
-/// release itself having been installed by [`release_steps`].
+/// release itself having been installed by [`release_steps`]. The recorded
+/// sequence is the parts in their order; [`apply`] runs them the same way,
+/// with the create's plugins call between the pushes and the setup.
 pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Vec<Step>, String> {
     let p = install_parts(m, ids, src)?;
-    Ok([p.prepare, p.apply, p.finish].concat())
+    Ok([p.prepare, p.apply, p.setup, p.finish].concat())
 }
 
 /// The instance files tehas reads, and where each is taken from. Only what
@@ -2266,6 +2359,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.extend(client_dir_steps(m)?);
     }
     let prepare = std::mem::take(&mut steps);
+    // The tehas command that takes the pushed files, run by [`apply`]
+    // after the create's plugins part and before the finish part
+    // (tehas-app/tehas-industry#2803).
+    let mut setup_part = Vec::new();
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
     // restore: every enabled timer and path. A unit
@@ -2434,7 +2531,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.push(
+            setup_part.push(
                 user(&home, "tehas setup", &cmd)?
                     .within(SETUP_BOUND)?
                     .last_line(),
@@ -2493,6 +2590,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     Ok(Parts {
         prepare,
         apply: steps,
+        setup: setup_part,
         finish,
     })
 }
@@ -2848,6 +2946,22 @@ fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Ste
     )?])
 }
 
+/// The create's own plugins call, given to [`apply`] to run once the
+/// instance files are on the machine and before the setup is asked: the
+/// adapter host and the operator must stand when `tehas setup` mints its
+/// token through them (tehas-app/tehas-industry#2803). `ran` records that
+/// the call ended well, so the create's rollback words name exactly what
+/// stands.
+#[derive(Clone, Copy)]
+struct PluginsRun<'a> {
+    dir: &'a Path,
+    tag: &'a str,
+    p: Plugins<'a>,
+    repo: Option<&'a str>,
+    rendered: &'a std::cell::Cell<bool>,
+    ran: &'a std::cell::Cell<bool>,
+}
+
 /// Run the install, keeping the factory's previous files until tehas has
 /// taken the new ones, and putting them back when it does not: tehas reads
 /// the instance on every command, so a refused one left in place stops the
@@ -2858,6 +2972,7 @@ fn apply<R: Runner>(
     m: &Machine<'_>,
     ids: Ids,
     src: &Sources<'_>,
+    plugins: Option<PluginsRun<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     // The client's files went on first ([`client_first`]): a failure
@@ -2890,21 +3005,23 @@ fn apply<R: Runner>(
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(match (run_steps(runner, &restore, say), kept.is_empty()) {
-            (Ok(()), false) => format!(
-                "{e}; the previous files are back in place ({})",
-                kept.join(", ")
-            ),
-            (Ok(()), true) => {
-                format!("{e}; nothing was there before, so the files pushed are removed")
-            }
-            (Err(r), false) => format!(
-                "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
-                kept_on_machine(m.user),
-                m.name
-            ),
-            (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
-        });
+        return Err(put_back(runner, m, &restore, &kept, e, say));
+    }
+    // The create's plugins part stands here: the pushes above have made
+    // the instance directory and put its pointer where the release's
+    // bootstrap looks it up, and the setup has not been asked yet. Run
+    // before the instance exists, the bootstrap finds no instance and
+    // ends green having installed nothing, and the setup is left without
+    // the adapter host it mints its token through
+    // (tehas-app/tehas-industry#2803).
+    if let Some(p) = &plugins {
+        if let Err(e) = plugins_step(runner, m, p, say) {
+            return Err(put_back(runner, m, &restore, &kept, e, say));
+        }
+        p.ran.set(true);
+    }
+    if let Err(e) = run_steps(runner, &parts.setup, say) {
+        return Err(put_back(runner, m, &restore, &kept, e, say));
     }
     run_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
@@ -2912,6 +3029,35 @@ fn apply<R: Runner>(
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
+}
+
+/// The words of a failure of the pushed files, of the create's plugins
+/// part or of the setup: the copies kept before the pushes go back in
+/// place, or the removal of what was pushed is said, with the machine's
+/// own words when the putting back fails too.
+fn put_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    restore: &[Step],
+    kept: &[String],
+    e: String,
+    say: &mut impl FnMut(&str),
+) -> String {
+    match (run_steps(runner, restore, say), kept.is_empty()) {
+        (Ok(()), false) => format!(
+            "{e}; the previous files are back in place ({})",
+            kept.join(", ")
+        ),
+        (Ok(()), true) => {
+            format!("{e}; nothing was there before, so the files pushed are removed")
+        }
+        (Err(r), false) => format!(
+            "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
+            kept_on_machine(m.user),
+            m.name
+        ),
+        (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
+    }
 }
 
 /// The steps of [`apply`], made and its prepare steps run before any file
@@ -3844,10 +3990,13 @@ enum Plugins<'a> {
 /// the word open the install runs it: on the path with the four options;
 /// off it with `--upstream direct` from a release that takes the upstream
 /// and the plain call from one before, which refuses any option of the
-/// upstream's. With the word closed there is no step. A create never runs
-/// it: its installer renders the root's unit itself. What the machine's
-/// `instance.env` says is not asked: a file the factory's user can write
-/// does not decide what root runs.
+/// upstream's. With the word closed there is no step. A create runs it
+/// only on the adapter upstream's path, between the instance files and
+/// `tehas setup`, so the adapter host stands when the setup mints its
+/// token (tehas-app/tehas-industry#2803); off that path a create runs
+/// none of it: its installer renders the root's unit itself. What the
+/// machine's own record of the setting says is not asked: a file the
+/// factory's user can write does not decide what root runs.
 fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
     match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
@@ -3871,6 +4020,34 @@ const WORK_TEMPLATE: &str = "/root/tehas-plugins.XXXXXXXXXX";
 const WORK_SH: &str = "w=$1; shift; \
     [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
     { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The `mktemp` template of the directory the installer stages its unpack
+/// in, and so the one name of that place: the installer's own `mktemp`
+/// takes it from `TMPDIR` (tehas-app/tehas-industry#2796). Not root's
+/// home: the release's `bootstrap.sh` runs the user's part as the
+/// factory's login user from the staged tree, and that user cannot
+/// traverse a directory of root's alone, which the release directory
+/// provably is. Not `/run` either: images commonly mount it noexec, while
+/// `bootstrap.sh` is run from the staged tree. `/var/lib` is root's,
+/// written by root alone, and mounted to run from on every image.
+const STAGE_TEMPLATE: &str = "/var/lib/tehas-stage.XXXXXXXXXX";
+
+/// The check of the staging directory, `$1`, and of each of its parents
+/// after it, which the caller gives as the whole chain of
+/// [`parent_chain`]: the directory is root's with mode EXACTLY 0755, each
+/// parent root's and written by root alone, none of them a link. The one
+/// thing this differs from [`WORK_SH`] on is the mode of the directory
+/// itself: root still writes it and its parents alone, but the factory's
+/// login user must read and traverse it, because its own part of the
+/// release's bootstrap runs from the tree staged inside it
+/// (tehas-app/tehas-industry#2796).
+const STAGE_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)\" ] || \
+    { echo \"$w is not a directory of root's open to the machine\" >&2; exit 1; }; \
     for d in \"$@\"; do \
     [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
     { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
@@ -3910,9 +4087,43 @@ fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every parent of a directory of `template`'s shape, nearest first, up
+/// to and including `/`: the template stripped of its last path segment,
+/// then that parent stripped of its own, again and again. The check of
+/// the staging takes the whole chain, so deepening the template can only
+/// ever add a parent to the check, never silently leave one out — the
+/// chain of the `/var/lib` staging must reach `/var` too
+/// (tehas-app/tehas-industry#2796).
+fn parent_chain(template: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut rest = template;
+    while let Some((parent, _)) = rest.rsplit_once('/') {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        if chain.last().is_some_and(|last| last == parent) {
+            break;
+        }
+        chain.push(parent.to_owned());
+        rest = parent;
+    }
+    chain
+}
+
 /// The plugins call of the release `tag` unpacked in `work`, for `user`,
-/// each value one argument.
-fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> Vec<String> {
+/// each value one argument. `repo` names the instance's repository: the
+/// adapter host unit that would otherwise carry it is what this very call
+/// exists to make, and an instance coming from 2.0 has none either, so
+/// `plugin_plan` refuses the call without the repository in every mode,
+/// upstream or not (tehas-app/tehas-industry#2803). A release that takes
+/// the option is given it, whoever the upstream is; one before the option
+/// refuses it with 64 and is given none, which is the caller's
+/// [`takes_repo`] tie to the tag.
+fn plugins_argv<'a>(
+    work: &'a str,
+    tag: &str,
+    user: &'a str,
+    p: Plugins<'a>,
+    repo: Option<&str>,
+) -> Vec<String> {
     let mut argv = vec![
         format!("{work}/tehas-{tag}/bootstrap.sh"),
         "plugins".to_owned(),
@@ -3923,25 +4134,34 @@ fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> 
         Plugins::Direct => argv.extend(["--upstream".to_owned(), "direct".to_owned()]),
         Plugins::Plain => {}
     }
+    if let Some(repo) = repo {
+        argv.extend(["--repo".to_owned(), repo.to_owned()]);
+    }
     argv
 }
 
 /// The upgrade's root step (decision 1311): root makes a fresh work
 /// directory, checks it and its parents are root's alone, takes the
-/// checked tarball of `tag` from `dir` into it as root's, unpacks it there
-/// and runs that release's `bootstrap.sh plugins` with `p`'s options. The
-/// directory is removed whether the step succeeds or not. `rendered` is set
-/// once the plugins call succeeded, so a removal that fails after it still
-/// counts the unit as rendered.
+/// checked tarball of the call's tag from its directory into it as
+/// root's, unpacks it there and runs that release's `bootstrap.sh
+/// plugins` with the call's options and repository ([`plugins_argv`]).
+/// The directory is removed whether the step succeeds or not. The call's
+/// `rendered` marker is set once the plugins call succeeded, so a
+/// removal that fails after it still counts the unit as rendered.
 fn plugins_step<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    dir: &Path,
-    tag: &str,
-    p: Plugins<'_>,
-    rendered: &mut bool,
+    call: &PluginsRun<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let PluginsRun {
+        dir,
+        tag,
+        p,
+        repo,
+        rendered,
+        ran: _,
+    } = *call;
     let made = "make the root step's work directory";
     say(made);
     let ran = m
@@ -3969,7 +4189,7 @@ fn plugins_step<R: Runner>(
     };
     let tarball = crate::layout::tehas_tarball(tag);
     let release = format!("tehas-{tag}");
-    let argv = plugins_argv(&work, tag, m.user, p);
+    let argv = plugins_argv(&work, tag, m.user, p, repo);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let steps = (|| {
         Ok::<_, String>(vec![
@@ -3995,7 +4215,7 @@ fn plugins_step<R: Runner>(
         ])
     })();
     let done = steps.and_then(|steps| run_steps(runner, &steps, say));
-    *rendered = done.is_ok();
+    rendered.set(done.is_ok());
     let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
         .and_then(|step| run_steps(runner, &[step], say));
     match (done, removed) {
@@ -4251,6 +4471,28 @@ fn takes_upstream(release: &str) -> bool {
         _ => false,
     }
 }
+
+/// The first tehas release whose plugins part takes the instance's
+/// repository as an option of its own: the option first answers in
+/// tag `v2.1.0-beta.3` on the factory's own way up. The script of
+/// `v2.1.0-beta.2` still reads `do_plugins() { # <user> [--move <id>
+/// <path>]` and refuses the option with 64, while beta.3's usage names
+/// `[--repo <owner/name>]` and its reader takes it. A tag that parses as
+/// no release answers false, keeping such a call option-free like the
+/// plain one.
+fn takes_repo(release: &str) -> bool {
+    match (
+        queue::milestone::Tag::parse(release),
+        queue::milestone::Tag::parse(REPO_OPTION_SINCE),
+    ) {
+        (Some(release), Some(since)) => release >= since,
+        _ => false,
+    }
+}
+
+/// The tag [`takes_repo`] measures against, named in the words of its
+/// own comment: the first release whose script reads the option.
+const REPO_OPTION_SINCE: &str = "v2.1.0-beta.3";
 
 /// The most bytes of the machine tree's `./bootstrap.sh` the question of
 /// the direct option reads: 1 MiB, ample for a file far below it (89085
@@ -4628,7 +4870,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say)
+            apply(runner, &m, ids, &src, None, say)
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given. The release's console checks each
@@ -4686,6 +4928,34 @@ pub fn install<R: Runner>(
                     f.tag
                 ));
             }
+            // The repository the plugins call is given, from the HOST's
+            // settings of the factory ([`settings::Factory::repo`]): never
+            // what the machine's own record of the setting says, a file
+            // the factory's user can write (the demand of the comment on
+            // [`plugins_due`]).
+            // The adapter host unit that would otherwise carry it is what
+            // the call exists to make, and an instance coming from 2.0 has
+            // none either, so the script's `plugin_plan` refuses the call
+            // without a repository in every mode, upstream or not
+            // (tehas-app/tehas-industry#2803). A release that takes the
+            // option is given it wherever its call runs; one before the
+            // option refuses it with 64 and is given none
+            // ([`takes_repo`]). A factory whose settings name none is
+            // refused here, with its name, before anything is pushed.
+            let on_path = upstream.is_some() && takes_upstream(&f.tag);
+            let runs = if upgrade { plugins.is_some() } else { on_path };
+            let repo = if runs && takes_repo(&f.tag) {
+                if f.repo.trim().is_empty() {
+                    return Err(format!(
+                        "{name}: its settings name no TEHAS_REPO, so the plugins call of \
+                         release {} cannot be given the instance's repository",
+                        f.tag
+                    ));
+                }
+                Some(f.repo.as_str())
+            } else {
+                None
+            };
             // The create's own copy of the release, fetched and checked
             // here over the bytes as they were downloaded: its sum, its
             // signature and the installer taken out of it. The installer
@@ -4721,40 +4991,57 @@ pub fn install<R: Runner>(
             // Once the root step succeeded, the root's unit carries what
             // the release rendered, and a later failure puts back the files
             // and the lines but not the unit: the error says so.
-            let mut rendered = false;
+            let rendered = std::cell::Cell::new(false);
+            let plugins_ran = std::cell::Cell::new(false);
             // On the upstream's path the create runs the release's plugins
-            // part itself, which the installer's bootstrap work leaves out:
-            // with no adapter host and no operator standing, `tehas setup`
-            // has no host to mint its token through, and the first create
-            // of such a factory always stops at the product clone
-            // (tehas-app/tehas-industry#2803). The call is the upgrade's
-            // own, proven shape: plugins_step unpacks a fresh root's own
-            // copy of the release this run fetched and checked, checks it
-            // root's alone and removes it after, with the upstream values
-            // the run already derives for the factory. Off that path
-            // nothing changes: the filter leaves every plain create as it
-            // was, its plugins_due or none.
-            let on_path = upstream.is_some() && takes_upstream(&f.tag);
-            let mut plugins_ran = false;
+            // part itself, which the installer's bootstrap work leaves out,
+            // and it runs inside the apply below: the pushes there make the
+            // instance directory and put its pointer where that bootstrap
+            // looks it up, so a plugins part run before them found no
+            // instance at all and ended green having installed nothing, and
+            // `tehas setup` was left with no adapter host to mint its token
+            // through (tehas-app/tehas-industry#2803). The call is the
+            // upgrade's own, proven shape: plugins_step unpacks a fresh
+            // root's own copy of the release this run fetched and checked,
+            // checks it root's alone and removes it after, with the
+            // upstream values the run already derives for the factory. Off
+            // that path nothing changes: the filter leaves every plain
+            // create as it was, its plugins_due or none, and a failure of
+            // the part puts the pushed files back as a failure of the
+            // pushes themselves does.
+            let plugins_run = if upgrade {
+                None
+            } else {
+                plugins.filter(|_| on_path).map(|p| PluginsRun {
+                    dir,
+                    tag: &f.tag,
+                    p,
+                    repo,
+                    rendered: &rendered,
+                    ran: &plugins_ran,
+                })
+            };
             let ready = (|| {
                 if upgrade {
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
+                        plugins_step(
+                            runner,
+                            &m,
+                            &PluginsRun {
+                                dir,
+                                tag: &f.tag,
+                                p,
+                                repo,
+                                rendered: &rendered,
+                                ran: &plugins_ran,
+                            },
+                            say,
+                        )?;
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
-                    // With the installer done and before the user manager
-                    // runs again, before the ids are asked and before
-                    // `tehas setup`: the adapter host must answer when the
-                    // setup mints its token through it, and the user's
-                    // units of the plugins part take their groups from the
-                    // manager that runs after them (#2682).
-                    if let Some(p) = plugins.filter(|_| on_path) {
-                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
-                        plugins_ran = true;
-                    }
                 }
                 if first {
                     // The release's installer, or on an upgrade the root
@@ -4777,13 +5064,13 @@ pub fn install<R: Runner>(
                 Ok(ids)
             })();
             let after_root = |e: String| {
-                if rendered {
+                if rendered.get() {
                     // What the create's own plugins call installed stands
                     // with the unit it rendered until a run puts it right:
                     // the words say exactly what is left, so a stopped
                     // create never hides an adapter host and an operator
                     // nobody asked for (tehas-app/tehas-industry#2803).
-                    let left = if plugins_ran {
+                    let left = if plugins_ran.get() {
                         ", and the plugins part has left the adapter host and the operator installed, with their units"
                     } else {
                         ""
@@ -4831,7 +5118,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say).map_err(after_root)
+            apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)
         }
     }
 }
@@ -5182,9 +5469,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
-        trusted_tehas_keys, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
+        WORK_SH, WORK_TEMPLATE, is_plain_path, named_work_dirs, parent_chain, plugins_argv,
+        plugins_due, takes_repo, trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -5212,7 +5499,7 @@ mod tests {
     #[test]
     fn each_create_or_upgrade_gets_its_plugins_call() {
         let u = upstream();
-        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p).join(" ");
+        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p, None).join(" ");
         let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
         for (open, takes) in [(false, true), (true, true)] {
             let p = plugins_due(open, Some(&u), takes).unwrap();
@@ -5224,7 +5511,7 @@ mod tests {
                      --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
                 )
             );
-            let one = plugins_argv("/w", "v9.0.0", "tehas", p);
+            let one = plugins_argv("/w", "v9.0.0", "tehas", p, None);
             assert_eq!(one[6], "aa bb", "the pins are one argument");
         }
         let direct = plugins_due(true, None, true).unwrap();
@@ -5235,6 +5522,173 @@ mod tests {
         for takes in [true, false] {
             assert!(plugins_due(false, None, takes).is_none());
         }
+    }
+
+    /// The repository rides the plugins call in every mode, last of the
+    /// options: the factory's `plugin_plan` asks for the instance's
+    /// repository before it looks at the upstream at all, and refuses on
+    /// a machine whose instance has no installed unit to read one from,
+    /// upstream or plain alike (tehas-app/tehas-industry#2803). `None`
+    /// is the release before the option: it must leave no `--repo`
+    /// behind, for that reader exits 64 on an option it does not know.
+    #[test]
+    fn the_plugins_call_carries_the_repository_in_every_mode() {
+        let u = upstream();
+        for p in [
+            plugins_due(true, Some(&u), true).unwrap(),
+            plugins_due(true, None, true).unwrap(),
+            plugins_due(true, None, false).unwrap(),
+        ] {
+            let with = plugins_argv("/w", "v9.0.0", "tehas", p, Some("acme/web"));
+            assert_eq!(&with[with.len() - 2..], ["--repo", "acme/web"], "{with:?}");
+            let without = plugins_argv("/w", "v9.0.0", "tehas", p, None);
+            assert_eq!(without.len(), with.len() - 2, "{with:?}");
+            assert!(!without.iter().any(|a| a == "--repo"), "{without:?}");
+        }
+    }
+
+    /// The option joined the factory's bootstrap between beta.2 and
+    /// beta.3: beta.2's script prints a plugins usage that stops at
+    /// `--move` and exits 64 on the option, beta.3's names it. A name
+    /// that parses as no release takes nothing, so an odd tag is given
+    /// a plain call rather than one its script would refuse with 64.
+    #[test]
+    fn the_repository_option_is_given_only_to_a_release_that_takes_it() {
+        assert!(
+            takes_repo("v2.1.0-beta.3"),
+            "the tag its option first stood under"
+        );
+        assert!(takes_repo("v2.1.0-beta.6"), "the kit's own tag");
+        assert!(takes_repo("v2.31.0"), "far up the line");
+        assert!(
+            !takes_repo("v2.1.0-beta.2"),
+            "its bootstrap knows no --repo: its usage stops at --move"
+        );
+        assert!(!takes_repo("v2.1.0-alpha.1"));
+        assert!(!takes_repo("v2.0.0"));
+        assert!(
+            !takes_repo("not a tag"),
+            "a name that parses as no tag takes nothing"
+        );
+    }
+
+    /// The argv the create builds meets the factory's own option reader,
+    /// never a stand-in: the vendored bootstrap.sh takes the whole
+    /// plugins call, the repository beside the upstream options, and
+    /// gets as far as its own demand to be root (exit 1, its root
+    /// words); it refuses an option it does not know, and the
+    /// repository set twice, with 64 and its usage. And the reader from
+    /// before the upstream options — the older fixture staged in a
+    /// folder with the versions file its top line sources — takes
+    /// `--repo` yet refuses `--upstream` with 64, which is why each
+    /// option is tied to its own tag ([`takes_repo`],
+    /// [`super::takes_upstream`]). The two calls that must stand are
+    /// built by [`plugins_argv`] itself, so each reader parses what the
+    /// create builds, not a copy a test keeps; the literals stay for
+    /// the refusals, which the maker never builds.
+    #[test]
+    fn the_vendored_reader_takes_the_repository_beside_the_upstream() {
+        let vendored = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/tehas/bootstrap.sh"
+        );
+        let pin_a = "a".repeat(64);
+        let pin_b = "b".repeat(64);
+        let u = Upstream {
+            lines: [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+                format!("TEHAS_ADAPTER_UPSTREAM_SPKI={pin_a} {pin_b}"),
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem".to_owned(),
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
+            ],
+            cert: Vec::new(),
+            key: Vec::new(),
+        };
+        let run = |script: &str, argv: &[&str]| -> (i32, String) {
+            let out = Command::new("bash")
+                .arg(script)
+                .args(argv)
+                .output()
+                .expect("bash runs the bootstrap");
+            (
+                out.status.code().expect("the run ends"),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        let made = plugins_argv(
+            "/root/tehas-plugins.a",
+            "v9.9.9",
+            "tehas",
+            Plugins::Upstream(&u),
+            Some("acme/web"),
+        );
+        let argv: Vec<&str> = made.iter().skip(1).map(String::as_str).collect();
+        let (code, err) = run(vendored, &argv);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("the plugins part must run as root"),
+            "the whole call, repository beside the upstream, parses and stands at the \
+             root demand: {err}"
+        );
+        let (code, err) = run(vendored, &["plugins", "tehas", "--repository", "acme/web"]);
+        assert_eq!(code, 64, "{err}");
+        assert!(err.contains("usage: sudo ./bootstrap.sh plugins"), "{err}");
+        let (code, err) = run(
+            vendored,
+            &["plugins", "tehas", "--repo", "a/b", "--repo", "c/d"],
+        );
+        assert_eq!(code, 64, "the repository is taken once: {err}");
+        // The reader from before the upstream options lives in a folder
+        // of its own: the fixture holds bootstrap.sh alone, so the
+        // versions file its top line sources is staged beside it, the
+        // six pins the loop above the parts demands of it.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("tehas-plugins-reader-{nonce}"));
+        std::fs::create_dir_all(dir.join("host")).expect("the staging folder stands");
+        let stub = "PI_VERSION=9.9.9\nPI_LOCK_SHA256=a\nCTX7_VERSION=9.9.9\n\
+                    CTX7_LOCK_SHA256=b\nPARALLEL_CLI_VERSION=9.9.9\nPARALLEL_CLI_LOCK_SHA256=c\n";
+        std::fs::write(dir.join("host/versions.env"), stub).unwrap();
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/factory-bootstrap/pre-part-e/bootstrap.sh"
+        );
+        let staged = dir.join("bootstrap.sh");
+        std::fs::write(&staged, std::fs::read(fixture).expect("the fixture reads")).unwrap();
+        let staged = staged.to_str().expect("a path bash can take");
+        let made = plugins_argv(
+            "/root/tehas-plugins.a",
+            "v9.9.9",
+            "tehas",
+            Plugins::Plain,
+            Some("acme/web"),
+        );
+        let argv: Vec<&str> = made.iter().skip(1).map(String::as_str).collect();
+        let (code, err) = run(staged, &argv);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("the plugins part must run as root"),
+            "the older reader takes the repository: {err}"
+        );
+        let (code, err) = run(
+            staged,
+            &[
+                "plugins",
+                "tehas",
+                "--repo",
+                "acme/web",
+                "--upstream",
+                "direct",
+            ],
+        );
+        assert_eq!(code, 64, "{err}");
+        assert!(
+            err.contains("usage: sudo ./bootstrap.sh plugins"),
+            "the older reader refuses the upstream options: {err}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Of an answer `work_dir` refuses, only the words of the template's
@@ -5367,6 +5821,31 @@ mod tests {
         assert!(ok, "{said}");
         assert!(work.join("tehas-v9/bootstrap.sh").is_file());
         assert!(!work.join("other").exists());
+    }
+
+    /// The chain of a template is its whole way up, nearest parent first,
+    /// ending at `/`: the staging check is given every directory above
+    /// the fresh one, so a deeper template adds parents to the check and
+    /// none is ever silently left out. The staging's own chain names
+    /// `/var` beside `/var/lib`, and the work directory's agrees with the
+    /// two arguments that check has always taken.
+    #[test]
+    fn the_parent_chain_walks_a_template_up_to_the_root() {
+        assert_eq!(parent_chain(STAGE_TEMPLATE), ["/var/lib", "/var", "/"]);
+        assert_eq!(
+            parent_chain("/var/lib/tehas-stage.X"),
+            ["/var/lib", "/var", "/"]
+        );
+        assert_eq!(
+            parent_chain("/srv/app/data/run.X"),
+            ["/srv/app/data", "/srv/app", "/srv", "/"]
+        );
+        assert_eq!(parent_chain("/root/tehas-release.X"), ["/root", "/"]);
+        assert_eq!(parent_chain("/x"), ["/"]);
+        assert!(
+            parent_chain("without-a-parent").is_empty(),
+            "no parent to walk"
+        );
     }
 
     /// The check of the work directory, run for real, refuses one that is
