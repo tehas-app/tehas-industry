@@ -10,15 +10,11 @@ use std::sync::{Arc, Mutex};
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    Reach, ambient_token, download_release, is_public, release_files_if_any,
-    stranger_facts,
+    Reach, ambient_token, download_release, is_public, release_files_if_any, stranger_facts,
 };
 use tehas_ports::fake::{FakeSite, Fault, Faulty, MemoryTokens, Op, World};
-use tehas_ports::{
-    Actor, Body, Caller, NewRelease, Scope as PortScope, Site, TagName,
-};
+use tehas_ports::{Actor, Body, Caller, NewRelease, Scope as PortScope, Site, TagName};
 use testing::TestDir;
-
 
 /// Runs nothing; its code host is `world`, whose site keeps the tokens it
 /// mints in `tokens`.
