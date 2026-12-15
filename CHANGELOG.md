@@ -4,12 +4,30 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.2.0-alpha.1 (2026-12-14)
+## v2.3.0-alpha.1 (2026-12-14)
 
-The first 2.2 alpha, cut from v2.1.0-beta.5 to prepare 2.2's work: it carries the 2.1 line as at v2.1.0-beta.5 and only these two changes, and is brought up to date with v2.1.0 when that final is out. Like a beta, it goes on a test host only, named by its tag.
+Tagged first as v2.2.0-alpha.1: v2.2.0 became the release that takes GitHub out of the cores, and this work moved to 2.3.
+
+The first alpha of the line, cut from v2.1.0-beta.5: it carries the 2.1 line as at v2.1.0-beta.5 and only these two changes, and is brought up to date with v2.1.0 when that final is out. Like a beta, it goes on a test host only, named by its tag.
 
 - The repository follows tehas-standard std5 (`.tehas/tehas.toml`, `version = "std5"`) with std5's architecture script; std5's three checks join `.tehas/architecture.toml`: `kit-dom-outside-render` at 44 (four workshop pages draw by hand; tehas-app/tehas-industry#2374 moves them), `model-imports` and `model-property-test` at 0.
 - The repository keeps jigs (tehas-standard std5 repository.md §10): `.tehas/jigs/jigs.toml` names the standard's jigs, binary, contract, feature, record, port and jig, and `tehas-jig check` (tehas-jig 0.4.0) holds what they write to their specs. No product code changes. (tehas-app/tehas-industry#2761)
+
+## v2.1.0-rc.1 (2026-12-14)
+
+The first release candidate of the 2.1 line, the code reduction and cleanup one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.1`), since `latest` never points at a pre-release. An rc carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-beta.6.
+
+- The workspace lints name the verifier's build flag as expected, so the lint gates pass with the control module's proof harnesses on the line (tehas-app/tehas-industry#2765).
+- A host that runs Obeya on 2.0 upgrades to this candidate by the deploy guide's manual path: take 2.0's Obeya names out of the settings by hand, upgrade, then write them back in 2.1's names. The automatic carry of those names is in the code but does not yet run when a 2.0 program drives the upgrade; it follows in a later candidate (tehas-app/tehas-industry#2335).
+- The repository stops linking three of its own skills for one agent tool (tehas-app/tehas-industry#2770).
+- The three scheduler laws are proved over plain values: each decision moved into a function over booleans, one small count and a choice, and the verifier reasons about every shape of those arguments (tehas-app/tehas-industry#2773).
+- Two trims shed code nothing read: the GitHub testing fake lost a pair of hands no one turned, and a wire status row the question no one asked (tehas-app/tehas-industry#2774, tehas-app/tehas-industry#2775).
+
+## v2.1.0-beta.6 (2026-12-14)
+
+The sixth 2.1 beta, the feature complete one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.6`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-beta.5.
+
+- The vendored tehas kit moves to the factory's signed tehas v2.1.0-beta.6 release (tehas-app/tehas-industry#2764), whose feature words still list `adapter-upstream`: a create or an upgrade of a factory on 2.1 writes the upstream pair and no App key, and a factory below the kit's tag stays on the App key path, each proven on the kit's own words. The deploy guide and the contract name the factory release a host needs on the path before the client file rules.
 
 ## v2.1.0-beta.5 (2026-12-14)
 

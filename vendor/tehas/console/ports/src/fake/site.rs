@@ -1296,6 +1296,7 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
         marks_held,
         target,
         author: item.author.clone(),
+        author_relation: s.relation_of(item.author.as_ref()),
         parent_stable_id,
         created: item.created,
         updated: item.updated,

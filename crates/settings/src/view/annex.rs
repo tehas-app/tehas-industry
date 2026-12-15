@@ -347,7 +347,7 @@ const RETIRED_SINCE: &str = "2.1";
 /// back in 2.1's names. Each sentence of [retired] ends with it, as 2.0's
 /// `industry upgrade` relays them from 2.1's check; the docs test holds
 /// the heading to the guide.
-const GUIDE_FROM_2_0: &str = "Obeya from 2.0";
+pub(crate) const GUIDE_FROM_2_0: &str = "Obeya from 2.0";
 
 /// The sentences for 2.0's names of Obeya's settings that `text` still
 /// holds, one per name: `[obeya]` (its `.limits` and `.release` are

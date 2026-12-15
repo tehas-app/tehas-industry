@@ -312,11 +312,6 @@ impl AdapterRow {
             ..Default::default()
         }
     }
-
-    /// Whether the loop has never asked this factory.
-    pub fn is_not_asked(&self) -> bool {
-        self.read == AdapterRead::NotAsked
-    }
 }
 
 /// The most of a reason an adapter row keeps, in characters: the cap

@@ -70,6 +70,9 @@ pub(crate) struct ItemRec {
     pub blockers: Vec<Item>,
     pub assignees: Vec<Account>,
     pub mentioned_by: Vec<ChangeNo>,
+    /// The tickets this one names in its text, as its site's reader
+    /// would read a mention of them: the record of `Filter.mention`.
+    pub mentions: Vec<TicketKey>,
     pub attachments: Vec<(Attachment, Vec<u8>)>,
 }
 
@@ -922,6 +925,7 @@ impl State {
             blockers: Vec::new(),
             assignees: Vec::new(),
             mentioned_by: Vec::new(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
         });
         self.items.len() - 1

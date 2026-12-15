@@ -291,6 +291,99 @@ pub mod tickets {
         })
     }
 
+    /// `Filter.blocker` takes the tickets that wait on the named one: the
+    /// items that ticket blocks. These are exactly the tickets whose own
+    /// `blockers` read holds the named ticket, the whole list in list
+    /// order. The fixture holds `key` blocking at least one of the other
+    /// tickets within `bound`, and one ticket that waits on nothing.
+    pub fn blocker_takes_the_tickets_it_blocks(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        bound: Bound,
+    ) -> Law {
+        const LAW: &str = "tickets::blocker_takes_the_tickets_it_blocks";
+        let every = got(LAW, "every ticket", h.list(&Filter::default(), bound))?.into_items();
+        let on = crate::Ref::Here(crate::Item::Ticket(key.clone()));
+        let mut want = Vec::new();
+        for d in &every {
+            let blockers = got(LAW, "the blockers", h.blockers(&d.key))?.into_items();
+            if blockers.iter().any(|b| b.on == on) {
+                want.push(d.key.clone());
+            }
+        }
+        let one = Filter {
+            blocker: Some(key.clone()),
+            ..Filter::default()
+        };
+        let have: Vec<_> = got(LAW, "the blocker list", h.list(&one, bound))?
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        hold(have == want, LAW, || {
+            format!("the blocker took {have:?}, the blockers' lists {want:?}")
+        })
+    }
+
+    /// `Filter.part` takes the tickets that are parts of the named one:
+    /// exactly the digests whose `parent` names it, the whole list in
+    /// list order. The fixture holds `key` with at least one part within
+    /// `bound`, and one ticket that is a part of nothing.
+    pub fn part_takes_the_parts_of_it(h: &mut dyn Tickets, key: &TicketKey, bound: Bound) -> Law {
+        const LAW: &str = "tickets::part_takes_the_parts_of_it";
+        let every = got(LAW, "every ticket", h.list(&Filter::default(), bound))?.into_items();
+        let parent = crate::Ref::Here(key.clone());
+        let want: Vec<_> = every
+            .iter()
+            .filter(|d| d.parent == Some(parent.clone()))
+            .map(|d| d.key.clone())
+            .collect();
+        let one = Filter {
+            part: Some(key.clone()),
+            ..Filter::default()
+        };
+        let have: Vec<_> = got(LAW, "the part list", h.list(&one, bound))?
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        hold(have == want, LAW, || {
+            format!("the part took {have:?}, the parents say {want:?}")
+        })
+    }
+
+    /// `Filter.mention` takes the tickets whose text names the ticket:
+    /// exactly the tickets the site reads as mentioning it, the whole
+    /// list in list order. The fixture holds `key` mentioned by exactly
+    /// `mentions` among its tickets within `bound`, and one ticket whose
+    /// text names nothing.
+    pub fn mention_takes_the_tickets_that_mention_it(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        mentions: &[TicketKey],
+        bound: Bound,
+    ) -> Law {
+        const LAW: &str = "tickets::mention_takes_the_tickets_that_mention_it";
+        let every = got(LAW, "every ticket", h.list(&Filter::default(), bound))?.into_items();
+        let want: Vec<_> = every
+            .iter()
+            .map(|d| d.key.clone())
+            .filter(|k| mentions.contains(k))
+            .collect();
+        let one = Filter {
+            mention: Some(key.clone()),
+            ..Filter::default()
+        };
+        let have: Vec<_> = got(LAW, "the mention list", h.list(&one, bound))?
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        hold(have == want, LAW, || {
+            format!("the mention took {have:?}, the fixture names {want:?}")
+        })
+    }
+
     /// `marks` names each mark once, each with an id of its own, and a mark
     /// put on through the port is read back in the history with that id,
     /// or with none where the site gives none. The fixture's ticket is open
@@ -658,11 +751,12 @@ pub mod tickets {
     /// does, with the closer its `Ticket.closer` gives, None while it is
     /// open. The fixture holds `keys`, closed and open. The fields a
     /// read answers only when it knows them (`stable_id`, `url`,
-    /// `parent_stable_id`) are absent when unknown, so one read may
-    /// answer None where another knows the value: here each of them
-    /// passes when either read leaves it absent, and breaks the law when
-    /// both answer it and the answers differ. Every other field compares
-    /// exactly.
+    /// `parent_stable_id`, and the author's standing, which a read answers
+    /// only where its document asks the site for the word) are absent when
+    /// unknown, so one read may answer None where another knows the value:
+    /// here each of them passes when either read leaves it absent, and
+    /// breaks the law when both answer it and the answers differ. Every
+    /// other field compares exactly.
     pub fn several_carries_each_closer(h: &mut dyn Tickets, keys: &[TicketKey]) -> Law {
         const LAW: &str = "tickets::several_carries_each_closer";
         let plain = h.several(keys);
@@ -683,11 +777,13 @@ pub mod tickets {
             }
             let known = agree(&d.stable_id, &digest.stable_id)
                 && agree(&d.url, &digest.url)
-                && agree(&d.parent_stable_id, &digest.parent_stable_id);
+                && agree(&d.parent_stable_id, &digest.parent_stable_id)
+                && agree(&d.author_relation, &digest.author_relation);
             let rest = |mut x: TicketDigest| {
                 x.stable_id = None;
                 x.url = None;
                 x.parent_stable_id = None;
+                x.author_relation = None;
                 x
             };
             hold(known && rest(d) == rest(digest), LAW, || {

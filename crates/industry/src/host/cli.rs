@@ -725,10 +725,27 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
         }
     }
     let given = dir?;
-    // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
-    // so the check never writes the settings it is given.
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let scratch = match check_scratch(&status, &Layout::system()) {
+    check_settings_on(&status, &Layout::system(), &given, secrets.as_deref())
+}
+
+/// `check_settings` with the process `status` and the host `l` given,
+/// public for the wiring test: a written status and a temporary layout
+/// stand for the root run that judges the upgrade's copy, without one.
+///
+/// A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
+/// so the check never writes the settings it is given. The one tree this
+/// check carries is the copy the upgrade made in root's folder: it is the
+/// upgrade's own to carry, and carrying it carries the checkout too, so
+/// every part of the new release reads what this check judged (#2335).
+pub fn check_settings_on(
+    status: &str,
+    l: &Layout,
+    given: &Path,
+    secrets: Option<&Path>,
+) -> Option<ExitCode> {
+    let upgrading = check_carries(status, l, given);
+    let scratch = match check_scratch(status, l) {
         Ok(scratch) => scratch,
         Err(e) => {
             say(&e);
@@ -738,7 +755,7 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     // Root's copy has a lock of its own, taken before the copy is made and
     // held while the check runs: a load as root leaves the copy while it is
     // held, and clears it once a killed check has let go (#2357).
-    let _held = if is_root(&status) {
+    let _held = if is_root(status) {
         match check_lock(&scratch) {
             Ok(held) => Some(held),
             Err(e) => {
@@ -750,9 +767,71 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
         None
     };
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = check_rewritten(&given, &scratch, secrets.as_deref());
+    let checked = check_rewritten(given, &scratch, secrets, upgrading);
     let _ = std::fs::remove_dir_all(&scratch);
+    // The copy passed every gate: now the checkout loses 2.0's names for
+    // Obeya too, so the settings the new release reads after the swap are
+    // the ones judged here. A checkout whose carried form would load
+    // nothing is refused with nothing written.
+    if upgrading
+        && checked.is_some_and(|c| c == ExitCode::SUCCESS)
+        && let Err(e) = carry_checkout(status, l)
+    {
+        say(&e);
+        return code(78);
+    }
     checked
+}
+
+/// Whether `industry settings check --repo DIR`, as the process `status`
+/// describes it on the host `l`, is judging the settings copy that
+/// `industry upgrade` made in root's own folder: the upgrade's copy is the
+/// tree this check carries (#2335). Only root's run on the host sees it:
+/// the copy is in a folder of root's alone, and a 1.0.x upgrade points the
+/// check at the checkout itself, never here.
+pub fn check_carries(status: &str, l: &Layout, given: &Path) -> bool {
+    is_root(status) && given == l.upgrade().join("settings")
+}
+
+/// The host's settings checkout carried to the form 2.0 and 2.1 both read
+/// ([`settings::copy_carried`], #2335), by the check of the upgrade's own
+/// copy: read on a copy of root's folder, loaded there, and only then
+/// written back into the checkout, where nothing but the taken-out names
+/// changed. A checkout whose carried form loads nothing, or a file put in
+/// another's place since the copy, is refused with nothing written. Each
+/// change is said with the lines it took quoted, as the upgrade says its
+/// rewrite.
+pub fn carry_checkout(status: &str, l: &Layout) -> Result<(), String> {
+    if !is_root(status) {
+        return Err("only root's check of the upgrade's copy carries the settings".to_owned());
+    }
+    let a = provision::layout::load(l)?.ok_or("init has not run on this host".to_owned())?;
+    let dir = industry_host::settings_dir(l, &a);
+    let folder = l
+        .upgrade()
+        .join(format!("industry-settings-carry-{}", std::process::id()));
+    upgrade::root_only(&l.upgrade())?;
+    let _ = std::fs::remove_dir_all(&folder);
+    let carried = match settings::copy_carried(&dir, &folder) {
+        Ok(carried) => carried,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            return Err(format!("carrying the settings in {}: {e}", dir.display()));
+        }
+    };
+    let written = match settings::load(&folder) {
+        Ok(loaded) => {
+            let _ = loaded;
+            carried.write_in(&dir)
+        }
+        Err(problems) => Err(problems.to_string()),
+    };
+    let _ = std::fs::remove_dir_all(&folder);
+    written.map_err(|e| format!("carrying the settings in {}: {e}", dir.display()))?;
+    for change in &carried.changes {
+        say(&format!("industry upgrade carries {change}"));
+    }
+    Ok(())
 }
 
 /// The lock of the settings check's copy in root's folder, taken: the
@@ -876,8 +955,22 @@ pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
-fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
-    match settings::copy(given, dir, true) {
+/// Judge the settings in `given` on a copy under `dir`: rewritten, and,
+/// when `carry`, with 2.0's names for Obeya taken out of the copy too
+/// ([`settings::copy_carried`], #2335), which is how the check of the
+/// upgrade's own copy judges it.
+fn check_rewritten(
+    given: &Path,
+    dir: &Path,
+    secrets: Option<&Path>,
+    carry: bool,
+) -> Option<ExitCode> {
+    let copied = if carry {
+        settings::copy_carried(given, dir).map(Some)
+    } else {
+        settings::copy(given, dir, true)
+    };
+    match copied {
         Ok(rewrite) => rewrite
             .iter()
             .flat_map(|r| &r.changes)
@@ -1508,7 +1601,7 @@ mod tests {
         std::fs::create_dir_all(&secrets).unwrap();
         HOST.with(|h| *h.borrow_mut() = Some(l));
         SAID.with(|s| s.borrow_mut().clear());
-        let code = check_rewritten(&given, &dir, Some(&secrets));
+        let code = check_rewritten(&given, &dir, Some(&secrets), false);
         HOST.with(|h| *h.borrow_mut() = None);
         (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
     }
@@ -1682,5 +1775,123 @@ mod tests {
         assert_eq!(inode(&lock), before, "the lock was made again");
         drop(held);
         assert!(!lock.exists());
+    }
+
+    /// The tree at the gate's Obeya fixture, copied whole.
+    fn copy_obeya_tree(to: &Path) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), &t).unwrap();
+                }
+            }
+        }
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../settings/tests/fixtures/obeya-from-2.0/on-2.0"),
+            to,
+        );
+    }
+
+    /// A host with its answers kept, its checkout holding the gate's 2.0
+    /// Obeya tree, and the copy the upgrade made beside it in root's
+    /// folder: the tree, the copy's path, and the host's layout.
+    fn host_with_the_upgrades_copy(name: &str) -> (testing::TestDir, Layout, PathBuf) {
+        let root = testing::TestDir::new(name);
+        let l = Layout::under(&root);
+        provision::layout::save(
+            &l,
+            &provision::layout::Answers {
+                settings_url: "git@github.com:acme/settings.git".to_owned(),
+                settings_dir: None,
+                names: None,
+            },
+        )
+        .unwrap();
+        copy_obeya_tree(&l.settings());
+        let given = l.upgrade().join("settings");
+        copy_obeya_tree(&given);
+        (root, l, given)
+    }
+
+    /// The check of the copy the upgrade made (#2335): root judges it
+    /// carried, says the settings are good, and carries the checkout
+    /// itself once every gate has passed: the lines it took are said
+    /// quoted, and the same settings then load.
+    #[test]
+    fn the_check_of_the_upgrades_copy_carries_the_checkout() {
+        let (_root, l, given) = host_with_the_upgrades_copy("industry-carry-wiring");
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = check_settings_on("Uid:\t0\t0\t0\t0\n", &l, &given, None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert_eq!(code, Some(ExitCode::SUCCESS), "{said:#?}");
+        assert!(
+            said.iter().any(|s| s == "the settings are good"),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(|s| {
+                s.starts_with("industry upgrade carries industry.toml: [obeya] taken out")
+                    && s.contains("[obeya.limits]")
+            }),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(|s| {
+                s.starts_with("industry upgrade carries factories/acme-api/factory.toml:")
+                    && s.contains("annexes = []")
+            }),
+            "{said:#?}"
+        );
+        let loaded =
+            provision::layout::load_settings(&l, &l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(!loaded.settings.obeya_on());
+    }
+
+    /// The check stays strict everywhere else: another user's run is no
+    /// carry at all, and a root run judges any other tree as it is. 2.0's
+    /// names refuse the checkout with the load's own sentences, and the
+    /// checkout is left as it was.
+    #[test]
+    fn a_check_of_any_other_tree_refuses_the_2_0_names_and_carries_nothing() {
+        let (_root, l, given) = host_with_the_upgrades_copy("industry-carry-strict");
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        // Another user, even at the copy's own name: strict, and no carry.
+        let code = check_settings_on("Uid:\t1000\t1000\t1000\t1000\n", &l, &given, None);
+        assert_eq!(code, Some(ExitCode::from(EX_CONFIG)));
+        // Root at the checkout itself: the old names are refused, and the
+        // checkout carries nothing.
+        let code = check_settings_on("Uid:\t0\t0\t0\t0\n", &l, &l.settings(), None);
+        assert_eq!(code, Some(ExitCode::from(EX_CONFIG)));
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert!(
+            said.iter()
+                .any(|s| s.contains("[obeya] is not read since 2.1")),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|s| s.contains("[workshop] obeya is not read since 2.1")),
+            "{said:#?}"
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|s| s.starts_with("industry upgrade carries")),
+            "{said:#?}"
+        );
+        assert!(
+            provision::layout::load_settings(&l, &l.settings()).is_err(),
+            "the checkout was not carried"
+        );
     }
 }

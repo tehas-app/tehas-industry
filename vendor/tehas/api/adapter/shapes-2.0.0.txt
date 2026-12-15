@@ -51,6 +51,7 @@ interface outcome, grows
   outcome.git-remote = string
   outcome.happened-kind enum
   outcome.happened-retitled record
+  outcome.instance-words record
   outcome.item-name = string
   outcome.key-text = string
   outcome.login = string
@@ -136,11 +137,11 @@ interface outcome, grows
   outcome.proposal record
   outcome.target-edit variant
   outcome.target-id = string
-  outcome.filter record
   outcome.target record
   outcome.target-name record
   outcome.ticket-key variant
   outcome.close-reason variant
+  outcome.filter record
   outcome.item variant
   outcome.ref-item variant
   outcome.blocker record
@@ -323,6 +324,9 @@ outcome.happened-kind enum, appends
 outcome.happened-retitled record, closed
   outcome.happened-retitled.from: string
   outcome.happened-retitled.to: string
+outcome.instance-words record, closed
+  outcome.instance-words.owner: string
+  outcome.instance-words.name: string
 outcome.lost enum, closed
   outcome.lost.changed
   outcome.lost.gone
@@ -663,12 +667,6 @@ outcome.target-edit variant, closed
   outcome.target-edit.due(option<outcome.at>)
   outcome.target-edit.close
   outcome.target-edit.reopen
-outcome.filter record, closed
-  outcome.filter.open: option<bool>
-  outcome.filter.carrying: list<outcome.mark>
-  outcome.filter.carrying-any: list<outcome.mark>
-  outcome.filter.kind: option<outcome.kind>
-  outcome.filter.target: option<outcome.target-id>
 outcome.target record, closed
   outcome.target.id: outcome.target-id
   outcome.target.title: string
@@ -689,6 +687,15 @@ outcome.close-reason variant, closed
   outcome.close-reason.done
   outcome.close-reason.not-planned
   outcome.close-reason.duplicate(outcome.ticket-key)
+outcome.filter record, closed
+  outcome.filter.open: option<bool>
+  outcome.filter.carrying: list<outcome.mark>
+  outcome.filter.carrying-any: list<outcome.mark>
+  outcome.filter.kind: option<outcome.kind>
+  outcome.filter.target: option<outcome.target-id>
+  outcome.filter.blocker: option<outcome.ticket-key>
+  outcome.filter.part: option<outcome.ticket-key>
+  outcome.filter.mention: option<outcome.ticket-key>
 outcome.item variant, closed
   outcome.item.ticket(outcome.ticket-key)
   outcome.item.change(outcome.change-no)
@@ -968,6 +975,7 @@ outcome.ticket-digest record, closed
   outcome.ticket-digest.marks-held: list<outcome.mark-held>
   outcome.ticket-digest.target: option<outcome.target-name>
   outcome.ticket-digest.author: option<outcome.account>
+  outcome.ticket-digest.author-relation: option<outcome.relation>
   outcome.ticket-digest.parent: option<outcome.ref-ticket-key>
   outcome.ticket-digest.stable-id: option<outcome.stable-id>
   outcome.ticket-digest.url: option<outcome.web-link>
@@ -1173,6 +1181,7 @@ interface site, closed
   site.filter = outcome.filter
   site.git-remote = outcome.git-remote
   site.happened-kind = outcome.happened-kind
+  site.instance-words = outcome.instance-words
   site.item = outcome.item
   site.kind = outcome.kind
   site.login = outcome.login
@@ -1268,6 +1277,7 @@ interface site, closed
   site.code-host resource
   site.code-host-writes resource
   site.board resource
+  site.configure-instance: func(words: site.instance-words)
   site.realms: func() -> list<site.realm>
   site.meter: func() -> list<site.meter-row>
   site.mark-name: func(mark: site.mark) -> string

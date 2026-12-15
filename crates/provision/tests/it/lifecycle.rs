@@ -5955,7 +5955,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "kit.rs",
-        "ed7bff9e72da6e66325c0b8a3d479b08e7f9313cb8327e43f34ccc7426ec62ac",
+        "23df44792158d9c27d77c2238e5be7589e6abba95a76ff494f29b70981304f83",
     ),
     (
         "leftovers.rs",

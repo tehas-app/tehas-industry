@@ -17,6 +17,16 @@ use crate::{
 /// longer has, or a given token past its time, is `SignedOut`, and a write
 /// handle asked as `Anonymous` is `Forbidden`.
 pub trait Site: Send + Sync {
+    /// The words of the one project this copy serves, named by the host
+    /// before the first handle opens. A host that names none keeps every
+    /// web word of the site answering unwired: an empty cite, no link,
+    /// the reserved new ticket link, no file named in a text, and no row
+    /// in the meter. A host names the project once; what it names a
+    /// second time changes nothing, and the words are held as it gives
+    /// them.
+    fn configure_instance(&self, words: &InstanceWords) {
+        let _ = words;
+    }
     /// The realms this site serves: a code host serves all three where
     /// issues and tickets come from its own tracker.
     fn realms(&self) -> &[Realm];
@@ -118,9 +128,25 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     fn marker_text(&self, marker: &Marker) -> String {
         (**self).marker_text(marker)
     }
+    fn configure_instance(&self, words: &InstanceWords) {
+        (**self).configure_instance(words)
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         (**self).until(until)
     }
+}
+
+/// What the host says of the one project this component serves. The
+/// component builds its web words from these: the cite of an item, its
+/// page, the page that files a ticket, the files a text links to on the
+/// site's own store, and the meter. It holds them as the host gives
+/// them, and reads no word of its own into one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct InstanceWords {
+    /// The repository's owner, as the host spells it.
+    pub owner: String,
+    /// The repository's name, as the host spells it.
+    pub name: String,
 }
 
 /// One line of the meter.

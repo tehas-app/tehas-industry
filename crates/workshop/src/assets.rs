@@ -70,7 +70,7 @@ pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
-pub const SOLID_JS: &str = "/solid.4c1e1d27.js";
+pub const SOLID_JS: &str = "/solid.02fbb263.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/state.b369a912.js";
 /// `stream.js` as the pages name it.
