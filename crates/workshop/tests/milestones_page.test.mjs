@@ -1,0 +1,105 @@
+// The milestones page script, checked in Node against a stand-in document
+// and server, as kit_page.js checks the kit. The one question it holds: a
+// failed answer always says why the page is empty, in the answer's own
+// words. Run by tests/it/islands.rs, or with:
+// node --test crates/workshop/tests/milestones_page.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+// A stand-in element: text, class, kids, and the few queries the page makes.
+function node() {
+  const n = {
+    className: "",
+    textContent: "",
+    hidden: true, // the note starts hidden, as it does in milestones.html
+    attrs: {},
+    kids: [],
+    toggled: [],
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    append(...k) {
+      this.kids.push(...k);
+    },
+    replaceChildren(...k) {
+      this.kids = [...k];
+    },
+    querySelector() {
+      return node();
+    },
+  };
+  n.classList = {
+    toggle(name, on) {
+      n.toggled.push(name + "=" + on);
+    },
+  };
+  return n;
+}
+
+let cases = 0;
+
+// Load the page fresh (its script runs on load), answer its one read with
+// `answer`, and give back the note the page says its reasons in.
+async function opened(answer) {
+  cases += 1;
+  const note = node();
+  const main = node();
+  main.dataset = { factory: "acme-web", tickets: "", frame: "" };
+  const parts = { "main.milestones": main, "#ms-target": node() };
+  globalThis.document = {
+    querySelector: (sel) => parts[sel] ?? node(),
+    getElementById: (id) => (id === "ms-note" ? note : node()),
+    createElement: () => node(),
+    createTextNode: (text) => ({ text }),
+  };
+  globalThis.fetch = async () => ({ json: async () => answer });
+  globalThis.setInterval = () => 0;
+  await import(new URL("../assets/milestones.js?case=" + cases, import.meta.url).href);
+  // The load is async and unawaited by the script; let it settle.
+  await new Promise((r) => setTimeout(r, 0));
+  return note;
+}
+
+test("a refusal is said by its title (#2839)", async () => {
+  const note = await opened({
+    type: "urn:tehas:industry:sign-in",
+    title: "sign in first",
+    status: 401,
+  });
+  assert.equal(note.hidden, false, "the page says nothing");
+  assert.equal(note.textContent, "sign in first");
+  assert.deepEqual(note.toggled, ["bad=true"]);
+});
+
+test("a refusal with no title is said by its status", async () => {
+  const note = await opened({ type: "urn:tehas:industry:not-found", status: 404 });
+  assert.equal(note.textContent, "The server answered 404.");
+});
+
+test("the older error field is still said", async () => {
+  const note = await opened({ error: "GitHub has not been read yet" });
+  assert.equal(note.hidden, false, "the page says nothing");
+  assert.equal(note.textContent, "GitHub has not been read yet");
+});
+
+test("a good view still draws, and the note stays hidden", async () => {
+  const note = await opened({
+    view: {
+      repo: "acme/tehas",
+      target: null,
+      pending: null,
+      latest: "2.1.0",
+      hand: false,
+      own_releases: false,
+      buttons: {},
+      patch_holds: [],
+      current: null,
+      next: null,
+      later: [],
+      backlog: null,
+      epics: [],
+    },
+  });
+  assert.equal(note.hidden, true, "a good view said something");
+});
