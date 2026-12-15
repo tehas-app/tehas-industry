@@ -19,8 +19,8 @@ use decision::Priority;
 use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
-    RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
+    Act, Boot, FOLLOW_UPS, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
+    Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
     create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
     install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
     machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
@@ -1246,7 +1246,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         "port exec acme-web in /home/tehas/tehas/platform as tehas: ./install.sh --check"
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
-    let tail = &order[order.len() - 8..];
+    let tail = &order[order.len() - 9..];
     assert_eq!(
         tail,
         [
@@ -1256,6 +1256,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env"
         ],
@@ -1291,6 +1292,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ],
@@ -3118,6 +3120,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ]
@@ -5374,6 +5377,88 @@ fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
     assert!(setup < bootstrap);
     assert!(bootstrap < at("./install.sh --check"));
     assert!(said.iter().any(|l| l == LEVEL_TOOLS), "{said:?}");
+}
+
+/// The command that runs what the install left owed, as the create runs it.
+const PENDING: &str =
+    "bash -c . /home/tehas/tehas/env.sh && exec /home/tehas/tehas/bin/tehas update --pending";
+
+/// The machine's `install.sh --check` fails while a follow-up is owed, so the
+/// follow-ups run after everything that can record or need one, and before
+/// the last check (tehas-app/tehas-industry#2872).
+#[test]
+fn a_first_create_runs_the_follow_ups_before_the_check_that_decides() {
+    let d = Dirs::new();
+    for (fake, settings, installer) in [
+        (fresh_machine(), d.settings(), "./install.sh"),
+        (fresh_release_machine(), d.release(), SETUP),
+    ] {
+        // Owed until the follow-ups ran: each check before that exits 1.
+        let before = if installer == SETUP { 1 } else { 0 };
+        let mut checks = vec![ran(1, b"", "Follow-ups: NOT DONE"); before];
+        checks.push(ran(0, b"", ""));
+        fake.port.answer(
+            &target(),
+            &Who::User {
+                name: tehas(),
+                session: Some(1001),
+            },
+            &GuestCommand::new("./install.sh", &["--check"]).unwrap(),
+            &checks,
+        );
+        run_create(&fake, &d, &settings).unwrap();
+        let calls = fake.calls();
+        let all = |part: &str| -> Vec<usize> {
+            (0..calls.len())
+                .filter(|&i| calls[i].starts_with("port exec") && calls[i].contains(part))
+                .collect()
+        };
+        let pending = all(PENDING);
+        assert_eq!(pending.len(), 1, "one call: {calls:#?}");
+        let pending = pending[0];
+        assert_eq!(
+            calls[pending],
+            format!("port exec acme-web in /home/tehas as tehas: {PENDING}")
+        );
+        assert!(all(installer)[0] < pending, "{calls:#?}");
+        let bootstrap = all("as tehas: ./bootstrap.sh user");
+        assert!(*bootstrap.last().unwrap() < pending, "{calls:#?}");
+        assert!(
+            pending < *all("./install.sh --check").last().unwrap(),
+            "{calls:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
+    const WHY: &str = "labels: tehas labels exited 1; the step is not done";
+    let d = Dirs::new();
+    for (fake, settings) in [
+        (fresh_machine(), d.settings()),
+        (fresh_release_machine(), d.release()),
+    ] {
+        fake.exits(PENDING, 1, WHY);
+        let e = run_create(&fake, &d, &settings).unwrap_err();
+        assert_eq!(e, format!("{FOLLOW_UPS}: exit 1: {WHY}"));
+        let calls = fake.calls();
+        assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
+    }
+}
+
+/// A factory that is up owes nothing: the create asks once, and tehas
+/// answers that nothing is owed.
+#[test]
+fn a_create_over_a_healthy_factory_asks_for_the_follow_ups_once() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let asked = fake
+        .calls()
+        .iter()
+        .filter(|c| c.contains("tehas update"))
+        .count();
+    assert_eq!(asked, 1, "{:#?}", fake.calls());
 }
 
 #[test]

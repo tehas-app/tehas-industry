@@ -2456,6 +2456,24 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             ),
         ],
     )?;
+    // install.sh records a follow-up for each file it copies that calls for
+    // one, and only `tehas update` runs them: `install.sh --check` exits 1
+    // while one is owed, so they run before it. With none owed the command
+    // changes nothing, as after an upgrade's `tehas update --to`
+    // (tehas-app/tehas-industry#2872). It is the installed command, which a
+    // release and a checkout both have. env.sh is read first, as the step
+    // that makes the labels signs `gh` in through it.
+    let follow_ups = user(
+        &home,
+        FOLLOW_UPS,
+        &[
+            "bash",
+            "-c",
+            &format!(". {home}/tehas/env.sh && exec {home}/tehas/bin/tehas update --pending"),
+        ],
+    )?
+    .within(INSTALL_BOUND)?
+    .last_line();
     let instance = InstancePush {
         dir: src.instance,
         files: src.instance_files,
@@ -2573,6 +2591,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             finish.push(enable_cleaner.clone());
             finish.push(start_units.clone());
             finish.push(start_router.clone());
+            finish.push(follow_ups.clone());
             finish.push(
                 user("install.sh --check", &["./install.sh", "--check"])?.within(INSTALL_BOUND)?,
             );
@@ -2609,6 +2628,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let level = user(&current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])?
                 .within(BOOTSTRAP_BOUND)?;
             finish.push(level.unless_in(m.name, passes));
+            // After the tools: a follow-up can build the sandbox image.
+            finish.push(follow_ups);
             finish.push(user(&current, "install.sh --check", &check)?.within(INSTALL_BOUND)?);
         }
     }
@@ -2651,6 +2672,9 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
 /// The step of a release's install that brings the tools level with the
 /// pins of the tree it installed, when `install.sh --check` does not pass.
 pub const LEVEL_TOOLS: &str = "bring the tools level with the release (bootstrap.sh user)";
+
+/// The step of an install that runs what tehas's installer left owed.
+pub const FOLLOW_UPS: &str = "run the follow-ups of the install (tehas update --pending)";
 
 /// `try-restart` alone fails on a tehas with no such unit.
 const RESTART_MCP_SH: &str = "systemctl --user is-active --quiet tehas-mcp.service || exit 0; \

@@ -212,6 +212,8 @@ const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enab
 const START_ROUTER: &str = "bash -c systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
                             . /home/tehas/tehas/env.sh && \
                             docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d";
+const FOLLOW_UPS: &str = "timeout --kill-after=30s 7110 bash -c . /home/tehas/tehas/env.sh && \
+                          exec /home/tehas/tehas/bin/tehas update --pending";
 const RESTART_MCP: &str = "sh -c systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
                            exec systemctl --user try-restart tehas-mcp.service";
 
@@ -292,6 +294,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         ),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
+        (LAST_RUN, user(HOME, FOLLOW_UPS)),
         (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh --check")),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {RESTART_MCP}"))),
     ]);
@@ -315,6 +318,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            create::FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ]
@@ -486,6 +490,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
         ("ask", check.clone()),
+        (LAST_RUN, user(HOME, FOLLOW_UPS)),
         (L_RUN, checked.clone()),
         (
             S_RUN,
@@ -512,6 +517,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             "bring the tools level with the release (bootstrap.sh user): already done",
+            create::FOLLOW_UPS,
             "install.sh --check",
             "switch the MCP server on",
             "start the MCP server with the key",
@@ -526,6 +532,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         said[4..],
         [
             "bring the tools level with the release (bootstrap.sh user)",
+            create::FOLLOW_UPS,
             "install.sh --check"
         ]
     );
@@ -537,6 +544,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
                 L_RUN,
                 user(CURRENT, "timeout --kill-after=30s 7110 ./bootstrap.sh user")
             ),
+            (LAST_RUN, user(HOME, FOLLOW_UPS)),
             (L_RUN, checked),
         ])
     );
@@ -550,6 +558,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
                 &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
                 "tehas setup",
             ),
+            (&user(HOME, FOLLOW_UPS), create::FOLLOW_UPS),
             (
                 "incus exec a -- timeout --kill-after=30s 1710 rm -f",
                 "remove the app key setup was given",
