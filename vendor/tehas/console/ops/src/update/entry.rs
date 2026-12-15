@@ -58,7 +58,7 @@ const TOTAL_UNPACKED_MAX: u64 = 4 * PACKAGE_MAX;
 /// The published package of an entry: the release asset of the entry's own
 /// version, named as the plugin's releases name their packages:
 /// `<plugin>-<tag>.plugin.tgz` at the tag `v<version>` of the entry.
-fn package_of(plugin: &str, version: &str) -> (String, String) {
+pub fn package_of(plugin: &str, version: &str) -> (String, String) {
     let tag = format!("v{version}");
     (tag.clone(), format!("{plugin}-{tag}.plugin.tgz"))
 }
@@ -108,10 +108,8 @@ pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), V
         // fetch could not bring, whatever the package is not, or whatever
         // its dist files are not, the staging place goes away with the
         // reason.
-        let got = fetch(site, &d.entry.repo, &tag, &package, &stage).and_then(|()| {
-            unpack(&stage, &package, &mut run)
-                .and_then(|files| lists_to(&files, &package, &d.entry.dist_sha256))
-        });
+        let got = fetch(site, &d.entry.repo, &tag, &package, &stage)
+            .and_then(|()| stands(&stage, &package, &d.entry.dist_sha256, &mut run));
         let _ = fs::remove_dir_all(&stage);
         got?;
         say(&format!(
@@ -331,6 +329,19 @@ fn lists_to(files: &[(String, Vec<u8>)], package: &str, want: &str) -> Result<()
     Ok(())
 }
 
+/// Whether the package staged in `dir` is the one an entry of the dist hash
+/// `want` names: unpacked under the bounds of [`unpack`], its files under
+/// `dist/` listed to the hash. The update holds a fetched package to this,
+/// and `xtask adapter-component` the release's own before it is cut.
+pub fn stands(
+    dir: &Path,
+    package: &str,
+    want: &str,
+    run: &mut dyn Exec,
+) -> Result<(), Vec<String>> {
+    unpack(dir, package, run).and_then(|files| lists_to(&files, package, want))
+}
+
 /// What `prepare` does with the entry packages: the named reasons of a
 /// package that is not the one its entry names, said here so the run ends
 /// red before its code moves.
@@ -380,6 +391,8 @@ mod tests {
     /// files admitted by name.
     const SIDE_FILE: &str = "README.md";
     const SIDE_BYTES: &[u8] = b"a readme beside the dist\n";
+    /// The manifest a published package carries at its root.
+    const MANIFEST_BYTES: &[u8] = b"{\"plugin\":\"github\"}\n";
 
     /// The files of a package the entry names: the one dist file, whole.
     fn named_files() -> Vec<(String, Vec<u8>)> {
@@ -474,12 +487,22 @@ mod tests {
     fn a_package_as_published() -> Vec<u8> {
         a_package(&[
             (DIST_FILE, WASM_BYTES),
-            (
-                "tehas-package.sha256",
-                b"the package's own list of digests\n",
-            ),
-            ("tehas-plugin.json", b"{\"plugin\":\"github\"}\n"),
+            ("tehas-package.sha256", &an_index()),
+            ("tehas-plugin.json", MANIFEST_BYTES),
         ])
+    }
+
+    /// The index a published package carries at its root: a line for each of
+    /// its files, the manifest among them.
+    fn an_index() -> Vec<u8> {
+        [
+            (DIST_FILE, WASM_BYTES),
+            ("tehas-plugin.json", MANIFEST_BYTES),
+        ]
+        .iter()
+        .map(|(name, bytes)| format!("{}  {name}\n", tehas_core::sum::sha256_hex(bytes)))
+        .collect::<String>()
+        .into_bytes()
     }
 
     /// The named package with a link standing in its dist: a member that
@@ -821,7 +844,7 @@ mod tests {
             "unauthorized" => (release_entry().0, named.clone(), Some(Outcome::SignedOut)),
             "feature-off" => (release_entry().0, named.clone(), None),
             "match" | "differ" => (FIX_REPO.to_string(), named.clone(), None),
-            "published" => (FIX_REPO.to_string(), a_package_as_published(), None),
+            "published" | "index" => (FIX_REPO.to_string(), a_package_as_published(), None),
             "no-dist" => (FIX_REPO.to_string(), a_package_without_dist(), None),
             "beyond" => (FIX_REPO.to_string(), a_package_beyond_dist(), None),
             "linked" => (FIX_REPO.to_string(), a_package_with_a_link(), None),
@@ -844,8 +867,8 @@ mod tests {
         };
         let site = fixture.site();
         match law {
-            "match" | "differ" | "published" | "no-dist" | "beyond" | "linked" | "parent"
-            | "oversized" | "too-many" | "hardlink" | "bomb" | "bad-defaults" => {
+            "match" | "differ" | "published" | "index" | "no-dist" | "beyond" | "linked"
+            | "parent" | "oversized" | "too-many" | "hardlink" | "bomb" | "bad-defaults" => {
                 let host = Host {
                     home,
                     image: String::new(),
@@ -857,7 +880,11 @@ mod tests {
                 // raw bytes. Every law of the unpack shapes names that
                 // same honest number, so each refusal can rest on nothing
                 // but the shape of the package itself.
-                let want = tehas_core::plugin::dist::sha256(&named_files());
+                let want = if law == "index" {
+                    tehas_core::sum::sha256_hex(&an_index())
+                } else {
+                    tehas_core::plugin::dist::sha256(&named_files())
+                };
                 let defaults = if law == "bad-defaults" {
                     "{ not the default entries".to_string()
                 } else {
@@ -1142,6 +1169,25 @@ mod tests {
             left_staging(&d).is_empty(),
             "the update's staging place is its own: {:?}",
             left_staging(&d)
+        );
+    }
+
+    /// Law: the entry's dist hash is not the hash of the package's index.
+    /// The index lists the manifest beside the dist files, so an entry made
+    /// from it names another number and refuses the package it was made of.
+    #[test]
+    fn an_entry_that_names_the_hash_of_the_package_index_refuses_the_package() {
+        let d = dir("entry-index");
+        let (lines, _err) = spawn("index", &d, true);
+        one_fetch(&lines);
+        let got = tehas_core::plugin::dist::sha256(&named_files());
+        let want = tehas_core::sum::sha256_hex(&an_index());
+        assert!(
+            refused(
+                &lines,
+                &format!("its sha256 {got} does not match the entry's {want}")
+            ),
+            "the refusal names the dist hash and the index hash: {lines:?}"
         );
     }
 

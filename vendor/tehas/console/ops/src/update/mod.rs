@@ -76,7 +76,7 @@
 mod assets;
 pub mod carry;
 mod checkout;
-mod entry;
+pub mod entry;
 mod files;
 pub(crate) mod findings;
 mod finish;
