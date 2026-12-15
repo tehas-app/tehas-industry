@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The A2UI reader comes from the Interface (`tehas-interface-a2ui` at its tag v2.3.0-alpha.4) and `crates/a2ui` is deleted. The code is the same; its own tests and the upstream cases run in the Interface's gate. It is the first crate industry takes from a git repository: the first build fetches tehas-app/tehas-interface from GitHub beside the crates of crates.io. No program of industry links it. (tehas-app/tehas-interface#21)
+
 ## v2.3.0-alpha.1 (2026-12-14)
 
 Tagged first as v2.2.0-alpha.1: v2.2.0 became the release that takes GitHub out of the cores, and this work moved to 2.3.

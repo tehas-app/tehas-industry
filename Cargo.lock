@@ -3,14 +3,6 @@
 version = 4
 
 [[package]]
-name = "a2ui"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2227,6 +2219,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-interface-a2ui"
+version = "0.1.0"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tehas-ports"
 version = "0.0.0"
 dependencies = [
@@ -2896,7 +2897,6 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "a2ui",
  "argv-owners",
  "bytes",
  "flate2",
@@ -2916,6 +2916,7 @@ dependencies = [
  "site",
  "syn 2.0.119",
  "tar",
+ "tehas-interface-a2ui",
  "tehas-ports",
  "testing",
  "tokio",

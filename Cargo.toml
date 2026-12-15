@@ -3,7 +3,6 @@ resolver = "2"
 # Listed by name, not by glob: an untracked folder under crates/ must not
 # change what cargo builds.
 members = [
-    "crates/a2ui",
     "crates/argv-owners",
     "crates/bounded",
     "crates/decision",
@@ -43,6 +42,11 @@ exclude = ["vendor/tehas/console/ports"]
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
 # build of one crate reuses what a build of the workspace compiled.
+#
+# The A2UI reader, from the Interface (tehas-app/tehas-interface#21): a git
+# source by tag, the one repository deny.toml allows. Cargo.lock holds the
+# tag's commit.
+a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.4" }
 askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
 # The axum move (#2091): the union of the feature sets the workshop and the
 # gateway ask for. http1 only: these are HTTP/1 servers.
