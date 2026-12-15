@@ -295,8 +295,10 @@ fn pushed_form(
             // upgrade ask of GitHub, the word as the kit will name it.
             // The command cannot ask: it renders settings, and never
             // reaches GitHub.
-            bot_login: (upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN))
-                .then_some(MILLWRIGHT_STAND_IN),
+            bot_login: (upstream.is_some()
+                && words.contains(&ADAPTER_UPSTREAM_LOGIN)
+                && provision::create::takes_login(&f.tag))
+            .then_some(MILLWRIGHT_STAND_IN),
         },
     )
     .map_err(|e| at(format!("instance.env: {e}")))?;
@@ -507,8 +509,8 @@ mod tests {
 
     /// With a kit's words that keep the upstream closed a named listener
     /// changes nothing the render writes, nor with the word open for a
-    /// factory whose tag is before the vendored kit's. With the word open
-    /// and the tag at or past the kit's the render writes the four lines
+    /// factory whose tag takes no upstream. With the word open and a tag
+    /// that takes it the render writes the four lines
     /// the install pushes, between the app's line and the size's, and
     /// nothing else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and

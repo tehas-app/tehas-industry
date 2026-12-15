@@ -1526,7 +1526,48 @@ fn upgradable(from: &str, to: &str) -> Fake {
         "tehas@a status --json",
         &[versions(from, from, Some(false))],
     );
+    refuses_what_the_release_refuses(&f);
     f
+}
+
+/// What the `bootstrap.sh` of each released tehas takes, as its README says.
+const RELEASED_PARTS: &str = include_str!("../fixtures/factory-bootstrap/released-parts.tsv");
+
+/// The parts of the `bootstrap.sh` of `tag` and the options of its
+/// `plugins`: its own line of [`RELEASED_PARTS`], or the one of the newest
+/// release before it for a tag these tests make up.
+fn released_parts(tag: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let of = |t: &str| queue::milestone::Tag::parse(t).expect("a release tag");
+    let row = RELEASED_PARTS
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|row| of(row[0]) <= of(tag))
+        .max_by_key(|row| of(row[0]))
+        .unwrap_or_else(|| panic!("no release at or before {tag}"));
+    (row[2].split(' ').collect(), row[3].split(' ').collect())
+}
+
+/// The machine ends a `bootstrap.sh` call with 64 where the script of that
+/// very release does: for a part it does not have, and for an option its
+/// `plugins` part does not read.
+fn refuses_what_the_release_refuses(f: &Fake) {
+    f.port().guest(|_, run, _, _| {
+        let (dir, script) = run.cmd.program().rsplit_once('/')?;
+        let (_, tag) = dir.rsplit_once("/tehas-")?;
+        let (part, rest) = run.cmd.args().split_first()?;
+        if script != "bootstrap.sh" {
+            return None;
+        }
+        let (parts, options) = released_parts(tag);
+        let takes = parts.contains(&part.as_str())
+            && (part != "plugins"
+                || rest
+                    .iter()
+                    .filter(|a| a.starts_with("--"))
+                    .all(|a| options.contains(&a.as_str())));
+        (!takes).then(|| ran(64, b""))
+    });
 }
 
 /// `tehas status --json` with `versions.platform`: the release the factory
@@ -5081,12 +5122,11 @@ async fn a_plain_upgrade_onto_the_path_checks_the_client_files_before_the_drain(
     );
 }
 
-/// A factory on a release before the vendored kit's tag is asked for no
+/// A factory on a release that takes no upstream is asked for no
 /// client certificate: with its certificate unnamed it upgrades as it
 /// always did, whatever its key says, and neither push carries the
 /// upstream's lines. "Whatever the tag" holds of the listener alone, not
-/// of the pair (the example's own comment says the pair is for a release
-/// at or past the kit's tag).
+/// of the pair.
 #[tokio::test]
 async fn an_upgrade_tagged_onto_a_release_before_the_kit_needs_no_client_pair() {
     let (d, _pin) = tagged_onto_the_path(false);
@@ -5545,18 +5585,19 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
     }
 }
 
-/// Leaving the path for a release that does not take the upstream (a
-/// rollback): the root step runs the plain plugins call, which renders no
-/// upstream line, and the client's files are removed only after it
-/// succeeded, with instance.env's new text, which has no line.
+/// Leaving the path for a 2.1 release that does not take the upstream: the
+/// root step runs the plain plugins call, which renders no upstream line,
+/// and the client's files are removed only after it succeeded, with
+/// instance.env's new text, which has no line.
 #[tokio::test]
 async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_the_files() {
-    let u = upgraded("v2.30.0", "v2.0.0", Some(&upstream_block()), |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.30.0", to, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", "", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
-    let update = at(&u.calls, &update_cmd("v2.0.0"));
+    let update = at(&u.calls, &update_cmd(to));
     assert!(update < plugins && plugins < removed, "{:#?}", u.calls);
     assert!(u.envs[0].ends_with(&upstream_block()), "{}", u.envs[0]);
     assert!(
@@ -5571,16 +5612,17 @@ async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_t
     );
 }
 
-/// With the word open, an upgrade of a factory never on the path, between
-/// two releases before the kit's, runs the root step too: the plain plugins
-/// call, with no upstream option, and the machine's instance.env is not
-/// read. With the word closed nothing is downloaded, no work directory is
+/// With the word open, an upgrade of a factory never on the path, to a
+/// release whose plugins part takes no upstream, runs the root step too: the
+/// plain plugins call, with no upstream option, and the machine's
+/// instance.env is not read. With the word closed nothing is downloaded, no work directory is
 /// made and no plugins call runs, as before.
 #[tokio::test]
 async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open() {
-    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", "", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     // No cat of the machine's instance.env, and no cat of a key file: the
     // in-process check holds the key the binary carries.
     assert!(
@@ -5607,18 +5649,19 @@ async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open
 }
 
 /// A resumed upgrade (the machine at the tag, the upgrade's drain still
-/// on) that leaves the path for a release before the kit's, as after a
+/// on) that leaves the path for a release that takes no upstream, as after a
 /// first run whose root step failed, runs the plain plugins call before
 /// it removes the client's files: whether root runs is not read from the
 /// machine's instance.env.
 #[tokio::test]
 async fn a_resumed_upgrade_leaving_the_path_runs_plain_plugins_before_the_files_go() {
-    let f = upgradable("v2.0.0", "v2.0.0");
+    let to = "v2.1.0-beta.2";
+    let f = upgradable(to, to);
     f.drain_note("upgrade");
-    publish(&f, "v2.0.0");
-    let u = upgraded_on(f, "v2.0.0", Some(&upstream_block())).await;
+    publish(&f, to);
+    let u = upgraded_on(f, to, Some(&upstream_block())).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", "", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
     assert!(plugins < removed, "{:#?}", u.calls);
@@ -5644,11 +5687,10 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The tag of the vendored kit, read from its PIN and never as a literal.
-/// It names two things, and the kit's pull moves both. It is the upstream
-/// floor: the tag at and after which a release takes the upstream, the
-/// first whose part E carries the plugins slice's options. And it is the
-/// tag the update module under `vendor/tehas/console/ops/src/update/` was
+/// The tag of the vendored kit, read from its PIN and never as a literal: a
+/// release that takes the upstream, whose first tag is fixed and does not
+/// move with the kit ([`released_parts`] shows it). It is also the tag the
+/// update module under `vendor/tehas/console/ops/src/update/` was
 /// read at, whose bytes the same-tag laws keep in `UPDATE_PINS`.
 fn kit_tag() -> &'static str {
     include_str!("../../../../vendor/tehas/PIN").trim()
@@ -5680,6 +5722,11 @@ async fn upgraded_no_pair(
     let f = upgradable(from, to);
     publish(&f, to);
     set(&f);
+    upgraded_no_pair_on(f, to, current).await
+}
+
+/// [`upgraded_no_pair`] on `f`, whose release of `to` is published already.
+async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
     let mut d = Dirs::release(to);
     beside_a_listener(&mut d, Some("gw.example.org"));
     let a = d.settings.factories.get_mut("a").unwrap();
@@ -5980,9 +6027,9 @@ async fn an_upgrade_refuses_a_factory_that_names_no_repository() {
     assert!(!f.ran("bootstrap.sh plugins"), "no plugins call was made");
 }
 
-/// Before the kit's tag the plugins call is never given an upstream
-/// option, which an older plugins slice refuses with 64: leaving the path
-/// for it runs plain plugins.
+/// Before the first release that takes the upstream the plugins call is
+/// never given an upstream option, which an older plugins slice refuses
+/// with 64: leaving the path for it runs plain plugins.
 #[tokio::test]
 async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
     let kit = kit_tag();
@@ -5995,6 +6042,155 @@ async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
         "{:#?}",
         u.calls
     );
+}
+
+/// The factory ended its upgrade whole: no root step, the App key given to
+/// setup, and the upgrade's drain taken off.
+fn moved_with_no_root_step(u: &Upgraded, case: &str) {
+    assert_eq!(u.code, 0, "{case}: {}", u.e);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        Vec::<String>::new(),
+        "{case}: the release has no plugins part"
+    );
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "{case}: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        u.calls.iter().any(|c| c.contains("limit clear")),
+        "{case}: the factory is undrained: {:#?}",
+        u.calls
+    );
+}
+
+/// A tehas 2.0 release has no `plugins` part, and its `bootstrap.sh` ends a
+/// call of it with 64: the way back from 2.1, and a move within 2.0, run no
+/// root step.
+#[tokio::test]
+async fn a_move_to_a_2_0_release_runs_no_root_step() {
+    for (from, to) in [
+        ("v2.1.0", "v2.0.1"),
+        ("v2.1.0-rc.3", "v2.0.1"),
+        ("v2.1.0-beta.6", "v2.0.1"),
+        ("v2.0.0", "v2.0.1"),
+    ] {
+        let u = upgraded_no_pair(from, to, None, |_| {}).await;
+        moved_with_no_root_step(&u, &format!("{from} to {to}"));
+    }
+}
+
+/// A factory an earlier run moved to 2.0.1 and left drained at the refused
+/// root step: the same upgrade run again finishes it.
+#[tokio::test]
+async fn the_retry_of_a_move_to_2_0_that_stopped_at_the_root_step_finishes_it() {
+    let f = upgradable("v2.0.1", "v2.0.1");
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.1");
+    let u = upgraded_no_pair_on(f, "v2.0.1", None).await;
+    moved_with_no_root_step(&u, "the retry");
+    assert!(
+        u.calls.iter().any(|c| c.contains(&update_cmd("v2.0.1"))),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// The same retry by its whole command: with the tag the first run wrote
+/// committed, `--tag v2.0.1` finishes it, also while a newer release is out.
+#[tokio::test]
+async fn the_retry_with_its_tag_stays_on_2_0_and_finishes_it() {
+    let f = upgradable("v2.0.1", "v2.0.1");
+    let behind = versions("v2.0.1", "v2.1.0", Some(true));
+    f.answer("tehas@a status --json", &[behind]);
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.1");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let d = Dirs::release("v2.0.1");
+    let (r, _) = run_tag(&f, &d, "v2.0.1").await;
+    assert_eq!(outcome(r), (0, String::new()));
+    assert_eq!(root_step_calls(&f.calls()), Vec::<String>::new());
+    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+}
+
+/// Up from 2.0, and from one 2.1 release to a later one, the plugins call
+/// is the one the release the factory moves to takes, whatever the kit's
+/// own tag is.
+#[tokio::test]
+async fn a_move_to_any_release_that_takes_the_upstream_gives_the_direct_option() {
+    for (from, to) in [
+        ("v2.0.1", "v2.1.0"),
+        ("v2.0.1", "v2.1.0-rc.2"),
+        ("v2.1.0-rc.1", "v2.1.0-rc.2"),
+        ("v2.1.0-rc.3", "v2.1.0"),
+        ("v2.1.0", "v2.1.1"),
+    ] {
+        let u = upgraded_no_pair(from, to, None, |_| {}).await;
+        assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
+        assert_eq!(
+            root_step_calls(&u.calls),
+            root_step_of(to, " --upstream direct", REPO_ON),
+            "{from} to {to}"
+        );
+    }
+}
+
+/// A factory that lost its App key to the path gets it back before `tehas
+/// update` from every release that takes the upstream, and not only from
+/// one at or past the vendored kit's tag, which moves with each release
+/// (tehas-app/tehas-industry#2841).
+#[tokio::test]
+async fn the_app_key_goes_up_before_the_update_from_every_release_that_takes_the_upstream() {
+    for (from, to) in [
+        ("v2.1.0-beta.3", "v2.1.0"),
+        ("v2.1.0-beta.6", "v2.1.0"),
+        ("v2.1.0-rc.1", "v2.1.0-rc.3"),
+        ("v2.1.0-rc.2", "v2.1.0"),
+        ("v2.1.0", "v2.1.1"),
+        ("v2.1.0-rc.2", "v2.0.1"),
+    ] {
+        let u = upgraded_with_the_pair_taken_out(
+            from,
+            to,
+            Some(&upstream_block()),
+            |f| update_wants_the_app_key(f, to),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
+    }
+}
+
+/// A factory on the path keeps its four lines in the push before `tehas
+/// update` from every release that takes them. The login's line goes only
+/// to a release that reads it: v2.1.0-beta.3 takes the four and refuses to
+/// load a file with the fifth.
+#[tokio::test]
+async fn on_the_path_the_push_before_the_update_carries_what_the_running_release_takes() {
+    for (from, login) in [
+        ("v2.1.0-beta.3", false),
+        ("v2.1.0-beta.6", true),
+        ("v2.1.0-rc.2", true),
+    ] {
+        let f = upgradable(from, "v2.1.0");
+        publish(&f, "v2.1.0");
+        *f.words.lock().unwrap() = Some(login_open());
+        runs_on(&f, &upstream_block());
+        let mut d = Dirs::release("v2.1.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (0, String::new()), "{from}");
+        let envs = pushed_envs(&f);
+        let block = if login {
+            login_block()
+        } else {
+            upstream_block()
+        };
+        assert!(envs[0].ends_with(&block), "{from}: {}", envs[0]);
+        assert!(envs[1].ends_with(&login_block()), "{from}: {}", envs[1]);
+    }
 }
 
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose
@@ -7455,9 +7651,10 @@ async fn on_the_path_an_upgrade_leaves_a_manager_that_holds_the_group_alone() {
 /// the path, with the manager lacking the group, the restart runs.
 #[tokio::test]
 async fn with_no_upstream_named_an_upgrade_asks_nothing_of_the_manager() {
-    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", "", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     for part in [
         "systemctl is-active",
         "systemctl show -p MainPID",

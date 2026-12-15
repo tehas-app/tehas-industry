@@ -4,7 +4,7 @@
 //! the push to the vendored kit's words ([`factory_api::kit_words`]), which
 //! have listed the word since the tag the kit's PIN names: with them it
 //! writes what
-//! `adapter_upstream` makes for a release at or past the kit's tag, none
+//! `adapter_upstream` makes for a release that takes the upstream, none
 //! for an older one, or stops with why there is none to give, whatever the
 //! release. On the path it gives four lines, the pair and the paths of the
 //! factory's client certificate and key on its machine (#2634), checked as
@@ -174,7 +174,7 @@ fn with_the_word_a_named_listener_gives_the_four_lines() {
 
 /// With the word, a factory on the path whose client the settings refuse
 /// stops the push with the settings' reason, the factory named: none of the
-/// four lines. One before the kit's release is not on the path, and its
+/// four lines. One on a release that takes none is not on the path, and its
 /// client is not read.
 #[test]
 fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
@@ -232,16 +232,23 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
     }
 }
 
-/// With the word, the pair goes only to a release at or past the vendored
-/// kit's tag, its own prereleases ordered before it: an older release
+/// With the word, the pair goes to every release that takes it, from
+/// v2.1.0-beta.3 on, whatever the vendored kit's tag is: an older release
 /// would stop on it, and keeps the App key path. A tag that is no release
 /// opens nothing. Without an upstream to give, the push stops whatever the
 /// release.
 #[test]
-fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
+fn with_the_word_the_pair_goes_only_to_a_release_that_takes_it() {
     let [named, none, ..] = every_gateway();
     let lines = four(&named);
-    for release in [kit_tag(), "v2.1.0", "v2.31.0", "v3.0.0"] {
+    for release in [
+        "v2.1.0-beta.3",
+        "v2.1.0-rc.1",
+        kit_tag(),
+        "v2.1.0",
+        "v2.31.0",
+        "v3.0.0",
+    ] {
         assert_eq!(
             push_for(&named, &open(), release),
             Ok(Some(lines.clone())),
@@ -255,7 +262,6 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         "v2.1.0-alpha.3",
         "v2.1.0-beta.1",
         "v2.1.0-beta.2",
-        "v2.1.0-rc.1",
         "main",
         "",
     ] {
@@ -263,41 +269,6 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
         assert!(push_for(&none, &open(), release).is_err(), "{release}");
         assert_eq!(push_for(&named, &closed(), release), Ok(None));
     }
-}
-
-/// The kit's tag minus one of its last dotted number, read from the PIN:
-/// the prerelease one before the kit's own tag. `beta.3` answers with
-/// `beta.2`. A tag whose number is `0`, a final tag and a kit pinned by a
-/// commit have no prerelease one before to name: the answer is then a tag
-/// that is no release, which opens nothing either.
-fn one_before_the_kit() -> String {
-    let kit = kit_tag();
-    match kit.rsplit_once('.') {
-        Some((base, n))
-            if base.contains('-') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            let below = n.parse::<u32>().unwrap_or_default().saturating_sub(1);
-            format!("{base}.{below}")
-        }
-        _ => format!("{kit}-below"),
-    }
-}
-
-/// The floor's lower edge, built from the PIN rather than named: the
-/// prerelease one before the kit's own tag is a release below the floor,
-/// so it gets no upstream, and a push with nothing to give still stops
-/// with why. Built from the PIN, it keeps the edge when the kit moves
-/// (tehas-app/tehas-industry#2734).
-#[test]
-fn the_prerelease_one_before_the_kit_s_tag_gives_no_upstream() {
-    let [named, none, ..] = every_gateway();
-    let release = one_before_the_kit();
-    assert_eq!(push_for(&named, &open(), &release), Ok(None), "{release}");
-    assert!(
-        push_for(&none, &open(), &release).is_err(),
-        "{release}: a push with nothing to give stops whatever the release"
-    );
-    assert_eq!(push_for(&named, &closed(), &release), Ok(None), "{release}");
 }
 
 /// The example as shipped asks for nothing: its `factory.toml` names
