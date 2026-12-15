@@ -9263,9 +9263,7 @@ fn the_create_pushes_the_release_into_a_fresh_directory_root_made() {
     let (opened, _) = first_call(&calls, |c| {
         c == &format!("port exec acme-web: chmod 755 -- {STAGE_WORK}")
     });
-    let (stage_checked, _) = first_call(&calls, |c| {
-        c.contains("w=$1") && c.contains(STAGE_WORK)
-    });
+    let (stage_checked, _) = first_call(&calls, |c| c.contains("w=$1") && c.contains(STAGE_WORK));
     let (installed, _) = first_call(&calls, |c| {
         c.contains(&format!(
             "sh {RELEASE_FOLDER}/install --version v2.0.0 --from {RELEASE_FOLDER} tehas"
@@ -9278,8 +9276,13 @@ fn the_create_pushes_the_release_into_a_fresh_directory_root_made() {
         c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}")
     });
     assert!(
-        made < staged && staged < checked && checked < pushed && pushed < opened
-            && opened < stage_checked && stage_checked < installed && installed < removed
+        made < staged
+            && staged < checked
+            && checked < pushed
+            && pushed < opened
+            && opened < stage_checked
+            && stage_checked < installed
+            && installed < removed
             && removed < stage_removed,
         "made, staged, checked, pushed into, opened, staging checked, installed from, \
          both removed: {calls:#?}"
@@ -9376,7 +9379,10 @@ fn an_mktemp_answer_outside_the_staging_shape_is_refused_before_the_installer() 
     ] {
         let d = Dirs::new();
         let fake = fresh_release_machine();
-        fake.answers_with("mktemp -d /var/lib/tehas-stage", ran(0, said.as_bytes(), ""));
+        fake.answers_with(
+            "mktemp -d /var/lib/tehas-stage",
+            ran(0, said.as_bytes(), ""),
+        );
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.contains("mktemp did not answer with a directory of /var/lib/tehas-stage.XXXXXXXXXX"),
@@ -9392,7 +9398,9 @@ fn an_mktemp_answer_outside_the_staging_shape_is_refused_before_the_installer() 
             .any(|c| c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}"));
         assert_eq!(removed, named, "{said:?}: {calls:#?}");
         assert!(
-            calls.iter().any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
+            calls
+                .iter()
+                .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
             "{said:?}: the release directory this run made is removed: {calls:#?}"
         );
     }

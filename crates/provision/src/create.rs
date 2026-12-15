@@ -1665,7 +1665,8 @@ fn release_install<R: Runner>(
                 None
             }
             None => {
-                let e = format!("{staged}: mktemp did not answer with a directory of {STAGE_TEMPLATE}");
+                let e =
+                    format!("{staged}: mktemp did not answer with a directory of {STAGE_TEMPLATE}");
                 // What root made is removed where the answer names it
                 // safely: a word of it of the template's shape, and
                 // nothing else.
