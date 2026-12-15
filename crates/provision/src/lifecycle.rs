@@ -1436,7 +1436,7 @@ async fn move_at<R: Runner, B: Backend>(
                     (Some(_), Some(_)) => {
                         return Err(format!(
                             "{name}: the upgrade owed both the four lines and the App key: {stays}"
-                        ))
+                        ));
                     }
                 },
             )
