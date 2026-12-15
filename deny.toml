@@ -60,9 +60,13 @@ confidence-threshold = 0.9
 ignore = true
 
 [sources]
-# Crates come from crates.io only: no other registry and no git
-# dependency, so every crate is one cargo can check against Cargo.lock.
+# Crates come from crates.io, and from the one git repository below: no
+# other registry and no other git dependency, so every crate is one cargo can
+# check against Cargo.lock. The Interface holds the pages' crates and is not
+# on crates.io. Industry pins it by tag, and Cargo.lock records the commit, so
+# --locked refuses a tag that moved.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/tehas-app/tehas-interface"]
+required-git-spec = "tag"
