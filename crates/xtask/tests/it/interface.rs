@@ -119,12 +119,14 @@ fn anything_but_one_tag_is_a_stray() {
     let lock = |source: &str| format!("[[package]]\nname = \"{PREFIX}pages\"\n{source}");
     let good = dep(&format!("git = \"{URL}\", tag = \"v1\""));
     let held = lock(&format!("source = \"git+{URL}?tag=v1#ab\"\n"));
-    let count =
-        |manifest: &str, lock: &str| strays(&[("Cargo.toml", manifest), ("Cargo.lock", lock)]).len();
+    let count = |manifest: &str, lock: &str| {
+        strays(&[("Cargo.toml", manifest), ("Cargo.lock", lock)]).len()
+    };
     assert_eq!(count(&good, &held), 0);
 
     let patched = format!("{good}[patch.\"{URL}\"]\n{PREFIX}pages = {{ path = \"../i\" }}\n");
-    let two = format!("{good}j = {{ package = \"{PREFIX}site\", git = \"{URL}\", tag = \"v2\" }}\n");
+    let two =
+        format!("{good}j = {{ package = \"{PREFIX}site\", git = \"{URL}\", tag = \"v2\" }}\n");
     for manifest in [
         patched,
         two,
