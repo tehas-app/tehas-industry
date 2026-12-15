@@ -8,13 +8,13 @@ use crate::records;
 /// The one SQL statement of the decisions: the comments of `projects` that
 /// carry a decision, newest first. `Index::past` is not used: it keeps only a
 /// decision that started a cycle, and the records answer for `person` and `ask`
-/// too. The author is narrowed by its fold (`queue::login::login_fold`), not
-/// matched by SQL's `=` alone: the index holds the login GitHub returned and
-/// the settings hold what a person typed, and a record that silently vanished
-/// over a letter's case or a `[bot]` is the failure these verbs exist to
-/// prevent. The reader then keeps only the comments of the App's own account,
-/// `ours`. `?1` is the issue when one is named; then the projects; then the
-/// fold of each login asked for; then the limit.
+/// too. The author is narrowed by its fold (`queue::login::login_fold`) and is
+/// not matched by SQL's `=`
+/// alone: the index holds the login GitHub returned and the settings hold what
+/// a person typed, and a record that silently vanished over a letter's case or
+/// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
+/// when one is named; then the projects; then the fold of each login asked
+/// for; then the limit.
 fn decision_sql(projects: usize, folded: usize) -> String {
     let marks = |from: usize, count: usize| {
         (0..count)
@@ -182,9 +182,9 @@ impl Store {
                 path.display()
             ));
         }
-        // An index below the version is of an older schema: millwright
-        // empties it when its next run opens it and reads it again from
-        // the site.
+        // Schema 1 kept comments by GitHub's number and their markers in
+        // the text; millwright empties such an index when its next run
+        // opens it and reads it again (I4 slice 14).
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -223,9 +223,9 @@ impl Store {
     }
 
     /// The bot's parks on `issue` written after `after`, oldest first. The
-    /// bot is told by its kind and id, never its login: the same rows
-    /// answer both whether the decision was parked and what its sig is, so
-    /// one comment cannot say parked and another give the sig.
+    /// bot is told by its kind and id, never its login: the
+    /// same rows answer both whether the decision was parked and what its sig
+    /// is, so one comment cannot say parked and another give the sig.
     fn parks_of_bot(
         &self,
         project: &str,

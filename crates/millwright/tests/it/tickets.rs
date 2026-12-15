@@ -438,7 +438,7 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
              INSERT INTO cursors VALUES ('acme-web', 'comments', '2026-10-07T00:00:00Z');
              INSERT INTO cursors VALUES ('acme-web', 'bot-id', '42');
              PRAGMA user_version = 1;",
-            park = park(3)
+            park = park(3),
         ))
         .unwrap();
     }

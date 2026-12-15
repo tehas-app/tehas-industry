@@ -2,15 +2,14 @@
 //! pull requests and comments, as tehas's ports gave them, with full-text
 //! search. It holds nothing the site does not, so a lost index is rebuilt.
 //!
-//! Schema 3: a comment is keyed by the site's opaque id within its
-//! project, its text is kept without our markers, the park sig and the
-//! decision are read from the markers the adapter gave, and its author's
-//! kind and id are kept beside the login, so whose a comment is is told
-//! by kind and id, never by login. An index of an older schema is emptied
-//! when it is opened and read again from the site, one bounded page a
-//! pass: `catching_up` is true until that ends, and the readers say the
-//! index partial, as after a deleted index. Nothing is lost: the index
-//! holds nothing the site does not.
+//! Schema 3: a comment is keyed by the site's opaque id
+//! within its project, its text is kept without our markers, the park sig
+//! and the decision are read from the markers the adapter gave, and its
+//! author's kind and id are kept beside the login, so whose a comment is
+//! is told by kind and id, never by login. An index below the version is
+//! emptied when it is opened, and the site is read again, one bounded
+//! page a pass: `catching_up` is true until that ends, and the readers
+//! say the index partial, as after a deleted index.
 
 use std::fmt::Display;
 use std::path::Path;
@@ -24,8 +23,7 @@ use tehas_ports::AccountKind;
 use crate::facts::{self, iso};
 use crate::marker;
 
-/// The index's schema: 3 since an index of an older schema is emptied
-/// when it is opened and read again from the site, not brought over.
+/// The index's schema: 3 since an older index is emptied when opened, not brought over.
 pub(crate) const VERSION: i64 = 3;
 
 /// The cursor that says a project's deltas held more when last read: the
