@@ -253,7 +253,6 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         bin: Path::new("/opt/industry/bin"),
         skills: Path::new("/opt/industry/skills"),
         repo_skills: vec!["their-skill".to_owned()],
-        settings_url: "https://github.com/example-org/industry-settings.git".to_owned(),
         gate_command: "/opt/industry/bin/industry millwright-gate".to_owned(),
         gate_keys: "/home/industry-gate/.ssh/authorized_keys".into(),
         industry_keys: "/home/industry/.ssh/authorized_keys".into(),
@@ -499,27 +498,6 @@ exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwri
 exec workshop: test -s /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [ask, within 25s]
 say make the gate's key pair
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: ssh-keygen -q -t ed25519 -N  -C industry-workshop-gate -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [stream, within 1800s, limit 1710s]
-"##,
-    );
-}
-
-#[test]
-fn the_settings_are_cloned_by_these_steps() {
-    pin(
-        "workshop-clone",
-        &with_workshop(|c| {
-            Pins::there(
-                Service::Workshop,
-                &workshop::clone_steps(c, "a-token").unwrap(),
-            )
-        }),
-        r##"say write /var/lib/industry-workshop/pull-gh/config.yml
-put workshop:/var/lib/industry-workshop/pull-gh/config.yml millwright:millwright 0600 <<< "version: \"1\"\n"
-say write /var/lib/industry-workshop/pull-gh/hosts.yml
-put workshop:/var/lib/industry-workshop/pull-gh/hosts.yml millwright:millwright 0600 <<< "github.com:\n    oauth_token: a-token\n    git_protocol: https\n"
-exec workshop: test -d /var/lib/industry-workshop/settings/.git [ask, within 25s]
-say clone the settings
-exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright with GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh: git clone --quiet --config credential.helper=!gh auth git-credential --config remote.origin.pushurl=read-only https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings [stream, within 1800s, limit 1710s]
 "##,
     );
 }
