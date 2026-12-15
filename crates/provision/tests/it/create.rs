@@ -6524,10 +6524,8 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
             ran[0]
         );
         assert!(
-            !calls
-                .iter()
-                .any(|c| c.contains("bootstrap.sh plugins")
-                    || c.contains("mktemp -d /root/tehas-plugins.")),
+            !calls.iter().any(|c| c.contains("bootstrap.sh plugins")
+                || c.contains("mktemp -d /root/tehas-plugins.")),
             "the create runs no plugins root step: {calls:#?}"
         );
         // No push writes the login's line, so the kit's own words ask no

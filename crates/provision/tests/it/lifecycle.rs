@@ -4495,7 +4495,10 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
         // The factory asked for the path and holds only half the pair:
         // the key is named, the certificate is not, and the refusal of
         // the push names the certificate.
-        toml.push_str(&format!("adapter_client_key = \"{}\"\n", client.key.display()));
+        toml.push_str(&format!(
+            "adapter_client_key = \"{}\"\n",
+            client.key.display()
+        ));
     }
     std::fs::write(d.repo.join("factories/a/factory.toml"), toml).unwrap();
     let loaded =
@@ -5559,8 +5562,7 @@ async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
     );
     assert!(
         !u.calls.iter().any(|c| {
-            c.contains("rm -f")
-                && (c.contains("github-app.pem ") || c.ends_with("github-app.pem"))
+            c.contains("rm -f") && (c.contains("github-app.pem ") || c.ends_with("github-app.pem"))
         }),
         "the App key itself is never taken away: {:#?}",
         u.calls
