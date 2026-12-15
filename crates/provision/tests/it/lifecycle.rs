@@ -6098,6 +6098,23 @@ async fn the_retry_of_a_move_to_2_0_that_stopped_at_the_root_step_finishes_it() 
     );
 }
 
+/// The same retry by its whole command: with the tag the first run wrote
+/// committed, `--tag v2.0.1` finishes it, also while a newer release is out.
+#[tokio::test]
+async fn the_retry_with_its_tag_stays_on_2_0_and_finishes_it() {
+    let f = upgradable("v2.0.1", "v2.0.1");
+    let behind = versions("v2.0.1", "v2.1.0", Some(true));
+    f.answer("tehas@a status --json", &[behind]);
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.1");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let d = Dirs::release("v2.0.1");
+    let (r, _) = run_tag(&f, &d, "v2.0.1").await;
+    assert_eq!(outcome(r), (0, String::new()));
+    assert_eq!(root_step_calls(&f.calls()), Vec::<String>::new());
+    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+}
+
 /// Up from 2.0, and from one 2.1 release to a later one, the plugins call
 /// is the one the release the factory moves to takes, whatever the kit's
 /// own tag is.
