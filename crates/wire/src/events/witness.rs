@@ -351,10 +351,12 @@ impl Witness {
 /// its id and how and by whom it started as the factory printed them. A
 /// start built from `status --json` and one from its history line carry
 /// the same fields, so they make the same key, the cycle id. None when the
-/// factory printed no cycle id or no `how`: tehas 2.0 prints both.
+/// factory printed no cycle id or no `how`: tehas 2.0 prints both. None
+/// for a running cycle whose start the factory did not print either: its
+/// age is unknown, and a start with no time is no fact (tehas-industry#2838).
 pub(crate) fn started_of(
     issue: u64,
-    started: Time,
+    started: Option<Time>,
     cycle: Option<&str>,
     how: Option<factory_api::How>,
     by: Option<&str>,
@@ -362,7 +364,7 @@ pub(crate) fn started_of(
     let mut s = CycleStarted::new(
         CycleId::read(cycle?)?,
         BlueprintNo::new(issue)?,
-        at(started),
+        at(started?),
         how_of(how?),
     );
     s.by = by.map(Login::new);
@@ -387,7 +389,7 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
     let mut events: Vec<Event> = vec![
         started_of(
             line.issue,
-            started,
+            Some(started),
             line.cycle.as_deref(),
             line.how,
             line.by.as_deref(),
