@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.1.0-rc.2
-commit 17966b2e27998b0792d4a28806cbdb02715dc832
-release tehas-v2.1.0-rc.2-linux-x86_64.tar.gz 8eb5eff83a9794df547f3d31bb7172ad79b15d6b6427b8a557b5590dbf7033cc
+tag v2.1.0-rc.3
+commit 383459ed0b55451cb3e33c941010b64f5280ee9f
+release tehas-v2.1.0-rc.3-linux-x86_64.tar.gz d54605af789ca0ef7e1b978b861cb2b253cdfaf7f2e39d54825d330af2217e19
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -197,7 +197,7 @@ file c674c16d814e7f43dee92bfd06feb4aa33a2359b2f5cd236cfe0deea3613365a api/freeze
 file fd186824a5c45c3a1b5c9b87be3071940a26b52cb6511b7df14f2692a158b243 api/freeze.idle.json
 file 637c559c1a28c93a25762e298feb32433fc79da47dce7f2658f3b851da305eee api/freeze.schema.json
 file ad65b59f2a1bf1cdd7b6a59d8f8cfc09799df570b65aac14bcd665a318528742 api/freeze.thaw.json
-file 893dd30e76f938aad57e398ad19c4e8b25b11ca906f708b5cc75eebd6a2a84bd api/frozen-2.x.txt
+file 711217f8c690afbf96eade13ced5b1b420829bd90fa5f6edc30c93277a803fb5 api/frozen-2.x.txt
 file 120a481c13bff4aa4ab8be14982aaa3cb1ae56029baa885ced3e6789da0c44ec api/gate-answer.bare.json
 file 4d050b15e384a5d0228d019568c1eef50da896df9700ec93a18ab2c5486f6250 api/gate-answer.full.json
 file 0a478d3cc536544e26ca02a4b8d8e49a1c77434ce8ef90b12fdff0e938df6d6d api/gate-answer.schema.json
@@ -439,7 +439,7 @@ file 615f235d92cdedf535b5d317d0d74a558cc55a9d00b8e301454758816f93b5ab console/po
 file 9c7e08c44a4cba9414e35f6dc258a866bf856442df86e64cda478d04306d1a75 console/ports/tests/remote.rs
 file c36e3fc4ac2a797ffa635d824895a0b64655fe80edb667cca40115151362d82a console/ports/tests/serde.rs
 file cd24938b7ddb812e397d1e1211beb2fedfc6f3408d778e3a659014c7f97f384c console/ports/tests/tree/mod.rs
-file 24272f84c736f20cab21e364729221313fad52242c851dd88f2b70f88172a891 host/docs/api.md
+file 28944a4efeef3b249b8f289b9c9ed6cf79af2b346070d14272074859187dd484 host/docs/api.md
 file d0283623ef57e722fd0eb688a8041589670c608ab780cd3612d06ba6f153d3fd host/fun/IBMPlex-OFL.txt
 file 08949f728dc52d528e69b1667d15c89a5686a4ee9a296ff90983985f99c380f7 host/fun/IBMPlexMono-400.woff2
 file 01d285447409c8a588692162439a038b8cbd7871309ee20267b0d2d91c6e8e22 host/fun/IBMPlexMono-500.woff2

@@ -944,7 +944,7 @@ generator's `NOT_PUBLIC` as building.
   names neither is given no upstream whatever the words and the release,
   and takes the App key path as on 2.0: the path is still being built,
   the GitHub plugin cannot yet serve the reads a factory makes to poll,
-  and a factory that has to work names neither. The v2.1.0-rc.2 kit's do
+  and a factory that has to work names neither. The v2.1.0-rc.3 kit's do
   list the word, so it writes them for a factory that asked: with no
   upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
@@ -1254,7 +1254,7 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3, and the vendored kit is v2.1.0-rc.2), and an older
+  v2.1.0-beta.3, and the vendored kit is v2.1.0-rc.3), and an older
   one refuses them with `64`, so a release
   before the vendored kit's tag is never given one: a factory off the
   path at it, whether it leaves the path or was never on it, gets the
@@ -3552,7 +3552,7 @@ Obeya's unit's environment under that name (`key_variable` of
 `install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
-"Obeya from 2.0", step 8). `industry annex apply` asks
+"Obeya from 2.0", step 6). `industry annex apply` asks
 `/annex/obeya/serves` with Obeya's name and key. `GET
 /host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
 until #2103.

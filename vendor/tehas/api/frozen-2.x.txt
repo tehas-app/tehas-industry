@@ -23,4 +23,4 @@ tool factory_status answer rukas.layerMoved	factory_status answers harness from 
 tool factory_status answer rukas.target	factory_status answers harness from 2.1 (#4241) and this no more; the name goes in 3.0
 tool factory_status answer rukas.targetVersion	factory_status answers harness from 2.1 (#4241) and this no more; the name goes in 3.0
 field status.versions.rukas.image	status names the program the cycles run in as versions.harness from 2.1 (#4241) and prints this no more; the name goes in 3.0
-command github writes	printed the gh shim's writes; from 2.1 it refuses with exit 1 and a plain words reason; the name goes in 3.0
+command github writes	printed the gh shim's writes; it works in 2.1 as in 2.0; from the release that takes the built in GitHub code out of the core it refuses with exit 1 and a plain words reason; the name goes in 3.0
