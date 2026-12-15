@@ -1415,13 +1415,30 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                // The login the caller looked up before the bump comes
-                // with the four lines as one, never alone.
-                was.as_ref().map(|was| (was, bot_login)),
-                // The key owed before the update by a factory plain again
-                // on a release that took the path; None in every other
-                // shape, where the machine keeps whatever key it holds.
-                key.as_deref(),
+                // The machine is given its lines or its key, never both:
+                // the settings that name the pair owe the four lines, and
+                // the login the caller looked up before the bump comes
+                // with them as one, never alone; the settings that name
+                // neither half owe the key before the update, for a
+                // factory plain again on a release that took the path.
+                // None in every other shape, where the machine keeps
+                // whatever it holds. The two can no longer be given
+                // together, and the settings answer says at most one is
+                // owed: a run that finds otherwise stops, it does not
+                // choose.
+                match (was.as_ref(), key.as_deref()) {
+                    (Some(lines), None) => Some(create::MachineTake::FourLines {
+                        lines,
+                        login: bot_login,
+                    }),
+                    (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "{name}: the upgrade owed both the four lines and the App key: {stays}"
+                        ))
+                    }
+                },
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

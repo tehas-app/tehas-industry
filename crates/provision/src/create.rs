@@ -2140,20 +2140,34 @@ pub struct UpgradeFiles {
     app_key: Option<PathBuf>,
 }
 
+/// What the push before `tehas update` hands to the machine beyond the
+/// shared files: the four lines with their login, or the App key. A
+/// factory gets the four lines or its key back, never both.
+pub enum MachineTake<'a> {
+    /// The four lines the machine carries now, byte for byte, with the
+    /// login the tokens the gateway mints act as beside them, when one is
+    /// given ([`settings::view::Pushed::bot_login`]): the caller looked it
+    /// up before the bump, and gives it only when the kit's words open the
+    /// word that loads the line. The four lines with no login push the
+    /// block exactly as it was.
+    FourLines {
+        lines: &'a [String; 4],
+        login: Option<&'a str>,
+    },
+    /// The App key as industry's secrets hold it, for the factory whose
+    /// pushed copy names no upstream while the release it runs took the
+    /// adapter upstream's path: its `tehas update` reads that copy and
+    /// wants the key, so the push gives it where the install gives it
+    /// ([`app_key_on_machine`]).
+    AppKey(&'a str),
+}
+
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
-/// `upstream` carries the login the tokens the gateway mints act as
-/// beside its four lines, when one is given ([`settings::view::Pushed::bot_login`]):
-/// the caller looked it up before the bump, and gives it only when the
-/// kit's words open the word that loads the line. The four lines with
-/// no login push the block exactly as it was. `app_key` is the App key as
-/// industry's secrets hold it, for the factory whose pushed copy names no
-/// upstream while the release it runs took the adapter upstream's path:
-/// its `tehas update` reads that copy and wants the key, so the pushes
-/// give it where the install gives it ([`app_key_on_machine`]); `None`
-/// whenever the run owes none.
-#[allow(clippy::too_many_arguments)]
+/// `machine` names what the machine is given beyond the shared files
+/// ([`MachineTake`]): the four lines with their login, or the App key,
+/// never both; `None` when the run owes neither.
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,
@@ -2161,12 +2175,12 @@ pub fn upgrade_files(
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
-    upstream: Option<(&[String; 4], Option<&str>)>,
-    app_key: Option<&str>,
+    machine: Option<MachineTake<'_>>,
 ) -> Result<UpgradeFiles, String> {
-    let (upstream, bot_login) = match upstream {
-        Some((lines, login)) => (Some(lines), login),
-        None => (None, None),
+    let (upstream, bot_login, app_key) = match machine {
+        Some(MachineTake::FourLines { lines, login }) => (Some(lines), login, None),
+        Some(MachineTake::AppKey(pem)) => (None, None, Some(pem)),
+        None => (None, None, None),
     };
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");

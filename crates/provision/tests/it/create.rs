@@ -900,7 +900,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None, None).unwrap();
+    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -958,7 +958,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None)
+    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -1020,7 +1020,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None).expect("the plain case");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -1029,7 +1029,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1045,13 +1045,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None).expect("a here document");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -1064,7 +1064,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // value, before the copy reaches the machine (#1773).
     for (name, value) in UPSTREAM_LINES {
         std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
-        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None, None) {
+        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
             Ok(_) => panic!("{name} set by the factory is refused"),
             Err(e) => e,
         };
