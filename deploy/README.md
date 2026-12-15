@@ -2332,13 +2332,12 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `obeya` was `false`, write `annexes = []`: a factory with no list of its
    own takes `industry.toml`'s, so leaving the line out would turn Obeya on
    there. In `industry.toml`, a `false` needs no line.
+   The host runs 2.1's program now, so the check can run there.
    Check your clone with 2.1's program, then merge, and pull as in step 1:
 
    ```
    industry settings check --repo <your clone>
    ```
-
-   The host runs 2.1's program now, so the check can run there.
 
    To go back to 2.0 after this step, first put the settings back as
    step 1 left them, with no name of Obeya: 2.0 refuses `annexes` and
