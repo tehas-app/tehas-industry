@@ -53,6 +53,10 @@ cd "$root" || exit 1
 failed=0
 changed=0
 alpha=0
+[ "$#" -le 1 ] || {
+  echo "usage: scripts/verify.sh [--changed | --alpha]" >&2
+  exit 2
+}
 case "${1:-}" in
   "") ;;
   --changed) changed=1 ;;

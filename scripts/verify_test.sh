@@ -150,6 +150,8 @@ check "the millwright cases still run" has "$calls" "ran skills/millwright/scrip
 fresh
 run --all
 check "an unknown word is a usage error" [ "$rc" = 2 ]
+run --alpha --changed
+check "two words are a usage error" [ "$rc" = 2 ]
 
 echo "verify_test.sh: $cases cases, $failures failed"
 [ "$failures" = 0 ]
