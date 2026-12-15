@@ -623,7 +623,7 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-pub(crate) const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
+const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -1030,7 +1030,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// when the kit's words hold the word that opens the line
 /// ([`create::ADAPTER_UPSTREAM_LOGIN`]) and either the release the
 /// machine will follow (`follow`) or the one it runs (`running`) takes
-/// the four lines ([`create::upstream_push`]). None while either fails:
+/// the four lines ([`create::upstream_push`]) and reads the fifth
+/// ([`create::takes_login`]). None while either fails:
 /// a kit that refuses to load the line gets none, and a factory that
 /// takes no upstream gets no fifth line whatever its words. The login of
 /// industry's app is asked here, before the bump, as every other pre-bump
@@ -1065,7 +1066,7 @@ fn bot_login_of<R: Runner>(
     }
     let takes = |release: &str| {
         create::upstream_push(settings, f, &words, release)
-            .map(|upstream| upstream.is_some())
+            .map(|upstream| upstream.is_some() && create::takes_login(release))
             .map_err(Stop::Settings)
     };
     let mut on_path = takes(follow)?;
@@ -1251,8 +1252,8 @@ async fn move_at<R: Runner, B: Backend>(
     // only, never the machine's own file: on a retry of a run that stopped
     // the four lines are already gone, and the same key pushed twice does
     // no harm. A factory naming its pair asked for the path and is refused
-    // without it, never keyed; one running a release before the kit's kept
-    // its key all along.
+    // without it, never keyed; one running a release that takes no upstream
+    // kept its key all along.
     let key = match (no_drain, source, runner.kit_words()) {
         (false, settings::Source::Release { .. }, words)
             if words.contains(&factory_api::ADAPTER_UPSTREAM)
@@ -1430,7 +1431,10 @@ async fn move_at<R: Runner, B: Backend>(
                 match (was.as_ref(), key.as_deref()) {
                     (Some(lines), None) => Some(create::MachineTake::FourLines {
                         lines,
-                        login: bot_login,
+                        // For the release that reads this push, the one
+                        // the machine runs.
+                        login: bot_login
+                            .filter(|_| from.as_deref().is_some_and(create::takes_login)),
                     }),
                     (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
                     (None, None) => None,

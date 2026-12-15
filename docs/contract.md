@@ -948,8 +948,8 @@ generator's `NOT_PUBLIC` as building.
   list the word, so it writes them for a factory that asked: with no
   upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
-  only to a release at or past the vendored kit's tag,
-  which takes it: industry reads no factory's own words for this, so a
+  only to a release that takes it, v2.1.0-beta.3 or later, whatever the
+  vendored kit's tag: industry reads no factory's own words for this, so a
   factory on an older release, or on a tag that is no release, gets
   neither line and keeps the App key path. The pair comes as a block of
   its own after the plugin block and before `TEHAS_MAX_CYCLES`, each
@@ -957,8 +957,8 @@ generator's `NOT_PUBLIC` as building.
   tehas sources the file. `factory create` and the render write it for
   the factory's tag. An upgrade writes it in the push after `tehas
   update` for the tag it moves to, and in the push before the update
-  only when the release the factory runs then is at or past the kit's
-  tag too: an older one stops on it. That push gives back the lines the
+  only when the release the factory runs then is one that takes it
+  too: an older one stops on it. That push gives back the lines the
   factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed, a
   factory that named its client pair, and no upstream to give (no
   `[gateway]`, no `adapter_listen`, or
@@ -988,7 +988,8 @@ generator's `NOT_PUBLIC` as building.
   `factory upgrade` and the render, and never without them; with
   `adapter-upstream` alone the block stays the four lines under their
   own comment, since a release without the newer word refuses a
-  settings file that sets it. The render, which asks GitHub nothing,
+  settings file that sets it: v2.1.0-beta.3 takes the four and is never
+  given the fifth. The render, which asks GitHub nothing,
   writes a stand-in login of the same form. Industry looks the login up
   from GitHub only for a push that will write the line, before anything
   is touched.
@@ -1043,8 +1044,8 @@ generator's `NOT_PUBLIC` as building.
   the word too).
 - The client certificate and key a factory is given for the adapter
   upstream (#2634), on the path the previous entry names: the vendored
-  kit's words list `adapter-upstream`, the factory's release is at or
-  past the kit's tag, and the factory asked by naming one of the two
+  kit's words list `adapter-upstream`, the factory's release is
+  v2.1.0-beta.3 or later, and the factory asked by naming one of the two
   settings below: the two settings are the ask itself, and a factory
   whose `factory.toml` names neither never takes the path and keeps its
   App key. The operator makes them, and industry makes none
@@ -1178,7 +1179,8 @@ generator's `NOT_PUBLIC` as building.
   of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every upgrade from a
-  release runs the root step below, and only after this run's own
+  release, to one whose `bootstrap.sh` has the `plugins` part, runs the
+  root step below, and only after this run's own
   `tehas update` of the tag exited 0: a resumed upgrade runs that
   update again first, and when it fails again the upgrade stops there,
   drained and named by the update, running no step of the release; an
@@ -1197,11 +1199,9 @@ generator's `NOT_PUBLIC` as building.
   the path the installer is given the four options and renders the
   root's unit with them, and off it the installer is given none of the
   four. A release that does not take the upstream is one
-  before the vendored kit's tag, one whose tag does not read as a
-  version, and, while the vendored kit is pinned by a commit and not
-  by a tag, one at any version. Only the first of these has a
-  `bootstrap.sh` that can know none of the four; the others may know
-  them and still be given none. On the path a create
+  before v2.1.0-beta.3, or one whose tag does not read as a version. Only
+  the first of these has a `bootstrap.sh` that can know none of the four;
+  the other may know them and still be given none. On the path a create
   puts on the client files, then runs the installer with the four
   options, then restarts the factory user's systemd manager when the
   machine says it runs, then writes the new
@@ -1255,10 +1255,14 @@ generator's `NOT_PUBLIC` as building.
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
   v2.1.0-beta.3, and the vendored kit is v2.1.0-rc.3), and an older
-  one refuses them with `64`, so a release
-  before the vendored kit's tag is never given one: a factory off the
-  path at it, whether it leaves the path or was never on it, gets the
-  plain `bootstrap.sh plugins <user>`, which renders no upstream line.
+  one refuses them with `64`, so a release before it is never given
+  one: a factory off the path at a 2.1 release before it, whether it
+  leaves the path or was never on it, gets the plain `bootstrap.sh
+  plugins <user>`, which renders no upstream line. A release before
+  v2.1.0-alpha.1 has no `plugins` part and ends the call with `64`, so a
+  move to 2.0 runs no root step. What the part of a 2.1 release made
+  stays on the machine: 2.0 reads none of it, and the next move to 2.1
+  takes it up again.
   The work directory is removed whether the step succeeds or
   fails. A failed step, the plugins call among them, puts the previous
   client files back, leaves `instance.env`'s previous four lines, since
