@@ -680,19 +680,12 @@ mod tests {
         assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
         let (dir, s) = acme();
         let mut asked = listener(s, None);
-        asked
-            .factories
-            .get_mut("acme-web")
-            .unwrap()
-            .tag = "v2.31.0".to_owned();
+        asked.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
         client(&dir, asked.factories.get_mut("acme-web").unwrap());
         assert_eq!(
             env(&asked, &open()),
             Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        assert_eq!(
-            env(&asked, &provision::kit_words()),
-            env(&asked, &open())
-        );
+        assert_eq!(env(&asked, &provision::kit_words()), env(&asked, &open()));
     }
 }
