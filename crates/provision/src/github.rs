@@ -4,12 +4,18 @@
 //! fake `World` in its place.
 //!
 //! A release, a tag and a repository's tarball are read by the reader's
-//! rule (`reader`): with no credential when the repository is public, else
-//! as the App with a token that reads code (`Scope::Files`) over that one
-//! repository alone. A laptop reads as the operator, with the token its
-//! `gh` is signed in with, or as a stranger when it has none. Every token
-//! goes in a request's header alone, never on a command line (AGENTS.md
-//! rule 5).
+//! rule (`reader`): with no credential when a stranger may read the
+//! repository, else as the App with a token that reads code
+//! (`Scope::Files`) over that one repository alone. A release read is the
+//! exception for a public repository: it rides the installation's token
+//! when one mints, so a host mid-install does not spend the anonymous
+//! budget (sixty requests an hour for an address) on release files the
+//! App's own budget covers, and stays the stranger's where the App has
+//! no installation there. A laptop reads as the operator, with the token
+//! its `gh` is signed in with, or as a stranger when it has none. Every
+//! token goes in a request's header alone, never on a command line
+//! (AGENTS.md rule 5). A read refused for a spent budget says the budget
+//! that spent and when it refills, never a missing release.
 //!
 //! The App's own setup (its installation on an owner, its login) is
 //! github-client's App setup (`github_client::app`), not a port.
@@ -37,6 +43,54 @@ pub const AGENT: &str = "industry";
 /// the longest, had fifteen minutes in 1.x.
 pub const PASS: Duration = Duration::from_secs(15 * 60);
 
+/// Which of GitHub's budgets a read under the reader's rule rode, kept by
+/// a pass so that a refusal for a spent budget can say what spent and
+/// when it refills, instead of reading as a missing release.
+#[derive(Clone, Copy)]
+enum Ride {
+    /// A stranger's: the anonymous budget GitHub gives an address, sixty
+    /// requests an hour.
+    Anonymous,
+    /// The App's installation's budget on the repository.
+    App,
+    /// The operator's account.
+    Operator,
+}
+
+impl Ride {
+    /// The words naming the budget.
+    fn words(self) -> &'static str {
+        match self {
+            Ride::Anonymous => {
+                "GitHub's anonymous budget for this address (sixty requests an hour)"
+            }
+            Ride::App => "GitHub's budget for the app's installation on the repository",
+            Ride::Operator => "GitHub's budget for the operator's account",
+        }
+    }
+}
+
+/// What a pass rode, once its reader had picked: shared between the pass
+/// and its words.
+type Rode = Arc<Mutex<Option<Ride>>>;
+
+/// The line a failed read ends with: a spent budget names the budget
+/// that spent and when it refills, the refill time the adapter read from
+/// the refusal's headers; any other outcome keeps its one line.
+fn spent_line(o: Outcome, rode: &Rode) -> String {
+    if let Outcome::Spent { until, .. } = o {
+        let rode = rode.lock().unwrap_or_else(PoisonError::into_inner);
+        let day = until.secs().rem_euclid(86_400);
+        return format!(
+            "{} is spent; it refills at {:02}:{:02} UTC",
+            rode.unwrap_or(Ride::App).words(),
+            day / 3600,
+            (day % 3600) / 60,
+        );
+    }
+    o.line().to_owned()
+}
+
 /// The most bytes a release file or a tarball may be. It is held in
 /// memory whole before it is written, so this is also what it may cost.
 const DOWNLOAD_MAX: u64 = 1 << 30;
@@ -50,18 +104,21 @@ pub fn site<R: Runner + ?Sized>(r: &R, repo: &str, reach: Reach) -> Result<Arc<d
 
 /// One pass of a host command over `repo`'s site as `reach`, `run` given
 /// its handles: the outcome it fails with said after `what`, in our words.
+/// A pass whose reader picks its actor keeps what it rode in `rode`, so a
+/// spent budget can name itself (`spent_line`).
 fn pass<R, T>(
     r: &R,
     repo: &str,
     reach: Reach,
     what: &str,
+    rode: &Rode,
     run: impl FnOnce(&Handles) -> Got<T> + Send + 'static,
 ) -> Result<T, String>
 where
     R: Runner + ?Sized,
     T: Send + 'static,
 {
-    pass_of(r, repo, reach, ports::HOST, what, run)
+    pass_of(r, repo, reach, ports::HOST, what, rode, run)
 }
 
 /// `pass` counted under `caller`.
@@ -71,6 +128,7 @@ fn pass_of<R, T>(
     reach: Reach,
     caller: Caller,
     what: &str,
+    rode: &Rode,
     run: impl FnOnce(&Handles) -> Got<T> + Send + 'static,
 ) -> Result<T, String>
 where
@@ -79,27 +137,57 @@ where
 {
     ports::on_own_runtime(|| r.code_host_site(repo, reach), caller, run)
         .map_err(|e| format!("{what}: {e}"))?
-        .map_err(|o| format!("{what}: {}", o.line()))
+        .map_err(|o| format!("{what}: {}", spent_line(o, rode)))
 }
 
-/// Who reads a repository for `reach`: the operator or a stranger as they
-/// are; for the App, a stranger when GitHub shows a stranger the
-/// repository, else the App with a token that reads code over that one
-/// repository alone. Any answer but a public repository counts as private,
-/// so the token is asked for and the failure, if any, is that one's.
-fn reader(h: &Handles, reach: &Reach) -> Actor {
+/// Who reads a repository for `reach`, and which budget that read rides
+/// (kept in `rode` for the words of a spent budget): the operator or a
+/// stranger as they are; for the App, a repository GitHub shows no
+/// stranger is read as the App, so the token is asked for and the
+/// failure, if any, is that one's. `release` tells a release read from
+/// the rest: a release read of a repository a stranger may read rides
+/// the installation's token when one mints, the anonymous budget being
+/// sixty requests an hour for an address and a host mid-install not to
+/// spend it on release files the App's own budget covers. Where the App
+/// has no installation on the repository, and for the rest, a stranger
+/// reads as a stranger.
+fn reader(h: &Handles, reach: &Reach, rode: &Rode, release: bool) -> Actor {
+    let mut rides = rode.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut read = |actor: Actor, ride: Ride| {
+        *rides = Some(ride);
+        actor
+    };
     match reach {
-        Reach::Operator(_) => Actor::Operator,
-        Reach::Anonymous => Actor::Anonymous,
+        Reach::Operator(_) => read(Actor::Operator, Ride::Operator),
+        Reach::Anonymous => read(Actor::Anonymous, Ride::Anonymous),
         Reach::App(_) => {
-            let public = h
-                .code_host(&Actor::Anonymous)
-                .and_then(|mut c| c.facts())
-                .is_ok_and(|f| f.public);
-            if public {
-                Actor::Anonymous
-            } else {
-                Actor::Ours(PortScope::Files)
+            let seen = h.code_host(&Actor::Anonymous).and_then(|mut c| c.facts());
+            // Any answer that says the stranger may not read it counts
+            // as private, so the token is asked for.
+            let private =
+                matches!(&seen, Ok(f) if !f.public) || matches!(&seen, Err(Outcome::NotFound));
+            if private {
+                return read(Actor::Ours(PortScope::Files), Ride::App);
+            }
+            if !release {
+                // The rule as 1.x and 2.0 read a tag or a tarball: a
+                // stranger's for a public repository, and any answer
+                // but public counts as private.
+                return if seen.is_ok() {
+                    read(Actor::Anonymous, Ride::Anonymous)
+                } else {
+                    read(Actor::Ours(PortScope::Files), Ride::App)
+                };
+            }
+            // The stranger's look refused for a spent budget is no
+            // answer about the repository: the token then, and the
+            // stranger's own refusal where there is none.
+            match h
+                .identity(&Actor::Ours(PortScope::Files))
+                .and_then(|mut i| i.token(PortScope::Files))
+            {
+                Ok(_) => read(Actor::Ours(PortScope::Files), Ride::App),
+                Err(_) => read(Actor::Anonymous, Ride::Anonymous),
             }
         }
     }
@@ -180,14 +268,22 @@ pub fn mint<R: Runner + ?Sized>(
         .collect();
     // A set of the one repository is the site's own: its token covers it.
     let alone = over.is_empty() || over.iter().all(|p| p.as_str() == repo);
-    let token = pass_of(r, repo, Reach::App(a.clone()), caller, &what, move |h| {
-        let mut id = h.identity(&Actor::Ours(ports_scope))?;
-        if alone {
-            id.token(ports_scope)
-        } else {
-            id.token_over(ports_scope, &over)
-        }
-    })?;
+    let token = pass_of(
+        r,
+        repo,
+        Reach::App(a.clone()),
+        caller,
+        &what,
+        &Rode::default(),
+        move |h| {
+            let mut id = h.identity(&Actor::Ours(ports_scope))?;
+            if alone {
+                id.token(ports_scope)
+            } else {
+                id.token_over(ports_scope, &over)
+            }
+        },
+    )?;
     Ok(token.secret.expose().to_owned())
 }
 
@@ -222,7 +318,14 @@ pub fn mint_read<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<Strin
 /// factory.
 pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<(), String> {
     let what = format!("the labels of {repo}");
-    let missing = pass(r, repo, Reach::App(a.clone()), &what, ports::prepare_labels)?;
+    let missing = pass(
+        r,
+        repo,
+        Reach::App(a.clone()),
+        &what,
+        &Rode::default(),
+        ports::prepare_labels,
+    )?;
     if missing.is_empty() {
         return Ok(());
     }
@@ -270,8 +373,10 @@ pub fn latest_release<R: Runner + ?Sized>(
 ) -> Result<String, String> {
     let what = format!("the latest release of {repo}");
     let by = reach.clone();
-    let latest = pass(r, repo, reach.clone(), &what, move |h| {
-        let actor = reader(h, &by);
+    let rode = Rode::default();
+    let seen = Arc::clone(&rode);
+    let latest = pass(r, repo, reach.clone(), &what, &rode, move |h| {
+        let actor = reader(h, &by, &seen, true);
         h.code_host(&actor)?.latest_release()
     })?;
     latest
@@ -303,8 +408,10 @@ pub fn release_files_if_any<R: Runner + ?Sized>(
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
     let by = reach.clone();
-    pass(r, repo, reach.clone(), &what, move |h| {
-        let actor = reader(h, &by);
+    let rode = Rode::default();
+    let seen = Arc::clone(&rode);
+    pass(r, repo, reach.clone(), &what, &rode, move |h| {
+        let actor = reader(h, &by, &seen, true);
         match published(h.code_host(&actor)?.as_mut(), &name) {
             Ok(release) => Ok(Some(
                 release
@@ -413,6 +520,7 @@ fn pass_to_disk<R, T>(
     repo: &str,
     reach: Reach,
     what: &str,
+    rode: &Rode,
     run: impl FnOnce(&Handles, &Disk) -> Got<T> + Send + 'static,
 ) -> Result<T, String>
 where
@@ -421,7 +529,7 @@ where
 {
     let disk = Disk::default();
     let seen = Arc::clone(&disk);
-    let answer = pass(r, repo, reach, what, move |h| run(h, &seen));
+    let answer = pass(r, repo, reach, what, rode, move |h| run(h, &seen));
     let disk = disk.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (answer, disk) {
         (Err(_), Some(e)) => Err(format!("{what}: {e}")),
@@ -455,8 +563,10 @@ pub fn download_release<R: Runner + ?Sized>(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let by = reach.clone();
-    let missing = pass_to_disk(r, repo, reach.clone(), &what, move |h, disk| {
-        let actor = reader(h, &by);
+    let rode = Rode::default();
+    let seen = Arc::clone(&rode);
+    let missing = pass_to_disk(r, repo, reach.clone(), &what, &rode, move |h, disk| {
+        let actor = reader(h, &by, &seen, true);
         let mut code = h.code_host(&actor)?;
         let carried = published(code.as_mut(), &name)?.files;
         if let Some((file, _)) = files
@@ -489,8 +599,10 @@ pub fn resolve_tag<R: Runner + ?Sized>(
     let what = format!("the tag {tag} of {repo}");
     let name = tag_of(tag)?;
     let by = reach.clone();
-    pass(r, repo, reach.clone(), &what, move |h| {
-        let actor = reader(h, &by);
+    let rode = Rode::default();
+    let seen = Arc::clone(&rode);
+    pass(r, repo, reach.clone(), &what, &rode, move |h| {
+        let actor = reader(h, &by, &seen, false);
         match h.code_host(&actor)?.resolve_tag(&name) {
             Ok(commit) => Ok(Some(commit.as_str().to_owned())),
             Err(Outcome::NotFound) => Ok(None),
@@ -513,8 +625,10 @@ pub fn tarball<R: Runner + ?Sized>(
     let at = CommitId::new(commit).map_err(|_| format!("{commit:?} is not a commit"))?;
     let to: PathBuf = to.to_owned();
     let by = reach.clone();
-    pass_to_disk(r, repo, reach.clone(), &what, move |h, disk| {
-        let actor = reader(h, &by);
+    let rode = Rode::default();
+    let seen = Arc::clone(&rode);
+    pass_to_disk(r, repo, reach.clone(), &what, &rode, move |h, disk| {
+        let actor = reader(h, &by, &seen, false);
         let mut code = h.code_host(&actor)?;
         into_file(&to, disk, |f| code.archive(&at, DOWNLOAD_MAX, f))
     })

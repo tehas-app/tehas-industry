@@ -5097,8 +5097,8 @@ pub fn install<R: Runner>(
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
-                // Read-only, and with no credential for a public repository:
-                // the release is only downloaded.
+                // Read-only, and as a stranger where the App cannot read
+                // the release repository: the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
                 fetch_release(runner, release_repo, &f.tag, &work_dir, &reach, say)?;
                 &work_dir
@@ -5485,10 +5485,10 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// installer root later runs is the member
 /// `host/release/install` of the checked tarball, written beside the
 /// downloaded files: never a loose file from the download. The release is
-/// read as `reach` says, by the reader's rule (`crate::github`): with no
-/// credential for a public repository, else the App's token over that
-/// repository alone, which goes in a request's header, never on a command
-/// line.
+/// read as `reach` says, by the reader's rule (`crate::github`): the
+/// App's token over that repository alone where the App can read it, else
+/// no credential, the token going in a request's header only, never on a
+/// command line.
 pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
