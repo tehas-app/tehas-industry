@@ -7290,16 +7290,16 @@ fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
         .load()
         .expect("a missing [github] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+    let warn = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // [github] app_id is the one place: the refusal names the setup.
+    // [github] app_id is the one place: the refusal names the settings repository.
     let e = settings::app_id(&s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    assert!(e.contains("settings repository"), "{e}");
     assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();

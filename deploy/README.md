@@ -730,21 +730,14 @@ workshop's settings clone is pulled with a token of its own that only reads
 the settings repository, kept apart from the chat millwright's. Unscoped tokens
 are used only by `factory create`, `industry upgrade` and the skills fetch.
 
-`industry init` runs the wizard, or run it by hand:
-
-```
-sudo industry github setup                       # make a new app
-sudo industry github setup --owner acme --name acme-industry
-sudo industry github setup --existing --app-id 5452597 --app-key-file ~/app.pem
-sudo industry github check
-```
-
-A new app is made with GitHub's manifest flow: the wizard prints one link, you
-open it in a browser, click Create, and paste the code GitHub shows. The
-wizard stores the key, the client ID and the client secret, prints the install
-link, waits for the installation and checks that it reaches every repository
-the settings name. Then it prints the `[github]` lines with the app's ID. The
-ID is kept nowhere else, so on a first run:
+The GitHub App setup left industry with 2.2.0: the app is made on GitHub's
+own app pages, with the permissions the table below names. Its key is stored
+as the secret `INDUSTRY_GITHUB_APP_KEY`, and when the settings have
+`[workshop]` its client ID and client secret, read from the app's page, are
+stored as `INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET`,
+each with `printf '%s' "$VALUE" | sudo industry secrets set NAME`. The
+`[github]` lines carry the app's ID, and the ID is kept nowhere else, so on
+a first run:
 
 1. Add the lines to `industry.toml` in a pull request on the settings
    repository, and merge it.
@@ -753,21 +746,7 @@ ID is kept nowhere else, so on a first run:
    `waiting for [github] app_id in industry.toml`, and nothing acts as the
    app.
 
-Run again before that merge, the wizard stops and says it waits for the
-pull request; it never makes a second app over the stored key. Run again on
-a configured host, it checks reach and offers repairs.
-
-With `--existing` it takes the app's ID and key file. GitHub gives the client
-ID and secret only on the app's page, so when the settings have `[workshop]`
-the wizard asks for `INDUSTRY_GITHUB_CLIENT_ID` and
-`INDUSTRY_GITHUB_CLIENT_SECRET` when the secrets do not hold it. When it
-cannot ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
-asks for neither.
-
-`industry github check` mints one token and reports the login, the permissions
-and the reach of each repository as `ok` or what is missing. It never prints
-the token. Repositories under a second owner need the app installed there too;
-the check lists them with the install link.
+Repositories under a second owner need the app installed there too.
 
 The app's repository permissions:
 
