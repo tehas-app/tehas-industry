@@ -1704,3 +1704,26 @@ service_containers::wizard	#2745
 \bisOrigin\b	#2745
 \bMINTS_PER_HOUR\b	#2745
 \bTOKEN_RENEW\b	#2745
+
+# tehas-app/tehas-interface#22 The workshop draws its pages with the
+# Interface's crates: the drawing of the panels, the ticket page's parts and
+# the theme. A name that comes back here is a second copy of them.
+\bpool_panel\b	tehas-app/tehas-interface#22
+\bfactory_row\b	tehas-app/tehas-interface#22
+\bdisk_panel\b	tehas-app/tehas-interface#22
+\bcut_to_words\b	tehas-app/tehas-interface#22
+\bannex_state\b	tehas-app/tehas-interface#22
+\bmark_class\b	tehas-app/tehas-interface#22
+\bsafe_link\b	tehas-app/tehas-interface#22
+\blog_button\b	tehas-app/tehas-interface#22
+\bstatus_box\b	tehas-app/tehas-interface#22
+\bflight_block\b	tehas-app/tehas-interface#22
+\bgraph_block\b	tehas-app/tehas-interface#22
+\bhour_block\b	tehas-app/tehas-interface#22
+\bbiggest_rows\b	tehas-app/tehas-interface#22
+\bfont_file\b	tehas-app/tehas-interface#22
+\btheme_at\b	tehas-app/tehas-interface#22
+\bachievements_section\b	tehas-app/tehas-interface#22
+\bactivity_section\b	tehas-app/tehas-interface#22
+\busage_section\b	tehas-app/tehas-interface#22
+\bRATE_WHOLE\b	tehas-app/tehas-interface#22

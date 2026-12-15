@@ -47,7 +47,8 @@ fn the_rust_reader_makes_the_fixture_says() {
 /// report is written in is not owned by either side alone.
 #[test]
 fn the_page_reader_makes_the_fixture_says_too() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // Beside the pages, which are the Interface's.
+    let dir = Path::new(workshop::ASSETS_DIR).with_file_name("tests");
     let page = dir.join("ask_page.js");
     // Node is how the page is checked ([`testing::node`]): an untested page
     // is not a tested one.
