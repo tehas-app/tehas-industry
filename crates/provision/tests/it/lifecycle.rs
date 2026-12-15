@@ -1335,6 +1335,14 @@ fn key_line() -> String {
     format!("INDUSTRY_GITHUB_APP_KEY={}\n", key_b64())
 }
 
+/// Another App's key, a valid one of its own, in the base64 an env line
+/// takes: for a law that tells two Apps' keys apart.
+fn other_key_b64() -> String {
+    use base64::Engine;
+    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem");
+    base64::engine::general_purpose::STANDARD.encode(pem)
+}
+
 /// A repository with one factory at `tag`, and its tokens outside it.
 struct Dirs {
     root: testing::TestDir,
@@ -4236,6 +4244,7 @@ async fn upgraded_with_the_pair_taken_out(
     to: &str,
     current: Option<&str>,
     set: impl Fn(&Fake),
+    dirs: impl FnOnce(&mut Dirs),
 ) -> Upgraded {
     let f = upgradable(from, to);
     publish(&f, to);
@@ -4245,6 +4254,7 @@ async fn upgraded_with_the_pair_taken_out(
     let a = d.settings.factories.get_mut("a").unwrap();
     a.adapter_client_cert = None;
     a.adapter_client_key = None;
+    dirs(&mut d);
     *f.words.lock().unwrap() = Some(upstream_open());
     if let Some(block) = current {
         runs_on(&f, block);
@@ -4275,9 +4285,15 @@ async fn upgraded_with_the_pair_taken_out(
 /// the factory comes back at the new tag.
 #[tokio::test]
 async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_update() {
-    let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
-        update_wants_the_app_key(f, "v2.31.0");
-    })
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
@@ -4302,14 +4318,20 @@ async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_updat
 /// not close the door behind it.
 #[tokio::test]
 async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update() {
-    let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", None, |f| {
-        f.port().file(
-            &a(),
-            &GuestPath::new(INSTANCE_ENV).unwrap(),
-            b"TEHAS_REPO=acme/a\n",
-        );
-        update_wants_the_app_key(f, "v2.31.0");
-    })
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        None,
+        |f| {
+            f.port().file(
+                &a(),
+                &GuestPath::new(INSTANCE_ENV).unwrap(),
+                b"TEHAS_REPO=acme/a\n",
+            );
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
@@ -4322,15 +4344,119 @@ async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update(
     );
 }
 
+/// The bytes the push before `tehas update` leaves at the machine's App
+/// key file are a private key as the machine's `openssl` reads it: the
+/// upgrade writes the same decoded key as the install, and the install's
+/// own copy beside it holds those bytes too
+/// (tehas-app/tehas-industry#2857).
+#[tokio::test]
+async fn the_push_before_the_update_writes_a_decoded_app_key() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let pem = include_bytes!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let at = |path: &str| {
+        u.pushed
+            .iter()
+            .find(|(to, _)| to == path)
+            .map(|(_, bytes)| bytes.as_slice())
+    };
+    let before = at(APP_KEY).expect("the push before the update writes the key file");
+    let setup = at(&format!("{APP_KEY}.setup")).expect("the install pushes its own copy");
+    assert!(
+        before.starts_with(b"-----BEGIN"),
+        "the key file holds a private key as openssl reads it: {}",
+        String::from_utf8_lossy(before)
+    );
+    assert_eq!(
+        before, pem,
+        "the upgrade writes the decoded key, as the install does"
+    );
+    assert_eq!(
+        before, setup,
+        "the two copies the factory gets are the same bytes"
+    );
+}
+
+/// The push before `tehas update` writes the key of the App its settings
+/// name: a factory with an App of its own gets that App's key at the key
+/// file, and the instance pushed beside it names that App's ID
+/// (tehas-app/tehas-industry#2857).
+#[tokio::test]
+async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |d| {
+            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+                app_id: OWN_APP_ID,
+                slug: "acme-a-app".to_owned(),
+            });
+            let own = d.secrets.join("a.env");
+            let mut text = std::fs::read_to_string(&own).unwrap();
+            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
+            std::fs::write(&own, text).unwrap();
+        },
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let key = u
+        .pushed
+        .iter()
+        .find(|(to, _)| to == APP_KEY)
+        .map(|(_, bytes)| bytes.as_slice())
+        .expect("the push before the update writes the key file");
+    assert_eq!(
+        key,
+        include_bytes!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem"),
+        "the machine is given the key of the App its settings name"
+    );
+    assert!(
+        u.envs[0].contains(&format!("TEHAS_GITHUB_APP_ID={OWN_APP_ID}")),
+        "the instance beside the key names that App: {}",
+        u.envs[0]
+    );
+    let other = String::from_utf8_lossy(include_bytes!(
+        "../../../github-client/tests/fixtures/test-app-key.pem"
+    ))
+    .to_string();
+    let other_b64 = key_b64();
+    for (to, bytes) in &u.pushed {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(
+            !text.contains(&other) && !text.contains(&other_b64),
+            "the key of the App its settings name rides no other push: {to}"
+        );
+    }
+}
+
 /// A factory running a release before the vendored kit's never lost its
 /// key to the path: the upgrade before the kit pushes no App key of its
 /// own, and the machine keeps the one it holds.
 #[tokio::test]
 async fn the_upgrade_before_the_kit_pushes_no_app_key() {
-    let u = upgraded_with_the_pair_taken_out("v2.0.0", "v2.31.0", None, |f| {
-        f.port()
-            .file(&a(), &GuestPath::new(APP_KEY).unwrap(), b"pem\n");
-    })
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.0.0",
+        "v2.31.0",
+        None,
+        |f| {
+            f.port()
+                .file(&a(), &GuestPath::new(APP_KEY).unwrap(), b"pem\n");
+        },
+        |_| {},
+    )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert!(
@@ -6440,6 +6566,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
         "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
     ),
     (
+        "entry.rs",
+        "edd892f30e71502a30fcc233611bd2cae5dcd46dd478a0e2a8be8f2984a77d5f",
+    ),
+    (
         "files.rs",
         "e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a",
     ),
@@ -6469,7 +6599,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "b76b55f9f193095edd1ce6b094f34aac6f8d396a50c4bdeeac5f642666d881d7",
+        "c7129d36cbc99467cc8997cab9f6e22dd692676d302ad8fdecab17b894d5df8a",
     ),
     (
         "pages.rs",
@@ -6486,6 +6616,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "push.rs",
         "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
+    ),
+    (
+        "rehearsal.rs",
+        "b15d185c49356aa01f4f1ddcca123686fdb17707d15286cf9905bf982becf448",
     ),
     (
         "release.rs",

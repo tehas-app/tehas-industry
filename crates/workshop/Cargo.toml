@@ -23,6 +23,9 @@ bytes.workspace = true
 chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
+# The drop from root in main.rs: the user's identity, and the calls that
+# shed it. Only the features those live behind.
+nix.workspace = true
 net = { path = "../net" }
 redact = { path = "../redact" }
 wire = { path = "../wire" }

@@ -2154,10 +2154,10 @@ pub enum MachineTake<'a> {
         lines: &'a [String; 4],
         login: Option<&'a str>,
     },
-    /// The App key as industry's secrets hold it, for the factory whose
-    /// pushed copy names no upstream while the release it runs took the
-    /// adapter upstream's path: its `tehas update` reads that copy and
-    /// wants the key, so the push gives it where the install gives it
+    /// The key of the App its settings name, for the factory whose pushed
+    /// copy names no upstream while the release it runs took the adapter
+    /// upstream's path: its `tehas update` reads that copy and wants the
+    /// key, so the push gives it where the install gives it
     /// ([`app_key_on_machine`]).
     AppKey(&'a str),
 }
@@ -5629,7 +5629,7 @@ mod tests {
             takes_repo("v2.1.0-beta.3"),
             "the tag its option first stood under"
         );
-        assert!(takes_repo("v2.1.0-beta.6"), "the kit's own tag");
+        assert!(takes_repo("v2.1.0-rc.2"), "the kit's own tag");
         assert!(takes_repo("v2.31.0"), "far up the line");
         assert!(
             !takes_repo("v2.1.0-beta.2"),

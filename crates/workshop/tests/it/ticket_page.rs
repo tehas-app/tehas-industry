@@ -4320,12 +4320,10 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 502);
         // As GitHub's answer to the note had been lost: no id is known.
         let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
-        let posted = cut.posted.take().unwrap();
+        cut.posted.take().unwrap();
         s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
         if !landed {
-            s.fake
-                .world()
-                .delete_comment(&tehas_ports::CommentId::new(posted));
+            s.fake.world().clear_comments(398);
         }
         reader_may_write(&s);
         let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;

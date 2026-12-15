@@ -360,6 +360,7 @@ fn steps_in_order() {
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
         "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
+        "install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys",
         "apt-get install",
         node.as_str(),
         bun.as_str(),
@@ -374,11 +375,15 @@ fn steps_in_order() {
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
         "/var/lib/industry-gate/.ssh/authorized_keys",
-        "/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
+        "rm -f -- /var/lib/industry-workshop/applied",
+        "/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
         "/home/millwright/.config/millwright/acme-web.env",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET",
         "as workshop:/usr/local/bin/industry-workshop",
         "/etc/systemd/system/industry-workshop.service",
         "systemctl daemon-reload",
@@ -388,7 +393,7 @@ fn steps_in_order() {
         "systemctl restart industry-workshop-relay.service",
         "systemctl enable industry-workshop.service",
         "systemctl restart industry-workshop.service",
-        "/var/lib/industry-workshop/applied",
+        "put workshop:/var/lib/industry-workshop/applied",
     ];
     let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
     for (i, pair) in at.windows(2).enumerate() {
@@ -518,6 +523,81 @@ fn second_run_changes_nothing() {
         0,
         "no token is minted when the clone is there"
     );
+}
+
+/// The service does not start beside a sign-in file in the secrets, so the
+/// same digest does not count as applied then: the run writes everything
+/// again, and takes the file away with the name a put writes first.
+#[test]
+fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, &applied);
+    again.answer(
+        &["for f; do if [ -e", "INDUSTRY_GITHUB_CLIENT_ID"],
+        0,
+        "/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID\n",
+    );
+    let said = run(&again, &w).unwrap();
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let ran = again.ran();
+    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop/applied");
+    let key = position(
+        &ran,
+        "put workshop:/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_CLIENT_ID",
+    );
+    let take = position(
+        &ran,
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new",
+    );
+    let unit = position(&ran, "/etc/systemd/system/industry-workshop.service");
+    let start = position(&ran, "systemctl restart industry-workshop.service");
+    let record = position(&ran, "put workshop:/var/lib/industry-workshop/applied");
+    let order = [forget, key, take, unit, start, record];
+    assert!(order.is_sorted(), "{order:?} in {ran:#?}");
+}
+
+/// A container that does not say what stands in the secrets stops the run
+/// before it writes anything.
+#[test]
+fn secrets_that_do_not_answer_stop_the_run() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, &applied);
+    again.answer(&["for f; do if [ -e"], 1, "");
+    let Err(Stop::Failed(e)) = run(&again, &w) else {
+        panic!("the run went on");
+    };
+    assert!(e.contains("/var/lib/industry-workshop/secrets"), "{e}");
+    assert!(again.ran().is_empty(), "{:#?}", again.ran());
 }
 
 #[test]
@@ -770,7 +850,7 @@ fn a_changed_secret_is_applied_again() {
 
 /// The workshop mints its own tokens in its container (it is a long-running
 /// service that outlives a token), so the container is given the industry's
-/// key, as a file only its user reads, and nothing else of the app's.
+/// key as a file, and nothing else of the app's. Serve reads it as root.
 #[test]
 fn the_workshop_gets_the_industry_key_as_a_private_file() {
     let mut s = all_secrets();
@@ -784,19 +864,68 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
     let push = f
         .ran()
         .into_iter()
-        .find(|l| l.contains("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY"))
+        .find(|l| l.contains("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY"))
         .expect("the key is pushed");
     assert!(
         push.ends_with(
-            "put workshop:/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY millwright:millwright 0600"
+            "put workshop:/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY root:root 0600"
         ),
         "{push}"
     );
     assert!(
-        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        f.input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
             .unwrap()
             .contains("PRIVATE KEY")
     );
+}
+
+/// The App's sign-in: its key, client id and client secret are root's files
+/// of mode 0600 under their own folder, which is root's and 0700, beside the
+/// other folders. No put owned by the user carries one of the three names,
+/// and every apply takes the three files out of the secrets.
+#[test]
+fn the_sign_in_secrets_are_root_s_under_their_own_folder() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    assert!(
+        ran.iter()
+            .any(|l| l
+                .contains("install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys")),
+        "the keys folder is not made root's and 0700: {ran:#?}"
+    );
+    for name in [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ] {
+        let at = format!("/var/lib/industry-workshop-keys/{name}");
+        let push = ran
+            .iter()
+            .find(|l| l.contains(&at))
+            .unwrap_or_else(|| panic!("no put of {name} in {ran:#?}"));
+        assert!(
+            push.ends_with(&format!("put workshop:{at} root:root 0600")),
+            "{push}"
+        );
+        for l in &ran {
+            if l.starts_with("put workshop:") && l.contains(name) {
+                assert!(
+                    !l.contains("millwright:millwright"),
+                    "a sign-in name on a put of the user's: {l}"
+                );
+            }
+        }
+        assert!(
+            ran.iter().any(|l| {
+                l.contains("rm -f") && l.contains(&format!("{}/{}", workshop::SECRETS, name))
+            }),
+            "the {name} is left in the secrets: {ran:#?}"
+        );
+    }
 }
 
 #[test]
@@ -835,7 +964,7 @@ fn secrets_travel_on_stdin() {
         }
     }
     let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
         .unwrap();
     assert!(
         pem.contains("PRIVATE KEY"),
@@ -1360,7 +1489,7 @@ fn the_app_key_handed_to_the_workshop_signs_a_jwt() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
         .unwrap();
     let jwt = github_client::app::jwt(5452597, &pem, 1_793_000_000).unwrap();
     assert_eq!(jwt.split('.').count(), 3, "{jwt}");
@@ -1772,14 +1901,28 @@ fn the_unit_runs_serve_as_millwright() {
         .iter()
         .find(|(n, _)| n == "industry-workshop.service")
         .unwrap();
-    assert!(serve.contains("\nUser=millwright\n"), "{serve}");
+    // The service starts as root and becomes millwright itself, before
+    // anything else runs: it is the only reader of the sign-in folder.
+    // systemd must not set the user, or serve would never be root and
+    // could not read those files.
+    assert!(!serve.contains("User="), "{serve}");
+    assert!(
+        serve.contains("\nEnvironment=HOME=/home/millwright USER=millwright LOGNAME=millwright\n"),
+        "{serve}"
+    );
     assert!(serve.contains("\nRestart=always\n"), "{serve}");
     assert!(
         serve.contains(
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
+             --keys /var/lib/industry-workshop-keys --user millwright \
              --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810\n"
         ),
+        "{serve}"
+    );
+    // The filled --keys names the one folder the puts write into.
+    assert!(
+        serve.contains(&format!("--keys {} --user millwright", workshop::KEYS)),
         "{serve}"
     );
     let (_, pull) = units
@@ -2627,7 +2770,7 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
         .expect("the container's copy is handed the industry's name");
     assert_eq!(pem.trim_end(), APP_KEY.trim_end());
 }
@@ -2683,7 +2826,9 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    let dir = "/var/lib/industry-workshop/secrets";
+    // Root's folder, not the secrets: serve reads these as root, before it
+    // becomes millwright.
+    let dir = workshop::KEYS;
     assert_eq!(
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
             .unwrap()
