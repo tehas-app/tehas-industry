@@ -22,6 +22,19 @@ that "did not answer in time" or has "no host" answer the same way as
 the gone one and have no case. The relay's own answers beside the code
 stay in `crates/workshop-sessions/tests/it/relay.rs`.
 
+# The frozen pages
+
+`pages-frozen.json` holds the whole HTML of every page and panel for fixed
+inputs, each served file's type, cache rule, sites and sha256, and the
+achievement cards built from `achievements-panel.json` and from the test's
+own reads. It is written by the dump of
+`crates/workshop/tests/it/pages_frozen.rs`, which says how and when, and it
+is the proof that moving the pages' drawing to the Interface's crates
+changes no byte (tehas-app/tehas-interface#20). The HTML is a list of
+lines, and industry's version in it is written `{version}`.
+
+# The inputs
+
 The other fixtures here (`status.json`, `usage.json`, `waits.json`,
 `liveness-beat.json`, `achievements-panel.json`) feed the rig of these
 and other workshop tests with what a factory's side would send.

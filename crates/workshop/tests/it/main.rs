@@ -24,6 +24,7 @@ mod obeya_api;
 mod obeya_routes;
 mod openapi_answers;
 mod pages;
+mod pages_frozen;
 mod ports_fake;
 mod ports_forward;
 mod program;
