@@ -10,8 +10,8 @@
 //! the names `workshop` and `site` keep, re-exported then: `workshop::pages`
 //! (`chat`, `ticket`, `ticket_at`, `signin`, `room`, `factory`,
 //! `milestones`, `releases`, `Shell`), `workshop::parts`, `workshop::Sent`,
-//! `site::markdown`, `site::escape`. One path changes with the move, and
-//! only the dump reads it: [`GENERATED`].
+//! `site::markdown`, `site::escape`. The served files are looked for in the
+//! sources of whichever crates draw the pages ([`paths_written`]).
 //!
 //! What makes the bytes the same on every run: `App::draw_at` fixes the
 //! moment the pages are drawn at, and every input is written here or in a
@@ -19,6 +19,24 @@
 //! in its place only where it is the one `crates/industry/Cargo.toml` says,
 //! so a version bump changes nothing here and a foot with another version,
 //! or none, fails.
+//!
+//! What no case here reaches, and why:
+//! - a ticket card's "no merged pull request": the card rule gives a rate
+//!   only to a card with changed lines;
+//! - the Achievements panel of no factory: the router always names one;
+//! - in the Markdown, the depth limit of marks inside marks, since a mark
+//!   cannot hold itself and there are fewer kinds than the limit, and the
+//!   link found inside a link's text, since that text ends at the first `]`
+//!   and a link needs one;
+//! - the chart's axis with no round number above its highest bar, which
+//!   saturation rules out, and a dashboard stylesheet that lacks a shared
+//!   rule, which is fixed when the crate is built;
+//! - the sign-in page of a frame or a hand-off asked of the router: the same
+//!   page with no bar is drawn directly;
+//! - a file whose path is put together in code and written nowhere whole,
+//!   the fonts apart;
+//! - the pop-up that hands a frame its code, which is `web.rs`'s own and
+//!   holds a random code (`route_snapshots.rs` pins its answer).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -63,9 +81,20 @@ const BAD: &str = "<img src=x onerror=alert(1)> & \"two\" 'one'";
 /// A factory no settings would take, which a status may still name.
 const ODD: &str = "odd<b>&\"'";
 
-/// The generated list of the pages' files, which the dump reads for their
-/// paths. In the Interface once the pages are drawn there.
-const GENERATED: &str = "src/assets.rs";
+/// The crates the pages and the files they load are written in, before and
+/// after the move.
+const DRAWING: [&str; 4] = [
+    "workshop",
+    "site",
+    "tehas-interface-pages",
+    "tehas-interface-site",
+];
+
+/// Files the pages may come to serve beside the frozen ones, on the chat's
+/// and the landing site, by their name before the hash. The Interface's own
+/// scripts for its feature flags: they come with its crate, and no page
+/// that industry serves loads them.
+const ADDED: [&str; 2] = ["/features.pure", "/flags.pure"];
 
 // --- the fixture ---------------------------------------------------------------
 
@@ -189,8 +218,13 @@ async fn every_page_and_panel_is_drawn_as_frozen() {
 #[tokio::test]
 async fn every_file_is_served_as_frozen() {
     let frozen = fixture("pages-frozen.json");
-    let paths = frozen["assets"].as_object().unwrap().keys().cloned();
-    same("assets", &assets_served(paths.collect()).await);
+    let paths = paths_written();
+    for path in frozen["assets"].as_object().unwrap().keys() {
+        assert!(paths.contains(path), "{path} is written in no source");
+    }
+    let mut served = assets_served(paths).await;
+    served.retain(|path, file| !(added(path) && file["sites"] == json!(["chat", "landing"])));
+    same("assets", &served);
     // A file a page or a style came to load is a served file too.
     let mut loaded = BTreeSet::new();
     for page in frozen["pages"].as_object().unwrap().values() {
@@ -218,6 +252,47 @@ fn the_cards_are_built_as_frozen() {
     same("cards", &cards_built());
 }
 
+/// Whether `path` is one of [`ADDED`], under its plain name or its hashed one.
+fn added(path: &str) -> bool {
+    ADDED.iter().any(|name| {
+        let rest = path.strip_prefix(name).and_then(|r| r.strip_suffix(".js"));
+        rest.is_some_and(|hash| {
+            hash.is_empty()
+                || hash
+                    .strip_prefix('.')
+                    .is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+    })
+}
+
+/// A press answers with its view and that view's parts by name, which is the
+/// one way a part reaches the page that [`ticket_parts`] does not draw.
+#[tokio::test]
+async fn a_press_answers_with_the_parts_of_its_view() {
+    let r = Rig::new(true).await;
+    let origin = format!("http://{INDUSTRY}");
+    let with = [
+        ("cookie", r.cookie.as_deref().unwrap()),
+        ("origin", origin.as_str()),
+    ];
+    let path = "/api/acme-web/ticket/42/say";
+    let said = Some(json!({"text": "Read #3 <b>first</b>."}));
+    let (status, _, body) = raw(r.addr, "POST", INDUSTRY, path, &with, said).await;
+    let mut view: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{view}");
+    let parts = view.as_object_mut().unwrap().remove("parts").unwrap();
+    let drawn: Map<String, Value> = workshop::parts(&view)
+        .into_iter()
+        .map(|(name, html)| (name.to_owned(), json!(html)))
+        .collect();
+    assert_eq!(drawn.len(), 4);
+    assert!(
+        parts["chat"].as_str().unwrap().contains("&lt;b&gt;first"),
+        "{parts}"
+    );
+    assert_eq!(parts, Value::Object(drawn));
+}
+
 /// Writes the fixture: `PAGES_FROZEN=write cargo test -p workshop --test it
 /// pages_frozen:: -- --ignored`. Only for a change that means to change what
 /// a person sees or loads, never for a move or a repin, which this proves.
@@ -227,14 +302,9 @@ async fn dump_the_frozen_pages() {
     if std::env::var("PAGES_FROZEN").as_deref() != Ok("write") {
         return;
     }
-    let generated = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(GENERATED));
-    let mut paths = named(&generated.unwrap(), &[".js", ".css"]);
-    paths.extend(["/favicon.svg".to_owned(), "/tehas-logotype.svg".to_owned()]);
-    paths.insert(format!("/fonts/{}", site::theme::LICENCE_NAME));
-    paths.extend(site::theme::FONTS.map(|(n, _)| format!("/fonts/{n}")));
     let v = json!({
         "pages": pages_drawn().await.0,
-        "assets": assets_served(paths).await,
+        "assets": assets_served(paths_written()).await,
         "cards": cards_built(),
     });
     let text = serde_json::to_string_pretty(&v).unwrap();
@@ -243,11 +313,55 @@ async fn dump_the_frozen_pages() {
 
 /// The quoted paths of `text` that start at the root and end as `ends`.
 fn named(text: &str, ends: &[&str]) -> BTreeSet<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
     text.split('"')
-        .filter(|s| s.starts_with('/') && !s.starts_with("//"))
-        .filter(|s| !s.contains(char::is_whitespace) && ends.iter().any(|e| s.ends_with(e)))
+        .map(|s| s.trim_end_matches('\\'))
+        .filter(|s| s.starts_with('/') && s.bytes().all(plain))
+        .filter(|s| ends.iter().any(|e| s.ends_with(e)))
         .map(str::to_owned)
         .collect()
+}
+
+/// Every path of a file that the sources of [`DRAWING`] write whole, and the
+/// fonts': what a site could serve, so a file it came to serve is found.
+fn paths_written() -> BTreeSet<String> {
+    const ENDS: [&str; 10] = [
+        ".js", ".mjs", ".css", ".svg", ".png", ".ico", ".woff2", ".txt", ".map", ".wasm",
+    ];
+    let cargo = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version=1", "--offline", "--locked"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        cargo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cargo.stderr)
+    );
+    let cargo: Value = serde_json::from_slice(&cargo.stdout).unwrap();
+    let mut folders: Vec<PathBuf> = cargo["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| DRAWING.iter().any(|d| p["name"] == *d))
+        .map(|p| Path::new(p["manifest_path"].as_str().unwrap()).with_file_name("src"))
+        .collect();
+    let mut out: BTreeSet<String> = [site::theme::LICENCE_NAME]
+        .into_iter()
+        .chain(site::theme::FONTS.map(|(n, _)| n))
+        .map(|n| format!("/fonts/{n}"))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.extend(named(&std::fs::read_to_string(path).unwrap(), &ENDS));
+            }
+        }
+    }
+    out
 }
 
 // --- the served files ----------------------------------------------------------
@@ -266,6 +380,10 @@ async fn assets_served(paths: BTreeSet<String>) -> Map<String, Value> {
                 continue;
             }
             let head = |k: &str| headers.get(k).map(|v| v.to_str().unwrap().to_owned());
+            // The sign-in page, at a path that is no open file's.
+            if head("content-type").is_some_and(|t| t.starts_with("text/html")) {
+                continue;
+            }
             let hash = sha2::Sha256::digest(&body);
             let got = json!({
                 "type": head("content-type"),
@@ -297,11 +415,18 @@ impl Rig {
     /// A workshop of two factories, drawn at [`NOW`], with a person signed
     /// in when `signed`, else with no sign-in set up.
     async fn new(signed: bool) -> Rig {
+        Rig::of(signed, &[WEB, API]).await
+    }
+
+    /// The same, of `factories`.
+    async fn of(signed: bool, factories: &[&str]) -> Rig {
         let dir = TestDir::new("pages-frozen");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
-        let tabs = [WEB, API].map(|f| (f.to_owned(), Arc::new(Quiet) as Arc<dyn Sink>));
-        let app = App::new(store, notify, tabs.to_vec());
+        let tabs = factories
+            .iter()
+            .map(|f| ((*f).to_owned(), Arc::new(Quiet) as Arc<dyn Sink>));
+        let app = App::new(store, notify, tabs.collect());
         app.draw_at(NOW);
         let mut cookie = None;
         if signed {
@@ -318,6 +443,7 @@ impl Rig {
             let world = tehas_ports::fake::World::new()
                 .private()
                 .person(person_key("jules").as_str(), "jules");
+            world.clone().ticket(42, |t| t.title("Pressed here"));
             app.keep_tickets(
                 vec![workshop_sync::ticket_chat::Setup {
                     factory: WEB.into(),
@@ -389,8 +515,23 @@ impl Rig {
         }
     }
 
+    /// What `ask` gets while `line` is the live line. The line is dropped 30
+    /// seconds after it was read, by the clock, so an ask that took longer is
+    /// made again with the line handed in anew.
+    async fn while_live<T>(&self, line: &Value, ask: impl AsyncFn() -> T) -> T {
+        loop {
+            let at = net::now();
+            let live = serde_json::from_value(line.clone()).unwrap();
+            self.app.board().set_live(live, at);
+            let got = ask().await;
+            if net::now() - at < 30 {
+                return got;
+            }
+        }
+    }
+
     /// The two blocks the first event of the stream at `path` carries.
-    async fn seconds(&self, d: &mut Drawn, name: &str, path: &str) {
+    async fn seconds(&self, path: &str) -> Value {
         let io = TokioIo::new(TcpStream::connect(self.addr).await.unwrap());
         let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
         tokio::spawn(conn);
@@ -403,11 +544,7 @@ impl Rig {
             text.push_str(&String::from_utf8_lossy(&frame.into_data().unwrap()));
         }
         let data = text.split_once("data: ").expect("an event's data").1;
-        let data: Value = serde_json::from_str(data.trim_end()).unwrap();
-        for block in ["flight", "html"] {
-            let name = format!("{path} {block}, {name}");
-            d.html(&name, data[block].as_str().unwrap());
-        }
+        serde_json::from_str(data.trim_end()).unwrap()
     }
 }
 
@@ -464,8 +601,6 @@ async fn signed_in(d: &mut Drawn) {
     );
     for (name, host, path) in [
         ("landing, everything read", INDUSTRY, "/"),
-        ("landing, on a port", "industry.example.org:8443", "/"),
-        ("landing, on a name alone", "industry", "/"),
         ("factory, with its history", INDUSTRY, "/factory/acme-web"),
         ("factory, without history", INDUSTRY, "/factory/acme-api"),
         ("milestones", INDUSTRY, "/factory/acme-web/milestones"),
@@ -510,6 +645,21 @@ async fn not_read(d: &mut Drawn) {
         .await;
     r.page(d, "room, no sign-in", INDUSTRY, "/room").await;
     r.page(d, "chat, no sign-in", CHAT, "/").await;
+
+    // What the host's name gives: the title and the links beside a factory.
+    let one = json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 1, "max_wait": 60,
+        "factories": [{"name": WEB, "priority": "high", "tag": "v2.1.0", "running": 0, "held": 0}]}]});
+    for (chats, name) in [(vec![WEB], "with a chat"), (Vec::new(), "with no chat")] {
+        let r = Rig::of(false, &chats).await;
+        r.app.set_status(status(one.clone()));
+        for (on, host) in [
+            ("a port", "industry.example.org:8443"),
+            ("a name alone", "industry"),
+        ] {
+            r.page(d, &format!("landing, on {on}, {name}"), host, "/")
+                .await;
+        }
+    }
 }
 
 /// The panels drawn from the status alone, each state on a landing page with
@@ -551,6 +701,11 @@ async fn statuses(d: &mut Drawn) {
         (
             "the line alone, fresh",
             json!({"lines": [line(WEB, NOW - MIN)]}),
+        ),
+        (
+            "a line with a record and a problem",
+            json!({"lines": [{"factory": WEB, "record": line(WEB, NOW)["record"],
+                              "problem": "half <read>"}]}),
         ),
         (
             "no hold on a host not known",
@@ -630,7 +785,12 @@ async fn token_use(d: &mut Drawn) {
     r.panels(d, "new models take the free colours", "/usage.json")
         .await;
 
-    // The live line is kept by the clock, so it is handed in as of now.
+    let both = |d: &mut Drawn, name: &str, path: &str, blocks: Value| {
+        for block in ["flight", "html"] {
+            let html = blocks[block].as_str().unwrap();
+            d.html(&format!("{path} {block}, {name}"), html);
+        }
+    };
     set(full_usage(), NOW);
     let per_second: Vec<u64> = (0..300).map(|i| (i * 37) % 211).collect();
     let seconds = |tokens: &[u64]| {
@@ -649,19 +809,19 @@ async fn token_use(d: &mut Drawn) {
     ] {
         let line = json!({"at": "2026-11-03T12:00:00Z", "live_at": null,
                           "in_flight": in_flight, "seconds": seconds});
-        let live = serde_json::from_value(line).unwrap();
-        r.app.board().set_live(live, net::now());
-        r.seconds(d, name, "/live").await;
+        let blocks = r.while_live(&line, async || r.seconds("/live").await).await;
+        both(d, name, "/live", blocks);
     }
     r.app.set_known(known());
     let line = json!({"at": "2026-11-03T12:00:00Z", "live_at": null,
         "in_flight": [flight(WEB, "large", 2), flight(API, "small", 5)],
         "seconds": seconds(&per_second)});
-    let live = serde_json::from_value(line).unwrap();
-    r.app.board().set_live(live, net::now());
-    r.seconds(d, "its own line alone", "/factory/acme-web/live")
-        .await;
-    r.landing(d, "with a live line").await;
+    let path = "/factory/acme-web/live";
+    let blocks = r.while_live(&line, async || r.seconds(path).await).await;
+    both(d, "its own line alone", path, blocks);
+    let page = r.while_live(&line, async || r.ask(INDUSTRY, "/", None).await);
+    let (record, html) = page.await;
+    d.put("landing, with a live line", record, &html);
 }
 
 /// The Achievements panel past its limits, after a failed read and with the
@@ -710,6 +870,7 @@ async fn finished(d: &mut Drawn) {
     r.app.set_known(known());
     r.app.history_off();
     closed(&r, WEB, &done(1, 2, &[]));
+    closed(&r, API, &done(3, 1, &["epic"]));
     r.landing(d, "history not set up").await;
 
     // One factory alone has no switch between factories.
@@ -720,8 +881,9 @@ async fn finished(d: &mut Drawn) {
     r.landing(d, "one factory").await;
 }
 
-/// Each page's own function, under every bar the shell draws: none, as in a
-/// frame, a person's, whose menu frames a plugin's view, and no one's.
+/// Each page's own function under a person's bar, whose menu frames a plugin's
+/// view, and those a site serves with no bar, as in a frame or on the way to
+/// the sign-in. The rest of the pages with no one's bar are the router's.
 fn each_page(d: &mut Drawn) {
     let entry = |label: &str, href: &str, current: bool, view: Option<PluginFrame>| MenuEntry {
         label: label.to_owned(),
@@ -743,35 +905,36 @@ fn each_page(d: &mut Drawn) {
             entry(BAD, "/framed", true, Some(frame)),
         ],
     );
-    let no_one = Shell::bar(None, Vec::new());
-    for (bar, shell) in [
-        ("no bar", None),
-        ("a person's bar", Some(&person)),
-        ("no one's bar", Some(&no_one)),
+    let (shell, login) = (Some(&person), person.login.as_deref());
+    let host = TicketHome::Host;
+    let signin = format!("/a?b={BAD}");
+    for (name, html) in [
+        ("chat", pages::chat(login, shell)),
+        ("ticket", pages::ticket(ODD, 7, login, shell)),
+        ("ticket, host", pages::ticket_at(host, WEB, 7, login, shell)),
+        ("sign-in", pages::signin(&signin, shell)),
+        ("room", pages::room(shell)),
+        (
+            "factory",
+            pages::factory(ODD, "<i>use</i>", "<i>won</i>", true, shell),
+        ),
+        (
+            "factory, no milestones",
+            pages::factory(WEB, "", "", false, shell),
+        ),
+        ("milestones", pages::milestones(ODD, Some(BAD), shell)),
+        ("milestones, GitHub's", pages::milestones(WEB, None, shell)),
+        ("releases", pages::releases(ODD, Some(BAD), shell)),
     ] {
-        let login = shell.and_then(|s| s.login.as_deref());
-        let host = TicketHome::Host;
-        for (name, html) in [
-            ("chat", pages::chat(login, shell)),
-            ("ticket", pages::ticket(ODD, 7, login, shell)),
-            ("ticket, host", pages::ticket_at(host, WEB, 7, login, shell)),
-            ("sign-in", pages::signin(&format!("/a?b={BAD}"), shell)),
-            ("room", pages::room(shell)),
-            (
-                "factory",
-                pages::factory(ODD, "<i>use</i>", "<i>won</i>", true, shell),
-            ),
-            (
-                "factory, no milestones",
-                pages::factory(WEB, "", "", false, shell),
-            ),
-            ("milestones", pages::milestones(ODD, Some(BAD), shell)),
-            ("milestones, GitHub's", pages::milestones(WEB, None, shell)),
-            ("releases", pages::releases(ODD, Some(BAD), shell)),
-            ("releases, GitHub's", pages::releases(WEB, None, shell)),
-        ] {
-            d.html(&format!("drawn, {name}, {bar}"), &html);
-        }
+        d.html(&format!("drawn, {name}, a person's bar"), &html);
+    }
+    for (name, html) in [
+        ("chat", pages::chat(None, None)),
+        ("ticket", pages::ticket(ODD, 7, None, None)),
+        ("sign-in", pages::signin(&signin, None)),
+        ("releases, GitHub's", pages::releases(WEB, None, None)),
+    ] {
+        d.html(&format!("drawn, {name}, no bar"), &html);
     }
     d.html("escape", &site::escape(BAD));
 }
@@ -791,10 +954,36 @@ fn ticket_parts(d: &mut Drawn) {
                    "assistant": {"on": true}, "actions": [{"kind": "top", "text": "Top", "enabled": true}]}),
         ),
         ("no view at all", json!({})),
+        (
+            "a question it may not answer, and nothing said",
+            json!({"issue": 7, "title": "T", "you": "jules", "assistant": {"on": false},
+                   "url": "https://github.com/acme/acme-web/pull/7",
+                   "question": {"why": "Only an <admin> may.", "answers": [{"choice": "a", "label": "Yes"}]},
+                   "stop": {"answers": [{"choice": "retry", "label": "Retry"}]},
+                   "logbook": [{"kind": "hold", "at": NOW, "who": "x", "more": 1,
+                                "url": "https://github.com/acme/acme-web/pull/7#discussion_r1"}]}),
+        ),
+        (
+            "locked, with the assistant on",
+            json!({"issue": 7, "title": "T", "you": "jules", "lock": "It <runs>.",
+                   "assistant": {"on": true},
+                   "chat": [{"kind": "assistant", "id": 1, "at": NOW, "text": "a", "html": "<p>a</p>", "may_log": true}]}),
+        ),
     ] {
         for (part, html) in workshop::parts(&v) {
             d.html(&format!("ticket's {part}, {name}"), &html);
         }
+    }
+    // Each colour of the box, under each stage in turn.
+    let tones = [
+        "idea", "line", "plan", "prod", "review", "ship", "stop", "idle",
+    ];
+    for (i, tone) in tones.into_iter().enumerate() {
+        let stage = json!({"name": "S", "mark": "now", "fact": {"text": ""}});
+        let v = json!({"progress": {"stages": vec![stage; 6],
+                                    "detail": {"at": i % 6, "tone": tone, "rows": []}}});
+        let name = format!("ticket's progress, {tone} under stage {}", i % 6 + 1);
+        d.html(&name, &workshop::progress(&v));
     }
     // A stream sends a part again only when its HTML changed.
     let mut sent = workshop::Sent::default();
@@ -823,6 +1012,32 @@ fn markdown_drawn(d: &mut Drawn) {
             &markdown::text(INLINE, refs),
         );
     }
+    let each = |around: &dyn Fn(char) -> String, chars: &str| {
+        chars.chars().map(around).collect::<Vec<_>>().join("\n")
+    };
+    for (name, text) in [
+        (
+            "what stands before a ticket",
+            each(&|c| format!("{c}#7"), " \t([{\"',;:)]}.-/&!?_xé7#"),
+        ),
+        (
+            "what stands after a ticket",
+            each(&|c| format!("#7{c}"), " ([{\"',;:)]}.-/&!?_xé7#"),
+        ),
+        (
+            "what ends an address",
+            each(
+                &|c| format!("https://example.org/a{c} b"),
+                ".,;:!?)]'\"}-/&_<>",
+            ),
+        ),
+        ("more forms", MORE_MARKDOWN.to_owned()),
+    ] {
+        d.html(
+            &format!("markdown, {name}"),
+            &markdown::render(&text, Refs::Tickets),
+        );
+    }
     let deep = |mark: &str| {
         let lines = (0..20).map(|i| mark.replace('@', &"  ".repeat(i)) + &format!("level {i}"));
         lines.collect::<Vec<_>>().join("\n")
@@ -835,6 +1050,10 @@ fn markdown_drawn(d: &mut Drawn) {
 }
 
 const INLINE: &str = "#1 a#2 (#3), #04 #5x #6-7 #1234567890 \"#8\" #9. é#10 # <b>&\"'";
+
+const MORE_MARKDOWN: &str = "### Three\n#### Four\n##### Five\n   ## Three spaces in\n\n___\n   ***\n\n\
++ plus\n+ more\n\n   > quoted, three in\n\n    > four in is text\n\n   ~~~\n   code\n   ~~~\n\
+[a [b](https://example.org/1) c](https://example.org/2) **[in strong](https://example.org/3)**";
 
 const MARKDOWN: &str = "# One #\r\n## Two C#\n###### Six\n####### seven\n#none\n    # indented\n\n\
 A line with `co<de`, ``, **strong *em* <b>**, __under__, __a__b c__, snake__case__x, a_b_c, _em_, * no *, *yes*,\n\
@@ -1072,6 +1291,11 @@ fn acts() -> Vec<Act> {
         act(8, i64::MAX, WEB, 13, "start", "a moment past the calendar"),
         act(9, NOW - 5, "gone", 14, "start", &"é".repeat(160)),
     ];
+    // The newest of all, and none of them an action.
+    let quiet = [
+        "note", "check", "checked", "ok", "pass", "idle", "nothing", "Checked", "NOTHING",
+    ];
+    out.extend(quiet.map(|verb| act(0, NOW - 1, ODD, 15, verb, "no action")));
     out.extend((10..30).map(|i| act(i, NOW - i * HOUR, API, i as u64, "start", "next")));
     out
 }
@@ -1220,14 +1444,16 @@ fn full_ticket() -> Value {
             "detail": {"at": 2, "tone": "plan", "ask": false, "ticks": {"at": 2, "total": 4}, "rows": [
                 [{"kind": "what", "text": BAD}, {"kind": "text", "text": BAD},
                  {"kind": "value", "pre": "in <", "value": BAD, "post": ">"},
-                 {"kind": "link", "pre": "by ", "text": "#4", "href": "http://example.org/?a=\'&b", "post": "."},
+                 {"kind": "link", "pre": "by ", "text": "#4", "href": "http://example.org/?a=1&b=2", "post": "."},
+                 {"kind": "link", "text": "#6", "href": "https://example.org/?a='1'"},
                  {"kind": "link", "text": "#5", "href": "https://"},
                  {"kind": "issues", "pre": "ahead: ", "issues": [3, 4], "more": 4},
                  {"kind": "issues", "issues": [3], "more": 0}],
                 [{"kind": "since", "pre": "for ", "at": NOW - 60}, {"kind": "since"},
                  {"kind": "took", "pre": "took ", "seconds": 60}, {"kind": "took"},
-                 {"kind": "tokens", "count": 950}, {"kind": "tokens", "count": 2_000},
-                 {"kind": "tokens", "count": 1_840_000}, {"kind": "tokens"},
+                 {"kind": "tokens", "count": 999}, {"kind": "tokens", "count": 1_000},
+                 {"kind": "tokens", "count": 999_999}, {"kind": "tokens", "count": 1_000_000},
+                 {"kind": "tokens", "count": 1_499_999}, {"kind": "tokens", "count": 1_500_000}, {"kind": "tokens"},
                  {"kind": "round", "at": 2, "limit": 3}, {"kind": "round", "at": 3, "limit": 3, "stopped": true},
                  {"kind": "round", "at": 1}, {"kind": "round"}, {"kind": "script", "text": "x"}]]}},
         "assistant": {"on": true, "thinking": true},
@@ -1247,8 +1473,9 @@ fn full_ticket() -> Value {
             {"kind": "assistant", "id": 5, "at": NOW, "text": "**a**", "html": md("**a** #3"), "may_log": true},
             {"kind": "assistant", "id": 6, "at": NOW, "html": md("b"), "logged": "https://example.org/"},
             {"kind": "assistant", "id": 7, "at": NOW, "html": md("c"), "may_log": false},
-            file("image", 1_023, json!("vision")), file("image", 1_025, json!("ocr")),
-            file("pdf", 1_572_864, json!(null)),
+            file("image", 1_023, json!("vision")), file("image", 1_024, json!("ocr")),
+            file("text", 1_025, json!(null)), file("pdf", 1_048_575, json!(null)),
+            file("pdf", 1_048_576, json!(null)), file("pdf", 1_572_864, json!(null)),
             {"kind": "propose", "text": "Hold <it>", "press": {"kind": "hold", "why": BAD}, "enabled": true},
             {"kind": "propose", "text": "Start", "press": {"kind": "start"}, "enabled": false, "why": "It <runs>."},
             {"kind": "edit", "title": BAD, "body": format!("{BAD}\n\nmore"), "shaped_with": ["a <skill>", "b"]},

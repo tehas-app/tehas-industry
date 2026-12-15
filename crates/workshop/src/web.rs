@@ -2216,6 +2216,7 @@ impl App {
     /// From now on the landing page, the factories' pages and their panels
     /// are drawn as of `at`, for the test that compares their whole HTML
     /// (`tests/it/pages_frozen.rs`). Sessions and reads keep the clock.
+    #[doc(hidden)]
     pub fn draw_at(&self, at: i64) {
         let _ = self.drawn_at.set(at);
     }
