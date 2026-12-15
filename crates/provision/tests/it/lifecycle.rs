@@ -4366,7 +4366,7 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_
     assert!(pushes.iter().all(|i| *i > update), "{calls:#?}");
     assert_eq!(
         root_step_calls(&calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
         "the root step runs on the vendored kit's own words"
     );
     assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
@@ -5069,18 +5069,26 @@ fn root_step_calls(calls: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The root step of an upgrade to `tag`, its plugins call given `options`.
-fn root_step_of(tag: &str, options: &str) -> Vec<String> {
+/// The root step of an upgrade to `tag`, its plugins call given `options`
+/// and, where the release takes the option (from its script's `v2.1.0-beta.3`
+/// on), the factory's repository from the host settings as `repo`
+/// (tehas-app/tehas-industry#2803; the caller names both, so the tie to the
+/// tag stands in the open beside the options).
+fn root_step_of(tag: &str, options: &str, repo: &str) -> Vec<String> {
     let tarball = provision::layout::tehas_tarball(tag);
     vec![
         "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
         format!("sh -c … sh {WORK} /root /"),
         format!("push a{WORK}/{tarball} as 0:0 mode 0600"),
         format!("sh -c … sh {WORK} {tarball} tehas-{tag}"),
-        format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}"),
+        format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}{repo}"),
         format!("rm -rf -- {WORK}"),
     ]
 }
+
+/// The repository words the plugins call of this file's factory carries,
+/// from the tag whose script first reads the option on.
+const REPO_ON: &str = " --repo acme/a";
 
 /// The four options for these values, each one argument.
 fn options_of(url: &str, pins: &str, cert: &str, key: &str) -> String {
@@ -5137,7 +5145,7 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     );
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
     // The release is checked here before anything of the step: industry
     // checks the tarball in process, against the vendored key, and takes
@@ -5224,7 +5232,7 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
         );
         assert_eq!(
             root_step_calls(&u.calls),
-            root_step_of("v2.31.0", &new),
+            root_step_of("v2.31.0", &new, REPO_ON),
             "{case}"
         );
     }
@@ -5238,7 +5246,7 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
 async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_the_files() {
     let u = upgraded("v2.30.0", "v2.0.0", Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
     let update = at(&u.calls, &update_cmd("v2.0.0"));
@@ -5265,7 +5273,7 @@ async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_t
 async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open() {
     let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", "", ""));
     // No cat of the machine's instance.env, and no cat of a key file: the
     // in-process check holds the key the binary carries.
     assert!(
@@ -5303,7 +5311,7 @@ async fn a_resumed_upgrade_leaving_the_path_runs_plain_plugins_before_the_files_
     publish(&f, "v2.0.0");
     let u = upgraded_on(f, "v2.0.0", Some(&upstream_block())).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
     assert!(plugins < removed, "{:#?}", u.calls);
@@ -5325,7 +5333,7 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
 }
 
@@ -5347,8 +5355,33 @@ async fn at_the_kit_s_tag_the_plugins_call_takes_the_four_options() {
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY))
+        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
+}
+
+/// An upgrade from 2.0 meets the same demand as the create: its machine
+/// has no adapter-host unit yet to read a repository from, so the
+/// plugins call of a release that takes the option is given the one the
+/// HOST's settings of the factory name, and a factory whose settings
+/// name none is refused with its name, the call unmade
+/// (tehas-app/tehas-industry#2803, the refusal on the upgrade's way too).
+#[tokio::test]
+async fn an_upgrade_refuses_a_factory_that_names_no_repository() {
+    let f = upgradable("v2.0.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    d.settings.factories.get_mut("a").unwrap().repo.clear();
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("a: its settings name no TEHAS_REPO"), "{e}");
+    assert!(
+        e.contains("cannot be given the instance's repository"),
+        "{e}"
+    );
+    assert!(!f.ran("bootstrap.sh plugins"), "no plugins call was made");
 }
 
 /// Before the kit's tag the plugins call is never given an upstream
@@ -5360,7 +5393,7 @@ async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
     let before = "v2.1.0-alpha.1";
     let u = upgraded(kit, before, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of(before, ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(before, "", ""));
     assert!(
         !u.calls.iter().any(|c| c.contains("--upstream")),
         "{:#?}",
@@ -5509,7 +5542,7 @@ async fn an_upgrade_runs_the_root_step_whichever_way_the_current_link_points() {
         assert_eq!(u.code, 0, "{claims}: {}", u.e);
         assert_eq!(
             root_step_calls(&u.calls),
-            root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+            root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
             "the root step runs whichever way the link points: {claims}"
         );
         assert!(
@@ -5604,7 +5637,7 @@ async fn a_resumed_upgrade_runs_the_update_again_before_the_root_step() {
     );
     assert_eq!(
         root_step_calls(&calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
         "the root step ran on the resumed run's own update"
     );
     assert_eq!(f.held("a"), None, "nothing is left drained");
@@ -6820,7 +6853,7 @@ async fn on_the_path_an_upgrade_leaves_a_manager_that_holds_the_group_alone() {
 async fn with_no_upstream_named_an_upgrade_asks_nothing_of_the_manager() {
     let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", "", ""));
     for part in [
         "systemctl is-active",
         "systemctl show -p MainPID",

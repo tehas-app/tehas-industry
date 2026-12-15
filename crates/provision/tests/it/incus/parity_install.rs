@@ -191,10 +191,10 @@ fn files() -> Vec<String> {
     vec!["instance.env".to_owned(), "models.json".to_owned()]
 }
 
-/// Runs the three parts in turn, as `apply` does when nothing fails.
+/// Runs the parts in turn, as `apply` does when nothing fails.
 fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
     let mut said = Vec::new();
-    for part in [&parts.prepare, &parts.apply, &parts.finish] {
+    for part in [&parts.prepare, &parts.apply, &parts.setup, &parts.finish] {
         let (done, s) = run_saying(r, part);
         done.unwrap();
         said.extend(s);
@@ -326,7 +326,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     assert_eq!(said[1], "push the platform checkout: already done");
     assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     each_fails_in_its_words(
         &all,
@@ -541,7 +541,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         ])
     );
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     each_fails_in_its_words(
         &all,
         Rec::default,
@@ -991,8 +991,10 @@ fn a_run_past_its_bound_may_have_happened() {
     .unwrap();
     // As the install runs it: the files applied, setup past its bound, then
     // the previous files put back, and nothing of the rest.
-    let step = parts.apply.last().unwrap();
     let (done, _) = run_saying(&r, &parts.apply);
+    done.unwrap();
+    let step = parts.setup.last().unwrap();
+    let (done, _) = run_saying(&r, &parts.setup);
     assert_eq!(done.unwrap_err(), "tehas setup: incus: no answer in 7200s");
     let kept = ["env".to_owned()];
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
