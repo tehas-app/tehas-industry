@@ -33,8 +33,14 @@
 //!   rule, which is fixed when the crate is built;
 //! - the sign-in page of a frame or a hand-off asked of the router: the same
 //!   page with no bar is drawn directly;
-//! - a file whose path is put together in code and written nowhere whole,
-//!   the fonts apart;
+//! - a served file whose path is joined in code, or written whole in none of
+//!   the crates of [`DRAWING`], the fonts apart;
+//! - what the files of [`ADDED`] hold: only their names, sites and type are
+//!   checked;
+//! - a ticket link's own trim of a landing origin that ends in `/`: the
+//!   sign-in's sites trim it first, so only the loss of both is seen;
+//! - a landing page whose bar frames a plugin's view: the router needs an
+//!   annex's vouched copy for that, so the bar is drawn on the other pages;
 //! - the pop-up that hands a frame its code, which is `web.rs`'s own and
 //!   holds a random code (`route_snapshots.rs` pins its answer).
 
@@ -223,7 +229,14 @@ async fn every_file_is_served_as_frozen() {
         assert!(paths.contains(path), "{path} is written in no source");
     }
     let mut served = assets_served(paths).await;
-    served.retain(|path, file| !(added(path) && file["sites"] == json!(["chat", "landing"])));
+    served.retain(|path, file| {
+        let known = added(path) && file["sites"] == json!(["chat", "landing"]);
+        if known {
+            let script = "text/javascript; charset=utf-8";
+            assert_eq!(file["type"], script, "{path} ends as a script");
+        }
+        !known
+    });
     same("assets", &served);
     // A file a page or a style came to load is a served file too.
     let mut loaded = BTreeSet::new();
@@ -322,14 +335,31 @@ fn named(text: &str, ends: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The platform this test runs on, as the compiler names it.
+fn platform() -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let said = std::process::Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&said.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .expect("the compiler's host")
+        .to_owned()
+}
+
 /// Every path of a file that the sources of [`DRAWING`] write whole, and the
 /// fonts': what a site could serve, so a file it came to serve is found.
 fn paths_written() -> BTreeSet<String> {
-    const ENDS: [&str; 10] = [
-        ".js", ".mjs", ".css", ".svg", ".png", ".ico", ".woff2", ".txt", ".map", ".wasm",
+    const ENDS: [&str; 13] = [
+        ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".txt", ".map",
+        ".wasm", ".json",
     ];
     let cargo = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--format-version=1", "--offline", "--locked"])
+        // A build fetches the crates of its own platform alone.
+        .args(["--filter-platform", &platform()])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
@@ -415,11 +445,13 @@ impl Rig {
     /// A workshop of two factories, drawn at [`NOW`], with a person signed
     /// in when `signed`, else with no sign-in set up.
     async fn new(signed: bool) -> Rig {
-        Rig::of(signed, &[WEB, API]).await
+        let origin = signed.then(|| format!("http://{INDUSTRY}"));
+        Rig::of(origin, &[WEB, API]).await
     }
 
-    /// The same, of `factories`.
-    async fn of(signed: bool, factories: &[&str]) -> Rig {
+    /// The same, of `factories`, with the sign-in of the landing site at
+    /// `origin` when there is one.
+    async fn of(origin: Option<String>, factories: &[&str]) -> Rig {
         let dir = TestDir::new("pages-frozen");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
@@ -429,12 +461,10 @@ impl Rig {
         let app = App::new(store, notify, tabs.collect());
         app.draw_at(NOW);
         let mut cookie = None;
-        if signed {
-            let auth = Auth::new(Sites {
-                origin: format!("http://{INDUSTRY}"),
-            })
-            .with_factories([WEB.to_owned()])
-            .with_host_sites(true);
+        if let Some(origin) = origin {
+            let auth = Auth::new(Sites { origin })
+                .with_factories([WEB.to_owned()])
+                .with_host_sites(true);
             // A session is checked against the clock, not the pages' moment.
             let person = Person::new("jules".into(), "gho_not_real".into());
             let id = auth.session_for(person, net::now()).unwrap();
@@ -519,7 +549,7 @@ impl Rig {
     /// seconds after it was read, by the clock, so an ask that took longer is
     /// made again with the line handed in anew.
     async fn while_live<T>(&self, line: &Value, ask: impl AsyncFn() -> T) -> T {
-        loop {
+        for _ in 0..3 {
             let at = net::now();
             let live = serde_json::from_value(line.clone()).unwrap();
             self.app.board().set_live(live, at);
@@ -528,6 +558,7 @@ impl Rig {
                 return got;
             }
         }
+        panic!("three asks with a live line took 30 seconds or more each");
     }
 
     /// The two blocks the first event of the stream at `path` carries.
@@ -623,6 +654,14 @@ async fn signed_in(d: &mut Drawn) {
     let (record, html) = r.ask(HOST, "/ticket/42", Some(&host_cookie)).await;
     d.put("ticket on its host site", record, &html);
 
+    // An origin that ends in `/` gives a ticket's link no second one.
+    let slashed = Rig::of(Some(format!("http://{INDUSTRY}/")), &[WEB]).await;
+    slashed.app.set_known(known());
+    slashed.app.board().set_activity(acts()[..1].to_vec());
+    slashed
+        .landing(d, "on an origin that ends in a slash")
+        .await;
+
     for path in ["/", "/factory/acme-web?a=%3Cb%3E&c=1", "/signin"] {
         let (record, html) = r.ask(INDUSTRY, path, None).await;
         d.put(&format!("signed out, {path}"), record, &html);
@@ -650,7 +689,7 @@ async fn not_read(d: &mut Drawn) {
     let one = json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 1, "max_wait": 60,
         "factories": [{"name": WEB, "priority": "high", "tag": "v2.1.0", "running": 0, "held": 0}]}]});
     for (chats, name) in [(vec![WEB], "with a chat"), (Vec::new(), "with no chat")] {
-        let r = Rig::of(false, &chats).await;
+        let r = Rig::of(None, &chats).await;
         r.app.set_status(status(one.clone()));
         for (on, host) in [
             ("a port", "industry.example.org:8443"),
@@ -1052,7 +1091,7 @@ fn markdown_drawn(d: &mut Drawn) {
 const INLINE: &str = "#1 a#2 (#3), #04 #5x #6-7 #1234567890 \"#8\" #9. é#10 # <b>&\"'";
 
 const MORE_MARKDOWN: &str = "### Three\n#### Four\n##### Five\n   ## Three spaces in\n\n___\n   ***\n\n\
-+ plus\n+ more\n\n   > quoted, three in\n\n    > four in is text\n\n   ~~~\n   code\n   ~~~\n\
+| a |\n|--|\n||\n| b |\n\n||\n|--|\n\n+ plus\n+ more\n\n   > quoted, three in\n\n    > four in is text\n\n   ~~~\n   code\n   ~~~\n\
 [a [b](https://example.org/1) c](https://example.org/2) **[in strong](https://example.org/3)**";
 
 const MARKDOWN: &str = "# One #\r\n## Two C#\n###### Six\n####### seven\n#none\n    # indented\n\n\
