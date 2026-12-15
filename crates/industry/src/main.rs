@@ -1500,7 +1500,8 @@ async fn factory(
         Op::Stop => lifecycle::stop(&runner, &backend, name, hold, &mut say)
             .await
             .map_err(lifecycle::Stop::Failed),
-        Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say)
+        Op::Destroy => lifecycle::destroy(&runner, &backend, name, delete_disk, &mut say)
+            .await
             .map_err(lifecycle::Stop::Failed),
         Op::Archive => {
             // Fail closed: the archive is the whole point of the command, so

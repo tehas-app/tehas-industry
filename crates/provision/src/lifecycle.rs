@@ -15,7 +15,7 @@ use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
-    Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
+    Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Refusal, Run, Target, Who,
 };
 use settings::FactoryChange;
 
@@ -101,21 +101,49 @@ fn found(name: &str) -> Result<Target, String> {
 /// nothing is guessed from a pair that disagrees.
 const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
 
-/// The state of `name`'s machine. The answer that a machine is not there
-/// is the port's strict read's: a person is not told "no machine" on a
-/// read that cannot answer.
-pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
+/// What the machine reads say, with the port's own answer kept: [`machine`]
+/// reads it as the state, and [`destroy`] asks with it what it cannot see.
+enum Shape {
+    /// There, at this presence.
+    There(Machine),
+    /// Gone by the state and by the strict list alike.
+    Gone,
+    /// The state says it is not there and the host's list says it is.
+    Disagrees,
+    /// A read says the host's machine tools cannot be reached, in its words.
+    Unreachable(String),
+}
+
+/// The strict pair of reads: the state, and the list that says it gone.
+/// The answer that a machine is not there needs both; a pair that
+/// disagrees, and a read that cannot answer, are kept apart from gone.
+fn shape<R: Runner>(runner: &R, name: &str) -> Result<Shape, String> {
     let Some(t) = target(name) else {
-        return Ok(Machine::Missing);
+        return Ok(Shape::Gone);
     };
     let port = runner.machines();
     match port.state(&t) {
         Ok(Machine::Missing) => match port.exists(&t) {
-            Ok(false) => Ok(Machine::Missing),
-            Ok(true) => Err(GONE_AND_THERE.to_owned()),
+            Ok(false) => Ok(Shape::Gone),
+            Ok(true) => Ok(Shape::Disagrees),
+            Err(Fault::Unreachable(w)) => Ok(Shape::Unreachable(w.to_string())),
             Err(e) => Err(e.to_string()),
         },
-        got => got.map_err(|e| e.to_string()),
+        Ok(p) => Ok(Shape::There(p)),
+        Err(Fault::Unreachable(w)) => Ok(Shape::Unreachable(w.to_string())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The state of `name`'s machine. The answer that a machine is not there
+/// is the port's strict read's: a person is not told "no machine" on a
+/// read that cannot answer.
+pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
+    match shape(runner, name)? {
+        Shape::There(p) => Ok(p),
+        Shape::Gone => Ok(Machine::Missing),
+        Shape::Disagrees => Err(GONE_AND_THERE.to_owned()),
+        Shape::Unreachable(w) => Err(w),
     }
 }
 
@@ -162,6 +190,21 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
     Ok(held_by(&limit(backend, name).await?))
 }
 
+/// The factory's own words for a machine whose create stopped before the
+/// instance was pushed: `tehas limit` cannot source the machine's
+/// `instance.env`, and `tehas status` says the health file is not there
+/// because the dispatcher has not run. Nothing ran on such a machine: no
+/// cycle runs without an instance, so a drain has nothing to drain and a
+/// stop has nothing to wait for. A read failure that is not this shape is
+/// a real one, and keeps stopping the command that met it.
+fn never_ran(f: &ReadFailure) -> bool {
+    let reason = match f {
+        ReadFailure::Failed { reason, .. } | ReadFailure::Unreadable { reason, .. } => reason,
+    };
+    (reason.contains("instance.env") && reason.contains("No such file or directory"))
+        || (reason.contains("health.json") && reason.contains("dispatcher has not run"))
+}
+
 /// The limit as a line says it: its state, and when it ends if it does.
 fn told(limit: &Limit) -> String {
     let state = match limit.state {
@@ -206,10 +249,24 @@ async fn drain_then<B: Backend>(
     say: &mut impl FnMut(&str),
     placed: &mut impl FnMut(),
 ) -> Result<(), String> {
-    match held(backend, name).await? {
-        Held::Person(reason) => return Err(person(&reason)),
-        Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
-        Held::No | Held::Drain => {}
+    // The limit read says both who holds the factory and whether the
+    // factory ever came up: a machine whose create stopped before the
+    // instance was pushed answers with its own words for it, and has no
+    // cycle to drain. Any other answer that does not read keeps failing.
+    match Factory::new(backend, name).limit_read().await {
+        Err(f) if never_ran(&f) => {
+            say(
+                "drained: the machine holds no instance yet, so no cycle runs and none starts; \
+                 create it again, or stop and destroy it",
+            );
+            return Ok(());
+        }
+        Err(f) => return Err(f.to_string()),
+        Ok(shown) => match held_by(&shown.limit) {
+            Held::Person(reason) => return Err(person(&reason)),
+            Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
+            Held::No | Held::Drain => {}
+        },
     }
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
@@ -1577,26 +1634,39 @@ fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String
     }
 }
 
-/// Fail unless the factory holds a drain and no cycle runs.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
+/// What [`drained`] found: the factory is drained and no cycle runs, or
+/// its own words say it never came up.
+enum Drained {
+    Ran,
+    /// A machine whose create stopped before the instance was pushed: no
+    /// cycle can run on it, so a stop has nothing to wait for.
+    Never,
+}
+
+/// Fail unless the factory holds a drain and no cycle runs. A factory that
+/// answers with its own words for a machine that never came up ([`never_ran`])
+/// is not refused: it has no cycles to wait for.
+async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String> {
     let not = || format!("not drained: run industry factory drain {name} first");
-    let s = Factory::new(backend, name)
-        .status_read()
-        .await
-        .map_err(|e| e.to_string())?;
+    let s = match Factory::new(backend, name).status_read().await {
+        Err(f) if never_ran(&f) => return Ok(Drained::Never),
+        Err(f) => return Err(f.to_string()),
+        Ok(s) => s,
+    };
     if !s.limit.lasts() || s.limit.cycles != Some(0) {
         return Err(not());
     }
     // The status is the last poll's. tehas drain reads the cycles now, and
     // with the drain already held it changes nothing.
-    let d = Factory::new(backend, name)
-        .drain_read()
-        .await
-        .map_err(|e| e.to_string())?;
+    let d = match Factory::new(backend, name).drain_read().await {
+        Err(f) if never_ran(&f) => return Ok(Drained::Never),
+        Err(f) => return Err(f.to_string()),
+        Ok(d) => d,
+    };
     if !d.drained {
         return Err(format!("cycles still run: {}", issues(&d.running)));
     }
-    Ok(())
+    Ok(Drained::Ran)
 }
 
 /// `act` on `name`'s machine, once [`machine`] has found it there.
@@ -1650,13 +1720,24 @@ pub async fn stop<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     match machine(runner, name)? {
-        Machine::Missing => return Err("no machine".to_owned()),
-        Machine::Stopped => say("already stopped"),
-        Machine::Running => {
-            drained(backend, name).await?;
-            change(runner, name, |m, t| m.stop(t))?;
-            say("stopped");
+        // A create that stopped before the launch leaves no machine at
+        // all: the stop is idempotent, and keeps no note, as nothing holds
+        // a machine that is not there.
+        Machine::Missing => {
+            say("no machine, nothing to stop");
+            return Ok(());
         }
+        Machine::Stopped => say("already stopped"),
+        Machine::Running => match drained(backend, name).await? {
+            Drained::Ran => {
+                change(runner, name, |m, t| m.stop(t))?;
+                say("stopped");
+            }
+            Drained::Never => {
+                change(runner, name, |m, t| m.stop(t))?;
+                say("stopped; its factory had no instance, so no cycle ran");
+            }
+        },
     }
     // A note that does not read is replaced: the stop is the newer word.
     let note = hold::stopped(hold::read(runner, name).ok().flatten(), asked);
@@ -1669,11 +1750,39 @@ pub async fn stop<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// Delete the factory's stopped machine. On Incus the disk is the
-/// container's own, so it cannot be kept: `delete_disk` says the owner
-/// asked for it to go too.
-pub fn destroy<R: Runner>(
+/// Ask the port to delete `name`'s machine, and answer as `destroy` does:
+/// a machine that is not there is done, a machine that really runs is
+/// refused the usual way, and anything else is said with `why`, the word
+/// that made this delete a question rather than a routine one.
+fn deleted(did: Did, name: &str, why: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    match did {
+        Ok(()) => {
+            say("destroyed, with its disk");
+            Ok(())
+        }
+        Err(Fault::NotFound(_)) => {
+            say("no machine; nothing to destroy");
+            Ok(())
+        }
+        Err(Fault::Refused(Refusal::Running, _)) => Err(format!(
+            "the machine runs: drain and stop it first (industry factory stop {name})"
+        )),
+        Err(e) if why.is_empty() => Err(e.to_string()),
+        Err(e) => Err(format!("{why}; the delete: {e}")),
+    }
+}
+
+/// Delete the factory's machine. On Incus the disk is the container's own,
+/// so it cannot be kept: `delete_disk` says the owner asked for it to go
+/// too. A machine that is not cleanly stopped is taken when it is half
+/// created: when its state and the host's list disagree, when a read says
+/// the host cannot be reached, or when its factory answers with its own
+/// words for a machine that never came up ([`never_ran`]). A machine that
+/// really runs is still refused (AGENTS.md rule 3): the delete is asked
+/// without force, and the port keeps a running machine.
+pub async fn destroy<R: Runner, B: Backend>(
     runner: &R,
+    backend: &B,
     name: &str,
     delete_disk: bool,
     say: &mut impl FnMut(&str),
@@ -1683,18 +1792,53 @@ pub fn destroy<R: Runner>(
             "on incus the disk goes with the machine: say --delete-disk to destroy both".to_owned(),
         );
     }
-    match machine(runner, name)? {
-        Machine::Missing => {
+    match shape(runner, name)? {
+        Shape::Gone => {
             say("no machine; nothing to destroy");
             Ok(())
         }
-        Machine::Running => Err(format!(
-            "the machine runs: drain and stop it first (industry factory stop {name})"
-        )),
-        Machine::Stopped => {
-            change(runner, name, |m, t| m.delete(t, Force::No))?;
-            say("destroyed, with its disk");
-            Ok(())
+        Shape::There(Machine::Running) => {
+            // The factory's own words tell half created from running for
+            // real. Only a machine whose factory never came up is taken
+            // without a stop: nothing ran on it.
+            match Factory::new(backend, name).status_read().await {
+                Err(f) if never_ran(&f) => {
+                    let t = found(name)?;
+                    let did = runner.machines().delete(&t, Force::Yes);
+                    match did {
+                        Ok(()) => {
+                            say("destroyed, with its disk; its factory had no instance, \
+                                 so no cycle ran");
+                            Ok(())
+                        }
+                        e => deleted(e, name, "the machine runs", say),
+                    }
+                }
+                _ => Err(format!(
+                    "the machine runs: drain and stop it first (industry factory stop {name})"
+                )),
+            }
+        }
+        Shape::There(Machine::Stopped) => {
+            let t = found(name)?;
+            deleted(runner.machines().delete(&t, Force::No), name, "", say)
+        }
+        // Half created, already gone, or out of reach: not cleanly
+        // stopped either way, and the person asked for it to go. The
+        // delete is asked without force, and the port answers what is
+        // there: a machine that really runs is still refused.
+        Shape::There(Machine::Missing) | Shape::Disagrees => {
+            let t = found(name)?;
+            deleted(
+                runner.machines().delete(&t, Force::No),
+                name,
+                GONE_AND_THERE,
+                say,
+            )
+        }
+        Shape::Unreachable(w) => {
+            let t = found(name)?;
+            deleted(runner.machines().delete(&t, Force::No), name, &w, say)
         }
     }
 }
