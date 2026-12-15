@@ -2024,9 +2024,10 @@ person from the settings and restarting the gateway ends their key.
 
 ## The ticket wizard from 2.0
 
-Industry 2.1 has no ticket wizard (#2745): Obeya files tickets with its own
-chat, and holds its own per person limits in `[annex.obeya.limits]`. No
-limit takes the place of `[wizard.limits]`. A host that ran the wizard on
+Industry 2.1 has no ticket wizard (#2745), and nothing takes its place yet:
+Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
+"Obeya"). File tickets on GitHub. No limit takes the place of
+`[wizard.limits]`. A host that ran the wizard on
 2.0 upgrades as any other, and then:
 
 1. Its settings repository still loads with `[wizard]`, `[wizard.limits]`
@@ -2057,11 +2058,18 @@ is no command.
 
 ## Obeya
 
+In industry 2.1 Obeya's room opens without data: no chat, no tickets and no
+releases (tehas-app/tehas-industry#2586). So a host whose people use Obeya
+stays on industry 2.0 for now, and the chats are kept. Obeya v2.0.0-rc.4 is
+a pre-release for a test host. A later release brings the room to life, and
+then the steps below are the way.
+
 Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
 entry's plant table. With the entry and `annexes = ["obeya"]` under
-`[workshop]` (or a factory's own `annexes` in its `factory.toml`), each
-factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
-`docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
+`[workshop]` (or a factory's own `annexes` in its `factory.toml`), the
+workshop shows Obeya's room in its bar to a person who is signed in. The
+factory's dashboard gets no Obeya item in its menu: Obeya sends none since
+v2.0.0-rc.2. It needs `[workshop]` with `url`, the
 landing site Obeya signs people in through, and `[gateway]`: Obeya shares
 millwright's pool and gateway key, as the workshop does. The plugins the
 pinned release embeds are listed by `industry status` beside it; an
@@ -2146,7 +2154,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0"                # the release of tehas-obeya to run: one whose
+   tag = "v2.0.0-rc.4"           # the release of tehas-obeya to run: one whose
                                  # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
@@ -2238,7 +2246,7 @@ with millwright's layer, makes the container `obeya`:
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
-menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
+ticket notes) every 30 seconds, through Caddy on the bridge's
 own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
 `INDUSTRY_ANNEX_OBEYA_KEY` in `x-industry-annex-key`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
@@ -2281,6 +2289,16 @@ installs nothing of vipune or its model. Set `memory = "local"`, or leave
 it out.
 
 ### Obeya from 2.0
+
+In industry 2.1 Obeya's room opens without data (tehas-app/tehas-industry#2586),
+so a host whose people use Obeya stays on industry 2.0 for now. The chats
+are kept. A later release brings the room to life, and then the steps below
+are the way; until then they are for a test host, with the pre-release
+v2.0.0-rc.4 of Obeya.
+
+A host that upgrades without reading this is safe: while its settings hold
+`[obeya]` or an `obeya` line under `[workshop]`, the upgrade is refused
+before anything changes, and 2.0 and Obeya go on as they were.
 
 Industry 2.0 writes Obeya's settings as `[obeya]` and `[workshop] obeya`;
 2.1 writes them as `[annex.obeya]` and `[workshop] annexes`. Neither reads

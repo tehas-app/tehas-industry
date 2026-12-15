@@ -4,6 +4,49 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.0 (2026-12-15)
+
+Industry 2.1 takes the ticket wizard away, makes the create and the upgrade of a factory end well by themselves, and makes the settings ready for annexes, of which Obeya is the first. GitHub works as in 2.0: a factory keeps its App key.
+
+**If people use Obeya on your host, stay on industry 2.0 for now.** In 2.1 Obeya's room opens without data (tehas-app/tehas-industry#2586). The chats are kept, and Obeya follows in a later release. An upgrade of a host whose settings hold `[obeya]` is refused before anything changes.
+
+These versions belong together: industry v2.1.0, tehas v2.1.0 and the GitHub plugin v1.0.0, which comes with tehas.
+
+### Changes
+
+What 2.1 changes from 2.0.x:
+
+- Obeya's settings move from `[obeya]` to `[annex.obeya]`, and from `obeya = true` to `annexes = ["obeya"]` under `[workshop]`. `sudo industry annex apply obeya` takes the place of `industry obeya create`, and Obeya's key is now `INDUSTRY_ANNEX_OBEYA_KEY` (tehas-app/tehas-industry#2263).
+- The settings name the Obeya release to run. A release that does not fit this industry is refused before anything changes (tehas-app/tehas-industry#2105).
+- The ticket wizard is removed, with its command, its program and its settings (tehas-app/tehas-industry#2745).
+- A host on 2.0.x upgrades to 2.1 with `sudo industry upgrade --version v2.1.0` (tehas-app/tehas-industry#2868).
+- The first `industry factory create` of a factory ends well by itself. You no longer run `tehas update --pending` and create it again (tehas-app/tehas-industry#2872).
+- The workshop reads a factory's tickets again. GitHub had refused its question (tehas-app/tehas-industry#2879).
+- A factory can move to a tehas 2.0 release again, back from 2.1 or from 2.0.0 to 2.0.1 (tehas-app/tehas-industry#2880).
+
+### Known issues
+
+- Obeya's room shows no data: no chat, no tickets and no releases (tehas-app/tehas-industry#2586). Its release v2.0.0-rc.4 is a pre-release for a test host. With the wizard gone too, file tickets on GitHub.
+- The path of a factory through the gateway is still being built: a factory on it finds no work. A factory that has to work names no `adapter_client_cert` and no `adapter_client_key` in its `factory.toml` (tehas-app/tehas-factory#5102, tehas-app/tehas-factory#5103, tehas-app/tehas-factory#5104).
+- The first build of a sandbox image takes long. On a test host, an upgrade that had to build one took 18 minutes. Let it run.
+- `industry factory upgrade --no-drain` is refused. Run it without the flag: it drains the factory and undrains it by itself.
+- Industry asks GitHub for a factory's release without signing in, and GitHub allows 60 such requests an hour for one address. When they are spent, a create or an upgrade stops until the hour is over (tehas-app/tehas-industry#2798).
+
+### Adopter action
+
+Before the upgrade:
+
+- If people use Obeya on the host, do not upgrade yet.
+- If the settings hold `[obeya]` and nobody uses Obeya, take `[obeya]`, `[obeya.limits]`, `[obeya.release]` and every `obeya` line under `[workshop]` out of `industry.toml` and each `factory.toml`, in one change. The upgrade refuses the old names. Step 1 of "[Obeya from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1.0/deploy/README.md#obeya-from-20)" shows how (tehas-app/tehas-industry#2335).
+
+After the upgrade:
+
+- Put `TEHAS_HOST_ADDR=0.0.0.0` into the `instance.env` of each factory that does not have it. Without it the workshop cannot reach the factory and gets 502. "[Factories](https://github.com/tehas-app/tehas-industry/blob/v2.1.0/deploy/README.md#factories)" says how to bring it to a running factory.
+- If the host ran the wizard, follow "[The ticket wizard from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1.0/deploy/README.md#the-ticket-wizard-from-20)": take its settings out, unset its key and delete its container.
+- If the host ran a 2.1 pre-release, take `adapter_client_cert` and `adapter_client_key` out of each `factory.toml` and upgrade the factory to tehas v2.1.0. If it runs tehas v2.1.0-rc.1 or an older 2.1 pre-release, first give the App "Commit statuses: Read and write" for this one upgrade (tehas-app/tehas-industry#2834, tehas-app/tehas-factory#5113).
+
+To go back to 2.0 on a host that tried Obeya 2.0, take Obeya's new names out of the settings first: 2.0 refuses them and stops before anything changes.
+
 ## v2.1.0-rc.4 (2026-12-15)
 
 The fourth release candidate of the 2.1 line: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.4`), since `latest` never points at a pre-release. It forms one set with tehas v2.1.0-rc.3, Obeya v2.0.0-rc.4 and the GitHub plugin v1.0.0-rc.10. The vendored tehas kit stays the one of tehas v2.1.0-rc.3.
