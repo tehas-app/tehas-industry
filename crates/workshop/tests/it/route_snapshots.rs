@@ -694,6 +694,11 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
                 .and_then(|(_, r)| r.split_once("</title>"))
                 .map(|(t, _)| t.to_owned())
                 .unwrap_or_else(|| "<no title>".to_owned());
+            // The foot names the release (assets/shell-foot.html), so the
+            // length is taken with it at one stand-in: a page that changes
+            // still fails here, a new version alone does not.
+            let foot = format!("tehas industry v{}", workshop::pages::VERSION);
+            let text = text.replace(&foot, "tehas industry v<version>");
             format!("<html title={title} len={}>", text.len())
         } else {
             text
