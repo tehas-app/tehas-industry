@@ -45,9 +45,11 @@ impl Running {
             .collect()
     }
 
-    /// Waits up to ten seconds for the stored lines to satisfy `done`.
+    /// Waits up to a minute for the stored lines to satisfy `done`. It returns
+    /// as soon as they do: the minute is for a machine busy with every test
+    /// of the workspace at once, where ten seconds ran out.
     async fn until(&self, what: &str, done: impl Fn(&[Line]) -> bool) -> Vec<Line> {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let lines = self.lines();
             if done(&lines) {
                 return lines;
@@ -57,9 +59,9 @@ impl Running {
         panic!("timed out waiting for {what}: {:?}", self.lines());
     }
 
-    /// Waits up to ten seconds for the fake's file `name` to satisfy `done`.
+    /// Waits up to a minute for the fake's file `name` to satisfy `done`.
     async fn log_until(&self, name: &str, done: impl Fn(&str) -> bool) -> String {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let text = self.log(name);
             if done(&text) {
                 return text;
@@ -86,9 +88,9 @@ impl Running {
         panic!("timed out waiting for {what}: {:?}", self.lines());
     }
 
-    /// Waits up to ten seconds for the fake's file `name` to exist.
+    /// Waits up to a minute for the fake's file `name` to exist.
     async fn file(&self, name: &str) -> String {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let text = self.log(name);
             if !text.is_empty() {
                 return text;
