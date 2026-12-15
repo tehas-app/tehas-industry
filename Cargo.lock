@@ -2812,6 +2812,7 @@ dependencies = [
  "millwright",
  "model-client",
  "net",
+ "nix",
  "pdf-extract",
  "queue",
  "quick-xml",

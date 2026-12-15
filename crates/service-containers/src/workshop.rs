@@ -81,6 +81,12 @@ pub const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
 pub const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
+/// The App's sign-in: its key, client id and client secret, as files of
+/// mode 600 owned by root under [`KEYS`], a folder of mode 700 owned by
+/// root. `industry-workshop serve` starts as root, reads these three, and
+/// becomes [`USER`] before anything else runs. Every other secret is the
+/// user's own file in [`SECRETS`].
+pub const KEYS: &str = "/var/lib/industry-workshop-keys";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own gh configuration, with a token that only reads
@@ -388,6 +394,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         dir(GH, "0700")?,
         dir(PULL_GH, "0700")?,
         dir(SCRATCH, "0700")?,
+        dir_of("root", KEYS, "0700")?,
         unless(
             exec(
                 "make the relay's user",
@@ -757,6 +764,18 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
             ),
         ],
     )?);
+    // The sign-in stands in root's KEYS folder alone: every apply takes
+    // the three files out of the secrets.
+    for (what, name) in [
+        ("key", settings::GITHUB_APP_KEY),
+        ("client id", settings::GITHUB_CLIENT_ID),
+        ("client secret", settings::GITHUB_CLIENT_SECRET),
+    ] {
+        steps.push(exec(
+            &format!("take the App's {what} out of workshop's secrets"),
+            &["rm", "-f", "--", &format!("{SECRETS}/{name}")],
+        )?);
+    }
     steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
         steps.push(machine::install(ON, c.bin, p)?);
@@ -1284,6 +1303,15 @@ fn workshop_secrets(
 
 /// The files the container gets: the secrets, the gate's SSH settings,
 /// pi's models, each factory's local settings for the skill, and the units.
+/// Whether `name` is one of the three sign-in secrets the service reads as
+/// root from [`KEYS`] before it becomes [`USER`].
+fn is_sign_in(name: &str) -> bool {
+    matches!(
+        name,
+        settings::GITHUB_APP_KEY | settings::GITHUB_CLIENT_ID | settings::GITHUB_CLIENT_SECRET
+    )
+}
+
 fn puts(
     secrets: Vec<(String, String)>,
     bridge: Ipv4Addr,
@@ -1299,6 +1327,10 @@ fn puts(
         .map(|(name, value)| {
             let (path, owner) = if name == gateway_key {
                 (RELAY_KEY.to_owned(), RELAY_USER)
+            } else if is_sign_in(&name) {
+                // Root's, in their one folder: serve reads these three as
+                // root and becomes the user before anything else runs.
+                (format!("{KEYS}/{name}"), "root")
             } else {
                 (format!("{SECRETS}/{name}"), USER)
             };
@@ -1713,6 +1745,7 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
         text.replace("@SETTINGS@", settings)
             .replace("@CLONE@", CLONE)
             .replace("@STATE@", STATE)
+            .replace("@KEYS@", KEYS)
             .replace("@RELAY_USER@", RELAY_USER)
             .replace("@RELAY_LISTEN@", RELAY_LISTEN)
             .replace("@RELAY_KEY@", RELAY_KEY)

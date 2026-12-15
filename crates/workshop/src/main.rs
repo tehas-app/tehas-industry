@@ -18,6 +18,8 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use nix::sys::prctl;
+use nix::unistd::{ROOT, User, getuid, setgid, setgroups, setuid};
 use tokio::sync::{broadcast, mpsc};
 use workshop::FactoryConfig;
 use workshop::record;
@@ -34,6 +36,7 @@ use workshop_sync::{Gate, Watched};
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
+                              [--keys DIR --user NAME]
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
@@ -49,6 +52,13 @@ const USAGE: &str =
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
+          --keys     the sign-in as root's files of mode 600, in a folder of
+                     mode 700: with it serve must start as root, reads the
+                     three there, and becomes --user before anything else
+                     runs; any of the three still in --secrets stops the
+                     start, as does a start that is not root
+          --user     the user to become; belongs with --keys, and one without
+                     the other stops the start
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
           --relay    the relay's URL on this machine, for the assistant in
@@ -96,6 +106,12 @@ struct Serve {
     repo: PathBuf,
     state: PathBuf,
     secrets: PathBuf,
+    /// The root's folder of the three sign-in files, for the root start of
+    /// [`start_as_root`]; with it the process reads them as root, becomes
+    /// `user`, and runs everything else as that user. Without them serve
+    /// reads the three from `secrets` itself, as the user it was started as.
+    keys: Option<PathBuf>,
+    user: Option<String>,
     pi: PathBuf,
     gate: String,
     relay: Option<String>,
@@ -128,8 +144,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate" | "--relay"
-                    | "--github-api" | "--github-web") => f,
+                    f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
+                    | "--gate" | "--relay" | "--github-api" | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -162,6 +178,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
+                keys: flags.get("--keys").map(|k| PathBuf::from(*k)),
+                user: flags.get("--user").map(|u| (*u).to_owned()),
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
@@ -222,8 +240,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match parse(&args) {
         Ok(c) => c,
@@ -233,10 +250,30 @@ async fn main() -> ExitCode {
         }
     };
     match command {
-        Command::Queue { factory, m } => queue_command(&factory, m).await,
-        Command::Serve(s) => serve(s).await,
-        Command::Relay(r) => relay_command(r).await,
+        Command::Queue { factory, m } => run(|| queue_command(&factory, m)),
+        Command::Serve(s) => {
+            // The drop happens here, before the runtime and every thread of
+            // it exist: the sign-in is read as root before it, and nothing
+            // that runs after it runs as root.
+            let handed = match start_as_root(&s) {
+                Ok(h) => h,
+                Err(code) => return code,
+            };
+            run(|| serve(s, handed))
+        }
+        Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
+    }
+}
+
+/// `f` on a tokio runtime of its own; the main of each waiting command.
+fn run<F: std::future::Future<Output = ExitCode>>(f: impl FnOnce() -> F) -> ExitCode {
+    match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt.block_on(f()),
+        Err(e) => {
+            eprintln!("industry-workshop: the runtime: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -477,7 +514,7 @@ fn settings_repo(repo: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
 }
 
-fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
+fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     let settings = settings::load(&s.repo).map_err(|p| p.0)?;
     for note in &settings.notes {
         eprintln!("industry-workshop: {note}");
@@ -497,19 +534,15 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     });
     let scrub = redact::Known::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
-        let value = workshop::secret(&s.secrets.join(name))
-            .map_err(|e| problems.push(e))
-            .ok();
-        if let Some(v) = &value {
-            scrub.add(v);
-        }
-        value
+        kept(&scrub, workshop::secret(&s.secrets.join(name)), problems)
     };
-    let pem = secret(settings::GITHUB_APP_KEY, &mut problems);
+    // The sign-in is handed, not read here: as root from the keys folder
+    // before the drop, or as the user from the secrets folder.
+    let pem = kept(&scrub, sign_in.app_key, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
-    let client_id = secret(settings::GITHUB_CLIENT_ID, &mut problems);
-    let client_secret = secret(settings::GITHUB_CLIENT_SECRET, &mut problems);
+    let client_id = kept(&scrub, sign_in.client_id, &mut problems);
+    let client_secret = kept(&scrub, sign_in.client_secret, &mut problems);
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
@@ -739,8 +772,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     })
 }
 
-async fn serve(s: Serve) -> ExitCode {
-    let r = match ready(&s) {
+async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
+    // The root start read the three as root before the drop; the plain
+    // start reads them here, as the user it was started as.
+    let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
+    let r = match ready(&s, sign_in) {
         Ok(r) => r,
         Err(problems) => {
             for p in problems {
@@ -1221,6 +1257,130 @@ async fn serve(s: Serve) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The App's side of the sign-in, as three reads: the App's key, its client
+/// id and its client secret. `ready` takes these handed: read as root from
+/// the keys folder before the drop, or from the secrets folder as the user.
+struct SignIn {
+    app_key: Result<String, String>,
+    client_id: Result<String, String>,
+    client_secret: Result<String, String>,
+}
+
+/// The three, read from `dir` as the settings' writes name them.
+fn read_sign_in(dir: &Path) -> SignIn {
+    SignIn {
+        app_key: workshop::secret(&dir.join(settings::GITHUB_APP_KEY)),
+        client_id: workshop::secret(&dir.join(settings::GITHUB_CLIENT_ID)),
+        client_secret: workshop::secret(&dir.join(settings::GITHUB_CLIENT_SECRET)),
+    }
+}
+
+/// A secret's value kept for the redaction guard, its read error said as a
+/// problem instead.
+fn kept(
+    scrub: &redact::Known,
+    value: Result<String, String>,
+    problems: &mut Vec<String>,
+) -> Option<String> {
+    match value {
+        Ok(v) => {
+            scrub.add(&v);
+            Some(v)
+        }
+        Err(e) => {
+            problems.push(e);
+            None
+        }
+    }
+}
+
+/// The root start of `serve --keys`: refuse what cannot drop, read the
+/// sign-in as root, then become the named user before anything else runs.
+/// `None` when no root start was asked for: the plain start, where serve
+/// reads every secret as the user it was started as. Fails closed: nothing
+/// of the runtime exists while these lines run, and a drop that cannot be
+/// proved stops the start.
+fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
+    let (keys, name) = match (&s.keys, &s.user) {
+        (Some(keys), Some(name)) => (keys, name),
+        (None, None) => return Ok(None),
+        // One without the other is no start anyone meant.
+        _ => {
+            eprintln!("industry-workshop: serve: --keys and --user belong together");
+            return Err(ExitCode::from(78));
+        }
+    };
+    let left: Vec<&'static str> = [
+        settings::GITHUB_APP_KEY,
+        settings::GITHUB_CLIENT_ID,
+        settings::GITHUB_CLIENT_SECRET,
+    ]
+    .into_iter()
+    .filter(|n| std::fs::symlink_metadata(s.secrets.join(n)).is_ok())
+    .collect();
+    let problems = serve_refusal(getuid().as_raw(), &left);
+    if !problems.is_empty() {
+        for p in problems {
+            eprintln!("industry-workshop: {p}");
+        }
+        return Err(ExitCode::from(78));
+    }
+    // Read as root, before the drop: after it these files are not this
+    // process's to read.
+    let sign_in = read_sign_in(keys);
+    let user = match User::from_name(name) {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            eprintln!("industry-workshop: serve: no user {name:?}");
+            return Err(ExitCode::from(78));
+        }
+        Err(e) => {
+            eprintln!("industry-workshop: serve: {name:?}: {e}");
+            return Err(ExitCode::from(78));
+        }
+    };
+    // The user's own groups and none else: the container's user is made by
+    // useradd with no extra group, so the cleared list is what initgroups
+    // would have set. Then the identity, then a core dump that could carry
+    // what was just read away.
+    let drop = setgroups(&[])
+        .and_then(|()| setgid(user.gid))
+        .and_then(|()| setuid(user.uid))
+        .and_then(|()| prctl::set_dumpable(false));
+    if let Err(e) = drop {
+        eprintln!("industry-workshop: serve: cannot become {name:?}: {e}");
+        return Err(ExitCode::from(1));
+    }
+    // Prove the drop: not root now, and no longer able to be.
+    if getuid() == ROOT || setuid(ROOT).is_ok() {
+        eprintln!("industry-workshop: serve: still able to be root, so nothing was dropped");
+        return Err(ExitCode::from(1));
+    }
+    Ok(Some(sign_in))
+}
+
+/// Why a `serve --keys` must not start, as sentences naming no value: the
+/// three sign-in secrets are read as root and the process becomes the named
+/// user before anything else runs, so a start that is not root cannot do
+/// that, and a sign-in file still lying in `--secrets` means the move is
+/// half-done.
+/// Pure: the uid it is handed stands for the process's own.
+fn serve_refusal(uid: u32, still_in_secrets: &[&'static str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if uid != 0 {
+        problems.push(
+            "serve --keys must be started as root: it reads the sign-in folder, then becomes the user"
+                .to_owned(),
+        );
+    }
+    for name in still_in_secrets {
+        problems.push(format!(
+            "{name}: still in --secrets; industry workshop create moves it into --keys"
+        ));
+    }
+    problems
+}
+
 /// The first of SIGTERM and SIGINT, by name. A signal that cannot be
 /// watched never comes.
 async fn stop_signal() -> &'static str {
@@ -1239,5 +1399,49 @@ async fn stop_signal() -> &'static str {
     tokio::select! {
         () = wait(SignalKind::terminate()) => "SIGTERM",
         () = wait(SignalKind::interrupt()) => "SIGINT",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::serve_refusal;
+
+    const THREE: [&str; 3] = [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ];
+
+    /// A root start whose --secrets holds none of the three reads the sign-in
+    /// folder and becomes the user: nothing refuses it.
+    #[test]
+    fn a_root_start_with_the_sign_in_moved_is_not_refused() {
+        assert!(serve_refusal(0, &[]).is_empty());
+    }
+
+    /// A start that is not root cannot read the root's folder and drop: it is
+    /// refused with its sentence, whatever the folder holds.
+    #[test]
+    fn a_start_that_is_not_root_is_refused() {
+        let why = serve_refusal(1000, &[]);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains("root"), "{why:?}");
+    }
+
+    /// A sign-in file still lying in the secrets stops the start; the
+    /// sentence names the variable, never a value.
+    #[test]
+    fn a_sign_in_still_lying_in_the_secrets_is_refused() {
+        let why = serve_refusal(0, &[THREE[1]]);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains(THREE[1]), "{why:?}");
+        assert!(!why[0].contains("client-secret"), "{why:?}");
+    }
+
+    /// Both at once say both.
+    #[test]
+    fn both_problems_are_said() {
+        let why = serve_refusal(1000, &THREE);
+        assert_eq!(why.len(), 1 + THREE.len(), "{why:?}");
     }
 }
