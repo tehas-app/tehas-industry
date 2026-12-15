@@ -53,23 +53,21 @@ const FROM_2_0: Release = Release {
     ],
 };
 
-/// The release whose settings and state stand for 2.1's. It is a release
-/// candidate until v2.1.0 is out, and only its settings and state are
-/// claimed here: a candidate carries no upgrade path of its own.
-///
-/// When v2.1.0 is out, change the tag to `v2.1.0` and the two sums to the
-/// ones its two `industry-v2.1.0-linux-<arch>.tar.gz.sha256` files hold, and
-/// run `cargo xtask hop 2.1`. Nothing else names the release.
+/// The release whose settings and state stand for 2.1's: v2.1.0, signed.
+/// Only its settings and state are claimed here. The two sums are the ones
+/// its two `industry-v2.1.0-linux-<arch>.tar.gz.sha256` files hold, so a
+/// release made again under the same tag is not taken for it. Nothing else
+/// names the release; after changing it, run `cargo xtask hop 2.1`.
 const FROM_2_1: Release = Release {
-    tag: "v2.1.0-rc.3",
+    tag: "v2.1.0",
     sums: [
         (
             "x86_64",
-            "d4e790ac17e9567e9842b8f0b944e1faee0a55b842b4f321e45802c96bf985fc",
+            "96275653f82e739acb5ddfa03fe14bdfa973d79553818f96ac54522d4b7e86b5",
         ),
         (
             "aarch64",
-            "cd30f6f591eceedbb825f4f591f2bc93a2400335840178c21ac54707775c9ab4",
+            "e0a92c7bc2ad5e995bc7b7934c1b662bbbd90978a3ff4d7cad95a2cacfb9e408",
         ),
     ],
 };
