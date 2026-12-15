@@ -228,3 +228,55 @@ fn the_programs_the_host_runs_are_in_the_list() {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
 }
+
+/// The programs of 2.0.2's list that its upgrade puts on a host, in order.
+pub fn host_programs_of_2_0() -> Vec<String> {
+    fixture("release-programs-2.0")
+        .lines()
+        .filter_map(|l| l.strip_suffix(" host"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The upgrade of 2.0 installs every host program its own list names from
+/// the release it moves to, and stops when one is not there (#2868).
+#[test]
+fn the_release_carries_every_host_program_of_the_last_2_0_release() {
+    let packed: Vec<&str> = industry_host::programs()
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    let of_2_0 = host_programs_of_2_0();
+    assert!(of_2_0.iter().any(|p| p == "industry"), "{of_2_0:?}");
+    for p in of_2_0 {
+        assert!(
+            packed.contains(&p.as_str()),
+            "{p} is not in the release, and an upgrade from 2.0 installs it"
+        );
+    }
+}
+
+/// A stub of a program that is gone is in the release and on no host:
+/// neither installed nor upgraded, and taken away where an older industry
+/// put it.
+#[test]
+fn a_program_that_is_gone_is_no_hosts() {
+    let gone: Vec<&str> = industry_host::programs()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, g)| *g == industry_host::Goes::Gone)
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(gone, ["industry-wizard"]);
+    let host = industry_host::host_programs().unwrap();
+    let r = testing::TestDir::new("industry-gone");
+    let l = provision::layout::Layout::under(&r);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in gone {
+        assert!(!host.contains(&p), "{p}");
+        std::fs::write(l.bin().join(p), "a stub").unwrap();
+        industry_host::init::take_away_left_behind(&l, &host, &mut |_| {});
+        assert!(!l.bin().join(p).exists(), "{p} stays on the host");
+    }
+}
