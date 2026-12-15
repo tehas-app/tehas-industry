@@ -4,6 +4,16 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.0-rc.3 (2026-12-15)
+
+The third release candidate of the 2.1 line: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.3`), since `latest` never points at a pre-release. It forms one set with tehas v2.1.0-rc.3, whose signed kit it is built on, and Obeya v2.0.0-rc.4. It carries everything on the v2.1 line since v2.1.0-rc.2. The path of a factory through the gateway's adapter listener is still being built and does no work in this release: a factory that has to work names no client pair.
+
+- `industry factory upgrade` writes the App key file decoded, as the install does, so `openssl` can read it (tehas-app/tehas-industry#2859, tehas-app/tehas-industry#2857). Adopter action: do not use industry v2.1.0-rc.2 to upgrade a factory that runs tehas v2.1.0-beta.6 or newer. A factory that such an upgrade left drained comes back with an upgrade by this release: the secrets still hold its key.
+- A host on industry 2.0.x can upgrade to 2.1 again. The upgrade is driven by 2.0's own program, which installs the ticket wizard's program by name, and v2.1.0-beta.3 to v2.1.0-rc.2 did not carry it: the upgrade stopped there and put 2.0 back. The release now carries a stub of that name, which no host keeps, and a check that fails after the swap puts the old programs and skills back. Tests cover it; the upgrade itself is run on a machine with this candidate (tehas-app/tehas-industry#2868, tehas-app/tehas-industry#2870).
+- The first `industry factory create` of a factory no longer stops at `Follow-ups: NOT DONE`: it runs `tehas update --pending` before its last check (tehas-app/tehas-industry#2872, tehas-app/tehas-industry#2873).
+- The workshop's sign-in files, the App's key, client ID and client secret, stand in a folder of root's in the container, `/var/lib/industry-workshop-keys`. The service starts as root, reads them, and then runs as the workshop's user. `industry upgrade` does this with its `workshop create` step; when that step fails, run `sudo industry workshop create` by hand (tehas-app/tehas-industry#2860).
+- The vendored tehas kit moves from v2.1.0-beta.6 to the factory's signed tehas v2.1.0-rc.3 release (tehas-app/tehas-industry#2858 and this release's own commit). A factory that names no client pair keeps its App key on create and upgrade, as before.
+
 ## v2.1.0-rc.2 (2026-12-15)
 
 The second release candidate of the 2.1 line, the code reduction and cleanup one: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.2`), since `latest` never points at a pre-release. An rc carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.6 kit, and it carries everything on the v2.1 line since v2.1.0-rc.1. The path of a factory through the gateway's adapter listener is still being built and does no work in this release: a factory on it finds no work. The notes below on that path are for a host that tries it.
