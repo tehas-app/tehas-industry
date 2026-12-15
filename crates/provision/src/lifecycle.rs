@@ -191,18 +191,36 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
 }
 
 /// The factory's own words for a machine whose create stopped before the
-/// instance was pushed: `tehas limit` cannot source the machine's
-/// `instance.env`, and `tehas status` says the health file is not there
-/// because the dispatcher has not run. Nothing ran on such a machine: no
-/// cycle runs without an instance, so a drain has nothing to drain and a
-/// stop has nothing to wait for. A read failure that is not this shape is
-/// a real one, and keeps stopping the command that met it.
+/// instance was pushed. Each shape is pinned to the command that answers
+/// it and to the exit that command gives for it: only `tehas limit`
+/// failing at exit 78 with the machine's `instance.env` not there, and
+/// only `tehas status` at exit 3 saying the health file is missing
+/// because the dispatcher has not run. The machine's stderr is its own
+/// text, so nothing else reads as these shapes: a wrong command, a wrong
+/// exit or other words at all is a real failure, and keeps stopping the
+/// command that met it.
 fn never_ran(f: &ReadFailure) -> bool {
-    let reason = match f {
-        ReadFailure::Failed { reason, .. } | ReadFailure::Unreadable { reason, .. } => reason,
+    let (command, reason) = match f {
+        ReadFailure::Failed {
+            command, reason, ..
+        }
+        | ReadFailure::Unreadable {
+            command, reason, ..
+        } => (command.as_str(), reason.as_str()),
     };
-    (reason.contains("instance.env") && reason.contains("No such file or directory"))
-        || (reason.contains("health.json") && reason.contains("dispatcher has not run"))
+    match command {
+        "tehas limit" => {
+            reason.starts_with("exit 78:")
+                && reason.contains("instance.env")
+                && reason.contains("No such file or directory")
+        }
+        "tehas status" => {
+            reason.starts_with("exit 3:")
+                && reason.contains("health.json")
+                && reason.contains("dispatcher has not run")
+        }
+        _ => false,
+    }
 }
 
 /// The limit as a line says it: its state, and when it ends if it does.
@@ -1657,9 +1675,10 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String>
         return Err(not());
     }
     // The status is the last poll's. tehas drain reads the cycles now, and
-    // with the drain already held it changes nothing.
+    // with the drain already held it changes nothing. Its own failure is
+    // never the never-ran shape: the status read above is the one command
+    // that answers it.
     let d = match Factory::new(backend, name).drain_read().await {
-        Err(f) if never_ran(&f) => return Ok(Drained::Never),
         Err(f) => return Err(f.to_string()),
         Ok(d) => d,
     };
@@ -1798,20 +1817,35 @@ pub async fn destroy<R: Runner, B: Backend>(
             Ok(())
         }
         Shape::There(Machine::Running) => {
-            // The factory's own words tell half created from running for
-            // real. Only a machine whose factory never came up is taken
-            // without a stop: nothing ran on it.
+            // The status words say the dispatcher never ran; only the
+            // limit read proves there is no instance at all, and so no
+            // cycle that could be running. Only when both answer their
+            // shape is the machine forced away; otherwise the delete is
+            // asked without force and the port keeps a running machine.
+            let t = found(name)?;
             match Factory::new(backend, name).status_read().await {
                 Err(f) if never_ran(&f) => {
-                    let t = found(name)?;
-                    let did = runner.machines().delete(&t, Force::Yes);
-                    match did {
-                        Ok(()) => {
-                            say("destroyed, with its disk; its factory had no instance, \
-                                 so no cycle ran");
-                            Ok(())
+                    let proved = matches!(
+                        Factory::new(backend, name).limit_read().await,
+                        Err(l) if never_ran(&l)
+                    );
+                    if proved {
+                        let did = runner.machines().delete(&t, Force::Yes);
+                        match did {
+                            Ok(()) => {
+                                say("destroyed, with its disk; its factory had no instance, \
+                                     so no cycle ran");
+                                Ok(())
+                            }
+                            e => deleted(e, name, "the machine runs", say),
                         }
-                        e => deleted(e, name, "the machine runs", say),
+                    } else {
+                        deleted(
+                            runner.machines().delete(&t, Force::No),
+                            name,
+                            "the machine runs",
+                            say,
+                        )
                     }
                 }
                 _ => Err(format!(
