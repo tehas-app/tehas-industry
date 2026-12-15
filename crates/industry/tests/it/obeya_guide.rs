@@ -25,7 +25,7 @@
 //! the state names read from the fixture folder,
 //! the departures file for what the #2263 move retired (2.0's tables,
 //! keys, the key variable and the command), the layout for the host's
-//! paths, the containers module for the workshop's secrets folder, and
+//! paths, the containers module for the workshop's two secrets folders, and
 //! the registry's spec for the plant's state folder. The annexes list
 //! value must be the registry's annex, `[]` for a factory aside. The
 //! section is found by its heading line, read from the settings' own
@@ -969,6 +969,7 @@ fn gaps(guide_text: &str) -> Vec<String> {
             .join(secrets[0].as_str())
             .display()
             .to_string(),
+        service_containers::workshop::KEYS.to_owned(),
         KEEP_2_0_RELEASES.to_owned(),
     ];
     known_paths.push(

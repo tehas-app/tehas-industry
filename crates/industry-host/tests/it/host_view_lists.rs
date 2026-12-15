@@ -244,6 +244,21 @@ fn the_units_and_the_read_name_one_state() {
         service_containers::workshop::STATE,
         "the poll's directory parted from the reader's: {started}"
     );
+    // The workshop starts as root and becomes the user itself, so systemd
+    // must set no User= for it, and the ExecStart names the one keys folder
+    // the puts write into beside that state. This reader needs neither: it
+    // reads the ExecStart's --state alone.
+    assert!(
+        !unit.contains("User="),
+        "systemd would set the user, and serve could never read the sign-in folder: {unit}"
+    );
+    assert!(
+        started.contains(&format!(
+            "--keys {} --user millwright",
+            service_containers::workshop::KEYS
+        )),
+        "the sign-in folder parted from the one the puts write: {started}"
+    );
     // The loop keeps its state under the host's own, filled by provision
     // from the host's layout: the same placeholder word, a different
     // filler, so the loop's unit must not name the workshop's directory.

@@ -555,6 +555,29 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// Who runs the workshop's unit is not what the check asks: `doctor` reads
+/// the host's units and the container's files, and never a unit's User=
+/// line. The workshop's unit starts as root and becomes the workshop's user
+/// itself, naming no User=; the check moves neither way.
+#[test]
+fn doctor_asks_nothing_of_who_runs_the_workshop_unit() {
+    let (_r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "success",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    doctor(&h, &l, &s, &mut quiet()).unwrap();
+    for c in h.calls.borrow().iter() {
+        assert!(
+            !c.contains("industry-workshop.service"),
+            "the doctor read the workshop's unit: {c}"
+        );
+        assert!(!c.contains("User="), "the doctor read a User= line: {c}");
+    }
+}
+
 #[test]
 fn units_only_reads_the_units_only_when_one_changed() {
     let (_r, l, h) = ready();

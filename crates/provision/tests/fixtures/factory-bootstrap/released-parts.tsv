@@ -1,0 +1,18 @@
+# tag	sha256 of its bootstrap.sh	parts	options of plugins
+v2.0.0	03f03e0ce66a97cfcada4565200784209726dedefb0349b4f3f4cab9d086ddb9	root slice user dev clock check	-
+v2.0.1	03f03e0ce66a97cfcada4565200784209726dedefb0349b4f3f4cab9d086ddb9	root slice user dev clock check	-
+v2.1.0-alpha.1	7742d327f118194cb55e88a401e56f1c26595f235af6dc091b6187c9c658bff8	root plugins slice user dev clock check	--move
+v2.1.0-alpha.2	7742d327f118194cb55e88a401e56f1c26595f235af6dc091b6187c9c658bff8	root plugins slice user dev clock check	--move
+v2.1.0-alpha.3	7742d327f118194cb55e88a401e56f1c26595f235af6dc091b6187c9c658bff8	root plugins slice user dev clock check	--move
+v2.1.0-alpha.5	9a98d1d689964b403924219e537ceb17c4da8f2be73c2dd9c8109978ee733d4b	root plugins slice user dev clock check	--move
+v2.1.0-beta.1	9a98d1d689964b403924219e537ceb17c4da8f2be73c2dd9c8109978ee733d4b	root plugins slice user dev clock check	--move
+v2.1.0-beta.2	9a98d1d689964b403924219e537ceb17c4da8f2be73c2dd9c8109978ee733d4b	root plugins slice user dev clock check	--move
+v2.1.0-beta.3	2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-beta.4	f7fe0208143765afe73480a8bf0da54955ba4e6cff7f2a63721f9e174fff51b5	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-beta.5	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-beta.6	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-beta.7	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-beta.8	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-rc.1	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-rc.2	ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.1.0-rc.3	ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
