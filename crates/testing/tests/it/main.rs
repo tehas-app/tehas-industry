@@ -2,7 +2,6 @@
 //! A test file of its own would link a program of its own, with every
 //! dependency in it again.
 
-mod browser;
 mod fake_host;
 mod free_port;
 mod node;

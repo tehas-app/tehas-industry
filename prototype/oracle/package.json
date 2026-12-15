@@ -2,7 +2,7 @@
   "name": "industry-prototype-oracle",
   "private": true,
   "type": "module",
-  "description": "Runs the industry prototype's scenarios headless. The built run comes with the fixture mode (#2095).",
+  "description": "Runs the industry prototype's scenarios headless, on the prototype and on the built pages",
   "scripts": {
     "test": "node kit/run.js --prototype",
     "test:built": "node kit/run.js --built",

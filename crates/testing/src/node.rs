@@ -3,7 +3,7 @@
 //! sets it) a Node that is not there fails the test: a pass there means the
 //! scripts ran. Elsewhere, such as a laptop without Node, the test is
 //! skipped and says so on stderr past cargo's capture and in the GitHub
-//! Actions job summary, as the browser pages do.
+//! Actions job summary.
 
 use std::io::Write as _;
 use std::path::Path;

@@ -184,10 +184,10 @@ fn the_list_skips_comments_and_names_its_issue() {
 #[test]
 fn code_settings_and_scripts_are_scanned() {
     assert!(scanned("crates/workshop/src/auth.rs"));
-    assert!(scanned("crates/workshop/assets/ticket.js"));
+    assert!(scanned("crates/any/assets/page.js"));
     assert!(scanned("crates/workshop/Cargo.toml"));
     assert!(scanned("crates/workshop/build.rs"));
-    assert!(scanned("crates/workshop/askama.toml"));
+    assert!(scanned("crates/any/askama.toml"));
     assert!(scanned("Cargo.toml"));
     assert!(scanned("README.md"));
     assert!(scanned("example/industry.toml"));
@@ -259,7 +259,7 @@ fn the_standards_shared_script_is_the_standards_bytes() {
 #[test]
 fn tests_docs_and_the_list_are_not_scanned() {
     assert!(!scanned("crates/workshop/tests/it/auth.rs"));
-    assert!(!scanned("crates/testing/src/browser.rs"));
+    assert!(!scanned("crates/testing/src/fake_host.rs"));
     assert!(!scanned("docs/specs/2026-11-08-host-bridge.md"));
     assert!(!scanned("vendor/tehas/manifest.toml"));
     assert!(!scanned("retired.names"));

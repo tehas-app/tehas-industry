@@ -15,11 +15,8 @@
 //! the commit named, until a tag ships it; the check fails while it does.
 //! `cargo xtask tehas front <tag>` pins the front of that tehas release,
 //! checked with the vendored release key, in `vendor/tehas-front.pin`.
-//! `cargo xtask web` writes the `assets.rs` of the workshop,
-//! naming each script and style by a hash of its bytes;
-//! `cargo xtask web check` fails when one is not the one it would write.
-//! Both then check the scripts' types with the pinned `tsc`, when it is
-//! there.
+//! `cargo xtask web` does nothing but say where the pages are: their files
+//! and the step that names them are the Interface's.
 //! `cargo xtask surface` writes `api/surface-2.1.txt`, the public names of
 //! industry 2.1, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
@@ -83,7 +80,6 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check --base <branch the pull request goes into>
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
-       cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
@@ -109,8 +105,12 @@ fn main() -> ExitCode {
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
-        ["web"] => web(false),
-        ["web", "check"] => web(true),
+        ["web"] | ["web", "check"] => {
+            // AGENTS.md names the command still; it goes when that does
+            // (tehas-app/tehas-interface#23).
+            println!("the pages are the Interface's, which names their files: docs/pages.md");
+            Ok(())
+        }
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
         ["api-versions"] => api_versions(false),
@@ -306,39 +306,6 @@ fn check_for(base: &str) -> Result<(), String> {
     }
 }
 
-/// Writes each crate's `assets.rs`, or with `check` only compares them.
-fn web(check: bool) -> Result<(), String> {
-    let root = root();
-    let mut stale = Vec::new();
-    for target in &xtask::web::TARGETS {
-        let want = xtask::web::text(&root, target)?;
-        let path = root.join(target.generated);
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
-        if have == want {
-            println!("{} is current", target.generated);
-        } else if check {
-            stale.push(target.generated);
-        } else {
-            std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
-            println!("wrote {}", target.generated);
-        }
-    }
-    if !stale.is_empty() {
-        return Err(format!("{} stale: run cargo xtask web", stale.join(", ")));
-    }
-    use xtask::types::{TSC_VAR, TSC_VERSION, check_targets, find_tsc};
-    match find_tsc()? {
-        Some(tsc) => {
-            check_targets(&tsc, &root, &xtask::web::TARGETS)?;
-            println!("the scripts pass the type check (tsc {TSC_VERSION})");
-        }
-        None => println!(
-            "type check skipped: no tsc {TSC_VERSION}; name one in {TSC_VAR} or put it on PATH"
-        ),
-    }
-    Ok(())
-}
-
 /// Writes `api/surface-2.1.txt`, or with `check` only compares it.
 fn surface(check: bool) -> Result<(), String> {
     use xtask::surface::{FILE, generate, text};
@@ -389,8 +356,6 @@ fn api_versions_check() -> Result<(), String> {
     }
 }
 
-/// The light check: format, clippy, and the tests of what changed since the
-/// point where this branch left `base`, committed or not.
 /// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
 /// workshop's own router served in process and seeded with the sample
 /// world. It answers until the kit ends it.
@@ -398,6 +363,8 @@ fn oracle(dir: &str) -> Result<(), String> {
     oracle::run(std::path::Path::new(dir))
 }
 
+/// The light check: format, clippy, and the tests of what changed since the
+/// point where this branch left `base`, committed or not.
 fn quick(base: &str) -> Result<(), String> {
     use std::process::Command;
     use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};

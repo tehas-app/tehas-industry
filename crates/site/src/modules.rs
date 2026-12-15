@@ -2,8 +2,8 @@
 //! path. A page names its entry script by the name that holds the hash of
 //! its bytes, and its server answers every other import at the path it asks
 //! for, under the file's plain name ([`plain`]): the page holds no script
-//! inside it, so its policy allows none. `cargo xtask web` writes the pairs
-//! into each crate's `assets.rs`.
+//! inside it, so its policy allows none. The Interface's own `assets.rs`
+//! holds the pairs.
 
 use base64::Engine as _;
 
