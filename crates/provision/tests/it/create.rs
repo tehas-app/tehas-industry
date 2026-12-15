@@ -19,8 +19,8 @@ use decision::Priority;
 use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
-    RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
+    Act, Boot, FOLLOW_UPS, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
+    Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
     create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
     install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
     machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
@@ -199,16 +199,20 @@ impl Default for Fake {
                 Who::Root if command_line(run).contains(" /etc/tehas/") => {
                     file_command(&mut g.dirs, files, run)
                 }
-                // Root makes a fresh directory for the root step, and a
-                // fresh release directory for the installer: each answer
-                // has the shape of the template it was asked with.
+                // Root makes a fresh directory for the root step, a
+                // fresh release directory for the installer, and a fresh
+                // staging directory the installer's own `mktemp` unpacks
+                // into (tehas-app/tehas-industry#2796): each answer has
+                // the shape of the template it was asked with.
                 Who::Root if run.cmd.program() == "mktemp" => {
-                    let asked_release = run
-                        .cmd
-                        .args()
-                        .last()
-                        .is_some_and(|t| t.starts_with("/root/tehas-release."));
-                    let name = if asked_release { RELEASE_WORK } else { WORK };
+                    let asked = run.cmd.args().last().map(String::as_str).unwrap_or("");
+                    let name = if asked.starts_with("/root/tehas-release.") {
+                        RELEASE_WORK
+                    } else if asked.starts_with("/var/lib/tehas-stage.") {
+                        STAGE_WORK
+                    } else {
+                        WORK
+                    };
                     Some(ran(0, format!("{name}\n").as_bytes(), ""))
                 }
                 Who::Root => None,
@@ -1242,7 +1246,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         "port exec acme-web in /home/tehas/tehas/platform as tehas: ./install.sh --check"
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
-    let tail = &order[order.len() - 8..];
+    let tail = &order[order.len() - 9..];
     assert_eq!(
         tail,
         [
@@ -1252,6 +1256,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env"
         ],
@@ -1287,6 +1292,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ],
@@ -1356,10 +1362,11 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
         "v0.10.0",
         None,
         RELEASE_WORK,
+        STAGE_WORK,
     )
     .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
-    assert_eq!(lines.len(), 4, "{lines:#?}");
+    assert_eq!(lines.len(), 6, "{lines:#?}");
     assert!(
         lines[0].starts_with("port exec acme-web: sh -c w=$1")
             && lines[0].ends_with(&format!(" sh {RELEASE_WORK} /root /")),
@@ -1371,13 +1378,44 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
         lines[2],
         format!("port push --recursive /tmp/x/tehas-release acme-web{RELEASE_WORK}/")
     );
+    // The staging is opened for the login user before its check, and the
+    // check pins root's ownership of it and of every parent: the mode is
+    // the user's share of it, nothing else moves (tehas-app/tehas-industry#2796).
     assert_eq!(
         lines[3],
+        format!("port exec acme-web: chmod 755 -- {STAGE_WORK}")
+    );
+    assert!(
+        lines[4].starts_with("port exec acme-web: sh -c w=$1")
+            && lines[4].ends_with(&format!(" sh {STAGE_WORK} /var/lib /var /")),
+        "the check of the staging directory and its parents: {}",
+        lines[4]
+    );
+    assert_eq!(
+        lines[5],
         format!(
             "port exec acme-web: sh {RELEASE_FOLDER}/install \
              --version v0.10.0 --from {RELEASE_FOLDER} tehas"
         )
     );
+    // The installer stages its unpack under TMPDIR (tehas-app/tehas-industry#2796):
+    // the run points it at the fresh staging directory the two steps above
+    // made root's open to the machine, never at the release directory,
+    // which is and stays of root's alone: the login user's part of the
+    // release's bootstrap runs from the tree staged under TMPDIR.
+    let staging: Vec<(String, String)> = run_of(&steps[5])
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+        .collect();
+    assert_eq!(
+        staging,
+        vec![("TMPDIR".to_owned(), STAGE_WORK.to_owned())],
+        "the installer run's environment"
+    );
+    // The release directory is not the staging, and the staging is not
+    // the release directory: the two fresh names are distinct.
+    assert_ne!(STAGE_WORK, RELEASE_WORK);
 }
 
 #[test]
@@ -3082,6 +3120,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
+            FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ]
@@ -5340,6 +5379,84 @@ fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
     assert!(said.iter().any(|l| l == LEVEL_TOOLS), "{said:?}");
 }
 
+/// The command that runs what the install left owed, as the create runs it.
+const PENDING: &str =
+    "bash -c . /home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas update --pending";
+
+/// The machine's `install.sh --check` fails while a follow-up is owed, so the
+/// follow-ups run after everything that can record or need one, and before
+/// the last check (tehas-app/tehas-industry#2872).
+#[test]
+fn a_first_create_runs_the_follow_ups_before_the_check_that_decides() {
+    let d = Dirs::new();
+    for (fake, settings, installer) in [
+        (fresh_machine(), d.settings(), "./install.sh"),
+        (fresh_release_machine(), d.release(), SETUP),
+    ] {
+        // Owed until the follow-ups ran: each check before that exits 1.
+        let before = if installer == SETUP { 1 } else { 0 };
+        let mut checks = vec![ran(1, b"", "Follow-ups: NOT DONE"); before];
+        checks.push(ran(0, b"", ""));
+        fake.port.answer(
+            &target(),
+            &Who::User {
+                name: tehas(),
+                session: Some(1001),
+            },
+            &GuestCommand::new("./install.sh", &["--check"]).unwrap(),
+            &checks,
+        );
+        run_create(&fake, &d, &settings).unwrap();
+        let calls = fake.calls();
+        let all = |part: &str| -> Vec<usize> {
+            (0..calls.len())
+                .filter(|&i| calls[i].starts_with("port exec") && calls[i].contains(part))
+                .collect()
+        };
+        let pending = all(PENDING);
+        assert_eq!(pending.len(), 1, "one call: {calls:#?}");
+        let pending = pending[0];
+        assert_eq!(
+            calls[pending],
+            format!("port exec acme-web in /home/tehas as tehas: {PENDING}")
+        );
+        assert!(all(installer)[0] < pending, "{calls:#?}");
+        let bootstrap = all("as tehas: ./bootstrap.sh user");
+        assert!(*bootstrap.last().unwrap() < pending, "{calls:#?}");
+        assert!(
+            pending < *all("./install.sh --check").last().unwrap(),
+            "{calls:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
+    const WHY: &str = "labels: tehas labels exited 1; the step is not done";
+    let d = Dirs::new();
+    for (fake, settings) in [
+        (fresh_machine(), d.settings()),
+        (fresh_release_machine(), d.release()),
+    ] {
+        fake.exits(PENDING, 1, WHY);
+        let e = run_create(&fake, &d, &settings).unwrap_err();
+        assert_eq!(e, format!("{FOLLOW_UPS}: exit 1: {WHY}"));
+        let calls = fake.calls();
+        assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
+    }
+}
+
+/// A factory that is up owes nothing: the create asks once, and tehas
+/// answers that nothing is owed.
+#[test]
+fn a_create_over_a_healthy_factory_asks_for_the_follow_ups_once() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let asked = fake.calls().iter().filter(|c| c.ends_with(PENDING)).count();
+    assert_eq!(asked, 1, "{:#?}", fake.calls());
+}
+
 #[test]
 fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
     let d = Dirs::new();
@@ -6424,10 +6541,89 @@ fn without_the_pair_a_create_leaves_the_app_key_in_place() {
     }
 }
 
+/// The release settings of `d`, the factory at [`PAST_THE_KIT`] beside
+/// industry's gateway `g`, with its client pair taken back out of the
+/// settings: a factory whose `factory.toml` names neither
+/// `adapter_client_cert` nor `adapter_client_key`, which did not ask for
+/// the adapter upstream and takes the App key path as on 2.0.
+fn beside_no_pair(d: &Dirs, g: settings::Gateway) -> settings::Settings {
+    let mut s = beside(d, g);
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.adapter_client_cert = None;
+    f.adapter_client_key = None;
+    s
+}
+
+/// A create of a factory that names neither part of the client pair at a
+/// release at or past the kit's keeps the App key path, with the fixture
+/// words and with the vendored kit's own: the pushed `instance.env` holds
+/// no upstream line and no login, setup is given the App id and key as
+/// when the word is closed, the key is pushed and removed after setup, no
+/// client file is pushed, the installer runs its plain call with none of
+/// the four options, and the create runs no plugins root step of the
+/// release: its installer renders the root's unit itself.
+#[test]
+fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
+    for words in [Some(upstream_open()), None] {
+        let d = Dirs::new();
+        let (fake, r) = create_held_to(&d, &beside_no_pair(&d, named_listener()), words.clone());
+        r.unwrap();
+        let env = Dirs::instance_env_pushed(&fake);
+        assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+        assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+        assert!(env.contains(ID_LINES), "{env}");
+        let setup = setup_line(&fake);
+        assert!(
+            setup.ends_with(
+                "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+            ),
+            "{setup}"
+        );
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+            "the key is pushed: {calls:#?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.ends_with("rm -f -- /home/tehas/.config/tehas/github-app.pem.setup")),
+            "and removed after setup: {calls:#?}"
+        );
+        assert!(
+            client_pushes(&calls).is_empty(),
+            "no client file is pushed: {calls:#?}"
+        );
+        let install = format!("{RELEASE_FOLDER}/install");
+        let ran = argv_of(&fake, &install);
+        assert_eq!(ran.len(), 1, "{ran:#?}");
+        assert!(
+            !ran[0].iter().any(|a| a.starts_with("--upstream")),
+            "the installer runs its plain call: {:?}",
+            ran[0]
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains("bootstrap.sh plugins")
+                || c.contains("mktemp -d /root/tehas-plugins.")),
+            "the create runs no plugins root step: {calls:#?}"
+        );
+        // No push writes the login's line, so the kit's own words ask no
+        // login either.
+        assert!(
+            fake.logins.borrow().is_empty(),
+            "no login asked: {:?}",
+            fake.logins.borrow()
+        );
+    }
+}
+
 /// With the word open and no upstream to give, a create stops with why,
 /// before anything is asked or pushed, and writes neither line: no
 /// gateway, a gateway with no adapter listener, and a listener with no
-/// name. It never falls back to the App key path.
+/// name. It never falls back to the App key path: the factory named its
+/// client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6438,6 +6634,7 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6521,7 +6718,8 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_t
 /// With the vendored kit's own words and no upstream to give, a create
 /// stops with why before anything is asked or pushed, and never falls back
 /// to the App key path: no gateway, a gateway with no adapter listener,
-/// and a listener with no name.
+/// and a listener with no name. The factory named its client pair, so it
+/// asked for the path.
 #[test]
 fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_machine() {
     for g in [
@@ -6532,6 +6730,7 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
+        d.client().give(s.factories.get_mut("acme-web").unwrap());
         let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, None);
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
@@ -6542,12 +6741,14 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
 
 /// The command's create (`industry factory create`) says the same with 78,
 /// a setting to fix, before anything is asked: the install's own stop
-/// would be a failure, exit 1, after the release's download had begun.
+/// would be a failure, exit 1, after the release's download had begun. The
+/// factory named its client pair, so it asked for the path.
 #[test]
 fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
+    d.client().give(s.factories.get_mut("acme-web").unwrap());
     let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
@@ -6683,6 +6884,19 @@ pub(crate) const PARENTS_SH: &str = "for d in \"$@\"; do \
 pub(crate) const WORK_SH: &str = "w=$1; shift; \
     [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
     { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The check of the installer's staging directory, `$1`, and of each of
+/// its parents: root's at mode EXACTLY 0755, the parents root's and
+/// written by root alone. The mode is the factory's login user's share of
+/// it, whose part of the release's bootstrap runs from the tree staged
+/// inside (tehas-app/tehas-industry#2796).
+pub(crate) const STAGE_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)\" ] || \
+    { echo \"$w is not a directory of root's open to the machine\" >&2; exit 1; }; \
     for d in \"$@\"; do \
     [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
     { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
@@ -7710,8 +7924,12 @@ fn env_push_at(calls: &[String]) -> usize {
 /// is checked in process, pushed into a fresh directory root made, and its
 /// installer given the four options from it, each value byte for byte the
 /// value of its line in the pushed instance.env; after the client's files
-/// and before the lines. The installer renders the root's unit itself, so
-/// no separate plugins call runs (tehas-app/tehas-industry#2667).
+/// and before the lines. The installer runs that release's bootstrap parts
+/// but not the plugins one, so the create runs the plugins part itself, as
+/// one root step on a fresh root's own copy of the release, with the values
+/// the run already derives: without it `tehas setup` would have no adapter
+/// host to mint its token through (tehas-app/tehas-industry#2803, what the
+/// hope of tehas-app/tehas-industry#2667 that the installer covered it lost).
 #[test]
 fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     let d = Dirs::new();
@@ -7737,13 +7955,50 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     want.push("tehas".to_owned());
     assert_eq!(argv_of(&fake, &install), [want]);
     let calls = fake.calls();
+    // The installer's bootstrap work stops short of the plugins part, so
+    // the create runs it once, as its own root step on a fresh copy of the
+    // release (tehas-app/tehas-industry#2803).
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains("/bootstrap.sh plugins tehas"))
+            .count(),
+        1,
+        "one plugins call: {calls:#?}"
+    );
+    let plugins = argv_of(&fake, "bootstrap.sh plugins tehas");
+    let mut want: Vec<String> = vec![
+        format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh"),
+        "plugins".to_owned(),
+        "tehas".to_owned(),
+    ];
+    want.extend(upstream_options(&values));
+    // The release stands past the tag the factory first took the option
+    // with, so the instance's repository rides the call too: the
+    // factory's plugin_plan refuses the plugins part without one on a
+    // machine whose instance has no installed unit yet to carry it
+    // (tehas-app/tehas-industry#2803).
+    want.push("--repo".to_owned());
+    want.push("acme/web".to_owned());
+    assert_eq!(
+        plugins,
+        [want],
+        "the plugins call takes the values the run derives"
+    );
+    // The plugins root step has the upgrade's own shape: a fresh work
+    // directory of the template, its check, the checked release pushed in,
+    // the unpack, the call, and the removal of the directory.
     assert!(
-        !calls.iter().any(|c| c.contains("/bootstrap.sh plugins")),
-        "the installer runs that release's bootstrap itself: {calls:#?}"
+        calls
+            .iter()
+            .any(|c| c.contains("mktemp -d /root/tehas-plugins.")),
+        "{calls:#?}"
     );
     assert!(
-        !calls.iter().any(|c| c.contains("/root/tehas-plugins.")),
-        "no separate root step runs: {calls:#?}"
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
+        "{calls:#?}"
     );
     // The release is checked in process with the key the binary carries:
     // no key file is read, and the check is said after the download.
@@ -7755,8 +8010,10 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
         .iter()
         .position(|l| l == &format!("check the tarball of tehas {PAST_THE_KIT}"))
         .expect("the check said");
-    let plugins_said = said.iter().any(|l| l.contains("bootstrap.sh plugins"));
-    assert!(!plugins_said, "{said:#?}");
+    assert!(
+        said.iter().any(|l| l.contains("bootstrap.sh plugins")),
+        "{said:#?}"
+    );
     // The check's said line stands before the first call that touches
     // the machine: the client's key is the first of them, and the check
     // is said while the run is still on its own folder.
@@ -7775,10 +8032,140 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     assert!(check < said.len(), "{said:#?}");
 }
 
+/// With the word open, the create runs the plugins part once the instance
+/// stands on the machine: after the pushes that make the instance
+/// directory and put its pointer where the release's bootstrap looks it
+/// up, and before `tehas setup`. Run before the instance exists, the
+/// bootstrap finds no instance at all and ends green having installed
+/// nothing, and the setup is left with no adapter host to mint its token
+/// through, which is what stopped every first create of such a factory
+/// (tehas-app/tehas-industry#2803, the order repinned).
+#[test]
+fn at_its_tag_a_create_on_the_path_runs_the_plugins_part_after_the_instance_stands() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let installed = at(&format!("sh {RELEASE_FOLDER}/install"));
+    let removed = at(&format!("rm -rf -- {RELEASE_WORK}"));
+    let pointer = at(&format!(" acme-web{CONFIG}/instance-dir"));
+    let plugins = at("bootstrap.sh plugins tehas");
+    let setup = at("/bin/tehas setup");
+    assert!(
+        installed < removed && removed < pointer && pointer < plugins && plugins < setup,
+        "the plugins part stands after the instance's pushes and before the setup: {calls:#?}"
+    );
+    assert!(
+        calls[plugins].contains("--repo acme/web"),
+        "the plugins call carries the instance's repository from the factory's \
+         settings: {}",
+        calls[plugins]
+    );
+}
+
+/// A release that takes the repository option is given the one the
+/// HOST's settings of the factory name, never the machine's instance.env
+/// a factory user could write. A factory whose settings name none is
+/// refused with its own name before anything reaches the machine: the
+/// plugins call could not be completed, and the part exists to make the
+/// very unit that would otherwise carry the repository
+/// (tehas-app/tehas-industry#2803, the refusal ahead of the pushes).
+#[test]
+fn a_create_refuses_a_factory_that_names_no_repository() {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    s.factories.get_mut("acme-web").unwrap().repo.clear();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("acme-web: its settings name no TEHAS_REPO"),
+        "the factory's own name stands at the front: {e}"
+    );
+    assert!(
+        e.contains("cannot be given the instance's repository"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("port push")),
+        "nothing was pushed: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("bootstrap.sh plugins")),
+        "no plugins call was made: {calls:#?}"
+    );
+}
+
+/// A create whose plugins part fails puts the files it pushed back, as a
+/// failure of the pushes themselves does, and `tehas setup` never runs:
+/// the instance the part was to complete goes back out with it, and its
+/// pointer with it (tehas-app/tehas-industry#2803, the rollback words
+/// true of the new place too).
+#[test]
+fn a_create_whose_plugins_part_fails_puts_the_pushed_files_back_and_never_sets_up() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    fake.exits(
+        &format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh plugins"),
+        1,
+        "the plugin gate refused",
+    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("the plugin gate refused"), "{e}");
+    assert!(e.contains("the previous files are back in place"), "{e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup")),
+        "setup never ran: {calls:#?}"
+    );
+    // The part's own work directory is removed with the failure, as it
+    // is when the part succeeds.
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("rm -rf -- {WORK}"))),
+        "the part's work directory is gone: {calls:#?}"
+    );
+}
+
+/// A create that stops after its plugins part says exactly what it left:
+/// the adapter host and the operator stand with their units until a run
+/// puts them right (tehas-app/tehas-industry#2803, the rollback sentence).
+#[test]
+fn a_create_that_stops_after_the_plugins_part_says_what_it_left() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
+    fake.exits(
+        "/home/tehas/tehas/current/bin/tehas setup",
+        1,
+        "could not clone",
+    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("the plugins part has left the adapter host and the operator installed, with their units"),
+        "{e}"
+    );
+    assert!(
+        e.contains("until the create or upgrade is run again, which puts it right"),
+        "{e}"
+    );
+}
+
 /// With the word open, a create at the machine's tag for a release before
 /// the kit's runs the installer too, its plain call with no upstream
 /// option, whether the machine holds client files from an earlier create
 /// on the path or never held any; the files are removed only after it.
+/// The plugins part does not run off the path: nothing on this shape ever
+/// asks the adapter host, and the create stays as it was
+/// (tehas-app/tehas-industry#2803, the unchanged case).
 #[test]
 fn at_its_tag_a_create_off_the_path_runs_the_installer_plain_before_the_client_files_go() {
     for holding in [true, false] {
@@ -7810,6 +8197,12 @@ fn at_its_tag_a_create_off_the_path_runs_the_installer_plain_before_the_client_f
         assert!(
             !calls.iter().any(|c| c.contains("--upstream")),
             "{calls:#?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+            "off the path the plugins part never runs: {calls:#?}"
         );
         let installed = call_at(&calls, &format!("sh {RELEASE_FOLDER}/install"));
         assert!(installed < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
@@ -7972,9 +8365,10 @@ fn plain_installer_argv(tag: &str) -> Vec<String> {
         tag,
         None,
         RELEASE_WORK,
+        STAGE_WORK,
     )
     .unwrap();
-    let run = run_of(&steps[3]);
+    let run = run_of(&steps[5]);
     std::iter::once(run.cmd.program().to_owned())
         .chain(run.cmd.args().iter().cloned())
         .collect()
@@ -8037,9 +8431,12 @@ fn installer_stub(name: &str, answer: &str) -> String {
 /// is installed and nothing is restarted by these runs. The user and
 /// package commands belong to the release's `bootstrap.sh`, a stub here;
 /// the ones left in the PATH only answer, so a call reaches the log and
-/// never the machine.
+/// never the machine. `stat` answers the staging base as root's alone to
+/// write, which is what the law of the vendored installer's own check
+/// asks of it: the base under `$TEHAS_INSTALL_STAGE` is the test's place,
+/// and the answer lets the check pass over it as it passes on a host.
 fn write_installer_stubs(stubs: &Path) {
-    let by_name: [(&str, &str); 8] = [
+    let by_name: [(&str, &str); 9] = [
         (
             "id",
             "case \"$1\" in\n  -u) echo 0 ;;\n  -gn) echo tehas ;;\nesac\n",
@@ -8054,6 +8451,7 @@ fn write_installer_stubs(stubs: &Path) {
         ("useradd", ""),
         ("systemctl", ""),
         ("usermod", ""),
+        ("stat", "echo \"0 755\"\n"),
     ];
     for (name, answer) in by_name {
         let file = stubs.join(name);
@@ -8122,7 +8520,8 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
     let home = sandbox.join("home");
     let from = sandbox.join("from");
     let build = sandbox.join("build");
-    for dir in [&stubs, &logs, &tmp, &home, &from, &build] {
+    let stage = sandbox.join("stage");
+    for dir in [&stubs, &logs, &tmp, &home, &from, &build, &stage] {
         std::fs::create_dir_all(dir).unwrap();
     }
     write_installer_stubs(&stubs);
@@ -8190,6 +8589,7 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
             .env("TMPDIR", &tmp)
             .env("STUB_LOG", &logs)
             .env("STUB_HOME", &home)
+            .env("TEHAS_INSTALL_STAGE", &stage)
             .output()
             .expect("sh runs the installer");
         assert!(
@@ -8287,6 +8687,7 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
   upstream_sources
   # The plugin part is checked whole before the first package is installed,
   # and again just before it is made, after the slice.
+  plug_root=1
   [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
@@ -8470,8 +8871,12 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
+    [ "$unit" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
     want=$(plugin_unit_path "$unit" "$id")
-    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+    # A run that left the adapter host out renders only the fetch and operator
+    # units, which carry no repository: the placeholder keeps the check of
+    # plugin_unit_text whole for the unit that would.
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "${plug_repo:-none/none}" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
     # A unit that was there with other text is restarted, if it runs, once
@@ -8489,7 +8894,8 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -8507,9 +8913,23 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   fi
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
-  plugin_dropins_write "$user"
-  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+  # The adapter host stands where an upstream is named, and its callers reach
+  # it through the socket directory: the drop ins and the person's file come
+  # with the upstream, and a run that names none takes out what an earlier
+  # run wrote, as it does for a member who left the group.
+  if [ -n "$plug_up" ]; then
+    plugin_dropins_write "$user"
+  else
+    plugin_dropins_clear "$user" "$plug_home" "$id"
+  fi
+  if [ "$plug_no_ad" = 1 ]; then
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
+  else
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+    if [ -n "$plug_up" ]; then
+      echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    fi
+  fi
 }"##;
 
 /// `plugin_record` as read at the tag, the record `plugin_apply`
@@ -8631,7 +9051,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d",
+        "ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e",
     ),
     (
         "host/versions.env",
@@ -9070,6 +9490,13 @@ const RELEASE_WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
 /// kept by the push.
 const RELEASE_FOLDER: &str = "/root/tehas-release.t7Hq2Nxv4P/tehas-release";
 
+/// The fresh staging directory the machine's `mktemp` makes for the
+/// installer's own unpack: root's at mode 0755 under parents root alone
+/// writes, so the factory's login user reaches the tree staged in it and
+/// its part of the release's bootstrap runs from there
+/// (tehas-app/tehas-industry#2796).
+const STAGE_WORK: &str = "/var/lib/tehas-stage.k3Jd9QpX2a";
+
 /// The first call of `calls` matching `what`, and its index.
 fn first_call(calls: &[String], what: impl Fn(&String) -> bool) -> (usize, String) {
     calls
@@ -9106,6 +9533,13 @@ fn the_create_pushes_the_release_into_a_fresh_directory_root_made() {
         push.ends_with(&format!("acme-web{RELEASE_WORK}/")),
         "{push}"
     );
+    let (staged, _) = first_call(&calls, |c| {
+        c.contains("mktemp -d /var/lib/tehas-stage.XXXXXXXXXX")
+    });
+    let (opened, _) = first_call(&calls, |c| {
+        c == &format!("port exec acme-web: chmod 755 -- {STAGE_WORK}")
+    });
+    let (stage_checked, _) = first_call(&calls, |c| c.contains("w=$1") && c.contains(STAGE_WORK));
     let (installed, _) = first_call(&calls, |c| {
         c.contains(&format!(
             "sh {RELEASE_FOLDER}/install --version v2.0.0 --from {RELEASE_FOLDER} tehas"
@@ -9114,15 +9548,32 @@ fn the_create_pushes_the_release_into_a_fresh_directory_root_made() {
     let (removed, _) = first_call(&calls, |c| {
         c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")
     });
+    let (stage_removed, _) = first_call(&calls, |c| {
+        c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}")
+    });
     assert!(
-        made < checked && checked < pushed && pushed < installed && installed < removed,
-        "made, checked, pushed into, installed from, removed: {calls:#?}"
+        made < staged
+            && staged < checked
+            && checked < pushed
+            && pushed < opened
+            && opened < stage_checked
+            && stage_checked < installed
+            && installed < removed
+            && removed < stage_removed,
+        "made, staged, checked, pushed into, opened, staging checked, installed from, \
+         both removed: {calls:#?}"
     );
     assert!(
         calls[removed + 1..]
             .iter()
             .all(|c| !c.contains(RELEASE_WORK)),
         "nothing runs in it after it is gone: {calls:#?}"
+    );
+    assert!(
+        calls[stage_removed + 1..]
+            .iter()
+            .all(|c| !c.contains(STAGE_WORK)),
+        "nothing runs in the staging after it is gone: {calls:#?}"
     );
 }
 
@@ -9181,7 +9632,92 @@ fn a_failed_install_still_removes_the_release_directory() {
     let (removed, _) = first_call(&calls, |c| {
         c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")
     });
+    // The staging goes too: it is this run's name as much as the release
+    // directory's, and the install ending ill does not spare it
+    // (tehas-app/tehas-industry#2796).
+    let (stage_removed, _) = first_call(&calls, |c| {
+        c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}")
+    });
     assert!(installed < removed, "{calls:#?}");
+    assert!(removed < stage_removed, "{calls:#?}");
+}
+
+/// A `mktemp` answer of the wrong shape for the staging is refused
+/// before the installer runs: the name it names is not one this run
+/// made. A word of the answer that has the template's shape is removed,
+/// knowing root made it, and the release directory this run made is
+/// removed with it (tehas-app/tehas-industry#2796).
+#[test]
+fn an_mktemp_answer_outside_the_staging_shape_is_refused_before_the_installer() {
+    for (said, named) in [
+        ("/var/tmp/tehas-stage.h7Kd9QpX2a\n", false),
+        ("made /var/lib/tehas-stage.k3Jd9QpX2a\n", true),
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_release_machine();
+        fake.answers_with(
+            "mktemp -d /var/lib/tehas-stage",
+            ran(0, said.as_bytes(), ""),
+        );
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains("mktemp did not answer with a directory of /var/lib/tehas-stage.XXXXXXXXXX"),
+            "{said:?}: {e}"
+        );
+        let calls = fake.calls();
+        assert!(
+            !calls.iter().any(|c| c.contains("/install --version")),
+            "{said:?}: no installer runs: {calls:#?}"
+        );
+        let removed = calls
+            .iter()
+            .any(|c| c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}"));
+        assert_eq!(removed, named, "{said:?}: {calls:#?}");
+        assert!(
+            calls
+                .iter()
+                .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
+            "{said:?}: the release directory this run made is removed: {calls:#?}"
+        );
+    }
+}
+
+/// The staging that is not root's open to the machine stops the create
+/// before the installer runs: a tree the factory's login user cannot
+/// reach would die in the user part of the release's bootstrap, and a
+/// tree written by another hand is nobody's to run
+/// (tehas-app/tehas-industry#2796).
+#[test]
+fn a_staging_directory_not_open_to_the_machine_stops_the_create_before_the_installer() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits(
+        &format!("sh -c {} sh {STAGE_WORK} /var/lib /var /", STAGE_SH),
+        1,
+        "is not a directory of root's open to the machine",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("check the staging directory is root's open to the machine"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "no installer runs from a refused staging: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == &format!("port exec acme-web: rm -rf -- {RELEASE_WORK}")),
+        "the release directory is removed: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == &format!("port exec acme-web: rm -rf -- {STAGE_WORK}")),
+        "the refused staging is removed: {calls:#?}"
+    );
 }
 
 /// A release directory, or a parent of it, that the check of the work

@@ -25,7 +25,10 @@
 #                                     instance <id> moved to <path>
 #     <upstream options>, each at most once, kept from the adapter host's
 #     unit when none is given, as --repo is:
-#       --upstream direct     the unit names no upstream
+#       --upstream direct     the unit names no upstream: the callers keep
+#                             reading GitHub directly, and the part writes
+#                             no drop ins and no adapter socket file, taking
+#                             out what an earlier run wrote
 #       --upstream <https url> --upstream-spki "<pin>[ <pin>]"
 #           --upstream-cert <abs path> --upstream-cert-key <abs path>
 #                             the instance's TEHAS_ADAPTER_UPSTREAM, its
@@ -119,6 +122,7 @@ do_root() {
   upstream_sources
   # The plugin part is checked whole before the first package is installed,
   # and again just before it is made, after the slice.
+  plug_root=1
   [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
   [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
   if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
@@ -526,6 +530,12 @@ plug_id=""
 # The instance's repository, as --repo gives it: what the adapter host's unit
 # carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
 plug_repo="" plug_repo_why=""
+# Whether the run is the installer's root part. It may meet a host that has
+# an instance and no adapter host unit to read a repository from, and its own
+# --repo names the place of the releases, not the instance's: with no
+# upstream option and no known repository it goes on, and plugin_apply leaves
+# the unit and the callers' drop ins out. plug_no_ad says it so.
+plug_root=0 plug_no_ad=0
 # The move --move asks for, made only once the whole plan holds.
 plug_move_id="" plug_move_path=""
 
@@ -1069,7 +1079,7 @@ plugin_plan_move() {
 # the user has no instance directory yet. Changes nothing.
 plugin_plan() { # <user>
   local user=$1 pw path i name names role f d owner group o uid gid
-  plug_id="" plug_path="" plug_new=0
+  plug_id="" plug_path="" plug_new=0 plug_no_ad=0
   pw=$(passwd_of "$user")
   [ -n "$pw" ] || return 0
   IFS=: read -r _ _ uid gid _ plug_home _ <<<"$pw"
@@ -1139,7 +1149,23 @@ plugin_plan() { # <user>
   done
   [ -z "$(group_of "tehas-$plug_id")" ] || [ "$plug_new" = 0 ] ||
     die "the group tehas-$plug_id is there and is not the group of $path; nothing was changed"
+  # The adapter host of a host with a route table holds the adapter without
+  # the instance's repository, and root cannot read the login user's settings,
+  # so the adapter host's unit is not written without it. Without --repo, the
+  # one its installed unit carries is kept. The plugins part asked by name
+  # needs a repository, and so does any run that names an upstream: the
+  # adapter host is what those runs came for. The installer's root part may
+  # instead meet a host that has an instance and no unit to read, with the
+  # --repo it is given naming the place of the releases: it goes on, and
+  # plugin_apply leaves the unit and the callers' drop ins out and says the
+  # command that adds them.
+  [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
+  if [ -z "$plug_repo" ] && { [ -n "$up_opts" ] || [ "$plug_root" = 0 ]; }; then
+    die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
+  fi
+  [ -n "$plug_repo" ] || plug_no_ad=1
   for f in "${plugin_unit_names[@]}" sudoers; do
+    [ "$f" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
     if [ "$f" = sudoers ]; then f=$plugin_sudoers/tehas-$plug_id; else f=$(plugin_unit_path "$f" "$plug_id"); fi
     [ ! -e "$f" ] && [ ! -L "$f" ] && continue
     if [ ! -f "$f" ] || [ -L "$f" ] || ! plugin_marked "$f" "$plug_id"; then
@@ -1174,14 +1200,10 @@ plugin_plan() { # <user>
     root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
   done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
   plugin_dropins_check "$user" "$plug_home"
-  # The adapter host of a host with a route table holds the adapter without
-  # the instance's repository, and root cannot read the login user's settings,
-  # so an instance's units are not written without it. Without --repo, the
-  # one its installed unit carries is kept.
-  [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
-  [ -n "$plug_repo" ] ||
-    die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
-  [ -n "$up_opts" ] || plugin_unit_upstream "$plug_id"
+  # Without an upstream option, the upstream the installed unit carries is
+  # kept, as the repository is. A run that left the adapter host out reads
+  # no upstream: it writes no unit and no drop ins either way.
+  [ -n "$up_opts" ] || [ "$plug_no_ad" = 1 ] || plugin_unit_upstream "$plug_id"
   upstream_sources
 }
 
@@ -1264,8 +1286,12 @@ plugin_apply() { # <user>
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
+    [ "$unit" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
     want=$(plugin_unit_path "$unit" "$id")
-    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+    # A run that left the adapter host out renders only the fetch and operator
+    # units, which carry no repository: the placeholder keeps the check of
+    # plugin_unit_text whole for the unit that would.
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "${plug_repo:-none/none}" >"$tmp" ||
       { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
     cmp -s "$tmp" "$want" && continue
     # A unit that was there with other text is restarted, if it runs, once
@@ -1283,7 +1309,8 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -1301,9 +1328,23 @@ plugin_apply() { # <user>
   fi
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
-  plugin_dropins_write "$user"
-  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+  # The adapter host stands where an upstream is named, and its callers reach
+  # it through the socket directory: the drop ins and the person's file come
+  # with the upstream, and a run that names none takes out what an earlier
+  # run wrote, as it does for a member who left the group.
+  if [ -n "$plug_up" ]; then
+    plugin_dropins_write "$user"
+  else
+    plugin_dropins_clear "$user" "$plug_home" "$id"
+  fi
+  if [ "$plug_no_ad" = 1 ]; then
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
+  else
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+    if [ -n "$plug_up" ]; then
+      echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    fi
+  fi
 }
 
 do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream options>]

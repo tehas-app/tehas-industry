@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.1.0-rc.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.1.0-rc.1"
+version = "2.1.0"
 dependencies = [
  "base64",
  "chrono",
@@ -2812,6 +2812,7 @@ dependencies = [
  "millwright",
  "model-client",
  "net",
+ "nix",
  "pdf-extract",
  "queue",
  "quick-xml",
