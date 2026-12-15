@@ -298,3 +298,58 @@ fn the_prerelease_one_before_the_kit_s_tag_gives_no_upstream() {
     );
     assert_eq!(push_for(&named, &closed(), &release), Ok(None), "{release}");
 }
+
+/// The example as shipped asks for nothing: its `factory.toml` names
+/// neither half of the client pair and `industry.toml` names no listener,
+/// so the push gives no upstream for a create's tag and for an upgrade's
+/// at a release at or past the kit's, and the factory keeps the App key
+/// path (tehas-app/tehas-industry#2834). The shipped text is asked, not
+/// the copy with the listener that the rest of this file builds.
+#[test]
+fn the_example_as_shipped_gives_no_upstream_for_a_create_and_for_an_upgrade_at_the_kit_s_tag() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("upstream-example-as-shipped");
+    copy_shipped(&root, &dir);
+    let s = settings::load(&dir).expect("the example as shipped loads");
+    std::mem::forget(dir);
+    let f = s
+        .factories
+        .get("acme-web")
+        .expect("the example has acme-web");
+    assert!(
+        f.adapter_client_cert.is_none() && f.adapter_client_key.is_none(),
+        "the example as shipped names neither half of the client pair"
+    );
+    assert!(
+        s.gateway
+            .as_ref()
+            .is_none_or(|g| g.adapter_listen.is_none()),
+        "the example as shipped names no adapter listener"
+    );
+    for release in [kit_tag(), PAST_THE_KIT] {
+        assert_eq!(
+            push_for(&s, &open(), release),
+            Ok(None),
+            "{release}: a factory the example ships takes no upstream, be it the create's tag or the upgrade's"
+        );
+    }
+}
+
+/// The example tree copied as it ships, with no certificate and no line
+/// put back: what the opt in of the shipped example promises, asked of
+/// the very text.
+fn copy_shipped(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("the shipped example: cannot make the copy");
+    for e in std::fs::read_dir(from).expect("the shipped example: cannot read the tree") {
+        let e = e.expect("the shipped example: one entry");
+        let t = to.join(e.file_name());
+        if e.file_type()
+            .expect("the shipped example: one type")
+            .is_dir()
+        {
+            copy_shipped(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), &t).expect("the shipped example: one file");
+        }
+    }
+}

@@ -5657,6 +5657,21 @@ async fn a_factory_whose_settings_dropped_the_pair_comes_back_whole_on_its_upgra
         root_step_calls(&u.calls),
         root_step_of("v2.31.0", " --upstream direct", REPO_ON)
     );
+    let plugins_at = u
+        .calls
+        .iter()
+        .position(|c| c.contains("bootstrap.sh plugins tehas"))
+        .unwrap();
+    let setup_at = u
+        .calls
+        .iter()
+        .position(|c| c.contains("/bin/tehas setup "))
+        .unwrap();
+    assert!(
+        plugins_at < setup_at,
+        "the setup runs after the one plugins call, so the unit takes its drop ins and socket file out with it: {:#?}",
+        u.calls
+    );
 }
 
 /// An upgrade from 2.0 meets the same demand as the create: its machine

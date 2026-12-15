@@ -116,25 +116,70 @@ const LISTENER_CERT: &[u8] =
     include_bytes!("../../settings/tests/fixtures/adapter-upstream/current.pem");
 
 /// The example settings copied into `repo` with a listener certificate the
-/// load can read: the example names the gateway's adapter listener at
-/// `/etc/industry/adapter/cert.pem`, where no test host has a file, so
+/// load can read: a copy that takes the adapter upstream names the listener
+/// at `/etc/industry/adapter/cert.pem`, where no test host has a file, so
 /// the copy carries [`LISTENER_CERT`] beside the settings and names it.
 /// `set` is the settings' own edit of the line, `settings::adapter_cert_set`
 /// at each caller: this crate writes the PEM and asks the caller's edit to
-/// name it. Nothing else of the copied tree is touched: the settings are
-/// read as the example ships them.
+/// name it. The shipped example asks for nothing (tehas-app/tehas-industry#2834):
+/// it leaves the listener's lines and the factory's client pair commented,
+/// so the copy puts back what the example leaves out ([`ask_for_the_path`])
+/// and the laws here run the path on a settings tree that asked. Nothing
+/// else of the copied tree is touched: the settings are read as the example
+/// ships them.
 pub fn give_example_listener_cert(
     repo: &Path,
     set: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
 ) {
     let cert = repo.join("adapter-cert.pem");
     std::fs::write(&cert, LISTENER_CERT).expect("listener certificate: cannot write the PEM");
+    ask_for_the_path(repo);
     // The caller brings the settings' edit: the settings own the name of
     // their file and the write, and this crate names no crate of the
-    // workspace. The edit sets the line the example holds to the path of
-    // the certificate written beside the copy. An example that names no
+    // workspace. The edit sets the line the copy holds to the path of
+    // the certificate written beside the copy. A copy that still names no
     // listener certificate is refused there, by its own words.
     set(repo, &cert).expect("listener certificate: cannot set the line");
+}
+
+/// The copy asks for the adapter upstream: the lines the shipped example
+/// leaves commented come back plain, the gateway's listener lines in
+/// `industry.toml` and acme-web's client pair in its `factory.toml`. A key
+/// the example holds in neither form stays missing, to be refused by the
+/// settings' own words.
+fn ask_for_the_path(repo: &Path) {
+    for (file, keys) in [
+        (
+            "industry.toml",
+            [
+                "adapter_listen",
+                "adapter_name",
+                "adapter_cert",
+                "adapter_cert_key",
+            ]
+            .as_slice(),
+        ),
+        (
+            "factories/acme-web/factory.toml",
+            ["adapter_client_cert", "adapter_client_key"].as_slice(),
+        ),
+    ] {
+        let path = repo.join(file);
+        let text =
+            std::fs::read_to_string(&path).expect("listener certificate: cannot read the copy");
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let bare = line.trim_start().strip_prefix('#').map(str::trim_start);
+            match bare {
+                Some(b) if keys.iter().any(|k| b.starts_with(&format!("{k} ="))) => {
+                    let at = line.find(b).expect("the plain text stands in its own line");
+                    out.push_str(&line[at..]);
+                }
+                _ => out.push_str(line),
+            }
+        }
+        std::fs::write(&path, &out).expect("listener certificate: cannot write the copy");
+    }
 }
 
 /// The whole example tree copied into `repo`, which must not exist, with a
