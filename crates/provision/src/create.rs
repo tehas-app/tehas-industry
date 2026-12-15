@@ -2866,6 +2866,7 @@ fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Ste
 /// token through them (tehas-app/tehas-industry#2803). `ran` records that
 /// the call ended well, so the create's rollback words name exactly what
 /// stands.
+#[derive(Clone, Copy)]
 struct PluginsRun<'a> {
     dir: &'a Path,
     tag: &'a str,
@@ -2928,7 +2929,7 @@ fn apply<R: Runner>(
     // the adapter host it mints its token through
     // (tehas-app/tehas-industry#2803).
     if let Some(p) = &plugins {
-        if let Err(e) = plugins_step(runner, m, p.dir, p.tag, p.p, p.repo, p.rendered, say) {
+        if let Err(e) = plugins_step(runner, m, p, say) {
             return Err(put_back(runner, m, &restore, &kept, e, say));
         }
         p.ran.set(true);
@@ -4003,22 +4004,26 @@ fn plugins_argv<'a>(
 
 /// The upgrade's root step (decision 1311): root makes a fresh work
 /// directory, checks it and its parents are root's alone, takes the
-/// checked tarball of `tag` from `dir` into it as root's, unpacks it there
-/// and runs that release's `bootstrap.sh plugins` with `p`'s options and
-/// `repo`'s repository ([`plugins_argv`]). The directory is removed whether
-/// the step succeeds or not. `rendered` is set
-/// once the plugins call succeeded, so a removal that fails after it still
-/// counts the unit as rendered.
+/// checked tarball of the call's tag from its directory into it as
+/// root's, unpacks it there and runs that release's `bootstrap.sh
+/// plugins` with the call's options and repository ([`plugins_argv`]).
+/// The directory is removed whether the step succeeds or not. The call's
+/// `rendered` marker is set once the plugins call succeeded, so a
+/// removal that fails after it still counts the unit as rendered.
 fn plugins_step<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    dir: &Path,
-    tag: &str,
-    p: Plugins<'_>,
-    repo: Option<&str>,
-    rendered: &std::cell::Cell<bool>,
+    call: &PluginsRun<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let PluginsRun {
+        dir,
+        tag,
+        p,
+        repo,
+        rendered,
+        ran: _,
+    } = *call;
     let made = "make the root step's work directory";
     say(made);
     let ran = m
@@ -4882,7 +4887,19 @@ pub fn install<R: Runner>(
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, dir, &f.tag, p, repo, &rendered, say)?;
+                        plugins_step(
+                            runner,
+                            &m,
+                            &PluginsRun {
+                                dir,
+                                tag: &f.tag,
+                                p,
+                                repo,
+                                rendered: &rendered,
+                                ran: &plugins_ran,
+                            },
+                            say,
+                        )?;
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
