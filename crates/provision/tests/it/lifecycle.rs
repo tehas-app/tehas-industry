@@ -4209,6 +4209,160 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
     );
 }
 
+/// Where tehas keeps the factory's App key on the machine.
+const APP_KEY: &str = "/home/tehas/.config/tehas/github-app.pem";
+
+/// What `tehas update` of a release that takes the adapter upstream does
+/// when the instance pushed under it names no upstream: without the App
+/// key on the machine it ends 78 for want of a token, and with it it
+/// builds and moves on. The answer reads the machine's own files, so the
+/// law sees the key exactly as the update does.
+fn update_wants_the_app_key(f: &Fake, to: &str) {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| ran(if files.contains_key(&key) { 0 } else { 78 }, b""))
+    });
+}
+
+/// An upgrade of factory `a` from `from` to `to` with the word open beside
+/// a named listener and the pair taken out of its `factory.toml`: the
+/// factory ran on the path and its files hold no App key, and the settings
+/// name neither half of the pair. Its machine's instance.env ends in
+/// `current` when given, after `set` has prepared the fake.
+async fn upgraded_with_the_pair_taken_out(
+    from: &str,
+    to: &str,
+    current: Option<&str>,
+    set: impl Fn(&Fake),
+) -> Upgraded {
+    let f = upgradable(from, to);
+    publish(&f, to);
+    set(&f);
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let a = d.settings.factories.get_mut("a").unwrap();
+    a.adapter_client_cert = None;
+    a.adapter_client_key = None;
+    *f.words.lock().unwrap() = Some(upstream_open());
+    if let Some(block) = current {
+        runs_on(&f, block);
+    }
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    Upgraded {
+        code,
+        e,
+        envs: pushed_envs(&f),
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        calls: f.calls(),
+        said,
+        d,
+    }
+}
+
+/// The push before `tehas update` of a factory whose pair is taken out
+/// writes no upstream line, so the update reads an instance that names no
+/// upstream and wants the App key the path had taken away. The upgrade
+/// gives the machine back whole: the App key goes up before the update,
+/// owned by the factory's user at mode 0600 as the install gives it, and
+/// the factory comes back at the new tag.
+#[tokio::test]
+async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_update() {
+    let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        update_wants_the_app_key(f, "v2.31.0");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let up = update_cmd("v2.31.0");
+    let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    assert!(
+        u.calls[..at].iter().any(|c| c.ends_with(&key)),
+        "the App key goes up before tehas update: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "{}",
+        u.envs[0]
+    );
+}
+
+/// The retry of an upgrade that stopped finds the four lines gone from the
+/// machine, its own last push having written the copy without them: the
+/// key goes up anyway. The answer comes from the settings and the release
+/// the factory runs, never from the machine's file, so a stopped run does
+/// not close the door behind it.
+#[tokio::test]
+async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update() {
+    let u = upgraded_with_the_pair_taken_out("v2.30.0", "v2.31.0", None, |f| {
+        f.port().file(
+            &a(),
+            &GuestPath::new(INSTANCE_ENV).unwrap(),
+            b"TEHAS_REPO=acme/a\n",
+        );
+        update_wants_the_app_key(f, "v2.31.0");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let up = update_cmd("v2.31.0");
+    let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    assert!(
+        u.calls[..at].iter().any(|c| c.ends_with(&key)),
+        "the App key goes up again before the retry's update: {:#?}",
+        u.calls
+    );
+}
+
+/// A factory running a release before the vendored kit's never lost its
+/// key to the path: the upgrade before the kit pushes no App key of its
+/// own, and the machine keeps the one it holds.
+#[tokio::test]
+async fn the_upgrade_before_the_kit_pushes_no_app_key() {
+    let u = upgraded_with_the_pair_taken_out("v2.0.0", "v2.31.0", None, |f| {
+        f.port()
+            .file(&a(), &GuestPath::new(APP_KEY).unwrap(), b"pem\n");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        !u.calls.iter().any(|c| {
+            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
+        }),
+        "no App key of the upgrade reaches the machine: {:#?}",
+        u.calls
+    );
+}
+
+/// The factory that names its pair stays the gateway's: on the run from a
+/// release that takes the upstream its App key is removed before the
+/// update, and no key of the upgrade is pushed in its place.
+#[tokio::test]
+async fn the_upgrade_of_a_factory_that_names_the_pair_gets_no_app_key_before_the_update() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    let up = update_cmd("v2.31.0");
+    let at = calls.iter().position(|c| c.contains(&up)).unwrap();
+    assert!(
+        !calls[..at].iter().any(|c| {
+            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
+        }),
+        "the factory that names its pair is given no key: {calls:#?}"
+    );
+    assert!(
+        calls[..at].iter().any(|c| c.ends_with(KEY_REMOVAL)),
+        "the removal stands in the key's place: {calls:#?}"
+    );
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+}
+
 /// With the word open, every `--no-drain` upgrade is refused with 64 before
 /// anything is asked, drained, pushed or bumped (decision 1339): the root's
 /// unit is rendered only in the install after a drain, and `--no-drain`

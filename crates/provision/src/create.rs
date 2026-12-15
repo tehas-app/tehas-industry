@@ -2135,16 +2135,39 @@ pub struct UpgradeFiles {
     /// The pushed `instance.env` carries the adapter upstream's pair, so
     /// the pushes remove the App key with it ([`app_key_removal`]).
     upstream: bool,
+    /// The staged App key the pushes give to a factory leaving the
+    /// adapter upstream's path, when this run owes one ([`upgrade_files`]).
+    app_key: Option<PathBuf>,
+}
+
+/// What the push before `tehas update` hands to the machine beyond the
+/// shared files: the four lines with their login, or the App key. A
+/// factory gets the four lines or its key back, never both.
+pub enum MachineTake<'a> {
+    /// The four lines the machine carries now, byte for byte, with the
+    /// login the tokens the gateway mints act as beside them, when one is
+    /// given ([`settings::view::Pushed::bot_login`]): the caller looked it
+    /// up before the bump, and gives it only when the kit's words open the
+    /// word that loads the line. The four lines with no login push the
+    /// block exactly as it was.
+    FourLines {
+        lines: &'a [String; 4],
+        login: Option<&'a str>,
+    },
+    /// The App key as industry's secrets hold it, for the factory whose
+    /// pushed copy names no upstream while the release it runs took the
+    /// adapter upstream's path: its `tehas update` reads that copy and
+    /// wants the key, so the push gives it where the install gives it
+    /// ([`app_key_on_machine`]).
+    AppKey(&'a str),
 }
 
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
-/// `upstream` carries the login the tokens the gateway mints act as
-/// beside its four lines, when one is given ([`settings::view::Pushed::bot_login`]):
-/// the caller looked it up before the bump, and gives it only when the
-/// kit's words open the word that loads the line. The four lines with
-/// no login push the block exactly as it was.
+/// `machine` names what the machine is given beyond the shared files
+/// ([`MachineTake`]): the four lines with their login, or the App key,
+/// never both; `None` when the run owes neither.
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,
@@ -2152,11 +2175,12 @@ pub fn upgrade_files(
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
-    upstream: Option<(&[String; 4], Option<&str>)>,
+    machine: Option<MachineTake<'_>>,
 ) -> Result<UpgradeFiles, String> {
-    let (upstream, bot_login) = match upstream {
-        Some((lines, login)) => (Some(lines), login),
-        None => (None, None),
+    let (upstream, bot_login, app_key) = match machine {
+        Some(MachineTake::FourLines { lines, login }) => (Some(lines), login, None),
+        Some(MachineTake::AppKey(pem)) => (None, None, Some(pem)),
+        None => (None, None, None),
     };
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
@@ -2195,6 +2219,21 @@ pub fn upgrade_files(
         .open(&tokens_file)
         .and_then(|mut file| file.write_all(tokens.as_bytes()))
         .map_err(|e| format!("{}: {e}", tokens_file.display()))?;
+    // Only the owner can read the key, as the install's copy does.
+    let key_file = match app_key {
+        Some(pem) => {
+            let path = work.0.join("github-app.pem");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(pem.as_bytes()))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(path)
+        }
+        None => None,
+    };
     // The copy goes to the factory before `tehas update`, which builds its
     // image on it and sources it as shell, so this is the only check it gets
     // before the machine reads it: the install's own comes after. The size
@@ -2226,6 +2265,7 @@ pub fn upgrade_files(
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
         upstream: upstream.is_some(),
+        app_key: key_file,
     })
 }
 
@@ -2233,7 +2273,8 @@ impl UpgradeFiles {
     /// Run the pushes, as the install's are: the copy with the size's
     /// concurrency for `instance.env`, the factory's own copy of the rest,
     /// then the tokens to `~/.config/tehas/env`, each mode 0600 and owned by
-    /// the factory's user, and with the adapter upstream's pair the App
+    /// the factory's user, the App key for a factory leaving the adapter
+    /// upstream's path ([`app_key_on_machine`]), and with that pair the App
     /// key's removal ([`app_key_removal`]). The steps are made and run
     /// here, while this holds the scratch files they read from.
     pub fn run<R: Runner>(
@@ -2265,6 +2306,18 @@ impl UpgradeFiles {
             &self.work.0.join("env"),
             &format!("{}/.config/tehas/env", m.home()),
         )?);
+        if let Some(key) = &self.app_key {
+            // The same key pushed twice does no harm, and the copy this
+            // push writes names no upstream, so `tehas update` reads the
+            // machine on the App key path and wants it there.
+            steps.push(push_private(
+                m,
+                ids,
+                "push the app's key",
+                key,
+                &app_key_on_machine(m.user),
+            )?);
+        }
         if self.upstream {
             // Nothing is kept aside here: the four lines go only to a
             // release that takes them, so a failed `tehas update` after
@@ -4480,7 +4533,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
 /// factory's `tehas api`, so an older release is taken not to, and a tag
 /// that is no release (a branch of a checkout), or a kit pinned by a
 /// commit, opens nothing: such a factory keeps the App key path.
-fn takes_upstream(release: &str) -> bool {
+pub(crate) fn takes_upstream(release: &str) -> bool {
     match (
         queue::milestone::Tag::parse(release),
         queue::milestone::Tag::parse(crate::lifecycle::PULLED.trim()),

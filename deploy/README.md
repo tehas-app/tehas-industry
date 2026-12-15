@@ -1184,13 +1184,22 @@ working from the tarball this run fetched and checked before its bump
 and drain, and pushed into its work directory under root's own home.
 
 When the two settings stop being named, the factory's next upgrade brings
-it whole back from the path: the App key is pushed again and given to
-setup, the four lines and the client's files are gone, and the plugins
-call runs once with the direct upstream and the factory's repository, so
-the factory takes its drop ins and socket file out with the unit that
-names no upstream. Nothing of the path is taken away from a factory that
-never asked: its App key stays, and no line, file or step of the path
-reaches its machine.
+it whole back from the path: the App key is pushed again, where the
+install gives it, before `tehas update` reads the machine on the App key
+path, and is given to setup; the four lines and the client's files are
+gone, and the plugins call runs once with the direct upstream and the
+factory's repository, so the factory takes its drop ins and socket file
+out with the unit that names no upstream. A factory that still runs tehas
+v2.1.0-rc.1 or older needs one thing more: that release does its own update
+and asks GitHub to write commit statuses, which an App made by industry's
+setup may not do. For this one upgrade give the App `Commit statuses: Read
+and write` and accept it on the installation, or destroy the factory and
+create it again. Nothing of the path is taken
+away from a factory that never asked: its App key stays, and no line,
+file or setting of the path reaches its machine. The plugins call is the
+one step of the path that does run there: from a release that takes the
+upstream it goes with the direct word and the factory's repository, and
+it carries no pin, client file or upstream line of the path with it.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki`
 beside the old one (at most two), point the two settings at the new files,
