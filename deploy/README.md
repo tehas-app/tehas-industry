@@ -353,6 +353,19 @@ others) runs as `industry` through `systemd-run`, with that factory's
 credentials, so a person never handles the tokens. `init` prints the `create`
 line of each factory in the settings that has no machine yet.
 
+Before you create a factory, put this line into its
+`factories/<project>/instance.env` in the settings repository:
+
+```
+TEHAS_HOST_ADDR=0.0.0.0
+```
+
+Without it the factory's dashboard listens only inside its own machine, so
+the host's Caddy cannot reach it and the workshop gets 502 from the factory.
+For a factory that runs already, merge the line and let the host pull it.
+Then run `sudo industry factory drain <project>`, `sudo industry factory
+create <project>` and `sudo industry factory undrain <project>`.
+
 `create` makes a factory from the signed tehas release at the factory's tag
 (the settings' `[backend]`): it asks the release for its tarball, the
 tarball's `.sha256` and its `.minisig`, checks the tarball against the
@@ -2133,7 +2146,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0-rc.4"           # the release of tehas-obeya to run: one whose
+   tag = "v2.0.0"                # the release of tehas-obeya to run: one whose
                                  # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
@@ -2276,8 +2289,9 @@ to check the settings first: 2.1 refuses settings that still hold 2.0's
 names for Obeya, and nothing changes. So 2.0's names come out before the
 upgrade, and 2.1's go in after it.
 
-Obeya is down from step 1 to step 5, so do those in one go. Its own state,
-`/var/lib/tehas-obeya` in the container `obeya`, is kept throughout.
+Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
+in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,
+is kept throughout.
 
 Steps 1 and 2 each change the settings with a merge into the settings
 repository. After each merge, have the host pull it now, and see that the
@@ -2335,12 +2349,14 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `obeya` was `false`, write `annexes = []`: a factory with no list of its
    own takes `industry.toml`'s, so leaving the line out would turn Obeya on
    there. In `industry.toml`, a `false` needs no line.
-   The host runs 2.1's program now, so the check can run there.
-   Check your clone with 2.1's program, then merge, and pull as in step 1:
+   The host runs 2.1's program now, so the check runs there. On the host,
+   in a clone of the settings repository, run:
 
    ```
    industry settings check --repo <your clone>
    ```
+
+   When it finds nothing wrong, merge, and pull as in step 1.
 
    To go back to 2.0 after this step, first put the settings back as
    step 1 left them, with no name of Obeya: 2.0 refuses `annexes` and
@@ -2362,12 +2378,30 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo industry workshop create
    ```
 
-5. Start Obeya again, with its release, its key and its `config.json`,
-   by 2.1's command, which takes the place of 2.0's `obeya create`:
+5. Copy Obeya's state first. Obeya makes no copy of it, and neither does
+   industry. Stop Obeya, so that nothing is written meanwhile, and copy the
+   whole folder, not `obeya.db` alone: each person's chats and files are
+   in folders beside it. This keeps the copy on the host, in root's home:
+
+   ```
+   sudo incus exec obeya -- systemctl stop tehas-obeya
+   sudo sh -c 'umask 077; incus exec obeya -- tar -czf - -C /var/lib/tehas-obeya . > /root/tehas-obeya-1.x.tar.gz'
+   sudo tar -tzf /root/tehas-obeya-1.x.tar.gz
+   # expect ./obeya.db, and ./people/ once a person has used Obeya
+   ```
+
+   Then start Obeya again, with its release, its key and its
+   `config.json`, by 2.1's command, which takes the place of 2.0's
+   `obeya create`:
 
    ```
    sudo industry annex apply obeya
    ```
+
+   It must end with 0. If it says that the workshop could not be asked,
+   Obeya is installed but the workshop is not running: read
+   `sudo incus exec workshop -- journalctl -u industry-workshop`, fix what
+   it says, and run this command again.
 
 6. Unset 2.0's key, which nothing reads since step 3, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
@@ -2389,10 +2423,12 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `sudo rm /etc/credstore.encrypted/industry.env.previous` once the units
    run.
 
-To check, as in "Obeya" above, that Obeya answers the workshop's ask:
+To check, as in "Obeya" above, that Obeya answers the workshop's ask. Step 5
+must have ended with 0 as well: the Obeya of 2.0 also answers 401, so this
+check alone does not show that the new one runs.
 
 ```
-incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
+sudo incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
 # expect 401 without the key
 ```
 
@@ -2407,6 +2443,13 @@ fails: 2.0 asks Obeya's releases of the name the repository had before it
 moved, and GitHub answers that name with a redirect alone. Then Obeya stays
 off on 2.0 until the host moves to 2.1 again, or the operator places a
 release's files by hand.
+
+2.0 leaves the folder `/var/lib/industry-workshop-keys`, which 2.1 made, in
+the workshop's container. Remove it if you stay on 2.0:
+
+```
+sudo incus exec workshop -- rm -rf -- /var/lib/industry-workshop-keys
+```
 
 **A host that already runs 2.1.** When 2.1's own program runs the upgrade,
 to a later release, and the settings checkout still holds 2.0's names, the
