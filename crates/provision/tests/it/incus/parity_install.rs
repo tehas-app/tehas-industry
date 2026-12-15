@@ -87,8 +87,13 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 /// template's shape, as `release_install` hands it.
 const WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
 
+/// The fresh staging directory the installer's own `mktemp` makes under
+/// the `TMPDIR` the run gives it: a name of the staging template's shape,
+/// root's open to the machine (tehas-app/tehas-industry#2796).
+const STAGE: &str = "/var/lib/tehas-stage.t7Hq2Nxv4P";
+
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK).unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK, STAGE).unwrap()
 }
 
 #[test]
@@ -101,8 +106,13 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {WORK} /root /",
         crate::create::WORK_SH
     );
+    let open = format!("incus exec a -- timeout --kill-after=30s 1710 chmod 755 -- {STAGE}");
+    let stage_check = format!(
+        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {STAGE} /var/lib /",
+        crate::create::STAGE_SH
+    );
     let install = format!(
-        "incus exec a --env TMPDIR={WORK} -- timeout --kill-after=30s 7110 sh \
+        "incus exec a --env TMPDIR={STAGE} -- timeout --kill-after=30s 7110 sh \
          {folder}/install --version v1.0.0 --from {folder} tehas"
     );
     assert_eq!(
@@ -117,6 +127,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
                 PUSH_RUN,
                 &format!("incus file push --recursive /tmp/release a{WORK}/")
             ),
+            (S_RUN, open.as_str()),
+            (S_RUN, stage_check.as_str()),
             (L_RUN, install.as_str()),
         ])
     );
@@ -126,6 +138,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             "check the release directory and its parents are root's alone",
             "refresh the package index",
             "push the release",
+            "open the staging directory to the machine",
+            "check the staging directory is root's open to the machine",
             "install tehas v1.0.0",
         ]
     );
@@ -143,7 +157,15 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             ),
             ("incus file push", "push the release"),
             (
-                "incus exec a --env TMPDIR=/root/tehas-release.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
+                "incus exec a -- timeout --kill-after=30s 1710 chmod",
+                "open the staging directory to the machine",
+            ),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 sh -c w=$1; shift; [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)",
+                "check the staging directory is root's open to the machine",
+            ),
+            (
+                "incus exec a --env TMPDIR=/var/lib/tehas-stage.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
                 "install tehas v1.0.0",
             ),
         ],
