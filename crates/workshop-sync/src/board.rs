@@ -336,7 +336,7 @@ impl Board {
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
     /// the streams hear of it.
     pub fn set_live(&self, live: LiveLine, at: i64) {
-        lock(&self.usage).live = Some((live, at));
+        lock(&self.usage).live = Some((Arc::new(live), at));
         let _ = self.live.send(());
     }
 }
@@ -610,7 +610,8 @@ pub struct KeptUsage {
     pub failed: bool,
     pub book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    pub live: Option<(LiveLine, i64)>,
+    /// Shared, so a reader can tell the line it has from a newer one.
+    pub live: Option<(Arc<LiveLine>, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -618,7 +619,7 @@ pub struct KeptUsage {
 pub const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    pub fn live(&self) -> Option<&LiveLine> {
+    pub fn live(&self) -> Option<&Arc<LiveLine>> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)

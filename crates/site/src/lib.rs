@@ -11,8 +11,7 @@
 pub mod gzip;
 pub mod modules;
 
-/// The pages' templates escape with [`Html`] (`askama.toml`).
-pub use interface_site::{Html, escape, markdown, theme};
+pub use interface_site::{escape, markdown, theme};
 
 use bytes::Bytes;
 use http_body_util::Full;

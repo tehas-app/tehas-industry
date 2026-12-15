@@ -31,7 +31,7 @@ use workshop_sync::Floor;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
 
 use crate::ports_fake;
-use crate::support::{Quiet, item, seconds};
+use crate::support::{Quiet, item, page_file, seconds};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store};
 
@@ -2096,8 +2096,8 @@ async fn the_page_names_no_label() {
         )
         .await;
     assert_eq!(status, 200);
-    let js = include_str!("../../assets/ticket.js");
-    for text in [page.as_str(), js] {
+    let js = page_file("ticket.js");
+    for text in [page.as_str(), js.as_str()] {
         assert!(!text.contains("tehas:") && !text.contains("needs-human"));
     }
 }
@@ -3430,7 +3430,7 @@ async fn the_page_names_its_home_on_each_site() {
 
     // One script for both: it takes its API from the page. Links to other
     // tickets are relative, so they need no base.
-    let js = include_str!("../../assets/industry-ticket.render.js");
+    let js = page_file("industry-ticket.render.js");
     assert!(js.contains("root.dataset.api") && !js.contains("dataset.tickets"));
 }
 
@@ -3441,11 +3441,12 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     // and its presses are the kit's.
     // The page's behaviour is in its render module; how it asks is in its
     // wire module.
-    let js = concat!(
-        include_str!("../../assets/industry-ticket.render.js"),
-        include_str!("../../assets/industry-ticket.wire.js"),
-        include_str!("../../assets/ticket.js"),
-    );
+    let js = [
+        page_file("industry-ticket.render.js"),
+        page_file("industry-ticket.wire.js"),
+        page_file("ticket.js"),
+    ]
+    .concat();
     assert!(!js.contains(".EventSource"), "a second way to follow");
     assert!(!js.contains("\"GET\""), "a GET of the view");
     assert!(!js.contains("getReader("), "a stream reader of its own");
@@ -4982,7 +4983,7 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
     assert!(page.contains(&tickets), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
     // The script puts the number after that address, and has no other.
-    let js = include_str!("../../assets/milestones.js");
+    let js = page_file("milestones.js");
     assert!(js.contains("? tickets + n"), "{js}");
     assert!(!js.contains("/host/"), "{js}");
 }

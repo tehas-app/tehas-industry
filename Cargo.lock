@@ -2228,6 +2228,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-interface-model"
+version = "2.3.0-alpha.4"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tehas-interface-pages"
+version = "2.3.0-alpha.4"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
+dependencies = [
+ "askama",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tehas-interface-model",
+ "tehas-interface-site",
+]
+
+[[package]]
 name = "tehas-interface-site"
 version = "2.3.0-alpha.4"
 source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.4#85ef278f61a21a5b9f546f2d694ba7ad709b06db"
@@ -2807,7 +2830,6 @@ name = "workshop"
 version = "0.1.0"
 dependencies = [
  "argv-owners",
- "askama",
  "axum",
  "base64",
  "bytes",
@@ -2834,6 +2856,8 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-interface-model",
+ "tehas-interface-pages",
  "tehas-ports",
  "testing",
  "tokio",

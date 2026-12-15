@@ -1,16 +1,13 @@
-//! Industry's alerts as workshop shows them (tehas-industry#470): a banner per
-//! factory on the landing page, and a line in the factory's chat when an
-//! alert starts and when it ends. Both read the `alerts` of each factory in
-//! `industry status --json`, which the loop decides; nothing here decides
-//! one.
+//! Industry's alerts as the chats say them (tehas-industry#470): a line in
+//! the factory's chat when an alert starts and when it ends, from the
+//! `alerts` of each factory in `industry status --json`, which the loop
+//! decides; nothing here decides one. The landing page's banners are the
+//! Interface's.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 
 use wire::View;
 use wire::alerts::{Alert, Kind};
-
-use crate::pages::{escape, when};
 
 /// The kind as a person reads it.
 fn kind_word(kind: Kind) -> &'static str {
@@ -29,69 +26,6 @@ fn factories(status: &View) -> impl Iterator<Item = (&str, &[Alert])> {
         .iter()
         .flat_map(|p| &p.factories)
         .map(|f| (f.name.as_str(), f.alerts.as_slice()))
-}
-
-/// A link of an alert, kept only when it is one this page may draw: https.
-fn safe_link(link: &str) -> Option<&str> {
-    link.starts_with("https://").then_some(link)
-}
-
-/// The disk guard's banner: its hold on, with a link to the Disk panel at
-/// the foot of the page, which says why. Nothing otherwise, or from a loop that says
-/// nothing of the disk. A hold sets every limit to 0, so the allowances below
-/// it would read wrong without this.
-fn disk(status: &View) -> String {
-    let Some(d) = &status.disk else {
-        return String::new();
-    };
-    if !d.hold.holding {
-        return String::new();
-    }
-    "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\">\
-     <h2>The disk guard is on</h2><a href=\"#disk\">Disk panel ↓</a></div>\n\
-     <ul><li><b class=\"alert-kind\">Hold</b>: every factory has a limit of 0. \
-     Running cycles go on; no new one starts.</li></ul></section>\n"
-        .to_owned()
-}
-
-/// The banners of the landing page: the disk guard's (`disk`), then one per
-/// factory with alerts, each alert newest first with its kind, since, text
-/// and link. Nothing at all when the guard is off and no factory has one.
-pub fn banners(status: Option<&View>, now: i64) -> String {
-    let Some(status) = status else {
-        return String::new();
-    };
-    let mut out = disk(status);
-    for (name, alerts) in factories(status) {
-        if alerts.is_empty() {
-            continue;
-        }
-        let mut sorted: Vec<&Alert> = alerts.iter().collect();
-        sorted.sort_by_key(|a| std::cmp::Reverse(a.since));
-        let _ = write!(
-            out,
-            "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\">\
-             <h2>{} needs a look</h2><span>Industry's alerts</span></div>\n<ul>",
-            escape(name)
-        );
-        for a in sorted {
-            let since = format!(" since {}", when(a.since, now));
-            let link = safe_link(&a.link).map_or_else(String::new, |l| {
-                format!(
-                    " <a href=\"{}\" target=\"_blank\" rel=\"noopener\">open ↗</a>",
-                    escape(l)
-                )
-            });
-            let _ = write!(
-                out,
-                "<li><b class=\"alert-kind\">{}</b>{since}: {}{link}</li>",
-                escape(kind_word(a.kind)),
-                escape(&a.text),
-            );
-        }
-        out.push_str("</ul></section>\n");
-    }
-    out
 }
 
 /// An alert as a chat compares it: its factory, kind and link. Its text may

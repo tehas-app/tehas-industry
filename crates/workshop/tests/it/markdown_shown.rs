@@ -37,9 +37,8 @@ fn a_chat_line_written_in_markdown_comes_as_html() {
 /// swap.js alone.
 #[test]
 fn no_page_script_renders_markdown_and_the_chat_pages_make_no_html() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let mut seen = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
+    for entry in std::fs::read_dir(workshop::ASSETS_DIR).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert_ne!(name, "markdown.js", "the browser's renderer is back");
