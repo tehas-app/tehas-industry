@@ -1385,7 +1385,7 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
     );
     assert!(
         lines[4].starts_with("port exec acme-web: sh -c w=$1")
-            && lines[4].ends_with(&format!(" sh {STAGE_WORK} /var/lib /")),
+            && lines[4].ends_with(&format!(" sh {STAGE_WORK} /var/lib /var /")),
         "the check of the staging directory and its parents: {}",
         lines[4]
     );
@@ -9416,7 +9416,7 @@ fn a_staging_directory_not_open_to_the_machine_stops_the_create_before_the_insta
     let d = Dirs::new();
     let fake = fresh_release_machine();
     fake.exits(
-        &format!("sh -c {} sh {STAGE_WORK} /var/lib /", STAGE_SH),
+        &format!("sh -c {} sh {STAGE_WORK} /var/lib /var /", STAGE_SH),
         1,
         "is not a directory of root's open to the machine",
     );

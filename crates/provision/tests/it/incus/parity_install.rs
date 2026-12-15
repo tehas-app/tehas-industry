@@ -108,7 +108,7 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
     );
     let open = format!("incus exec a -- timeout --kill-after=30s 1710 chmod 755 -- {STAGE}");
     let stage_check = format!(
-        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {STAGE} /var/lib /",
+        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {STAGE} /var/lib /var /",
         crate::create::STAGE_SH
     );
     let install = format!(

@@ -1532,10 +1532,10 @@ mod release {
         work: &str,
         staging: &str,
     ) -> Result<Vec<Step>, String> {
-        let stage_in = STAGE_TEMPLATE
-            .rsplit_once('/')
-            .ok_or("the staging template names no parent")?
-            .0;
+        let stage_chain = parent_chain(STAGE_TEMPLATE);
+        if stage_chain.is_empty() {
+            return Err("the staging template names no parent".to_owned());
+        }
         let folder = format!(
             "{work}/{}",
             dir.file_name()
@@ -1578,11 +1578,15 @@ mod release {
                 "open the staging directory to the machine",
                 &["chmod", "755", "--", staging],
             )?,
-            root_step(
-                m,
-                "check the staging directory is root's open to the machine",
-                &["sh", "-c", STAGE_SH, "sh", staging, stage_in, "/"],
-            )?,
+            {
+                let mut check = vec!["sh", "-c", STAGE_SH, "sh", staging];
+                check.extend(stage_chain.iter().map(String::as_str));
+                root_step(
+                    m,
+                    "check the staging directory is root's open to the machine",
+                    &check,
+                )?
+            },
             {
                 let what = format!("install tehas {tag}");
                 let bad = |e: Invalid| format!("{what}: {e}");
@@ -3973,12 +3977,13 @@ const WORK_SH: &str = "w=$1; shift; \
 const STAGE_TEMPLATE: &str = "/var/lib/tehas-stage.XXXXXXXXXX";
 
 /// The check of the staging directory, `$1`, and of each of its parents
-/// after it: the directory is root's with mode EXACTLY 0755, each parent
-/// root's and written by root alone, none of them a link. The one thing
-/// this differs from [`WORK_SH`] on is the mode of the directory itself:
-/// root still writes it and its parents alone, but the factory's login
-/// user must read and traverse it, because its own part of the release's
-/// bootstrap runs from the tree staged inside it
+/// after it, which the caller gives as the whole chain of
+/// [`parent_chain`]: the directory is root's with mode EXACTLY 0755, each
+/// parent root's and written by root alone, none of them a link. The one
+/// thing this differs from [`WORK_SH`] on is the mode of the directory
+/// itself: root still writes it and its parents alone, but the factory's
+/// login user must read and traverse it, because its own part of the
+/// release's bootstrap runs from the tree staged inside it
 /// (tehas-app/tehas-industry#2796).
 const STAGE_SH: &str = "w=$1; shift; \
     [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)\" ] || \
@@ -4020,6 +4025,27 @@ fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
         .split_ascii_whitespace()
         .filter_map(|w| work_dir(format!("{w}\n").as_bytes(), template))
         .collect()
+}
+
+/// Every parent of a directory of `template`'s shape, nearest first, up
+/// to and including `/`: the template stripped of its last path segment,
+/// then that parent stripped of its own, again and again. The check of
+/// the staging takes the whole chain, so deepening the template can only
+/// ever add a parent to the check, never silently leave one out — the
+/// chain of the `/var/lib` staging must reach `/var` too
+/// (tehas-app/tehas-industry#2796).
+fn parent_chain(template: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut rest = template;
+    while let Some((parent, _)) = rest.rsplit_once('/') {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        if chain.last().is_some_and(|last| last == parent) {
+            break;
+        }
+        chain.push(parent.to_owned());
+        rest = parent;
+    }
+    chain
 }
 
 /// The plugins call of the release `tag` unpacked in `work`, for `user`,
@@ -5294,9 +5320,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
-        trusted_tehas_keys, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
+        WORK_SH, WORK_TEMPLATE, is_plain_path, named_work_dirs, parent_chain, plugins_argv,
+        plugins_due, trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -5479,6 +5505,31 @@ mod tests {
         assert!(ok, "{said}");
         assert!(work.join("tehas-v9/bootstrap.sh").is_file());
         assert!(!work.join("other").exists());
+    }
+
+    /// The chain of a template is its whole way up, nearest parent first,
+    /// ending at `/`: the staging check is given every directory above
+    /// the fresh one, so a deeper template adds parents to the check and
+    /// none is ever silently left out. The staging's own chain names
+    /// `/var` beside `/var/lib`, and the work directory's agrees with the
+    /// two arguments that check has always taken.
+    #[test]
+    fn the_parent_chain_walks_a_template_up_to_the_root() {
+        assert_eq!(parent_chain(STAGE_TEMPLATE), ["/var/lib", "/var", "/"]);
+        assert_eq!(
+            parent_chain("/var/lib/tehas-stage.X"),
+            ["/var/lib", "/var", "/"]
+        );
+        assert_eq!(
+            parent_chain("/srv/app/data/run.X"),
+            ["/srv/app/data", "/srv/app", "/srv", "/"]
+        );
+        assert_eq!(parent_chain("/root/tehas-release.X"), ["/root", "/"]);
+        assert_eq!(parent_chain("/x"), ["/"]);
+        assert!(
+            parent_chain("without-a-parent").is_empty(),
+            "no parent to walk"
+        );
     }
 
     /// The check of the work directory, run for real, refuses one that is
