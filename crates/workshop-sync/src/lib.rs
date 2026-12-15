@@ -35,13 +35,12 @@ mod watch;
 
 pub use achievements::{
     Card, Cards, Closed, DAYS, Factory, Head, History, IssueTokens, KEEP_DAYS,
-    Kept as AchievementsKept, Lines as AchievementsLines, MIN_ACTIVE_SECONDS, Mark, RATE_WHOLE,
-    READ_DAYS, Tokens, cards, closed_ask, read_tokens, since, time,
+    Kept as AchievementsKept, Lines as AchievementsLines, MIN_ACTIVE_SECONDS, Mark, READ_DAYS,
+    Tokens, cards, closed_ask, read_tokens, since, time,
 };
-pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, latest, memory_path, read};
+pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, read};
 pub use board::{
-    Board, Book, Change as BoardChange, Known, Lines as BoardLines, SLOTS, Tab, USAGE_DAYS, Usage,
-    read_live,
+    Board, Book, Change as BoardChange, Known, Lines as BoardLines, Tab, Usage, read_live,
 };
 pub use fields::{
     Org, Report, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org, place, plan,

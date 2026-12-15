@@ -8,7 +8,7 @@
 //! This is the pure read: which changes of a status to note, and the time of
 //! the latest of them. The mark that keeps a change said once, its file and
 //! its clock belong to the watch shell that puts the notes in the chat
-//! (`watch::keep_status`). The panel is drawn by `liveness_panel`.
+//! (`watch::keep_status`). The panel is the Interface's.
 
 use wire::View;
 

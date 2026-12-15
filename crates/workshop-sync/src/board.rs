@@ -572,33 +572,6 @@ impl Usage {
     pub fn answer(&self) -> &Answer {
         &self.answer
     }
-
-    /// The answer as one factory may see it: the rows of `factory` only, and
-    /// no `first_error`, whose text can come from any line of the records.
-    /// The count in `unreadable` stays, and a missing `in_flight` stays
-    /// missing, since "not known" is not "none". Done before drawing, so a
-    /// mistake there cannot leak a row.
-    ///
-    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
-    /// the whole map in would keep every other factory's tokens in what a
-    /// factory's page is drawn from.
-    pub fn narrow(&self, factory: &str) -> Usage {
-        let mut a = self.answer.clone();
-        if let Some(f) = a.in_flight.as_mut() {
-            f.retain(|r| r.factory == factory);
-        }
-        a.last_5m.retain(|r| r.factory == factory);
-        a.last_60m.retain(|r| r.factory == factory);
-        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
-            rows.retain(|r| r.factory == factory);
-        }
-        a.by_issue.retain(|f, _| f == factory);
-        a.first_error = None;
-        Usage {
-            at: self.at,
-            answer: a,
-        }
-    }
 }
 
 /// The token use the landing page shows.
