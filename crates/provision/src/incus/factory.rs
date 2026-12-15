@@ -55,7 +55,18 @@ pub async fn read_disk<B: Backend + Sync>(
 /// then the binary of the release in use, `~/tehas/current` (a link to
 /// `versions/<tag>`). `args` is words with no shell meaning.
 pub(crate) fn tehas_script(home: &str, args: &str) -> String {
-    format!(". {home}/tehas/env.sh; exec {home}/tehas/current/bin/tehas {args}")
+    script_of(home, "tehas/current", args)
+}
+
+/// [`tehas_script`] with the installed command, `~/tehas/bin/tehas`, which a
+/// factory from a checkout has too: only a release has `~/tehas/current`.
+pub(crate) fn installed_tehas_script(home: &str, args: &str) -> String {
+    script_of(home, "tehas", args)
+}
+
+/// The shell line of both: `tree` is the folder in `home` with the command.
+fn script_of(home: &str, tree: &str, args: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec {home}/{tree}/bin/tehas {args}")
 }
 
 /// The system part of the `PATH` a factory command run by industry gets,

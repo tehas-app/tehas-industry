@@ -22,6 +22,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
+/// The annex voucher digests a package with it and the annex view compares
+/// digests with it, so the shape of a hash on the wire is written once.
+pub fn sha256sum_of(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The annexes industry knows: every `[annex.<name>]` must name one of
 /// these, and every `[workshop] annexes` entry must be registered under
 /// one. Fail closed: a name outside this list is refused, not guessed. The
@@ -369,7 +380,8 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     if top_level && top.contains_key(NAME) {
         out.push(format!(
             "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {}; \
-             a host on 2.0 takes Obeya out before the upgrade {guide}",
+             while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+             otherwise a host on 2.0 takes Obeya out before the upgrade {guide}",
             section(NAME, None)
         ));
     }
@@ -519,7 +531,8 @@ mod tests {
             [
                 format!(
                     "industry.toml: [{NAME}] is not read since 2.1: write it as \
-                     [annex.{NAME}]; a host on 2.0 takes Obeya out before the upgrade \
+                     [annex.{NAME}]; while people use Obeya stay on 2.0, its room shows no data in 2.1; \
+                     otherwise a host on 2.0 takes Obeya out before the upgrade \
                      (deploy/README.md, \"Obeya from 2.0\")"
                 ),
                 format!(

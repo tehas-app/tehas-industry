@@ -78,8 +78,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
-                  bootstrap.sh user runs before it is checked again. Safe
-                  to run again
+                  bootstrap.sh user runs before it is checked again. The
+                  follow-ups the install recorded run before that last
+                  check (tehas update --pending). Safe to run again
   factory upgrade move the factory to the newest release it names when it
                   runs the tag in its factory.toml and says it is behind, or
                   else to that tag: drain, factory archive when industry.toml has

@@ -1,0 +1,10 @@
+# crates/industry/src/release-programs as the tag v2.0.2 has it, the last 2.0
+# release: the programs its upgrade installs from any later release.
+# Its comment lines are left out.
+industry host
+industry-gateway host
+industry-workshop host
+industry-mcp host
+industry-millwright host
+industry-wizard host
+industry-fleet laptop

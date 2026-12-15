@@ -39,7 +39,7 @@ pub use front::{Pin, dir, install, parse, pinned};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
-pub use release::{PUBLIC_KEY, host_programs, programs, verify};
+pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
 pub use skill_repos::{
     Fetched, clashes, fetch, install_steps as skill_repos_install_steps, installed, pending,

@@ -85,10 +85,11 @@ struct Kept {
 /// release names, then every other program the unpacked release in `new`
 /// carries. This program's lists are only as new as this release: a program
 /// a later release adds is put in place from the release itself, so an
-/// upgrade to it needs no second, forced run (#753).
-fn added_programs(new: &Path) -> Result<Vec<String>, String> {
+/// upgrade to it needs no second, forced run (#753). `back` is a move to an
+/// older release, which may carry the program this one has a stub of.
+fn added_programs(new: &Path, back: bool) -> Result<Vec<String>, String> {
     let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
-    let aside = not_a_hosts()?;
+    let aside = not_a_hosts(back)?;
     let mut more: Vec<String> = std::fs::read_dir(new)
         .into_iter()
         .flatten()
@@ -103,11 +104,18 @@ fn added_programs(new: &Path) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
-/// The programs of a release a host does not run: the laptop's.
-fn not_a_hosts() -> Result<Vec<&'static str>, String> {
+/// The programs of a release a host does not run: the laptop's, and the
+/// stubs of those that are gone. On the way `back` such a name is put in
+/// place: in 2.0 it is the program itself, and where it is a stub the
+/// release's own `init --units-only` takes it away.
+fn not_a_hosts(back: bool) -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
-        .filter(|(_, g)| *g != release::Goes::Host)
+        .filter(|(_, g)| match g {
+            release::Goes::Host => false,
+            release::Goes::Laptop => true,
+            release::Goes::Gone => !back,
+        })
         .map(|(p, _)| p)
         .collect())
 }
@@ -565,6 +573,13 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
+/// Whether an upgrade is under way, or ended without its release in place:
+/// what it unpacked is there until its check has passed. A 2.0 program, which
+/// drives the upgrade to this release, unpacks in the home folder.
+pub(crate) fn under_way(l: &Layout) -> bool {
+    work_folder(l).exists() || l.home().join("upgrade").exists()
+}
+
 /// A folder only root can change, made if it is not there: the upgrade's
 /// own, and in it the copy a root-run `industry settings check` judges.
 /// The host layout's ([`provision::layout::root_only`]), which root's
@@ -702,7 +717,8 @@ fn finish<R: HostRunner>(
         fetched
     };
 
-    let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
+    let older = version(tag)? < version(current)?;
+    let added = added_programs(&new, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
