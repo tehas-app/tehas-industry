@@ -12,12 +12,15 @@ use github_client::ports::HOST;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Reach, Scope, ambient_token, download_release, is_public, mint, mint_read,
-    release_files_if_any, stranger_facts,
+    App, Reach, Scope, ambient_token, download_release, is_public, latest_release, mint, mint_read,
+    release_files, release_files_if_any, stranger_facts,
 };
-use tehas_ports::fake::{Asked, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
+use tehas_ports::fake::{
+    Asked, CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World,
+};
 use tehas_ports::{
-    Actor, Body, Caller, Covers, NewRelease, ProjectName, Scope as PortScope, Site, SiteId, TagName,
+    Actor, At, Body, Caller, Covers, NewRelease, Pool, ProjectName, Scope as PortScope, Site,
+    SiteId, TagName,
 };
 use testing::TestDir;
 
@@ -31,6 +34,10 @@ fn app() -> App {
     }
 }
 
+/// One rule of a faulty site: a method, the fault it answers, and the
+/// actor it answers it for (None: any actor).
+type Rule = (Op, Fault, Option<Actor>);
+
 /// Runs nothing; its code host is `world`, whose site keeps the tokens it
 /// mints in `tokens`.
 struct Host {
@@ -39,6 +46,17 @@ struct Host {
     reaches: Mutex<Vec<&'static str>>,
     /// What every call of one method answers, if any.
     fault: Option<(Op, Fault)>,
+    /// Rules the faulty site answers by, after `fault`.
+    rules: Vec<Rule>,
+}
+
+impl Host {
+    /// Answer every call of `op` by `actor` (any actor when None) with
+    /// `fault`.
+    fn faulty(mut self, op: Op, fault: Fault, actor: Option<Actor>) -> Host {
+        self.rules.push((op, fault, actor));
+        self
+    }
 }
 
 impl Runner for Host {
@@ -66,10 +84,20 @@ impl Runner for Host {
         });
         let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
         let site = FakeSite::new(&self.world).with_tokens(tokens);
-        Ok(match self.fault {
-            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
-            None => Arc::new(site),
-        })
+        if self.fault.is_none() && self.rules.is_empty() {
+            return Ok(Arc::new(site));
+        }
+        let mut faulty = Faulty::new(site);
+        if let Some((op, fault)) = self.fault {
+            faulty = faulty.on(op, fault);
+        }
+        for (op, fault, actor) in &self.rules {
+            faulty = faulty.on(*op, *fault);
+            if let Some(actor) = actor {
+                faulty = faulty.by(actor.clone());
+            }
+        }
+        Ok(Arc::new(faulty))
     }
 }
 
@@ -80,6 +108,7 @@ fn host(world: World) -> Host {
         tokens,
         reaches: Mutex::default(),
         fault: None,
+        rules: Vec::new(),
     }
 }
 
@@ -334,6 +363,152 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
         let l = Laptop::new("http://127.0.0.1:9", gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
     }
+}
+
+/// The release reads of a repository the App can read ride the
+/// installation's token: the anonymous budget, sixty requests an hour for
+/// an address, is spent only on the stranger's look that asks whether the
+/// repository is open.
+#[test]
+fn release_reads_ride_the_installation_token_where_one_is() {
+    let world = || {
+        World::new()
+            .named("acme/w")
+            .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")])
+    };
+    let h = host(world());
+    let names = ["tehas.tar.gz".to_owned()];
+    let dir = TestDir::new("provision-token");
+    download_release(&h, "acme/w", "v1.0.0", &names, &dir, &Reach::App(app())).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("tehas.tar.gz")).unwrap(),
+        b"the tarball"
+    );
+    assert_eq!(
+        kept(&h),
+        [(Covers::Site(SiteId::new("acme/w")), PortScope::Files)]
+    );
+    // The mint, the release read and the download go as the App; only
+    // the stranger's look that asks whether the repository is open goes
+    // without a credential.
+    assert_eq!(h.world.sent_by(&Actor::Ours(PortScope::Files)), 3);
+    assert_eq!(h.world.sent_by(&Actor::Anonymous), 1);
+}
+
+/// Where the App has no installation on the repository, the release reads
+/// fall back to the stranger's path: a public repository answers as it
+/// always did, and no token is kept.
+#[test]
+fn release_reads_fall_back_to_the_stranger_without_an_installation() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let h = host(world).faulty(
+        Op::Identity(IdentityOp::Token),
+        Fault::Forbidden,
+        Some(Actor::Ours(PortScope::Files)),
+    );
+    release_files(&h, "acme/w", "v1.0.0", &Reach::App(app())).unwrap();
+    assert!(kept(&h).is_empty(), "no token was kept");
+    // Nothing of the refused mint reached the world as the App; the
+    // stranger's look and the read are all that went out.
+    assert_eq!(h.world.sent_by(&Actor::Ours(PortScope::Files)), 0);
+    assert_eq!(h.world.sent_by(&Actor::Anonymous), 2);
+}
+
+/// A refusal for a spent budget says the budget that spent and when it
+/// refills, the refill time read from the refusal's headers by the
+/// adapter: a host that spent the anonymous budget is told so, not that
+/// the factory has no release.
+#[test]
+fn a_spent_budget_names_its_budget_and_its_refill() {
+    // 14:23 UTC.
+    let refill = At::new(14 * 3_600 + 23 * 60);
+    let spent = || Fault::Spent {
+        pool: Pool::Calls,
+        until: refill,
+    };
+    let world = || {
+        World::new()
+            .named("acme/w")
+            .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")])
+    };
+    // The list of files a release carries.
+    let h = host(world()).faulty(
+        Op::CodeHost(CodeHostOp::Release),
+        spent(),
+        Some(Actor::Anonymous),
+    );
+    let e = release_files(&h, "acme/w", "v1.0.0", &Reach::Anonymous).unwrap_err();
+    assert!(
+        e.contains("anonymous budget for this address")
+            && e.contains("refills at 14:23 UTC")
+            && !e.contains("no release"),
+        "{e}"
+    );
+    // The download's own read.
+    let h = host(world()).faulty(
+        Op::CodeHost(CodeHostOp::Download),
+        spent(),
+        Some(Actor::Anonymous),
+    );
+    let dir = TestDir::new("provision-spent");
+    let names = ["tehas.tar.gz".to_owned()];
+    let e = download_release(&h, "acme/w", "v1.0.0", &names, &dir, &Reach::Anonymous).unwrap_err();
+    assert!(
+        e.contains("anonymous budget for this address")
+            && e.contains("refills at 14:23 UTC")
+            && !e.contains("no release"),
+        "{e}"
+    );
+    // The latest release.
+    let h = host(world()).faulty(
+        Op::CodeHost(CodeHostOp::LatestRelease),
+        spent(),
+        Some(Actor::Anonymous),
+    );
+    let e = latest_release(&h, "acme/w", &Reach::Anonymous).unwrap_err();
+    assert!(
+        e.contains("anonymous budget")
+            && e.contains("refills at 14:23 UTC")
+            && !e.contains("has no release"),
+        "{e}"
+    );
+}
+
+/// A read that rode the App's token says whose budget spent when the
+/// App's is: never a missing release either.
+#[test]
+fn a_spent_app_budget_names_the_app() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let h = host(world).faulty(
+        Op::CodeHost(CodeHostOp::Release),
+        Fault::Spent {
+            pool: Pool::Calls,
+            until: At::new(3_600),
+        },
+        Some(Actor::Ours(PortScope::Files)),
+    );
+    let e = release_files(&h, "acme/w", "v1.0.0", &Reach::App(app())).unwrap_err();
+    assert!(
+        e.contains("app's installation")
+            && e.contains("refills at 01:00 UTC")
+            && !e.contains("no release"),
+        "{e}"
+    );
+}
+
+/// A true 404 is still true: a repository that carries no release at the
+/// tag, or none at all, is reported as none.
+#[test]
+fn a_missing_release_is_still_no_release() {
+    let h = host(World::new().named("acme/w"));
+    let e = release_files(&h, "acme/w", "v9.9.9", &Reach::Anonymous).unwrap_err();
+    assert!(e.contains("acme/w has no release v9.9.9"), "{e}");
+    let e = latest_release(&h, "acme/w", &Reach::Anonymous).unwrap_err();
+    assert!(e.contains("acme/w has no release"), "{e}");
 }
 
 /// A mint the code host fails says why after naming the repository, and
