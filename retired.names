@@ -1727,3 +1727,18 @@ service_containers::wizard	#2745
 \bactivity_section\b	tehas-app/tehas-interface#22
 \busage_section\b	tehas-app/tehas-interface#22
 \bRATE_WHOLE\b	tehas-app/tehas-interface#22
+
+# tehas-app/tehas-interface#23 The tools of the pages' files go after them:
+# the step that named the files by hash and typed the scripts, and the
+# runner of the pages in a browser.
+\bcheck_targets\b	tehas-app/tehas-interface#23
+\bfind_tsc\b	tehas-app/tehas-interface#23
+\bheld_errors\b	tehas-app/tehas-interface#23
+\bplain_graph\b	tehas-app/tehas-interface#23
+\bhashed_name\b	tehas-app/tehas-interface#23
+\btarget_files\b	tehas-app/tehas-interface#23
+\brun_page\b	tehas-app/tehas-interface#23
+\bopen_page\b	tehas-app/tehas-interface#23
+\bfind_browser\b	tehas-app/tehas-interface#23
+\bINDUSTRY_TSC\b	tehas-app/tehas-interface#23
+\bINDUSTRY_TEST_BROWSER\b	tehas-app/tehas-interface#23

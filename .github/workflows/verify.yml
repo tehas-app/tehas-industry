@@ -2,10 +2,9 @@
 # the name lint, rustfmt, clippy and the workspace's tests. release.yml runs
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
-# a run without it checks addresses only and says so. The tests open the
-# *.test.html pages in a headless Chrome, run the pages' scripts' tests in
-# Node, and check those scripts with TypeScript's native tsc; a step here
-# installs each.
+# a run without it checks addresses only and says so. The tests run a
+# script in Node, which a step here installs. The pages' own tests, with the
+# browser and the type checker they need, are the Interface's.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -51,58 +50,14 @@ jobs:
           dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
-      - name: the headless browser the page tests run in
-        env:
-          # A new version: one from Chrome for Testing's known-good list, and
-          # the sha256 of its chrome-headless-shell-linux64.zip.
-          BROWSER_VERSION: 157.0.8103.50
-          BROWSER_SHA256: 7bf0d41e424efd1d6281c4162993ab9dc5de92fac213c211614905a71c057d0f
+      - name: the tag of the Interface that Cargo.lock is held to
         run: |
-          # Kept between runs, like the cargo build: the archive is 128 MB.
-          dir=$HOME/.cache/tehas-industry-browser/$BROWSER_VERSION
-          bin=$dir/chrome-headless-shell-linux64/chrome-headless-shell
-          if [ ! -x "$bin" ]; then
-            rm -rf "$dir" && mkdir -p "$dir"
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
-              -o "$dir/shell.zip" \
-              "https://storage.googleapis.com/chrome-for-testing-public/$BROWSER_VERSION/linux64/chrome-headless-shell-linux64.zip"
-            echo "$BROWSER_SHA256  $dir/shell.zip" | sha256sum -c -
-            if command -v unzip > /dev/null; then
-              unzip -q "$dir/shell.zip" -d "$dir"
-            else
-              python3 -m zipfile -e "$dir/shell.zip" "$dir"
-              chmod +x "$bin"
-            fi
-            rm -f "$dir/shell.zip"
-          fi
-          # Named in INDUSTRY_TEST_BROWSER, so the pages must run: a browser
-          # that will not start fails the gate, here and in the tests. It
-          # needs the system libraries in its deb.deps (glib, nss, atk, X11,
-          # gbm and so on); a runner without them is a runner to fix.
-          "$bin" --version
-          echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV"
-      - name: the type checker the pages' scripts pass
-        env:
-          # A new version: the same as TSC_VERSION in crates/xtask/src/types.rs,
-          # and the sha256 of npm's @typescript/typescript-linux-x64 tarball of
-          # it, which holds the native tsc and the lib files it reads.
-          TSC_VERSION: 7.0.2
-          TSC_SHA256: 7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3
-        run: |
-          # Kept between runs, like the browser. Named in INDUSTRY_TSC, so
-          # the type check must run: a tsc that will not start fails the gate.
-          dir=$HOME/.cache/tehas-industry-tsc/$TSC_VERSION
-          bin=$dir/package/lib/tsc
-          if [ ! -x "$bin" ]; then
-            rm -rf "$dir" && mkdir -p "$dir"
-            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
-              -o "$dir/tsc.tgz" \
-              "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz"
-            echo "$TSC_SHA256  $dir/tsc.tgz" | sha256sum -c -
-            tar -xzf "$dir/tsc.tgz" -C "$dir"
-            rm -f "$dir/tsc.tgz"
-          fi
-          echo "INDUSTRY_TSC=$bin" >> "$GITHUB_ENV"
+          # A --locked build fetches the commit Cargo.lock names and not the
+          # tag, so crates/xtask/tests/it/interface.rs could not compare the
+          # two. This fetches the tag and changes no file. With the variable
+          # set, not knowing the tag's commit fails the gate.
+          cargo update -p tehas-interface-pages --dry-run
+          echo "INDUSTRY_TEST_PIN=1" >> "$GITHUB_ENV"
       - name: node at the pinned version
         env:
           # The version and sha256 that vendor/tehas/host/versions.env
@@ -110,8 +65,9 @@ jobs:
           NODE_VERSION: 26.15.0
           NODE_SHA256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
         run: |
-          # Kept between runs, like the browser. On the PATH, so the page
-          # scripts' Node tests run: under CI a missing node fails them.
+          # Kept between runs, like the cargo build. On the PATH, so the
+          # test that runs a script in Node runs: under CI a missing node
+          # fails it.
           # The host's runners share the cache: a node is unpacked in a
           # folder of its own, run, and only then moved into place, so a
           # cancelled run leaves no half a node there and two first runs

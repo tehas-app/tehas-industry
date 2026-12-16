@@ -5,12 +5,11 @@
 mod a2ui;
 mod config_check;
 mod guides;
+mod interface;
 mod openapi;
 mod quick;
 mod renamed;
 mod retired;
 mod surface;
 mod texts;
-mod types;
 mod vendored;
-mod web;
