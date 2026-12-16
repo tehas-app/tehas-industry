@@ -30,6 +30,19 @@
 #                        that fails and names on a "note" line what it left
 #                        out.
 #
+# Every run has a scratch folder of its own under the system temp dir,
+# named after its own process and holding a record of it, and takes it
+# away again when it ends, fails or is stopped with an interrupt or a
+# normal kill. The tests get a folder of their own for their TMPDIR
+# inside it: what they leave there is named on a "note" line, by folder
+# name, and goes with the run. A run killed hard
+# leaves its folder: the next run takes away the folder of a run whose
+# recorded process is gone, and never the folder of a run that still
+# works. The whole output of every step of a run is kept in a log of
+# its own, $INDUSTRY_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
+# ${TMPDIR:-/tmp}/tehas-verify-logs, the newest 20 of them are
+# kept), and a failed run names its log on a "log:" line.
+#
 # The steps run by cost, the cheapest first. The tests run under cargo
 # nextest, every test of every program in one pool; where nextest is not
 # installed cargo test runs them, one program after the other, and a "note"
@@ -40,7 +53,8 @@
 # ~/.cache/tehas-industry-hop by tag: without the network and with nothing
 # kept, that step fails and says why. Prints one line per step.
 #
-# Exit: 0 everything passed, 1 a step failed.
+# Exit: 0 everything passed, 1 a step failed, 130 stopped by an
+# interrupt, 143 stopped by a normal kill.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,6 +81,7 @@ runs() { # name
 }
 
 report() { # name status output
+  { echo "== $1: exit $2"; printf '%s\n' "$3"; echo; } >>"$tmp/log" 2>/dev/null
   if [ "$2" = 0 ]; then
     echo "ok    $1"
   else
@@ -90,23 +105,46 @@ test_step() { # name [filterset]
   runs "$1" || return 0
   out=$(tests "${2:-}" 2>&1) || rc=$?
   report "$1" "$rc" "$out"
+  # What the tests left in their folder of their own is named on a note
+  # line: the folder names say who left it. A test may leave one on
+  # purpose today, the loaded settings that name the copied example
+  # folder keep it alive after the test (std::mem::forget), so naming is
+  # what this step does, not judging: the folder goes with the run
+  # either way, and the next run starts on an empty one.
+  local names left n
+  names=$(find "$tmp/tests" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort)
+  [ -n "$names" ] || return 0
+  # The names as far as forty, then a count: a run with many leavers
+  # would else print a line no reader can hold.
+  n=$(grep -c . <<<"$names")
+  if [ "$n" -gt 40 ]; then
+    left="$(head -n 40 <<<"$names" | tr '\n' ' ')(and $((n - 40)) more)"
+    echo "note  the tests left $n of them, by name: ${left}(the folder of the run goes with it)" |
+      tee -a "$tmp/log"
+  else
+    left="$(tr '\n' ' ' <<<"$names")"
+    echo "note  the tests left, by name: ${left}(the folder of the run goes with it)" |
+      tee -a "$tmp/log"
+  fi
 }
 
 # The tests: nextest where it is installed, over the filterset in $1 when
 # one is given. A run of no test fails: the selection names packages that
-# hold tests, and the whole workspace holds many.
+# hold tests, and the whole workspace holds many. They get a TMPDIR of
+# their own, a folder of the run's scratch, so what a test leaves stands
+# out by name and the space goes back with the run.
 tests() { # [filterset]
-  local out=$tmp/tests rc=0 keep_on=(--no-fail-fast)
+  local out=$tmp/tests-out rc=0 keep_on=(--no-fail-fast)
   # The light check stops at the first failed test; the whole gate runs
   # them all, so that one run names every fault.
   [ "$changed" = 0 ] || keep_on=()
   if cargo nextest --version >/dev/null 2>&1; then
-    cargo nextest run --workspace --all-targets --locked --cargo-quiet \
+    TMPDIR=$tmp/tests cargo nextest run --workspace --all-targets --locked --cargo-quiet \
       --show-progress none --status-level fail --final-status-level fail \
       --failure-output final --no-tests fail "${keep_on[@]}" ${1:+-E "$1"} >"$out" 2>&1 || rc=$?
     grep -q '^ *Summary \[' "$out" || [ "$rc" != 0 ] || rc=1
   else
-    cargo test --workspace --all-targets --locked "${keep_on[@]}" >"$out" 2>&1 || rc=$?
+    TMPDIR=$tmp/tests cargo test --workspace --all-targets --locked "${keep_on[@]}" >"$out" 2>&1 || rc=$?
   fi
   # The names of what failed first, then the run's own last lines: the step
   # prints forty lines of what it is given.
@@ -136,8 +174,51 @@ reaches() { # package
   return 1
 }
 
-tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+# The run's scratch: a folder of its own under the system temp dir, named
+# after this process and holding a record of it. A run killed hard leaves
+# its folder behind; before starting, take away the folder of any such
+# run whose recorded process is gone, and never the folder of a run that
+# still works. The names are short on purpose: a test's socket answers on
+# a path built under the tests' TMPDIR, and that path must stay inside
+# the 108 bytes of a unix socket.
+tmp_base=${TMPDIR:-/tmp}
+tmp=$tmp_base/tehas-verify.$$
+for d in "$tmp_base"/tehas-verify.[0-9]*; do
+  [ -d "$d" ] && [ "$d" != "$tmp" ] || continue
+  p=$(cat "$d/pid" 2>/dev/null) || continue
+  case $p in
+    '' | *[!0-9]*) continue ;;
+  esac
+  case $d in
+    "$tmp_base"/tehas-verify."$p")
+      kill -0 "$p" 2>/dev/null || rm -rf "$d"
+      ;;
+  esac
+done
+mkdir -p "$tmp/tests" || exit 1
+printf '%s\n' $$ >"$tmp/pid"
+logs=${INDUSTRY_VERIFY_LOGS:-$tmp_base/tehas-verify-logs}
+mode=${1:-}
+mode=${mode#--}
+mode=${mode:-plain}
+# What a run leaves behind at its end: first the whole log, when the run
+# failed, then the scratch folder itself, which goes whether the run
+# ended, failed or was stopped. The EXIT trap runs it.
+finish() {
+  local log=
+  if [ "$failed" = 1 ] && [ -f "$tmp/log" ] && mkdir -p "$logs" 2>/dev/null; then
+    log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
+    if cp "$tmp/log" "$log" 2>/dev/null; then
+      find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' 2>/dev/null |
+        sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+      echo "log: $log"
+    fi
+  fi
+  rm -rf "$tmp"
+}
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap finish EXIT
 
 selection=all
 if [ "$changed" = 1 ]; then
