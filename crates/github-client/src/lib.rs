@@ -29,7 +29,8 @@ pub(crate) use app::Scope;
 
 pub mod app;
 // The fake GitHub of the workspace's tests, behind the `fake` feature that
-// only dev-dependencies turn on (I4 slice 23, moved from the testing crate).
+// only dev-dependencies turn on, and xtask, which no release holds (I4 slice
+// 23, moved from the testing crate).
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod limit;
