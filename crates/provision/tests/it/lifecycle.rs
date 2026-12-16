@@ -1273,6 +1273,14 @@ fn key_line() -> String {
     format!("INDUSTRY_GITHUB_APP_KEY={}\n", key_b64())
 }
 
+/// Another App's key, a valid one of its own, in the base64 an env line
+/// takes: for a law that tells two Apps' keys apart.
+fn other_key_b64() -> String {
+    use base64::Engine;
+    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem");
+    base64::engine::general_purpose::STANDARD.encode(pem)
+}
+
 /// A repository with one factory at `tag`, and its tokens outside it.
 struct Dirs {
     root: testing::TestDir,
@@ -1456,7 +1464,48 @@ fn upgradable(from: &str, to: &str) -> Fake {
         "tehas@a status --json",
         &[versions(from, from, Some(false))],
     );
+    refuses_what_the_release_refuses(&f);
     f
+}
+
+/// What the `bootstrap.sh` of each released tehas takes, as its README says.
+const RELEASED_PARTS: &str = include_str!("../fixtures/factory-bootstrap/released-parts.tsv");
+
+/// The parts of the `bootstrap.sh` of `tag` and the options of its
+/// `plugins`: its own line of [`RELEASED_PARTS`], or the one of the newest
+/// release before it for a tag these tests make up.
+fn released_parts(tag: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let of = |t: &str| queue::milestone::Tag::parse(t).expect("a release tag");
+    let row = RELEASED_PARTS
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|row| of(row[0]) <= of(tag))
+        .max_by_key(|row| of(row[0]))
+        .unwrap_or_else(|| panic!("no release at or before {tag}"));
+    (row[2].split(' ').collect(), row[3].split(' ').collect())
+}
+
+/// The machine ends a `bootstrap.sh` call with 64 where the script of that
+/// very release does: for a part it does not have, and for an option its
+/// `plugins` part does not read.
+fn refuses_what_the_release_refuses(f: &Fake) {
+    f.port().guest(|_, run, _, _| {
+        let (dir, script) = run.cmd.program().rsplit_once('/')?;
+        let (_, tag) = dir.rsplit_once("/tehas-")?;
+        let (part, rest) = run.cmd.args().split_first()?;
+        if script != "bootstrap.sh" {
+            return None;
+        }
+        let (parts, options) = released_parts(tag);
+        let takes = parts.contains(&part.as_str())
+            && (part != "plugins"
+                || rest
+                    .iter()
+                    .filter(|a| a.starts_with("--"))
+                    .all(|a| options.contains(&a.as_str())));
+        (!takes).then(|| ran(64, b""))
+    });
 }
 
 /// `tehas status --json` with `versions.platform`: the release the factory
@@ -2008,6 +2057,7 @@ async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check
             "/home/tehas/tehas/current/bin/tehas setup",
             "./install.sh --check",
             "./bootstrap.sh user",
+            "/home/tehas/tehas/bin/tehas update --pending",
             "./install.sh --check",
             "tehas@a limit clear",
         ],
@@ -3822,6 +3872,278 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
     );
 }
 
+/// Where tehas keeps the factory's App key on the machine.
+const APP_KEY: &str = "/home/tehas/.config/tehas/github-app.pem";
+
+/// What `tehas update` of a release that takes the adapter upstream does
+/// when the instance pushed under it names no upstream: without the App
+/// key on the machine it ends 78 for want of a token, and with it it
+/// builds and moves on. The answer reads the machine's own files, so the
+/// law sees the key exactly as the update does.
+fn update_wants_the_app_key(f: &Fake, to: &str) {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| ran(if files.contains_key(&key) { 0 } else { 78 }, b""))
+    });
+}
+
+/// An upgrade of factory `a` from `from` to `to` with the word open beside
+/// a named listener and the pair taken out of its `factory.toml`: the
+/// factory ran on the path and its files hold no App key, and the settings
+/// name neither half of the pair. Its machine's instance.env ends in
+/// `current` when given, after `set` has prepared the fake.
+async fn upgraded_with_the_pair_taken_out(
+    from: &str,
+    to: &str,
+    current: Option<&str>,
+    set: impl Fn(&Fake),
+    dirs: impl FnOnce(&mut Dirs),
+) -> Upgraded {
+    let f = upgradable(from, to);
+    publish(&f, to);
+    set(&f);
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let a = d.settings.factories.get_mut("a").unwrap();
+    a.adapter_client_cert = None;
+    a.adapter_client_key = None;
+    dirs(&mut d);
+    *f.words.lock().unwrap() = Some(upstream_open());
+    if let Some(block) = current {
+        runs_on(&f, block);
+    }
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    Upgraded {
+        code,
+        e,
+        envs: pushed_envs(&f),
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        calls: f.calls(),
+        said,
+        d,
+    }
+}
+
+/// The push before `tehas update` of a factory whose pair is taken out
+/// writes no upstream line, so the update reads an instance that names no
+/// upstream and wants the App key the path had taken away. The upgrade
+/// gives the machine back whole: the App key goes up before the update,
+/// owned by the factory's user at mode 0600 as the install gives it, and
+/// the factory comes back at the new tag.
+#[tokio::test]
+async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_update() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let up = update_cmd("v2.31.0");
+    let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    assert!(
+        u.calls[..at].iter().any(|c| c.ends_with(&key)),
+        "the App key goes up before tehas update: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "{}",
+        u.envs[0]
+    );
+}
+
+/// The retry of an upgrade that stopped finds the four lines gone from the
+/// machine, its own last push having written the copy without them: the
+/// key goes up anyway. The answer comes from the settings and the release
+/// the factory runs, never from the machine's file, so a stopped run does
+/// not close the door behind it.
+#[tokio::test]
+async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        None,
+        |f| {
+            f.port().file(
+                &a(),
+                &GuestPath::new(INSTANCE_ENV).unwrap(),
+                b"TEHAS_REPO=acme/a\n",
+            );
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let up = update_cmd("v2.31.0");
+    let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    assert!(
+        u.calls[..at].iter().any(|c| c.ends_with(&key)),
+        "the App key goes up again before the retry's update: {:#?}",
+        u.calls
+    );
+}
+
+/// The bytes the push before `tehas update` leaves at the machine's App
+/// key file are a private key as the machine's `openssl` reads it: the
+/// upgrade writes the same decoded key as the install, and the install's
+/// own copy beside it holds those bytes too
+/// (tehas-app/tehas-industry#2857).
+#[tokio::test]
+async fn the_push_before_the_update_writes_a_decoded_app_key() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let pem = include_bytes!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let at = |path: &str| {
+        u.pushed
+            .iter()
+            .find(|(to, _)| to == path)
+            .map(|(_, bytes)| bytes.as_slice())
+    };
+    let before = at(APP_KEY).expect("the push before the update writes the key file");
+    let setup = at(&format!("{APP_KEY}.setup")).expect("the install pushes its own copy");
+    assert!(
+        before.starts_with(b"-----BEGIN"),
+        "the key file holds a private key as openssl reads it: {}",
+        String::from_utf8_lossy(before)
+    );
+    assert_eq!(
+        before, pem,
+        "the upgrade writes the decoded key, as the install does"
+    );
+    assert_eq!(
+        before, setup,
+        "the two copies the factory gets are the same bytes"
+    );
+}
+
+/// The push before `tehas update` writes the key of the App its settings
+/// name: a factory with an App of its own gets that App's key at the key
+/// file, and the instance pushed beside it names that App's ID
+/// (tehas-app/tehas-industry#2857).
+#[tokio::test]
+async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |d| {
+            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+                app_id: OWN_APP_ID,
+                slug: "acme-a-app".to_owned(),
+            });
+            let own = d.secrets.join("a.env");
+            let mut text = std::fs::read_to_string(&own).unwrap();
+            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
+            std::fs::write(&own, text).unwrap();
+        },
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let key = u
+        .pushed
+        .iter()
+        .find(|(to, _)| to == APP_KEY)
+        .map(|(_, bytes)| bytes.as_slice())
+        .expect("the push before the update writes the key file");
+    assert_eq!(
+        key,
+        include_bytes!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem"),
+        "the machine is given the key of the App its settings name"
+    );
+    assert!(
+        u.envs[0].contains(&format!("TEHAS_GITHUB_APP_ID={OWN_APP_ID}")),
+        "the instance beside the key names that App: {}",
+        u.envs[0]
+    );
+    let other = String::from_utf8_lossy(include_bytes!(
+        "../../../github-client/tests/fixtures/test-app-key.pem"
+    ))
+    .to_string();
+    let other_b64 = key_b64();
+    for (to, bytes) in &u.pushed {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(
+            !text.contains(&other) && !text.contains(&other_b64),
+            "the key of the App its settings name rides no other push: {to}"
+        );
+    }
+}
+
+/// A factory running a release before the vendored kit's never lost its
+/// key to the path: the upgrade before the kit pushes no App key of its
+/// own, and the machine keeps the one it holds.
+#[tokio::test]
+async fn the_upgrade_before_the_kit_pushes_no_app_key() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.0.0",
+        "v2.31.0",
+        None,
+        |f| {
+            f.port()
+                .file(&a(), &GuestPath::new(APP_KEY).unwrap(), b"pem\n");
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        !u.calls.iter().any(|c| {
+            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
+        }),
+        "no App key of the upgrade reaches the machine: {:#?}",
+        u.calls
+    );
+}
+
+/// The factory that names its pair stays the gateway's: on the run from a
+/// release that takes the upstream its App key is removed before the
+/// update, and no key of the upgrade is pushed in its place.
+#[tokio::test]
+async fn the_upgrade_of_a_factory_that_names_the_pair_gets_no_app_key_before_the_update() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    let up = update_cmd("v2.31.0");
+    let at = calls.iter().position(|c| c.contains(&up)).unwrap();
+    assert!(
+        !calls[..at].iter().any(|c| {
+            c.starts_with("port push") && c.contains(APP_KEY) && !c.contains(".setup")
+        }),
+        "the factory that names its pair is given no key: {calls:#?}"
+    );
+    assert!(
+        calls[..at].iter().any(|c| c.ends_with(KEY_REMOVAL)),
+        "the removal stands in the key's place: {calls:#?}"
+    );
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+}
+
 /// With the word open, every `--no-drain` upgrade is refused with 64 before
 /// anything is asked, drained, pushed or bumped (decision 1339): the root's
 /// unit is rendered only in the install after a drain, and `--no-drain`
@@ -3916,13 +4238,20 @@ async fn with_the_vendored_kit_s_own_words_a_no_drain_upgrade_stops_with_64() {
 /// With the word open and no upstream to give, the upgrade stops with 78
 /// and why, before the drain and before any push, and writes neither
 /// line: no gateway, a gateway with no adapter listener, and a listener
-/// with no name. It never falls back to the App key path.
+/// with no name. It never falls back to the App key path: each factory
+/// names its client pair, so it asked for the path.
 #[tokio::test]
 async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() {
     for case in 0..3 {
         let mut d = Dirs::release("v2.31.0");
         match case {
-            0 => d.settings.gateway = None,
+            0 => {
+                // The factory names its client pair: it asked for the
+                // path, so the absence of the upstream stops the upgrade
+                // and does not fall back to the App key.
+                beside_a_listener(&mut d, None);
+                d.settings.gateway = None;
+            }
             1 => {
                 beside_a_listener(&mut d, None);
                 let g = d.settings.gateway.as_mut().unwrap();
@@ -3979,7 +4308,7 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_
     assert!(pushes.iter().all(|i| *i > update), "{calls:#?}");
     assert_eq!(
         root_step_calls(&calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
         "the root step runs on the vendored kit's own words"
     );
     assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
@@ -3988,13 +4317,20 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_
 /// With the vendored kit's own words and no upstream to give, the upgrade
 /// stops with 78 and why, before the drain and before any push, and never
 /// falls back to the App key path: no gateway, a gateway with no adapter
-/// listener, and a listener with no name.
+/// listener, and a listener with no name. Each factory names its client
+/// pair, so it asked for the path.
 #[tokio::test]
 async fn with_the_vendored_kit_s_own_words_and_no_upstream_an_upgrade_stops_with_78() {
     for case in 0..3 {
         let mut d = Dirs::release("v2.31.0");
         match case {
-            0 => d.settings.gateway = None,
+            0 => {
+                // The factory names its client pair: it asked for the
+                // path, so the absence of the upstream stops the upgrade
+                // and does not fall back to the App key.
+                beside_a_listener(&mut d, None);
+                d.settings.gateway = None;
+            }
             1 => {
                 beside_a_listener(&mut d, None);
                 let g = d.settings.gateway.as_mut().unwrap();
@@ -4028,11 +4364,13 @@ fn kit_block(pin_hex: &str) -> String {
 
 /// A factory held at a release before the kit's, with industry's gateway
 /// naming its adapter listener and `with_files` saying whether
-/// `factories/a/factory.toml` also names its client certificate and key:
-/// the settings on disk, as a `--tag` upgrade reads them again after the
-/// bump, and their loaded form joined to the `Dirs` the command reads
-/// first. Returns the directories, and the loaded factory's pin of the
-/// client certificate.
+/// `factories/a/factory.toml` names its client certificate and key or only
+/// its key, the certificate left unnamed so the refusal of the push names
+/// it: the factory asked for the path either way, and none of its half
+/// stands as the whole. The settings on disk, as a `--tag` upgrade reads
+/// them again after the bump, and their loaded form joined to the `Dirs`
+/// the command reads first. Returns the directories, and the loaded
+/// factory's pin of the client certificate.
 fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
     let mut d = Dirs::release("v2.1.0-beta.1");
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4073,6 +4411,14 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
             client.cert.display(),
             client.key.display()
         ));
+    } else {
+        // The factory asked for the path and holds only half the pair:
+        // the key is named, the certificate is not, and the refusal of
+        // the push names the certificate.
+        toml.push_str(&format!(
+            "adapter_client_key = \"{}\"\n",
+            client.key.display()
+        ));
     }
     std::fs::write(d.repo.join("factories/a/factory.toml"), toml).unwrap();
     let loaded =
@@ -4094,12 +4440,13 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
 /// The vendored kit opens the word, so an upgrade of a factory held at a
 /// release before the kit's to one at or past it with `--tag` is asked for
 /// the four lines before anything is touched: a factory beside a named
-/// listener with no client certificate and key stops with 78 naming the
-/// setting and the file that holds it, before the drain, before any push
-/// and before `tehas update`, as `create` does and the contract promises
-/// ("On the path, `factory create` and `factory upgrade` read and check
-/// each file before anything is touched, and stop with `78`"). What is
-/// checked is the target of the `--tag`, not the tag `factory.toml` held.
+/// listener that asked for the path and holds only its key, the
+/// certificate unnamed, stops with 78 naming the missing setting and the
+/// file that holds it, before the drain, before any push and before `tehas
+/// update`, as `create` does and the contract promises ("On the path,
+/// `factory create` and `factory upgrade` read and check each file before
+/// anything is touched, and stop with `78`"). What is checked is the
+/// target of the `--tag`, not the tag `factory.toml` held.
 #[tokio::test]
 async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drain() {
     let (d, _pin) = tagged_onto_the_path(false);
@@ -4184,7 +4531,7 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_l
 
 /// A rollback the file has made but the machine has not: `factory.toml`
 /// names a release off the path while the machine still runs one on it,
-/// with no client certificate and key named. The checks of the target and
+/// with only its key named, the certificate unnamed. The checks of the target and
 /// of the tag the file names pass, as both name releases off the path; it
 /// is the release the machine runs now that the push before `tehas update`
 /// gives the four lines back to, and it needs both files. The upgrade
@@ -4373,11 +4720,11 @@ async fn a_plain_upgrade_onto_the_path_checks_the_client_files_before_the_drain(
     );
 }
 
-/// A factory on a release before the vendored kit's tag is asked for no
-/// client certificate and key: with none named it upgrades as it always
-/// did, and neither push carries the upstream's lines. "Whatever the tag"
-/// holds of the listener alone, not of the pair (the example's own comment
-/// says the pair is for a release at or past the kit's tag).
+/// A factory on a release that takes no upstream is asked for no
+/// client certificate: with its certificate unnamed it upgrades as it
+/// always did, whatever its key says, and neither push carries the
+/// upstream's lines. "Whatever the tag" holds of the listener alone, not
+/// of the pair.
 #[tokio::test]
 async fn an_upgrade_tagged_onto_a_release_before_the_kit_needs_no_client_pair() {
     let (d, _pin) = tagged_onto_the_path(false);
@@ -4667,18 +5014,26 @@ fn root_step_calls(calls: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The root step of an upgrade to `tag`, its plugins call given `options`.
-fn root_step_of(tag: &str, options: &str) -> Vec<String> {
+/// The root step of an upgrade to `tag`, its plugins call given `options`
+/// and, where the release takes the option (from its script's `v2.1.0-beta.3`
+/// on), the factory's repository from the host settings as `repo`
+/// (tehas-app/tehas-industry#2803; the caller names both, so the tie to the
+/// tag stands in the open beside the options).
+fn root_step_of(tag: &str, options: &str, repo: &str) -> Vec<String> {
     let tarball = provision::layout::tehas_tarball(tag);
     vec![
         "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
         format!("sh -c … sh {WORK} /root /"),
         format!("push a{WORK}/{tarball} as 0:0 mode 0600"),
         format!("sh -c … sh {WORK} {tarball} tehas-{tag}"),
-        format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}"),
+        format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}{repo}"),
         format!("rm -rf -- {WORK}"),
     ]
 }
+
+/// The repository words the plugins call of this file's factory carries,
+/// from the tag whose script first reads the option on.
+const REPO_ON: &str = " --repo acme/a";
 
 /// The four options for these values, each one argument.
 fn options_of(url: &str, pins: &str, cert: &str, key: &str) -> String {
@@ -4735,7 +5090,7 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     );
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
     // The release is checked here before anything of the step: industry
     // checks the tarball in process, against the vendored key, and takes
@@ -4822,24 +5177,25 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
         );
         assert_eq!(
             root_step_calls(&u.calls),
-            root_step_of("v2.31.0", &new),
+            root_step_of("v2.31.0", &new, REPO_ON),
             "{case}"
         );
     }
 }
 
-/// Leaving the path for a release that does not take the upstream (a
-/// rollback): the root step runs the plain plugins call, which renders no
-/// upstream line, and the client's files are removed only after it
-/// succeeded, with instance.env's new text, which has no line.
+/// Leaving the path for a 2.1 release that does not take the upstream: the
+/// root step runs the plain plugins call, which renders no upstream line,
+/// and the client's files are removed only after it succeeded, with
+/// instance.env's new text, which has no line.
 #[tokio::test]
 async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_the_files() {
-    let u = upgraded("v2.30.0", "v2.0.0", Some(&upstream_block()), |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.30.0", to, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
-    let update = at(&u.calls, &update_cmd("v2.0.0"));
+    let update = at(&u.calls, &update_cmd(to));
     assert!(update < plugins && plugins < removed, "{:#?}", u.calls);
     assert!(u.envs[0].ends_with(&upstream_block()), "{}", u.envs[0]);
     assert!(
@@ -4854,16 +5210,17 @@ async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_t
     );
 }
 
-/// With the word open, an upgrade of a factory never on the path, between
-/// two releases before the kit's, runs the root step too: the plain plugins
-/// call, with no upstream option, and the machine's instance.env is not
-/// read. With the word closed nothing is downloaded, no work directory is
+/// With the word open, an upgrade of a factory never on the path, to a
+/// release whose plugins part takes no upstream, runs the root step too: the
+/// plain plugins call, with no upstream option, and the machine's
+/// instance.env is not read. With the word closed nothing is downloaded, no work directory is
 /// made and no plugins call runs, as before.
 #[tokio::test]
 async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open() {
-    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     // No cat of the machine's instance.env, and no cat of a key file: the
     // in-process check holds the key the binary carries.
     assert!(
@@ -4890,18 +5247,19 @@ async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open
 }
 
 /// A resumed upgrade (the machine at the tag, the upgrade's drain still
-/// on) that leaves the path for a release before the kit's, as after a
+/// on) that leaves the path for a release that takes no upstream, as after a
 /// first run whose root step failed, runs the plain plugins call before
 /// it removes the client's files: whether root runs is not read from the
 /// machine's instance.env.
 #[tokio::test]
 async fn a_resumed_upgrade_leaving_the_path_runs_plain_plugins_before_the_files_go() {
-    let f = upgradable("v2.0.0", "v2.0.0");
+    let to = "v2.1.0-beta.2";
+    let f = upgradable(to, to);
     f.drain_note("upgrade");
-    publish(&f, "v2.0.0");
-    let u = upgraded_on(f, "v2.0.0", Some(&upstream_block())).await;
+    publish(&f, to);
+    let u = upgraded_on(f, to, Some(&upstream_block())).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
     assert!(plugins < removed, "{:#?}", u.calls);
@@ -4923,15 +5281,14 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
 }
 
-/// The tag of the vendored kit, read from its PIN and never as a literal.
-/// It names two things, and the kit's pull moves both. It is the upstream
-/// floor: the tag at and after which a release takes the upstream, the
-/// first whose part E carries the plugins slice's options. And it is the
-/// tag the update module under `vendor/tehas/console/ops/src/update/` was
+/// The tag of the vendored kit, read from its PIN and never as a literal: a
+/// release that takes the upstream, whose first tag is fixed and does not
+/// move with the kit ([`released_parts`] shows it). It is also the tag the
+/// update module under `vendor/tehas/console/ops/src/update/` was
 /// read at, whose bytes the same-tag laws keep in `UPDATE_PINS`.
 fn kit_tag() -> &'static str {
     include_str!("../../../../vendor/tehas/PIN").trim()
@@ -4945,25 +5302,493 @@ async fn at_the_kit_s_tag_the_plugins_call_takes_the_four_options() {
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(
         root_step_calls(&u.calls),
-        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY))
+        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY), REPO_ON)
     );
 }
 
-/// Before the kit's tag the plugins call is never given an upstream
-/// option, which an older plugins slice refuses with 64: leaving the path
-/// for it runs plain plugins.
+/// [`upgraded`] for a factory that did not ask for the adapter upstream:
+/// the settings beside a named listener name neither `adapter_client_cert`
+/// nor `adapter_client_key`, the opt-out of the path (its machine's
+/// `instance.env` ends in `current` when given, after `set` has prepared
+/// the fake). Everything else is [`upgraded`]'s own.
+async fn upgraded_no_pair(
+    from: &str,
+    to: &str,
+    current: Option<&str>,
+    set: impl Fn(&Fake),
+) -> Upgraded {
+    let f = upgradable(from, to);
+    publish(&f, to);
+    set(&f);
+    upgraded_no_pair_on(f, to, current).await
+}
+
+/// [`upgraded_no_pair`] on `f`, whose release of `to` is published already.
+async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let a = d.settings.factories.get_mut("a").unwrap();
+    a.adapter_client_cert = None;
+    a.adapter_client_key = None;
+    *f.words.lock().unwrap() = Some(upstream_open());
+    if let Some(block) = current {
+        runs_on(&f, block);
+    }
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    Upgraded {
+        code,
+        e,
+        envs: pushed_envs(&f),
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        calls: f.calls(),
+        said,
+        d,
+    }
+}
+
+/// The push asks the factory's own settings alone: a factory that names
+/// neither `adapter_client_cert` nor `adapter_client_key` takes nothing of
+/// the upstream, whatever its release or the gateway beside it, and the
+/// App key path is its own. With one of the two named it asked, and the
+/// refusal is by name: the missing part, never some of the four lines and
+/// never a fall back while only half the pair is named.
+#[test]
+fn a_factory_that_names_neither_pair_part_takes_nothing_of_the_upstream() {
+    let mut named = Dirs::release("v2.31.0");
+    beside_a_listener(&mut named, Some("gw.example.org"));
+    {
+        let a = named.settings.factories.get_mut("a").unwrap();
+        a.adapter_client_cert = None;
+        a.adapter_client_key = None;
+    }
+    let a = &named.settings.factories["a"];
+    for release in [kit_tag(), "v2.31.0"] {
+        for words in [upstream_open(), factory_api::kit_words()] {
+            let r = provision::create::upstream_push(&named.settings, a, &words, release);
+            assert!(r.as_ref().is_ok_and(|u| u.is_none()), "{release}: {r:?}");
+        }
+    }
+    // No upstream to give at all, with no gateway and no listener: the
+    // factory that named neither part is asked for nothing either.
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, None);
+    {
+        let a = d.settings.factories.get_mut("a").unwrap();
+        a.adapter_client_cert = None;
+        a.adapter_client_key = None;
+    }
+    d.settings.gateway = None;
+    let a = &d.settings.factories["a"];
+    let r = provision::create::upstream_push(&d.settings, a, &upstream_open(), "v2.31.0");
+    assert!(r.as_ref().is_ok_and(|u| u.is_none()), "{r:?}");
+}
+
+/// One part of the pair named is the factory asking for the path: the push
+/// is refused BY NAME, the missing part named beside the factory's own
+/// name, and no upstream lines are given with it. The mirror case too:
+/// the key without the certificate.
+#[test]
+fn a_factory_that_names_one_part_of_the_pair_is_refused_by_name() {
+    for (half, missing) in [
+        ("adapter_client_cert", "adapter_client_key"),
+        ("adapter_client_key", "adapter_client_cert"),
+    ] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        {
+            let a = d.settings.factories.get_mut("a").unwrap();
+            if half == "adapter_client_cert" {
+                a.adapter_client_key = None;
+            } else {
+                a.adapter_client_cert = None;
+            }
+        }
+        let a = &d.settings.factories["a"];
+        let e = provision::create::upstream_push(&d.settings, a, &upstream_open(), "v2.31.0")
+            .unwrap_err();
+        assert!(e.starts_with("a: "), "{half}: {e}");
+        assert!(
+            e.contains(missing) && e.contains("is not set"),
+            "the refusal names the missing {missing} while only {half} is set: {e}"
+        );
+    }
+}
+
+/// A factory that names both parts of the pair at a release at or past the
+/// kit's keeps today's behavior byte for byte: both pushes of the upgrade
+/// write the four lines, the client's certificate and key go on the
+/// machine as root's, and the root step gives the plugins call the four
+/// options and the repository.
+#[tokio::test]
+async fn a_factory_that_names_both_pair_parts_stays_on_the_path() {
+    let kit = kit_tag();
+    let u = upgraded("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "the release the factory ran does not take the lines: {}",
+        u.envs[0]
+    );
+    assert!(u.envs[1].ends_with(&upstream_block()), "{}", u.envs[1]);
+    assert_eq!(
+        u.envs[1]
+            .lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .count(),
+        4,
+        "{}",
+        u.envs[1]
+    );
+    let certs: Vec<&String> = u
+        .pushed
+        .iter()
+        .map(|(to, _)| to)
+        .filter(|to| to.contains("/etc/tehas/upstream/tehas/client."))
+        .collect();
+    assert_eq!(
+        certs,
+        vec![&CERT.to_owned(), &KEY.to_owned()],
+        "the pair goes on the machine, as root's: {:#?}",
+        u.pushed
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY), REPO_ON)
+    );
+    assert!(!setup_of(&u.calls).contains("--app-"), "{:#?}", u.calls);
+}
+
+/// An upgrade from 2.0, whose `factory.toml` names no pair, to a tag at or
+/// past the kit's keeps the App key: nothing of it is taken away. The
+/// pushes carry no upstream line, setup is given the key as on 2.0, and no
+/// step removes it or the client files from the machine.
+#[tokio::test]
+async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
+    let kit = kit_tag();
+    let u = upgraded_no_pair("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    for env in &u.envs {
+        assert!(
+            !env.contains("TEHAS_ADAPTER_UPSTREAM"),
+            "no upstream line is written: {env}"
+        );
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "setup is given the App key: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        !u.calls.iter().any(|c| {
+            c.contains("rm -f") && (c.contains("github-app.pem ") || c.ends_with("github-app.pem"))
+        }),
+        "the App key itself is never taken away: {:#?}",
+        u.calls
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, " --upstream direct", REPO_ON)
+    );
+}
+
+/// The plugins call of an upgrade to a tag at or past the kit's, for a
+/// factory with no upstream: the call is made once, root's own, with
+/// `--upstream direct` and the factory's repository, and none of the four
+/// options of the path.
+#[tokio::test]
+async fn a_no_upstream_upgrade_takes_the_plugins_call_direct_and_the_repository() {
+    let kit = kit_tag();
+    let u = upgraded_no_pair("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let calls: Vec<&String> = u
+        .calls
+        .iter()
+        .filter(|c| c.contains("bootstrap.sh plugins tehas"))
+        .collect();
+    assert_eq!(calls.len(), 1, "the call is made once: {:#?}", u.calls);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, " --upstream direct", REPO_ON)
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains("--upstream-spki") || c.contains("--upstream-cert")),
+        "none of the four options: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.pushed
+            .iter()
+            .any(|(to, _)| to.contains("/etc/tehas/upstream/")),
+        "no client file is pushed: {:#?}",
+        u.pushed
+    );
+}
+
+/// A factory a previous release moved onto the path, whose machine still
+/// carries the four lines and whose settings no longer name the pair,
+/// comes back whole on its next upgrade: the App key is pushed and given
+/// to setup, the four lines are gone from both pushes, the client's files
+/// are removed from the machine, and the plugins call is made once with
+/// `--upstream direct` and the repository, so the factory takes its drop
+/// ins and socket file out with the unit that names no upstream.
+#[tokio::test]
+async fn a_factory_whose_settings_dropped_the_pair_comes_back_whole_on_its_upgrade() {
+    let block = upstream_block();
+    let u = upgraded_no_pair("v2.30.0", "v2.31.0", Some(&block), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(u.envs.len(), 2, "{:#?}", u.envs);
+    for env in &u.envs {
+        assert!(
+            !env.contains("TEHAS_ADAPTER_UPSTREAM"),
+            "the four lines are gone: {env}"
+        );
+    }
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "setup is given the App key: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        u.pushed
+            .iter()
+            .any(|(to, _)| to.contains("github-app.pem.setup")),
+        "the key is pushed: {:#?}",
+        u.pushed
+    );
+    assert!(
+        u.calls.iter().any(|c| {
+            c.ends_with(": rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key")
+        }),
+        "the client's files are removed: {:#?}",
+        u.calls
+    );
+    let calls: Vec<&String> = u
+        .calls
+        .iter()
+        .filter(|c| c.contains("bootstrap.sh plugins tehas"))
+        .collect();
+    assert_eq!(calls.len(), 1, "the call is made once: {:#?}", u.calls);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of("v2.31.0", " --upstream direct", REPO_ON)
+    );
+    let plugins_at = u
+        .calls
+        .iter()
+        .position(|c| c.contains("bootstrap.sh plugins tehas"))
+        .unwrap();
+    let setup_at = u
+        .calls
+        .iter()
+        .position(|c| c.contains("/bin/tehas setup "))
+        .unwrap();
+    assert!(
+        plugins_at < setup_at,
+        "the setup runs after the one plugins call, so the unit takes its drop ins and socket file out with it: {:#?}",
+        u.calls
+    );
+}
+
+/// An upgrade from 2.0 meets the same demand as the create: its machine
+/// has no adapter-host unit yet to read a repository from, so the
+/// plugins call of a release that takes the option is given the one the
+/// HOST's settings of the factory name, and a factory whose settings
+/// name none is refused with its name, the call unmade
+/// (tehas-app/tehas-industry#2803, the refusal on the upgrade's way too).
+#[tokio::test]
+async fn an_upgrade_refuses_a_factory_that_names_no_repository() {
+    let f = upgradable("v2.0.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    d.settings.factories.get_mut("a").unwrap().repo.clear();
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("a: its settings name no TEHAS_REPO"), "{e}");
+    assert!(
+        e.contains("cannot be given the instance's repository"),
+        "{e}"
+    );
+    assert!(!f.ran("bootstrap.sh plugins"), "no plugins call was made");
+}
+
+/// Before the first release that takes the upstream the plugins call is
+/// never given an upstream option, which an older plugins slice refuses
+/// with 64: leaving the path for it runs plain plugins.
 #[tokio::test]
 async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
     let kit = kit_tag();
     let before = "v2.1.0-alpha.1";
     let u = upgraded(kit, before, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of(before, ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(before, "", ""));
     assert!(
         !u.calls.iter().any(|c| c.contains("--upstream")),
         "{:#?}",
         u.calls
     );
+}
+
+/// The factory ended its upgrade whole: no root step, the App key given to
+/// setup, and the upgrade's drain taken off.
+fn moved_with_no_root_step(u: &Upgraded, case: &str) {
+    assert_eq!(u.code, 0, "{case}: {}", u.e);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        Vec::<String>::new(),
+        "{case}: the release has no plugins part"
+    );
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "{case}: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        u.calls.iter().any(|c| c.contains("limit clear")),
+        "{case}: the factory is undrained: {:#?}",
+        u.calls
+    );
+}
+
+/// A tehas 2.0 release has no `plugins` part, and its `bootstrap.sh` ends a
+/// call of it with 64: the way back from 2.1, and a move within 2.0, run no
+/// root step.
+#[tokio::test]
+async fn a_move_to_a_2_0_release_runs_no_root_step() {
+    for (from, to) in [
+        ("v2.1.0", "v2.0.1"),
+        ("v2.1.0-rc.3", "v2.0.1"),
+        ("v2.1.0-beta.6", "v2.0.1"),
+        ("v2.0.0", "v2.0.1"),
+    ] {
+        let u = upgraded_no_pair(from, to, None, |_| {}).await;
+        moved_with_no_root_step(&u, &format!("{from} to {to}"));
+    }
+}
+
+/// A factory an earlier run moved to 2.0.1 and left drained at the refused
+/// root step: the same upgrade run again finishes it.
+#[tokio::test]
+async fn the_retry_of_a_move_to_2_0_that_stopped_at_the_root_step_finishes_it() {
+    let f = upgradable("v2.0.1", "v2.0.1");
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.1");
+    let u = upgraded_no_pair_on(f, "v2.0.1", None).await;
+    moved_with_no_root_step(&u, "the retry");
+    assert!(
+        u.calls.iter().any(|c| c.contains(&update_cmd("v2.0.1"))),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// The same retry by its whole command: with the tag the first run wrote
+/// committed, `--tag v2.0.1` finishes it, also while a newer release is out.
+#[tokio::test]
+async fn the_retry_with_its_tag_stays_on_2_0_and_finishes_it() {
+    let f = upgradable("v2.0.1", "v2.0.1");
+    let behind = versions("v2.0.1", "v2.1.0", Some(true));
+    f.answer("tehas@a status --json", &[behind]);
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.1");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let d = Dirs::release("v2.0.1");
+    let (r, _) = run_tag(&f, &d, "v2.0.1").await;
+    assert_eq!(outcome(r), (0, String::new()));
+    assert_eq!(root_step_calls(&f.calls()), Vec::<String>::new());
+    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+}
+
+/// Up from 2.0, and from one 2.1 release to a later one, the plugins call
+/// is the one the release the factory moves to takes, whatever the kit's
+/// own tag is.
+#[tokio::test]
+async fn a_move_to_any_release_that_takes_the_upstream_gives_the_direct_option() {
+    for (from, to) in [
+        ("v2.0.1", "v2.1.0"),
+        ("v2.0.1", "v2.1.0-rc.2"),
+        ("v2.1.0-rc.1", "v2.1.0-rc.2"),
+        ("v2.1.0-rc.3", "v2.1.0"),
+        ("v2.1.0", "v2.1.1"),
+    ] {
+        let u = upgraded_no_pair(from, to, None, |_| {}).await;
+        assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
+        assert_eq!(
+            root_step_calls(&u.calls),
+            root_step_of(to, " --upstream direct", REPO_ON),
+            "{from} to {to}"
+        );
+    }
+}
+
+/// A factory that lost its App key to the path gets it back before `tehas
+/// update` from every release that takes the upstream, and not only from
+/// one at or past the vendored kit's tag, which moves with each release
+/// (tehas-app/tehas-industry#2841).
+#[tokio::test]
+async fn the_app_key_goes_up_before_the_update_from_every_release_that_takes_the_upstream() {
+    for (from, to) in [
+        ("v2.1.0-beta.3", "v2.1.0"),
+        ("v2.1.0-beta.6", "v2.1.0"),
+        ("v2.1.0-rc.1", "v2.1.0-rc.3"),
+        ("v2.1.0-rc.2", "v2.1.0"),
+        ("v2.1.0", "v2.1.1"),
+        ("v2.1.0-rc.2", "v2.0.1"),
+    ] {
+        let u = upgraded_with_the_pair_taken_out(
+            from,
+            to,
+            Some(&upstream_block()),
+            |f| update_wants_the_app_key(f, to),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
+    }
+}
+
+/// A factory on the path keeps its four lines in the push before `tehas
+/// update` from every release that takes them. The login's line goes only
+/// to a release that reads it: v2.1.0-beta.3 takes the four and refuses to
+/// load a file with the fifth.
+#[tokio::test]
+async fn on_the_path_the_push_before_the_update_carries_what_the_running_release_takes() {
+    for (from, login) in [
+        ("v2.1.0-beta.3", false),
+        ("v2.1.0-beta.6", true),
+        ("v2.1.0-rc.2", true),
+    ] {
+        let f = upgradable(from, "v2.1.0");
+        publish(&f, "v2.1.0");
+        *f.words.lock().unwrap() = Some(login_open());
+        runs_on(&f, &upstream_block());
+        let mut d = Dirs::release("v2.1.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (0, String::new()), "{from}");
+        let envs = pushed_envs(&f);
+        let block = if login {
+            login_block()
+        } else {
+            upstream_block()
+        };
+        assert!(envs[0].ends_with(&block), "{from}: {}", envs[0]);
+        assert!(envs[1].ends_with(&login_block()), "{from}: {}", envs[1]);
+    }
 }
 
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose
@@ -5107,7 +5932,7 @@ async fn an_upgrade_runs_the_root_step_whichever_way_the_current_link_points() {
         assert_eq!(u.code, 0, "{claims}: {}", u.e);
         assert_eq!(
             root_step_calls(&u.calls),
-            root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+            root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
             "the root step runs whichever way the link points: {claims}"
         );
         assert!(
@@ -5202,7 +6027,7 @@ async fn a_resumed_upgrade_runs_the_update_again_before_the_root_step() {
     );
     assert_eq!(
         root_step_calls(&calls),
-        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY), REPO_ON),
         "the root step ran on the resumed run's own update"
     );
     assert_eq!(f.held("a"), None, "nothing is left drained");
@@ -5536,6 +6361,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
         "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
     ),
     (
+        "entry.rs",
+        "b5f0480a83bd92aa6e8b8e2470bc1c60942db8dcd1fc5770d89119c6fcea79e9",
+    ),
+    (
         "files.rs",
         "e703580e8db7b89e5b138b6c64a0d47e7bebbe860b5089a66908f48bfe35dd2a",
     ),
@@ -5565,7 +6394,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "b76b55f9f193095edd1ce6b094f34aac6f8d396a50c4bdeeac5f642666d881d7",
+        "6e9653b8270ce3b03db0ff4cacbeab64ab6bc748ce7cbfa62b942be95e56bc26",
     ),
     (
         "pages.rs",
@@ -5582,6 +6411,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "push.rs",
         "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
+    ),
+    (
+        "rehearsal.rs",
+        "b15d185c49356aa01f4f1ddcca123686fdb17707d15286cf9905bf982becf448",
     ),
     (
         "release.rs",
@@ -6196,9 +7029,10 @@ async fn on_the_path_an_upgrade_leaves_a_manager_that_holds_the_group_alone() {
 /// the path, with the manager lacking the group, the restart runs.
 #[tokio::test]
 async fn with_no_upstream_named_an_upgrade_asks_nothing_of_the_manager() {
-    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    let to = "v2.1.0-beta.2";
+    let u = upgraded("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     for part in [
         "systemctl is-active",
         "systemctl show -p MainPID",

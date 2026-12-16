@@ -890,10 +890,18 @@ generator's `NOT_PUBLIC` as building.
   (the generator's `NOT_PUBLIC`).
 - The upstream a factory is given for the adapter listener (#1773):
   `[gateway]` `adapter_name` in industry.toml, the host name factories
-  reach the listener by, and `adapter_cert_next`, the absolute path of the
+  reach the listener by, and `adapter_cert_next`, the path of the
   certificate the listener moves to at its next rotation, which is read
   at load, as `adapter_cert` is, for its name, its key type and its pin,
-  while the listener serves `adapter_cert`. The name is checked at load
+  while the listener serves `adapter_cert`. `adapter_cert` and
+  `adapter_cert_next` are named by an absolute path, read as it stands
+  from the host's filesystem, or by a path inside the settings checkout:
+  such a name is read beside the checkout the reader loaded, so every
+  reader of the same settings, a workshop's own clone among them, reads
+  the same tracked certificate from its own copy, and a name that leaves
+  the checkout is refused; `adapter_cert_key` is named by an absolute
+  path alone and no load reads a key, so no settings checkout holds a
+  private key. The name is checked at load
   to the factory's shape (lower case labels of letters, digits and inner
   hyphens, 1 to 253 bytes, never an IP address in any spelling) and is
   set only with `adapter_listen`, whose port may not be `0`;
@@ -927,11 +935,21 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.5 kit's do, so it writes
-  them: with no upstream to give, create and upgrade stop with 78 before
+  list `adapter-upstream` and the factory asked for the path: a factory
+  takes it only where its own `factory.toml` names its adapter client
+  pair, one of `adapter_client_cert` and `adapter_client_key` named
+  means it asked. One of the two named means everything else stands as
+  it was, refused by name when the other half is missing: never half the
+  lines, and never a fall back while the factory asked. A factory that
+  names neither is given no upstream whatever the words and the release,
+  and takes the App key path as on 2.0: the path is still being built,
+  the GitHub plugin cannot yet serve the reads a factory makes to poll,
+  and a factory that has to work names neither. The v2.1.0 kit's do
+  list the word, so it writes them for a factory that asked: with no
+  upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
-  only to a release at or past the vendored kit's tag,
-  which takes it: industry reads no factory's own words for this, so a
+  only to a release that takes it, v2.1.0-beta.3 or later, whatever the
+  vendored kit's tag: industry reads no factory's own words for this, so a
   factory on an older release, or on a tag that is no release, gets
   neither line and keeps the App key path. The pair comes as a block of
   its own after the plugin block and before `TEHAS_MAX_CYCLES`, each
@@ -939,10 +957,11 @@ generator's `NOT_PUBLIC` as building.
   tehas sources the file. `factory create` and the render write it for
   the factory's tag. An upgrade writes it in the push after `tehas
   update` for the tag it moves to, and in the push before the update
-  only when the release the factory runs then is at or past the kit's
-  tag too: an older one stops on it. That push gives back the lines the
-  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed and no
-  upstream to give (no `[gateway]`, no `adapter_listen`, or
+  only when the release the factory runs then is one that takes it
+  too: an older one stops on it. That push gives back the lines the
+  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed, a
+  factory that named its client pair, and no upstream to give (no
+  `[gateway]`, no `adapter_listen`, or
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
@@ -969,7 +988,8 @@ generator's `NOT_PUBLIC` as building.
   `factory upgrade` and the render, and never without them; with
   `adapter-upstream` alone the block stays the four lines under their
   own comment, since a release without the newer word refuses a
-  settings file that sets it. The render, which asks GitHub nothing,
+  settings file that sets it: v2.1.0-beta.3 takes the four and is never
+  given the fifth. The render, which asks GitHub nothing,
   writes a stand-in login of the same form. Industry looks the login up
   from GitHub only for a push that will write the line, before anything
   is touched.
@@ -1024,8 +1044,11 @@ generator's `NOT_PUBLIC` as building.
   the word too).
 - The client certificate and key a factory is given for the adapter
   upstream (#2634), on the path the previous entry names: the vendored
-  kit's words list `adapter-upstream` and the factory's release is at or
-  past the kit's tag. The operator makes them, and industry makes none
+  kit's words list `adapter-upstream`, the factory's release is
+  v2.1.0-beta.3 or later, and the factory asked by naming one of the two
+  settings below: the two settings are the ask itself, and a factory
+  whose `factory.toml` names neither never takes the path and keeps its
+  App key. The operator makes them, and industry makes none
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
@@ -1156,7 +1179,8 @@ generator's `NOT_PUBLIC` as building.
   of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every upgrade from a
-  release runs the root step below, and only after this run's own
+  release, to one whose `bootstrap.sh` has the `plugins` part, runs the
+  root step below, and only after this run's own
   `tehas update` of the tag exited 0: a resumed upgrade runs that
   update again first, and when it fails again the upgrade stops there,
   drained and named by the update, running no step of the release; an
@@ -1175,11 +1199,9 @@ generator's `NOT_PUBLIC` as building.
   the path the installer is given the four options and renders the
   root's unit with them, and off it the installer is given none of the
   four. A release that does not take the upstream is one
-  before the vendored kit's tag, one whose tag does not read as a
-  version, and, while the vendored kit is pinned by a commit and not
-  by a tag, one at any version. Only the first of these has a
-  `bootstrap.sh` that can know none of the four; the others may know
-  them and still be given none. On the path a create
+  before v2.1.0-beta.3, or one whose tag does not read as a version. Only
+  the first of these has a `bootstrap.sh` that can know none of the four;
+  the other may know them and still be given none. On the path a create
   puts on the client files, then runs the installer with the four
   options, then restarts the factory user's systemd manager when the
   machine says it runs, then writes the new
@@ -1232,11 +1254,15 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3, and the vendored kit is v2.1.0-beta.6), and an older
-  one refuses them with `64`, so a release
-  before the vendored kit's tag is never given one: a factory off the
-  path at it, whether it leaves the path or was never on it, gets the
-  plain `bootstrap.sh plugins <user>`, which renders no upstream line.
+  v2.1.0-beta.3, and the vendored kit is v2.1.0), and an older
+  one refuses them with `64`, so a release before it is never given
+  one: a factory off the path at a 2.1 release before it, whether it
+  leaves the path or was never on it, gets the plain `bootstrap.sh
+  plugins <user>`, which renders no upstream line. A release before
+  v2.1.0-alpha.1 has no `plugins` part and ends the call with `64`, so a
+  move to 2.0 runs no root step. What the part of a 2.1 release made
+  stays on the machine: 2.0 reads none of it, and the next move to 2.1
+  takes it up again.
   The work directory is removed whether the step succeeds or
   fails. A failed step, the plugins call among them, puts the previous
   client files back, leaves `instance.env`'s previous four lines, since
@@ -3530,7 +3556,7 @@ Obeya's unit's environment under that name (`key_variable` of
 `install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
-"Obeya from 2.0", step 8). `industry annex apply` asks
+"Obeya from 2.0", step 6). `industry annex apply` asks
 `/annex/obeya/serves` with Obeya's name and key. `GET
 /host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
 until #2103.
@@ -4006,8 +4032,8 @@ the test that reads it (#2584).
 
 ### The ticket wizard is removed
 
-The ticket wizard is an abandoned feature: Obeya files tickets with its
-own chat, through the workshop's person acts and not the wizard's routes,
+The ticket wizard is an abandoned feature: Obeya is to file tickets with
+its own chat once its room has its data (#2586), through the workshop's person acts and not the wizard's routes,
 and holds its own per person limits in `[annex.obeya.limits]`. Industry
 2.1 removes the wizard and its whole surface (#2745), the one exception
 to the add only rule its issue names; the rest of the 2.x surface stays
@@ -4037,8 +4063,8 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 
 - `industry wizard create`, with any arguments, answers `wizard create:
   the ticket wizard was removed in industry 2.1, and there is nothing to
-  create; Obeya files tickets (deploy/README.md, "The ticket wizard from
-  2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
+  create; file tickets on GitHub (deploy/README.md, "The ticket wizard
+  from 2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
   usage.
 - A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` (in
   industry.toml or a factory.toml) loads ignored, nothing in it checked,
@@ -4050,8 +4076,12 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 The factory name `wizard` stays refused, as `concierge` is, while a host
 upgraded from 2.0 may still hold the wizard's container; it is deprecated
 with the leftovers. The bridge address the wizard had stays held, so
-Obeya's does not move. The next `init --units-only` of an upgrade takes
-`/usr/local/bin/industry-wizard` away with its `.prev`.
+Obeya's does not move. A release of 2.1 still carries an
+`industry-wizard`, a stub that says the wizard is gone and exits 1, since
+the upgrade of 2.0 installs that name from the release (#2868). No host
+keeps it: the `init --units-only` of an upgrade takes
+`/usr/local/bin/industry-wizard` away, and its `.prev` goes with the first
+`init --units-only` after the upgrade, as a rollback needs it until then.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |

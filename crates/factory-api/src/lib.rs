@@ -193,7 +193,7 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// never the live factory's `tehas api`: the vendored kit's do, at the
 /// tag its PIN names. The listener comes from the host's `[gateway]`, a factory
 /// names no upstream of its own, and the lines go only to a factory on
-/// a release at or past the kit's tag. It is
+/// a release that takes them, v2.1.0-beta.3 or later. It is
 /// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
 /// whose words lack it is managed on the App key path.
 pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
