@@ -1,0 +1,34 @@
+tag = "v2.0.0"
+pool = "main"
+size = "small"
+priority = "high"
+wip = 3
+public = false
+
+[alerts]
+pause_after = "1h"
+freeze_after = "off"
+
+[budget]
+tokens_per_month = 400000000
+
+[models]
+default = "qwen3.8-flash-next"
+developer = "qwen3.8-flash-next"
+adversarial_developer = "qwen3.8-flash-next"
+code_review_specialist = "qwen3.8-flash-next"
+explore = "qwen3.8-flash-next"
+ops = "qwen3.8-flash-next"
+
+[release]
+files = ["Cargo.toml"]
+pattern = 'version = "{version}"'
+roll = "off"
+
+[remanufacture]
+depth = 2
+
+[workshop]
+annexes = ["obeya"]
+milestones = "industry"
+tickets = "managed"
