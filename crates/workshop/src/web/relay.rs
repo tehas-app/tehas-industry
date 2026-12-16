@@ -535,6 +535,8 @@ mod tests {
         auth: Arc<Auth>,
         cookie: String,
         heard: Heard,
+        /// The rig's folder, which goes when the rig does.
+        _dir: testing::TestDir,
     }
 
     /// The workshop with the sign-in, the annex served at [`PINNED`] and
@@ -543,7 +545,6 @@ mod tests {
         let d = testing::TestDir::new("workshop-relay");
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let views = d.path().join("views");
-        std::mem::forget(d);
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
         let auth = Arc::new(Auth::new(auth::Sites {
@@ -578,6 +579,7 @@ mod tests {
             auth,
             cookie: format!("{}={id}", auth::COOKIE),
             heard,
+            _dir: d,
         }
     }
 
