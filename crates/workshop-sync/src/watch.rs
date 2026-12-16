@@ -628,13 +628,40 @@ pub async fn keep_pull_token(
     refused_forever(&sites, &dir, &scrub, &want, every).await;
 }
 
+/// What the refused keeper last said, so a refusal that stands is said
+/// once and not on every pass. The queue's [`Notice`] says a hold or an
+/// outage once each way, but a plain refusal is one an operator must act
+/// on, so it repeats; the standing refusal of the cut mint is no fault to
+/// act on but the shape of the world until the mint comes back. So the
+/// keeper remembers what stands and says it once, through the same
+/// `Notice`, until the answer changes.
+#[derive(Debug, Default)]
+struct Said {
+    notice: Notice,
+    stood: Option<String>,
+}
+
+impl Said {
+    /// The line to print for a pass that answered `why`: none while the
+    /// same answer stands already said, one line when it first stands or
+    /// when a different answer stands in its place.
+    fn pass(&mut self, why: &str) -> Option<String> {
+        if self.stood.as_deref() == Some(why) {
+            return None;
+        }
+        self.stood = Some(why.to_owned());
+        self.notice.failed(why)
+    }
+}
+
 /// One keeper, refused: the loop the keepers share. Each check of `dir` is
 /// [`token_once`]'s refusal, said once while it stands (the queue's
-/// `Notice`, the same one the sync says its holds with) rather than on
-/// every check; a check that ever answered a token would say that too, and
-/// `dir` is left alone either way.
+/// `Notice`, the same one the sync says its holds with, remembered by
+/// [`Said`] so a standing refusal is not said again on every check); a
+/// check that ever answered a token would say that too, once, and `dir`
+/// is left alone either way.
 async fn refused_forever(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
-    let mut notice = Notice::default();
+    let mut said = Said::default();
     loop {
         let why = match token_once(sites, dir, scrub, want) {
             Ok(_) => format!(
@@ -643,8 +670,8 @@ async fn refused_forever(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want,
             ),
             Err(why) => why,
         };
-        if let Some(said) = notice.failed(&why) {
-            eprintln!("industry-workshop: {said}");
+        if let Some(line) = said.pass(&why) {
+            eprintln!("industry-workshop: {line}");
         }
         tokio::time::sleep(every).await;
     }
@@ -1063,5 +1090,39 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             }
         }
         tokio::time::sleep(SCRATCH_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cadence of the refused keepers: a refusal that stands is said
+    /// once, not on every check; a different answer that stands is said
+    /// once when it takes the place; the first answer is said again when
+    /// it stands again. This is the law of the cut mint's once said
+    /// refusal, pinned so a passing fix cannot make the keepers shout.
+    #[test]
+    fn the_refused_keeper_says_its_standing_refusal_once() {
+        let want = Want::Pull {
+            repo: "acme/settings".to_owned(),
+        };
+        let refusal = refused(&want);
+        let mut said = Said::default();
+        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
+        for _ in 0..64 {
+            assert_eq!(
+                said.pass(&refusal),
+                None,
+                "the standing refusal was said again",
+            );
+        }
+        let fault = "a token reached the watch where it must mint none".to_owned();
+        assert_eq!(said.pass(&fault).as_deref(), Some(fault.as_str()));
+        for _ in 0..8 {
+            assert_eq!(said.pass(&fault), None, "the standing fault was said again");
+        }
+        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
+        assert_eq!(said.pass(&refusal), None);
     }
 }
