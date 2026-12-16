@@ -27,8 +27,3 @@ api/versions.lock # 6 lock file
 vendor/ # 6 the vendored tehas tree as pulled
 api/surface-2.0.txt # 6 earlier surface
 api/surface-2.1.txt # 6 earlier surface
-
-# The gate keeps its own records in this folder: the list above and the
-# count record beside it name what they count, so they stand here too.
-.tehas/no-github.allow # the list itself
-.tehas/riphub-count.max # the count record itself
