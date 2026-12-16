@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::app::epoch_of;
-use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of, mark_of};
-pub use github_client::{agent_scope, split_repo};
+pub use github_client::agent_scope;
+use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of};
 use queue::Mark as PullMark;
+use queue::epoch_of;
+pub use queue::split_repo;
 use queue::ticket::{self, Hold, Said};
 use queue::{BlockedLink, Held, Linked, Note, Says, held_by, last_marker, links};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
@@ -35,7 +36,7 @@ use tehas_ports::{
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
 
-use queue::ticket::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
+use queue::ticket::{EPIC, READY, RUNNING};
 
 /// How many of a ticket's newest notes the queue reads: the dispatcher
 /// reads the newest marker among an issue's last 100 comments, so the same
@@ -226,9 +227,9 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
     .await
 }
 
-/// A failed read in a plain clause for the log and the tab: never GitHub's
-/// words. A spent budget and an outage read as `github_client::limit`'s, so
-/// a loop's `Notice` says each once.
+/// A failed read in a plain clause for the log and the tab: never the
+/// product's words. A spent budget and an outage read as `queue`'s words,
+/// so a loop's `queue::Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
     format!("{what}: {}", outcome_clause(o, Speaker::Operator))
 }
@@ -266,10 +267,8 @@ impl Speaker {
 pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
     let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => {
-            github_client::limit::spent_named(speaker.host_s(), until.secs())
-        }
-        Outcome::Unavailable { .. } => github_client::limit::unreachable_named(host),
+        Outcome::Spent { until, .. } => queue::spent_named(speaker.host_s(), until.secs()),
+        Outcome::Unavailable { .. } => queue::unreachable_named(host),
         Outcome::SignedOut => format!("{host} no longer takes the App's token"),
         Outcome::Forbidden => format!("{host} does not allow it"),
         Outcome::NotFound => format!("{host} has no such project"),
@@ -296,23 +295,15 @@ fn is_open(item: &WorkItem) -> bool {
     item.ticket.digest.state == TicketState::Open
 }
 
-/// The labels of a set of marks, by name, as the adapter's words spell
-/// them; a mark with no word is left out.
-fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
-    marks
+/// The labels of a ticket, by name.
+pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
+    item.ticket
+        .digest
+        .marks
         .iter()
         .map(label_of)
         .filter(|l| !l.is_empty())
         .collect()
-}
-
-/// The labels of a ticket, by name.
-pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
-    labels_of_marks(&item.ticket.digest.marks)
-}
-
-fn carries(item: &WorkItem, label: &str) -> bool {
-    item.ticket.digest.marks.contains(&mark_of(label))
 }
 
 /// How many events of `kind` a ticket's history holds.
@@ -431,17 +422,11 @@ pub fn parts(epic: &WorkItem) -> Vec<u64> {
 /// poll has written it.
 fn stuck_pull(item: &WorkItem) -> Option<u64> {
     let n = number(item)?;
-    let labels = labels_of(item);
-    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
     item.changes
         .items
         .iter()
         .filter(|c| queue::issue_of(c.head.as_str()) == Some(n))
-        .find(|c| {
-            let theirs = labels_of_marks(&c.marks);
-            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            queue::mark(&issue, &pull) == PullMark::Halt
-        })
+        .find(|c| queue::mark_of(&item.ticket.digest.marks, &c.marks) == PullMark::Halt)
         .map(|c| c.no.get())
 }
 
@@ -595,10 +580,12 @@ pub fn state_live(
     if in_review {
         return State::InReview;
     }
-    if carries(item, RUNNING) && live.is_none_or(|l| l.runs(item, number)) {
+    if marks.contains(&Mark::State(tehas_ports::State::Running))
+        && live.is_none_or(|l| l.runs(item, number))
+    {
         return State::Running;
     }
-    if carries(item, PLANNING) {
+    if marks.contains(&Mark::State(tehas_ports::State::Planning)) {
         return State::Planning;
     }
     // As the dispatcher reads it, links before the mark: a link to an open
@@ -608,7 +595,7 @@ pub fn state_live(
     // The mark holds, and only a marker tehas counts says on what. Without
     // one, tehas holds the ticket all the same.
     let mut marker_says = None;
-    if carries(item, BLOCKED) {
+    if marks.contains(&Mark::Act(tehas_ports::Act::Block)) {
         match held_by(&notes(item), &item.ticket.markers, markers) {
             Held::Unnamed(why) => marker_says = Some(State::Unnamed(why)),
             // tehas holds it, and it waits on a person to mend the marker,
@@ -650,7 +637,7 @@ pub fn has_sub_issues(item: &WorkItem) -> bool {
 /// [`queue::to_label`]. A history either of whose windows may be cut
 /// is not whole.
 pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
-    let epic = mark_of(EPIC);
+    let epic = Mark::Epic;
     let events = item
         .ticket
         .history
@@ -660,7 +647,7 @@ pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
         .count();
     queue::Read {
         title: &item.ticket.digest.title,
-        labelled: carries(item, EPIC),
+        labelled: item.ticket.digest.marks.contains(&epic),
         events,
         whole: !history_cut(item),
     }
@@ -678,7 +665,7 @@ pub fn epic_to_label(item: &WorkItem) -> bool {
 /// other. A ticket being marked is an epic already, so none of its parts
 /// starts on its own in the sync that writes the mark.
 pub fn is_epic(item: &WorkItem) -> bool {
-    has_sub_issues(item) || carries(item, EPIC) || epic_to_label(item)
+    has_sub_issues(item) || item.ticket.digest.marks.contains(&Mark::Epic) || epic_to_label(item)
 }
 
 /// The queue's view of a factory's open tickets. An epic is an open ticket
@@ -760,7 +747,7 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let refreshing = mark_of(REFRESHING);
+            let refreshing = Mark::State(tehas_ports::State::Refreshing);
             let pr = i
                 .changes
                 .items
@@ -803,14 +790,13 @@ pub fn refreshes_asked(view: &mut View, items: &[WorkItem], asked: &BTreeSet<u64
 /// changes' say ([`PullMark::Wip`]): for the overlap hold, which `state`
 /// alone misses on a ticket in review.
 fn cycle_works(item: &WorkItem) -> bool {
-    let labels = labels_of(item);
-    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    carries(item, RUNNING)
-        || item.changes.items.iter().any(|c| {
-            let theirs = labels_of_marks(&c.marks);
-            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            queue::mark(&issue, &pull) == PullMark::Wip
-        })
+    let marks = &item.ticket.digest.marks;
+    marks.contains(&Mark::State(tehas_ports::State::Running))
+        || item
+            .changes
+            .items
+            .iter()
+            .any(|c| queue::mark_of(marks, &c.marks) == PullMark::Wip)
 }
 
 /// The open target a ticket is in: its title, due time and the milestone
@@ -1446,7 +1432,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     let all = numbers.clone();
     let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
-        let epic = mark_of(EPIC);
+        let epic = Mark::Epic;
         // The one mark this pass writes is made sure of first (Decided
         // 127), never the project's whole set; a mark that cannot be made
         // sure of is still put on, and its own answer says what failed.
