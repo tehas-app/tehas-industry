@@ -4,6 +4,7 @@
 
 mod a2ui;
 mod config_check;
+mod from_2_1;
 mod guides;
 mod interface;
 mod openapi;

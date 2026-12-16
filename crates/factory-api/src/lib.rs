@@ -1546,6 +1546,20 @@ pub fn start_args(issue: u64) -> Option<Vec<String>> {
         .then(|| vec!["start".to_owned(), issue.to_string(), "--json".to_owned()])
 }
 
+/// The arguments after `tehas` for `tehas status --repo <settings> --state
+/// <state>`: ask the loop of a settings tree how its parts stand on the
+/// state folder it keeps. The upgrade check runs it on the signed release
+/// it brought along, and adds `--json` for the program's reading.
+pub fn status_args(repo: &str, state: &str) -> Vec<String> {
+    vec![
+        "status".to_owned(),
+        "--repo".to_owned(),
+        repo.to_owned(),
+        "--state".to_owned(),
+        state.to_owned(),
+    ]
+}
+
 /// What `tehas start <issue> --json` printed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Start {
