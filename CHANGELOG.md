@@ -4,6 +4,24 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.4 (2026-12-16)
+
+The fourth alpha of the 2.2 line: the seam crate holds its rows, its sites and a host for tests, the caller half is vendored with the adapter pinned, the release fetches leave the host and the provision side, and the package token minting leaves the industry end onto the seam. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.4`), since `latest` never points at a pre-release.
+
+### Changes since v2.2.0-alpha.3
+
+- The caller half vendored, the adapter pinned (tehas-app/tehas-industry#3006)
+- The retired working branch name goes out of current prose (tehas-app/tehas-industry#3007)
+- The host and the provision side stop fetching releases (tehas-app/tehas-industry#2985)
+- The provision manifest tests read the pin in both its forms (tehas-app/tehas-industry#3010)
+- The seam crate gains its rows, its sites and a host for tests, and the folder check skips the recipe copy the vendored adapter writes (tehas-app/tehas-industry#3013)
+- The code host reads move onto the seam for the workshop, the file issue and the loop (tehas-app/tehas-industry#3017, tehas-app/tehas-industry#3018, tehas-app/tehas-industry#3020, tehas-app/tehas-industry#3021)
+- The om and millwright reads ride the seam, the package token minting leaving the industry end (tehas-app/tehas-industry#3024)
+
+### Known in this alpha
+
+- Two om laws stand red on the red list of the line under the cut comment, the marker refusal returning with tehas-app/tehas-industry#2920; the release-read laws named by tehas-app/tehas-industry#2985 stand red until their units bring them onto the seam's test host.
+
 ## v2.2.0-alpha.3 (2026-12-16)
 
 The third alpha of the 2.2 line: the GitHub work keeps leaving the core and lives in the GitHub plugin instead. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.3`), since `latest` never points at a pre-release.
