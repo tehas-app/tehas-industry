@@ -2155,9 +2155,7 @@ pub struct UpgradeFiles {
 pub enum MachineTake<'a> {
     /// The four lines the machine carries now, byte for byte, pushed
     /// exactly as they were.
-    FourLines {
-        lines: &'a [String; 4],
-    },
+    FourLines { lines: &'a [String; 4] },
     /// The key of the App its settings name, for the factory whose pushed
     /// copy names no upstream while the release it runs took the adapter
     /// upstream's path: its `tehas update` reads that copy and wants the

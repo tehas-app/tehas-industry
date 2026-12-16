@@ -392,78 +392,6 @@ fn the_render_writes_what_provision_pushes() {
     assert_eq!(files(&dir), before, "the checkout is only read");
 }
 
-/// A factory moved onto a release past the vendored kit's, beside the
-/// named listener: its client certificate and key, the p256 fixture's, are
-/// copied beside the tree and pinned in its `factory.toml`, as a push on
-/// the upstream path reads and checks them (#2634).
-fn past_the_kit(dir: &testing::TestDir, instance: &str, factory: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let keys = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../settings/tests/fixtures/adapter-upstream/keys");
-    let read = |ext: &str| std::fs::read(keys.join(format!("p256.{ext}"))).unwrap();
-    let spki = String::from_utf8(read("spki")).unwrap().trim().to_owned();
-    let client = dir.join(instance).join("client");
-    std::fs::create_dir_all(&client).unwrap();
-    let cert = client.join("client.pem");
-    let key = client.join("client.key");
-    std::fs::write(&cert, read("pem")).unwrap();
-    std::fs::write(&key, read("key")).unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let toml = dir
-        .join(instance)
-        .join("factories")
-        .join(factory)
-        .join("factory.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(
-        &toml,
-        format!(
-            "{}adapter_spki = [\"{spki}\"]\nadapter_client_cert = \"{}\"\nadapter_client_key = \"{}\"\n",
-            text.replace("tag = \"v2.0.0-rc.1\"", "tag = \"v2.31.0\""),
-            cert.display(),
-            key.display()
-        ),
-    )
-    .unwrap();
-}
-
-/// The vendored kit is the one whose words open the upstream and the
-/// login's line: the render of a factory past the kit opens the block to
-/// its five lines, the login the command's stand-in under the comment
-/// that names it. The closed path, four lines and no login line
-/// anywhere, is held by the render's own laws in src/config_check.rs,
-/// which open and close the word by hand.
-#[test]
-fn the_render_of_a_factory_past_the_kit_writes_the_five_lines_and_the_stand_in() {
-    let dir = checkout(&["example-org"]);
-    past_the_kit(&dir, "example-org", "web");
-    let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let out = scratch.join("render");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
-    assert!(!checked.failed, "{:#?}", checked.lines);
-    let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
-    assert!(
-        env.contains(
-            "# Set by industry: the gateway's adapter listener, its pins, \
-             the client certificate and the login its tokens act as.\n\
-             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"
-        ),
-        "{env}"
-    );
-    assert!(
-        env.contains("TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n"),
-        "{env}"
-    );
-    assert!(
-        env.contains("TEHAS_BOT_LOGIN=\"industry-app-stand-in[bot]\"\n"),
-        "{env}"
-    );
-    assert!(
-        env.ends_with("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"),
-        "{env}"
-    );
-}
-
 #[test]
 fn nothing_is_rendered_for_an_instance_that_fails() {
     let dir = checkout(&["broken", "example-org"]);
@@ -565,35 +493,6 @@ fn a_render_inside_the_settings_is_refused() {
     ]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out_dir.join("web/instance.env").is_file());
-}
-
-/// A factory with an app of its own acts as it, and trusts industry's app
-/// as its millwright: the render writes a stand-in for industry's login,
-/// which provision asks GitHub for and the render cannot.
-#[test]
-fn a_factory_with_its_own_app_is_rendered_with_a_stand_in_millwright() {
-    let dir = checkout(&["example-org"]);
-    let toml = dir.join("example-org/factories/web/factory.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(
-        &toml,
-        format!("{text}\n[github]\napp_id = 77\nslug = \"example-web-app\"\n"),
-    )
-    .unwrap();
-    let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let out = scratch.join("render");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
-    assert!(!checked.failed, "{:#?}", checked.lines);
-    let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
-    assert!(
-        env.ends_with(
-            "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
-             # Set by industry: its millwright, industry's app.\n\
-             TEHAS_MILLWRIGHT_APP=industry-app-stand-in[bot]\n\
-             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
-        ),
-        "{env}"
-    );
 }
 
 /// The staging directory each instance is written through is gone after

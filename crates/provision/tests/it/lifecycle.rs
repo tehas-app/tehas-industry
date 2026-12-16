@@ -29,6 +29,8 @@ use tehas_ports::fake::{FakeSite, World};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
+const OWN_APP_ID: u64 = 77;
+
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     Output {
         status: Some(status),
@@ -5758,36 +5760,6 @@ async fn the_app_key_goes_up_before_the_update_from_every_release_that_takes_the
         )
         .await;
         assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
-    }
-}
-
-/// A factory on the path keeps its four lines in the push before `tehas
-/// update` from every release that takes them. The login's line goes only
-/// to a release that reads it: v2.1.0-beta.3 takes the four and refuses to
-/// load a file with the fifth.
-#[tokio::test]
-async fn on_the_path_the_push_before_the_update_carries_what_the_running_release_takes() {
-    for (from, login) in [
-        ("v2.1.0-beta.3", false),
-        ("v2.1.0-beta.6", true),
-        ("v2.1.0-rc.2", true),
-    ] {
-        let f = upgradable(from, "v2.1.0");
-        publish(&f, "v2.1.0");
-        *f.words.lock().unwrap() = Some(login_open());
-        runs_on(&f, &upstream_block());
-        let mut d = Dirs::release("v2.1.0");
-        beside_a_listener(&mut d, Some("gw.example.org"));
-        let (r, _) = run_upgrade(&f, &d).await;
-        assert_eq!(outcome(r), (0, String::new()), "{from}");
-        let envs = pushed_envs(&f);
-        let block = if login {
-            login_block()
-        } else {
-            upstream_block()
-        };
-        assert!(envs[0].ends_with(&block), "{from}: {}", envs[0]);
-        assert!(envs[1].ends_with(&login_block()), "{from}: {}", envs[1]);
     }
 }
 

@@ -6083,15 +6083,6 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     );
 }
 
-/// The vendored kit's words with the adapter upstream's word opened and
-/// the word that loads the login's line opened with it: at the kit's pin
-/// the kit lists both words, so these are the kit's own words.
-fn login_open() -> Vec<&'static str> {
-    let mut words = upstream_open();
-    words.push(ADAPTER_UPSTREAM_LOGIN);
-    words
-}
-
 /// The install's own gate on the root step: an upgrade install asked to
 /// run the step when this very run saw no `tehas update` of the tag exit
 /// 0 refuses by name and touches nothing. The upgrade path brings the
@@ -6414,13 +6405,6 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
                 || c.contains("mktemp -d /root/tehas-plugins.")),
             "the create runs no plugins root step: {calls:#?}"
         );
-        // No push writes the login's line, so the kit's own words ask no
-        // login either.
-        assert!(
-            fake.logins.borrow().is_empty(),
-            "no login asked: {:?}",
-            fake.logins.borrow()
-        );
     }
 }
 
@@ -6619,22 +6603,20 @@ fn a_create_refuses_a_hand_written_upstream_line_by_name() {
 /// A factory's own instance.env that sets the login line, the fifth of
 /// the adapter upstream's block and industry's to write, stops a create
 /// before anything is asked or pushed, naming the line and never its
-/// value, with the words closed and with the login's word open beside the
-/// upstream's.
+/// value, with the words closed; the login's word of the kit opens no
+/// line any more, the read of the App fact behind it being cut.
 #[test]
 fn a_create_refuses_a_hand_written_bot_login_line_by_name() {
-    for words in [Some(closed_words()), Some(login_open())] {
-        let d = Dirs::new();
-        let env = d.repo.join("factories/acme-web/instance.env");
-        std::fs::write(&env, format!("{ENV}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
-        let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), words);
-        assert_eq!(
-            r.unwrap_err(),
-            format!("{}: TEHAS_BOT_LOGIN {BOT_LOGIN_REFUSED}", env.display())
-        );
-        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
-        assert!(fake.pushed().is_empty(), "nothing pushed");
-    }
+    let d = Dirs::new();
+    let env = d.repo.join("factories/acme-web/instance.env");
+    std::fs::write(&env, format!("{ENV}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed_words()));
+    assert_eq!(
+        r.unwrap_err(),
+        format!("{}: TEHAS_BOT_LOGIN {BOT_LOGIN_REFUSED}", env.display())
+    );
+    assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+    assert!(fake.pushed().is_empty(), "nothing pushed");
 }
 
 // --- The adapter upstream's client certificate and key (#2634) --------------
