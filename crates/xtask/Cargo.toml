@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `web` names the pages' scripts and styles by hash and checks the scripts' types, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -22,7 +22,6 @@ tar.workspace = true
 # upgrade hold a factory's tag to, so config-check holds it to the same.
 provision = { path = "../provision" }
 settings = { path = "../settings" }
-site = { path = "../site" }
 # The oracle's built-pages fixture (`oracle-fixture`, #2095): the workshop's
 # own router, served in process and seeded with a sample world. Dev-only:
 # xtask ships nothing, and no route here is reachable outside the fixture.
@@ -47,6 +46,8 @@ workshop-sync = { path = "../workshop-sync" }
 # refuses any retrieval.
 jsonschema = { version = "0.64.0", default-features = false }
 testing = { path = "../testing", features = ["schema"] }
+# The pin of the Interface, read in Cargo.toml and Cargo.lock.
+toml.workspace = true
 # The reader's own parser, for the factory's catalog document (#2189).
 a2ui.workspace = true
 

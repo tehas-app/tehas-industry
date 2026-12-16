@@ -1,2 +1,6 @@
+# A local checkout of the Interface in place of its tag, while a page is
+# changed (docs/pages.md). Git ignores that file, and most checkouts have none.
+include = [{ path = "interface.toml", optional = true }]
+
 [alias]
 xtask = "run --quiet --package xtask --"

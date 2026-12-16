@@ -766,3 +766,43 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         "{err}"
     );
 }
+
+/// The names the vendored theme gives its tokens: `--good`, `--font` and so on.
+fn theme_tokens(css: &str) -> std::collections::BTreeSet<String> {
+    css.lines()
+        .filter_map(|l| l.trim_start().strip_prefix("--"))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+#[test]
+fn no_theme_token_or_font_file_is_a_copy() {
+    let fun = read_folder(&root().join("vendor/tehas/host/fun")).unwrap();
+    let theme = String::from_utf8(fun["theme-beesknees26.css"].clone()).unwrap();
+    let tokens = theme_tokens(&theme);
+    assert!(
+        tokens.contains("good") && tokens.contains("font"),
+        "{tokens:?}"
+    );
+    let crates = read_folder(&root().join("crates")).unwrap();
+    for (path, bytes) in &crates {
+        for (name, original) in &fun {
+            assert!(bytes != original, "crates/{path} is a copy of {name}");
+        }
+        for ext in [".woff2", ".woff", ".ttf", ".otf"] {
+            assert!(
+                !path.ends_with(ext),
+                "crates/{path}: fonts come from the pull step"
+            );
+        }
+        if path.ends_with(".css") || path.ends_with(".html") {
+            let text = String::from_utf8_lossy(bytes);
+            let own: Vec<String> = theme_tokens(&text)
+                .into_iter()
+                .filter(|t| tokens.contains(t))
+                .collect();
+            assert!(own.is_empty(), "crates/{path} sets the theme's {own:?}");
+        }
+    }
+}

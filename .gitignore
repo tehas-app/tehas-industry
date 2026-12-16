@@ -1,4 +1,6 @@
 /target/
+# A local checkout of the Interface in place of its tag (docs/pages.md).
+/.cargo/interface.toml
 .pi/work-state/
 .pi/permissions.json
 .pi/decisions.json

@@ -26,8 +26,11 @@ cd prototype/oracle && npm ci && npm test
 ```
 
 runs the scenarios in `oracle/scenarios.js` on the prototype, headless, in
-jsdom. Each is designed in the prototype only for now: the built run comes
-with the fixture mode (#2095).
+jsdom. `npm run test:built` runs them on the pages industry serves:
+`cargo xtask oracle-fixture` serves the workshop's own router with a sample
+world, and the scripts it runs are the Interface's, from the folder of the
+crate that fixture was built with (`docs/pages.md`). A scenario designed in
+the prototype only says why.
 
 `oracle/kit/` is the oracle kit, vendored byte for byte from
 tehas-standard's `tools/oracle` at

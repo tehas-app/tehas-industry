@@ -6,7 +6,6 @@ use xtask::quick::{BUILD, Executable, Tests, executables, package_name, tests_fo
 
 fn package(dir: &str) -> Option<String> {
     match dir {
-        "web-kit" => Some("web-kit".into()),
         "workshop" => Some("workshop".into()),
         "settings" => Some("settings".into()),
         _ => None,
@@ -26,7 +25,7 @@ fn a_change_in_crates_tests_those_crates_once_each() {
     let changed = paths(&[
         "crates/workshop/src/lib.rs",
         "crates/settings/tests/it/settings.rs",
-        "crates/workshop/assets/chat.js",
+        "crates/workshop/src/ui.rs",
     ]);
     assert_eq!(
         tests_for(&changed, package),
@@ -56,6 +55,25 @@ fn a_change_outside_one_crate_runs_every_test() {
     ] {
         let changed = paths(&["crates/workshop/src/lib.rs", outside]);
         assert_eq!(tests_for(&changed, package), Tests::All, "{outside}");
+    }
+}
+
+/// A page is drawn by the Interface's crates through one module, so either
+/// moving may move a page: the frozen pages run for both.
+#[test]
+fn a_new_interface_and_its_seam_run_the_frozen_pages() {
+    let root = xtask::root();
+    let seam = "crates/workshop/src/ui.rs";
+    assert!(root.join(seam).is_file());
+    assert_eq!(
+        tests_for(&paths(&[seam]), |dir| xtask::quick::package_of(&root, dir)),
+        packages(&["workshop"])
+    );
+    let its = std::fs::read_to_string(root.join("crates/workshop/tests/it/main.rs")).unwrap();
+    assert!(its.lines().any(|l| l == "mod pages_frozen;"));
+
+    for pin in [&["Cargo.toml", "Cargo.lock"][..], &["Cargo.lock"]] {
+        assert_eq!(tests_for(&paths(pin), package), Tests::All, "{pin:?}");
     }
 }
 

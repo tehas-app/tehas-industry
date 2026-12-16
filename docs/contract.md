@@ -630,8 +630,8 @@ whatever uses it.
   `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
   runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
-  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
-  `INDUSTRY_TEST_BROWSER`, `INDUSTRY_VERSION`.
+  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`,
+  `INDUSTRY_VERSION`.
 - tehas's labels industry writes (`tehas:ready`, `tehas:blocked` and the
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and

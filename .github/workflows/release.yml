@@ -89,6 +89,14 @@ jobs:
           echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
+      - name: the tag of the Interface that Cargo.lock is held to
+        run: |
+          # A --locked build fetches the commit Cargo.lock names and not the
+          # tag, so crates/xtask/tests/it/interface.rs could not compare the
+          # two. This fetches the tag and changes no file. With the variable
+          # set, not knowing the tag's commit fails the gate.
+          cargo update -p tehas-interface-pages --dry-run
+          echo "INDUSTRY_TEST_PIN=1" >> "$GITHUB_ENV"
       - name: node at the pinned version
         env:
           # The version and sha256 that vendor/tehas/host/versions.env
@@ -96,8 +104,9 @@ jobs:
           NODE_VERSION: 26.15.0
           NODE_SHA256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
         run: |
-          # Kept between runs, like the browser. On the PATH, so the page
-          # scripts' Node tests run: under CI a missing node fails them.
+          # Kept between runs, like the cargo build. On the PATH, so the
+          # test that runs a script in Node runs: under CI a missing node
+          # fails it.
           # The host's runners share the cache: a node is unpacked in a
           # folder of its own, run, and only then moved into place, so a
           # cancelled run leaves no half a node there and two first runs

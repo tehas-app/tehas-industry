@@ -7,8 +7,8 @@
 // would in a browser: the chat's islands on #app[data-start], the ticket
 // on #ticket[data-factory], the milestones' loader on main.milestones, the
 // landing's panels on #usage. The scripts are the very files the build
-// serves: the ones named by the served page, imported from the tree the
-// pages' hashed names are written from (`cargo xtask web`), never copies.
+// serves, never copies: they are the Interface's (tehas-app/tehas-interface),
+// and the fixture says where the crate it was built with keeps them on disk.
 //
 // The pages have no client-side router: a link is a link. So this glue
 // gives the window what a browser gives it: a click on an anchor fetches
@@ -21,8 +21,26 @@
 // where the fixture serves it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { realpathSync } from "node:fs";
+import { register } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const ASSETS = new URL("../../crates/workshop/assets/", import.meta.url).href;
+// Where the pages' scripts are, as a file URL that ends in "/": asked of the
+// fixture once in a run, and kept on the process's global object for the
+// reason the boot count below is. The Interface's repository lies outside
+// this one, so the kit's hook (kit/fresh.js) does not mark what its modules
+// import; fresh-pages.js does, for that repository's root. Node names a
+// module by its real path, so the root is the real one too.
+const SCRIPTS = Symbol.for("tehas-industry.oracle.scripts");
+const scripts = (ask, origin) => (globalThis[SCRIPTS] ||= (async () => {
+  const r = await ask(origin + "/__oracle/scripts");
+  if (!r.ok) throw new Error("the fixture does not say where the pages' scripts are: " + r.status);
+  const { dir } = await r.json();
+  const href = pathToFileURL(realpathSync(dir) + path.sep).href;
+  register("./fresh-pages.js", import.meta.url, { data: { root: new URL("../../../", href).href } });
+  return href;
+})());
 
 // The boot epochs count across the whole run, never per page. The module
 // registry lives as long as the run, while this module is itself loaded
@@ -38,7 +56,7 @@ const ASSETS = new URL("../../crates/workshop/assets/", import.meta.url).href;
 // load makes them.
 const EPOCH = Symbol.for("tehas-industry.oracle.boot-epoch");
 const nextBoot = () => (globalThis[EPOCH] = (globalThis[EPOCH] || 0) + 1);
-const freshly = (name, bootNo) => ASSETS + name + "?oracle-page=boot-" + bootNo;
+const freshly = (dir, name, bootNo) => dir + name + "?oracle-page=boot-" + bootNo;
 
 /**
  * Start the islands of the served document, and keep the page moving:
@@ -155,7 +173,9 @@ export function start(o) {
   const once = async (name) => {
     if (loaded.has(name)) return;
     loaded.add(name);
-    await import(freshly(name, bootNo));
+    const no = bootNo;
+    const dir = await scripts(baseFetch, w.location.origin);
+    await import(freshly(dir, name, no));
   };
 
   /** Boot the islands the served document asks for, as its script tags would. */
@@ -165,8 +185,7 @@ export function start(o) {
       // chat.js boots itself on this mark, reading `fetch`, storage, the
       // location and the clocks from the window: hand it those first.
       w.sessionStorage || (w.sessionStorage = memoryStore());
-      loaded.add("chat.js");
-      await import(freshly("chat.js", bootNo));
+      await once("chat.js");
     }
     if (has("#ticket[data-factory]")) await once("ticket.js");
     if (has("main.milestones")) await once("milestones.js");

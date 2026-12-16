@@ -1,8 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a free port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! `*.test.html` pages in a headless browser and of the page scripts' Node
-//! tests, and the reading of a directory's files for a pure crate. With
+//! scripts' Node tests, and the reading of a directory's files for a pure
+//! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
 //! plain server that answers each path what the test gives it. One of each,
 //! so a test of any crate stands them in the same way. The fake GitHub is
@@ -22,7 +22,6 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
-pub mod browser;
 pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;
