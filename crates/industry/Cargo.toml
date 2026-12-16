@@ -46,9 +46,6 @@ tokio.workspace = true
 # The seam: the site of each repository from the rows file, the pass bridge.
 port-site = { path = "../port-site" }
 github-client = { path = "../github-client" }
-# The seam: the blocking runner, the caller names, and the sites of the
-# rows file (om's intake and the millwright's batch run).
-port-site = { path = "../port-site" }
 tehas-ports.workspace = true
 sha2.workspace = true
 # The open of a lock already there with no link followed and no wait on
