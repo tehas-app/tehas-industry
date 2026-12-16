@@ -6570,6 +6570,11 @@ const UPSTREAM_LINES: [(&str, &str); 4] = [
 const UPSTREAM_REFUSED: &str =
     "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
 
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str = "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
 /// A factory's own instance.env that sets any of the adapter upstream's
 /// names stops a create before anything is asked or pushed, naming the
 /// line and never its value, with the word closed or open.
@@ -6594,18 +6599,18 @@ fn a_create_refuses_a_hand_written_upstream_line_by_name() {
 /// A factory's own instance.env that sets the login line, the fifth of
 /// the adapter upstream's block and industry's to write, stops a create
 /// before anything is asked or pushed, naming the line and never its
-/// value. The refusal stands with the settings guard that reads the
-/// factory's own text, whatever words the kit opens.
+/// value, with the words closed; the login's word of the kit opens no
+/// line any more, the read of the App fact behind it being cut.
 #[test]
 fn a_create_refuses_a_hand_written_bot_login_line_by_name() {
     let d = Dirs::new();
     let env = d.repo.join("factories/acme-web/instance.env");
     std::fs::write(&env, format!("{ENV}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(closed_words()));
-    let e = r.unwrap_err();
-    assert!(e.contains("TEHAS_BOT_LOGIN is industry's to write"), "{e}");
-    assert!(e.contains("take it out"), "{e}");
-    assert!(!e.contains("hand[bot]"), "{e}");
+    assert_eq!(
+        r.unwrap_err(),
+        format!("{}: TEHAS_BOT_LOGIN {BOT_LOGIN_REFUSED}", env.display())
+    );
     assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
     assert!(fake.pushed().is_empty(), "nothing pushed");
 }
