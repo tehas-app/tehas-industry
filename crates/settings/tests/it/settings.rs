@@ -5727,8 +5727,8 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
 
 /// One state of deploy/README.md, "Obeya from 2.0", as a settings
 /// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
-/// industry.toml's flag, acme-api off by its own), `out` as the
-/// upgrade's carry leaves it, `on-2.1` after the guide's step 2, and
+/// industry.toml's flag, acme-api off by its own), `out` as the guide's
+/// step 1 leaves it, `on-2.1` after the guide's step 2, and
 /// `off` a 2.0 host with Obeya off everywhere and `[obeya]` kept. The
 /// gate's hop step holds the same trees to the released 2.0 program.
 fn hop(state: &str) -> PathBuf {
@@ -5739,10 +5739,10 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
 /// 2.1 refuses both with the sentences that name the guide, so a tree
-/// that still holds 2.0's names is told where to read, before the carry
-/// or after it. The two
-/// files' lines are named in the one run (#2443): acme-api holds its own
-/// 2.0 flag in both states, and its sentence comes beside the others.
+/// that still holds 2.0's names is told where to read whenever 2.1 is
+/// given it. The two files' lines are named in the one run
+/// (#2443): acme-api holds its own 2.0 flag in both states, and its
+/// sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
@@ -5793,10 +5793,10 @@ fn the_refusals_name_a_heading_of_the_deploy_guide() {
     }
 }
 
-/// The form the upgrade carries to, with 2.0's names out: 2.1 loads the
-/// settings as they are, Obeya off, no annex listed for any factory. So
-/// the copy 2.0's program hands over passes the new release's check, and
-/// a rollback to 2.0 reads the carried checkout too.
+/// The form the guide's step 1 leaves, with 2.0's names taken out by
+/// hand: 2.1 loads the settings as they are, Obeya off, no annex listed
+/// for any factory. So the copy 2.0's program hands over passes the new
+/// release's check, and a rollback to 2.0 reads the checkout too.
 #[test]
 fn obeya_taken_out_loads_with_obeya_off() {
     let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
