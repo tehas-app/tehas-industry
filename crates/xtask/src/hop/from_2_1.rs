@@ -823,9 +823,12 @@ impl Browser {
                 return Err(format!("{host}{path} names no script and no style"));
             }
             for name in named {
-                if !files.contains_key(&name) {
-                    let file = self.get(host, &name, false).await?;
-                    files.insert(name, (file.shape.status, file.body));
+                match files.entry(name) {
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        let file = self.get(host, e.key(), false).await?;
+                        e.insert((file.shape.status, file.body));
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {}
                 }
             }
         }
