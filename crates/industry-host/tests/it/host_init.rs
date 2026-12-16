@@ -771,7 +771,7 @@ fn elevate_annex_runs_as_root_with_millwrights_layer_when_there() {
 fn elevate_runs_the_command_under_a_stop_supervisor() {
     let l = Layout::system();
     let line = elevate(&l, &l.settings(), &["upgrade".into(), "acme-web".into()]).join(" ");
-    assert!(line.contains("/bin/sh -c"), "{line}");
+    assert!(line.contains("-- /bin/sh -c"), "{line}");
     assert!(
         line.contains("trap 'exit 143' HUP INT PIPE TERM"),
         "a stop signal must end the run as stopped: {line}"
@@ -831,6 +831,41 @@ fn a_stopped_run_says_it_was_stopped_and_how_to_continue() {
     assert_eq!(
         stopped_host("workshop create"),
         "the run was stopped by a termination signal: run sudo industry workshop create again"
+    );
+    let tagged = stopped_factory(&[
+        "upgrade".into(),
+        "acme".into(),
+        "--tag".into(),
+        "v9.0.0".into(),
+    ]);
+    assert_eq!(
+        tagged,
+        "the run was stopped by a termination signal: the factory stays drained; \
+         run sudo industry factory upgrade acme --tag v9.0.0 again",
+        "the hint names the whole command the person ran, flags and all: {tagged}"
+    );
+}
+
+/// The guarded line keeps the option terminator before the guard: without
+/// it, words of the unit could be taken for the guarded command, and the
+/// guard would guard the wrong thing (tehas-app/tehas-industry#2942).
+#[test]
+fn the_guarded_line_keeps_its_option_terminator() {
+    let l = Layout::system();
+    let factory = elevate(&l, &l.settings(), &["upgrade".into(), "acme-web".into()]).join(" ");
+    assert!(
+        factory.contains("-- /bin/sh -c"),
+        "the terminator sits before the guard: {factory}"
+    );
+    let workshop = elevate_workshop(&l, &l.settings(), false).join(" ");
+    assert!(
+        workshop.contains("-- /bin/sh -c"),
+        "the root line keeps it too: {workshop}"
+    );
+    let annex = elevate_annex(&l, &l.settings(), true, Some("obeya")).join(" ");
+    assert!(
+        annex.contains("-- /bin/sh -c"),
+        "as does the annex line: {annex}"
     );
 }
 

@@ -588,15 +588,14 @@ pub fn end(code: Option<i32>) -> End {
 /// factory drained, and says so (#2942). `rest` is what
 /// [`elevate`] was given.
 pub fn stopped_factory(rest: &[String]) -> String {
-    let op = rest.first().map(String::as_str).unwrap_or("factory");
-    let project = rest.get(1).map(|p| format!(" {p}")).unwrap_or_default();
-    let left = if op == "upgrade" {
+    let left = if rest.first().map(String::as_str) == Some("upgrade") {
         "the factory stays drained; "
     } else {
         ""
     };
     format!(
-        "the run was stopped by a termination signal: {left}run sudo industry factory {op}{project} again"
+        "the run was stopped by a termination signal: {left}run sudo industry factory {} again",
+        rest.join(" ")
     )
 }
 
