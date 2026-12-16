@@ -1734,3 +1734,4 @@ fn prepare_labels<R	#2817
 fn app_login(&self	#2817
 \bbot_login_of\b	#2817
 \bADAPTER_UPSTREAM_LOGIN\b	#2817
+Operator::new	#2897

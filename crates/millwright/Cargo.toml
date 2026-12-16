@@ -23,6 +23,7 @@ bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
+port-site = { path = "../port-site" }
 net = { path = "../net" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
