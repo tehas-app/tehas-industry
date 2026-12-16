@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkedPath, endOf, install, relayOf, sseReader } from "../assets/shell-relay.wire.js";
+import { RELOAD_EVENT, checkedPath, endOf, install, relayOf, sseReader } from "../assets/shell-relay.wire.js";
 
 // A stand-in for the landing site: each call is kept, and `answer` gives
 // the Response for it.
@@ -314,4 +314,64 @@ test("install hands each framed annex view a relay and nothing else: no session,
     assert.ok(!/session|key|cookie|authorization/i.test(h), h);
   }
   assert.equal(sent.headers["x-industry-relay"], "call");
+});
+
+// A stand-in for a page with one framed view of `annex` at `src`: the
+// element's reload press as tehas v2.1.0 makes it (a cancelable event that
+// bubbles to the page; uncancelled, the frame is built again at the `src`
+// the element has), and a page load that draws the `src` the server names
+// now.
+function pageWith(annex, src, servedNow) {
+  const listeners = [];
+  const el = {
+    attrs: { "data-annex": annex, src },
+    getAttribute: (n) => el.attrs[n] ?? null,
+    relay: null,
+    framed: [src],
+  };
+  const doc = {
+    querySelectorAll: (sel) => (sel === "tehas-plugin-view" ? [el] : []),
+    addEventListener: (type, fn) => listeners.push([type, fn]),
+  };
+  const loads = [];
+  const reload = () => {
+    loads.push(servedNow);
+    el.attrs.src = servedNow;
+    el.framed.push(servedNow);
+  };
+  const press = () => {
+    let cancelled = false;
+    const e = { type: RELOAD_EVENT, target: el, preventDefault: () => (cancelled = true) };
+    for (const [type, fn] of listeners) if (type === RELOAD_EVENT) fn(e);
+    if (!cancelled) el.framed.push(el.attrs.src);
+    return cancelled;
+  };
+  return { el, doc, loads, reload, press };
+}
+
+test("a reload press reaches the version served now, not the one the view was framed from", async () => {
+  const old = "https://obeya-view.example.org/_v/0123456789abcdef/plugin/room/dist/view/index.html";
+  const now = "https://obeya-view.example.org/_v/fedcba9876543210/plugin/room/dist/view/index.html";
+  // Without the relay's hand, the element frames the old version again.
+  const bare = pageWith("obeya", old, now);
+  assert.equal(bare.press(), false);
+  assert.deepEqual(bare.el.framed, [old, old]);
+  // With it, the press loads the page again, which frames the new version.
+  const p = pageWith("obeya", old, now);
+  const f = fakeFetch(() => json(200, {}));
+  await install(p.doc, { fetch: f.fetch, defined: async () => {}, reload: p.reload });
+  assert.equal(p.press(), true);
+  assert.deepEqual(p.loads, [now]);
+  assert.deepEqual(p.el.framed, [old, now]);
+  assert.equal(f.calls.length, 0);
+});
+
+test("a reload press of a view that names no annex is left to the element", async () => {
+  const src = "https://x.example.org/_v/1/plugin/x/dist/view/index.html";
+  for (const annex of [null, "Not An Annex"]) {
+    const p = pageWith(annex, src, "https://x.example.org/_v/2/plugin/x/dist/view/index.html");
+    await install(p.doc, { fetch: fakeFetch(() => json(200, {})).fetch, defined: async () => {}, reload: p.reload });
+    assert.equal(p.press(), false);
+    assert.deepEqual(p.loads, []);
+  }
 });

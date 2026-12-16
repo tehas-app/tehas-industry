@@ -15,7 +15,9 @@
 // come back in the `x-industry-relay` header as an end's word: `refused`,
 // `down`, `reload` (the annex does not serve the framed version) or
 // `failed`. Any other answer is the annex's, passed on as its status and
-// body.
+// body. A `reload` draws the element's note; its press loads the page
+// again, which frames the version the view site serves now, never the old
+// one again.
 
 // The route the landing site relays on, before the annex's name.
 const ROUTE = "/relay/";
@@ -305,14 +307,42 @@ export function relayOf(annex, fetch) {
   return Object.freeze({ request, subscribe });
 }
 
+// The event the element fires when its reload note is pressed, by the
+// element of tehas v2.1.0: a page that cancels it sets the next `src`.
+export const RELOAD_EVENT = "tehas-plugin-view:reload";
+
+/**
+ * Takes over the reload press of each framed annex view of the page. A view
+ * ends `reload` when the view site no longer serves the version it was
+ * framed from, after an apply. The element would build the frame again at
+ * the same `src`, that old version, and the relay would end the next call
+ * `reload` again, for good. The page is drawn with the `src` of the version
+ * served now, so the relay cancels the element's own rebuild and loads the
+ * page again. A view of no annex is left to the element.
+ * @param {{ addEventListener?: (type: string, listener: (e: { target: unknown, preventDefault: () => void }) => void) => void }} doc
+ * @param {() => void} reload
+ */
+export function takeReload(doc, reload) {
+  if (typeof doc.addEventListener !== "function") return;
+  doc.addEventListener(RELOAD_EVENT, (e) => {
+    const el = /** @type {{ getAttribute?: (name: string) => string | null } | null} */ (e.target);
+    const annex = typeof el?.getAttribute === "function" ? el.getAttribute("data-annex") : null;
+    if (typeof annex !== "string" || !ANNEX.test(annex)) return;
+    e.preventDefault();
+    reload();
+  });
+}
+
 /**
  * Gives each `<tehas-plugin-view>` of the page that names its annex in
  * `data-annex` the relay of that annex, once the element is defined, so the
- * element's own field does not take the place of the relay set before.
- * @param {{ querySelectorAll: (selector: string) => Iterable<{ getAttribute: (name: string) => string | null, relay: unknown }> }} doc
- * @param {{ fetch: Fetch, defined?: () => Promise<unknown> }} with_
+ * element's own field does not take the place of the relay set before, and
+ * takes over their reload press ([`takeReload`]).
+ * @param {{ querySelectorAll: (selector: string) => Iterable<{ getAttribute: (name: string) => string | null, relay: unknown }>, addEventListener?: (type: string, listener: (e: { target: unknown, preventDefault: () => void }) => void) => void }} doc
+ * @param {{ fetch: Fetch, defined?: () => Promise<unknown>, reload?: () => void }} with_
  */
 export async function install(doc, with_) {
+  takeReload(doc, with_.reload ?? (() => location.reload()));
   const defined = with_.defined ?? (() => customElements.whenDefined("tehas-plugin-view"));
   await defined();
   for (const el of doc.querySelectorAll("tehas-plugin-view")) {
