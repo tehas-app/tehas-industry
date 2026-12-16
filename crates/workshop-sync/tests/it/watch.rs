@@ -19,12 +19,7 @@ use workshop_sync::{Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, wr
 
 use crate::support::{self, Hubbed};
 
-use github_client::fake;
 use testing::fake_mcp;
-
-/// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
-/// not its signature.
-const FAKE_PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 const FACTORY: &str = "acme-web";
 /// Workshop's App login as the settings name it; GitHub's events name it
@@ -1039,141 +1034,43 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
     );
 }
 
-// --- pi's gh token ---
+// --- the workshop's tokens ---------------------------------------------------
 
-/// The App's sites of the fake, one per repository, as the workshop builds
-/// them on its program: what the token keepers mint through (I4 slice 20a).
-fn app_sites(fake: &fake::Fake) -> workshop_sync::SiteOf {
-    let api = fake.url.clone();
-    Arc::new(move |repo: &str| {
-        github_client::ports::app_site(
-            "industry-test",
-            repo,
-            github_client::app::App {
-                id: 1,
-                pem: FAKE_PEM.to_owned(),
-            },
-            Some(&api),
-            None,
-        )
+/// Sites that must never be reached: the cut mint built its request on a
+/// site, so a watch that still minted would reach for one here.
+fn no_sites() -> workshop_sync::SiteOf {
+    Arc::new(|repo| -> Result<Arc<dyn Site>, String> {
+        panic!("the watch reached for the site of {repo} to mint through")
     })
 }
 
-/// Waits until the fake has minted `n` tokens.
-async fn minted(fake: &fake::Fake, n: u32) {
-    for _ in 0..200 {
-        if fake.mints() >= n {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("fewer than {n} tokens were minted: {:?}", fake.requests());
-}
-
-#[tokio::test]
-async fn chat_agent_token_is_scoped() {
-    // One check, awaited: no timer and no abort to race the write.
-    let fake = fake::start(fake::Script::default());
+/// The mint of the workshop's own token is cut: every check of a `gh`
+/// directory is a plain refusal in the want's own words, with nothing
+/// written and no site reached. pi's gh holds no agent token over the
+/// factories, and the settings pull no files token.
+#[test]
+fn the_watch_refuses_to_mint_the_workshops_own_token() {
     let d = dir();
-    let want = workshop_sync::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
-    let t = workshop_sync::token_once(
-        &app_sites(&fake),
-        &d.path().join("gh"),
-        &Known::default(),
-        &want,
-        "",
-    )
-    .await
-    .unwrap();
-    assert_eq!(t, fake::TOKEN);
-    let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    assert_eq!(bodies, vec![(77, want.json())]);
-    // The scoped token is what pi's gh holds.
-    let hosts = std::fs::read_to_string(d.path().join("gh/hosts.yml")).unwrap();
-    assert!(hosts.contains(fake::TOKEN), "{hosts}");
-}
-
-#[tokio::test]
-async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
-    let fake = fake::start(fake::Script::default());
-    let d = dir();
-    let sites = app_sites(&fake);
+    let sites = no_sites();
     let scrub = Known::default();
-    let want = workshop_sync::pi_want(&["acme/acme-web".into()]).unwrap();
-    workshop_sync::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
-        .await
-        .unwrap();
+    let want = workshop_sync::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
+    let err = workshop_sync::token_once(&sites, &d.path().join("gh"), &scrub, &want).unwrap_err();
+    assert!(err.contains("mints no agent token"), "{err}");
+    assert!(err.contains("acme/acme-web"), "{err}");
+    assert!(!d.path().join("gh").join("hosts.yml").exists());
     let want = workshop_sync::pull_want("acme/industry-settings").unwrap();
-    workshop_sync::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want, "")
-        .await
-        .unwrap();
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    // pi's directory has the agents' token over the factory alone; the
-    // pull's reads the settings repository and nothing else.
-    assert_eq!(
-        bodies,
-        vec![
-            (
-                77,
-                github_client::app::Scope::agents(&["acme-web".to_owned()]).json()
-            ),
-            (
-                77,
-                json!({"repositories": ["industry-settings"],
-                       "permissions": {"contents": "read"}})
-            ),
-        ]
-    );
-    for sub in ["gh", "pull-gh"] {
-        let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
-        assert!(hosts.contains(fake::TOKEN), "{sub}: {hosts}");
-    }
+    let err =
+        workshop_sync::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want).unwrap_err();
+    assert!(err.contains("mints no files token"), "{err}");
+    assert!(err.contains("acme/industry-settings"), "{err}");
+    assert!(!d.path().join("pull-gh").join("hosts.yml").exists());
+}
+
+/// The want's words are said before anything else is asked of a name, so a
+/// name that is not a repository is refused by the want itself.
+#[test]
+fn pull_want_refuses_a_name_that_is_not_a_repository() {
     assert!(workshop_sync::pull_want("not a repo").is_err());
-}
-
-#[tokio::test]
-async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
-    // A repository of another owner is another installation, which a scope
-    // naming it here would be refused for.
-    let fake = fake::start(fake::Script::default());
-    let d = dir();
-    let task = tokio::spawn(workshop_sync::keep_token(
-        app_sites(&fake),
-        d.path().join("gh"),
-        Known::default(),
-        vec!["acme/acme-web".into(), "other-owner/x".into()],
-        Duration::from_millis(10),
-    ));
-    minted(&fake, 1).await;
-    task.abort();
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
-    assert_eq!(bodies[0], (77, want));
-}
-
-#[tokio::test]
-async fn keep_token_refreshes_the_scoped_token() {
-    // A token that is past its time is minted again, with the same scope:
-    // never an unscoped one, which pi's gh must not hold.
-    let fake = fake::start(fake::Script {
-        expires_at: "2000-01-01T00:00:00Z".into(),
-        ..Default::default()
-    });
-    let d = dir();
-    let task = tokio::spawn(workshop_sync::keep_token(
-        app_sites(&fake),
-        d.path().join("gh"),
-        Known::default(),
-        vec!["acme/acme-web".into()],
-        Duration::from_millis(10),
-    ));
-    minted(&fake, 3).await;
-    task.abort();
-    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    assert!(bodies.len() >= 3, "{bodies:?}");
-    assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
 }
 
 // --- GitHub's rate limit ---
