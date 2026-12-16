@@ -79,10 +79,9 @@ pub const FIELDS_HISTORY: [(HappenedKind, Window); 2] = [
 pub const OPEN_MAX: u32 = 2000;
 
 /// The age callers hand to [`open_work`]: the floor between syncs and a
-/// minute more, as the kept reads of the built in client once allowed (the
-/// lead's ruling 6 of slice 18). The seam keeps nothing, so the number
-/// asks nothing of a read; it stands until those callers hold sites of
-/// their own.
+/// minute more, as the lead's ruling 6 of slice 18 gave the kept reads.
+/// The seam keeps nothing, so it asks nothing of a read; it stands until
+/// those callers hold sites of their own.
 pub const OPEN_REUSE: i64 = 180;
 
 /// Who the queue reads and writes as: the factory's account, whole, as the
@@ -108,9 +107,9 @@ pub fn open_bound() -> Bound {
     Bound::new(OPEN_MAX).unwrap_or(tehas_ports::ALL_MAX)
 }
 
-/// A factory's queue on tehas's ports: the site its tickets are read and
-/// written through, and whether the site knows the App's bot account
-/// (`me`). The seam keeps no reads: every ask is a read.
+/// A factory's queue on tehas's ports: the site its tickets are read
+/// and written through, and whether the site knows the App's bot
+/// account (`me`). The seam keeps no reads: every ask is a read.
 #[derive(Clone)]
 pub struct QueueSite {
     pub site: Arc<dyn Site>,
@@ -196,12 +195,11 @@ impl fmt::Debug for QueueSite {
     }
 }
 
-/// The open work of `q`'s project as the queue asks it, on the seam's
-/// pass: one pass of `blocking` under `WORKSHOP_SYNC`. Nothing is kept, so
-/// every ask is a read of its own, paid for whole. With it, when its read
-/// began, in Unix seconds, so what is shown from it is dated by the read.
-/// `_max_age` stands for the callers that took a kept read of the sync's
-/// before: it asks nothing of this read.
+/// The open work of `q`'s project as the queue asks it: one pass of
+/// `blocking` under `WORKSHOP_SYNC`. Nothing is kept, so every ask is a
+/// read of its own, paid for whole. With it, when its read began, in Unix
+/// seconds, so what is shown from it is dated by the read. `_max_age`
+/// stands for the callers of the kept read: it asks nothing of this one.
 pub async fn open_work(q: &QueueSite, _max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
     let asked = net::now();
     blocking(&q.site, WORKSHOP_SYNC, move |h| {
@@ -999,8 +997,8 @@ pub struct SyncReport {
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
     /// When the read of `work` began, in Unix seconds: the time of the
-    /// read itself, so the queue's `generatedAt` and `age` are the read's,
-    /// not the sync's.
+    /// read, so the queue's `generatedAt` and `age` are the read's, not
+    /// the sync's.
     pub read_at: i64,
 }
 

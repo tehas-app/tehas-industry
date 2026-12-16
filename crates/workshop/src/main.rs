@@ -843,9 +843,8 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         workshop_sync::github::Me::unread()
     };
     // Each queue reads and writes through the workshop's own site of its
-    // repository, on the seam's pass: the same site the workshop's tokens
-    // are minted through, so one outage or spent pool is said once. The
-    // seam keeps no reads, so a sync asks its own.
+    // repository: the same site its tokens are minted through. The seam
+    // keeps no reads, so a sync asks its own.
     let mut queues = BTreeMap::new();
     for f in &r.factories {
         match sites_of(&f.c.repo) {

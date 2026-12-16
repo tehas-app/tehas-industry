@@ -1259,8 +1259,7 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
 
 /// The milestones read the epics through the factory's queue site (I4
 /// slices 18 and 19): the pass's view holds the epics of the open tickets.
-/// The seam keeps no reads, so the milestones' pass asks a read of its
-/// own, as the sync asks its own.
+/// The seam keeps no reads, so each pass asks a read of its own.
 #[tokio::test]
 async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
