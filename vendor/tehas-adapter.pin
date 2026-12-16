@@ -1,0 +1,15 @@
+# The adapter host industry runs on a machine, taken from the tehas
+# release its tag line names, after that release's signature was
+# checked with the vendored release key. Written by
+# `cargo xtask tehas adapter <tag>`. The file lines are the members of
+# that release's signed tarball; the shapes line is the hash of the
+# vendored world files beside this folder, so the vendored caller's
+# half and the pinned program are always moved together. Never edit
+# this file by hand: run the step with the new tag.
+tag v2.2.0-alpha.2
+release 3e8a67a5319d62c8fb8540758949ca67c3aa83f443ca5f1f0dc99323727c03c7 tehas-v2.2.0-alpha.2-linux-x86_64.tar.gz
+file b5a82c8cdbe1c795776639eb905f8d4c7e304d958db052e93e8db932e6a650b3 libexec/tehas-adapter
+file 1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74 libexec/adapter/adapter.wasm
+file cc147782bc01dcc963123e3d45ee919d71071fc79800bdc3750515901f5f10ad libexec/adapter/dist/routes.json
+file a6ffbd46d5dc788d36729e5ffa9990bf0db418e373e3c77f5d76cfc30904a719 libexec/adapter/dist/operations.json
+shapes 0321f52483b4897154b85cbbddfa3149899bb1853502fc3d50c7df8db379a223

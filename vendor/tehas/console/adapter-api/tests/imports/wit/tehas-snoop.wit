@@ -1,0 +1,8 @@
+// A foreign interface inside the tehas namespace, so the check cannot pass
+// by name prefix alone (tests/laws/imports.rs).
+
+package tehas:snoop@0.1.0;
+
+interface peek {
+  ask: func(n: u32) -> u32;
+}

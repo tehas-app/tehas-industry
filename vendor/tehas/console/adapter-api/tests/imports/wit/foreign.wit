@@ -1,0 +1,51 @@
+// The worlds of `tests/laws/imports.rs`: the forwarding probe (Kind::Foreign)
+// built against each, so its imports are the site plus the interfaces the
+// world names, each one the host does not allow (operator, part 10.2: no
+// WASI, clocks and random included).
+
+package probe:foreign@0.0.0;
+
+/// The three WASI asks a component's own build may make: randomness, the
+/// clocks, and poll. Time and randomness are call input (10.2).
+world with-wasi {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import wasi:random/random@0.2.4;
+  import wasi:clocks/wall-clock@0.2.4;
+  import wasi:io/poll@0.2.4;
+}
+
+/// A file: the adapter has none (10.2: no files).
+world with-filesystem {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import wasi:filesystem/types@0.2.4;
+}
+
+/// A socket: the network lives in the host (10.5).
+world with-sockets {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import wasi:sockets/udp@0.2.4;
+}
+
+/// A terminal: the adapter runs none (10.5).
+world with-cli {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import wasi:cli/stdout@0.2.4;
+}
+
+/// wasi:io's byte streams: bytes the host has not gated.
+world with-io-streams {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import wasi:io/streams@0.2.4;
+}
+
+/// Another tehas world's function: the namespace alone is no warrant.
+world with-snoop {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+  import tehas:snoop/peek@0.1.0;
+}

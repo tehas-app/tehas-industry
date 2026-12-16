@@ -1,17 +1,20 @@
 //! The vendored folder is exactly what `cargo xtask tehas pull` wrote: the
 //! gate fails when a file in it differs from the tag its manifest names, or
 //! one was added or removed by hand. `cargo xtask tehas check` pulls the tag
-//! again to show the manifest itself is the release's.
+//! again to show the manifest itself is the release's. The adapter pin beside
+//! the folder holds the released program to the world the folder speaks: the
+//! gate fails when its shapes line is the hash of any other bytes.
 
 use std::collections::BTreeMap;
 
 use queue::milestone::release_tag;
 use testing::TestDir;
 use xtask::{
-    Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin,
-    RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_pin, kit_pin_refused, on_branch, pin_refused, pull_kit,
-    read_folder, root, sha256_hex, tag_commit, take_commit, untar, verify_front, verify_release,
+    ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL,
+    MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES, TEHAS_BRANCH, VENDOR, adapter_pin_refused,
+    check_folder, check_kit, check_mode, differences, from_release, from_source, front_pin,
+    is_world_file, kit_pin_refused, on_branch, pin_refused, pull_kit, read_folder, root,
+    sha256_hex, shapes_hash, tag_commit, take_commit, untar, verify_front, verify_release,
     with_kit, without_kit,
 };
 
@@ -32,7 +35,15 @@ fn the_vendored_folder_matches_its_manifest() {
     }
     let pin = std::fs::read_to_string(root().join(VENDOR).join(PIN)).unwrap();
     assert_eq!(pin, manifest.name());
-    for want in ["api/status.busy.json", "api/host-bridge.full.json", KEY] {
+    for want in [
+        "api/status.busy.json",
+        "api/host-bridge.full.json",
+        KEY,
+        "console/adapter-api/Cargo.toml",
+        "console/adapter-api/src/lib.rs",
+        "console/adapter-api/src/caller.rs",
+        "console/adapter-api/src/words.rs",
+    ] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
 }
@@ -172,6 +183,13 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("console/ports/Cargo.toml"));
     assert!(from_source("console/ports/src/fake/world.rs"));
     assert!(!from_source("console/ports/"));
+    assert!(from_source("console/adapter-api/Cargo.toml"));
+    assert!(from_source("console/adapter-api/build.rs"));
+    assert!(from_source("console/adapter-api/src/words.rs"));
+    assert!(from_source("console/adapter-api/tests/caller_laws.rs"));
+    assert!(!from_source("console/adapter-api/"));
+    assert!(!from_source("console/adapter-api-x/src/lib.rs"));
+    assert!(!from_source("console/adapter/src/host.rs"));
     assert!(!from_source("console/core/src/lib.rs"));
     assert!(from_source("console/ops/src/update/release.rs"));
     assert!(from_source("console/ops/src/update/mod.rs"));
@@ -695,6 +713,18 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     source.insert("console/ports/Cargo.toml".into(), b"[package]".to_vec());
     source.insert("console/ports/src/lib.rs".into(), b"//! ports".to_vec());
     source.insert(
+        "console/adapter-api/Cargo.toml".into(),
+        b"[package]".to_vec(),
+    );
+    source.insert(
+        "console/adapter-api/src/lib.rs".into(),
+        b"//! the adapter's world".to_vec(),
+    );
+    source.insert(
+        "console/adapter-api/src/caller.rs".into(),
+        b"// caller".to_vec(),
+    );
+    source.insert(
         "console/ops/src/update/release.rs".into(),
         b"//! release".to_vec(),
     );
@@ -715,6 +745,7 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     assert!(!files.contains_key("LICENSE.md"));
     assert_eq!(files["LICENSE"], b"Apache License");
     assert_eq!(files["NOTICE"], b"tehas");
+    assert_eq!(files["console/adapter-api/src/caller.rs"], b"// caller");
     assert_eq!(files.len(), source.len() - 2);
     assert!(differences(&m, &files).is_empty());
 
@@ -740,6 +771,17 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     no_ports.remove("console/ports/src/lib.rs");
     let err = take_commit(&at, &source_of(&top, &no_ports), &key).unwrap_err();
     assert!(err.ends_with("has no console/ports/src/lib.rs"), "{err}");
+    // The caller's half is what industry links: a source whose adapter's
+    // api crate has no manifest or lib is refused by those names.
+    for want in [
+        "console/adapter-api/Cargo.toml",
+        "console/adapter-api/src/lib.rs",
+    ] {
+        let mut no_adapter = source.clone();
+        no_adapter.remove(want);
+        let err = take_commit(&at, &source_of(&top, &no_adapter), &key).unwrap_err();
+        assert!(err.ends_with(&format!("has no {want}")), "{err}");
+    }
     // The update module's release.rs is what the same-tag law reads: a
     // source without it is refused by that name.
     let mut no_update = source.clone();
@@ -765,4 +807,235 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         err.contains("a release key other than the trusted one"),
         "{err}"
     );
+}
+
+/// The four members of a release's adapter package, as bytes named by path.
+fn members() -> BTreeMap<String, Vec<u8>> {
+    ADAPTER_MEMBERS
+        .iter()
+        .map(|p| ((*p).to_owned(), p.as_bytes().to_vec()))
+        .collect()
+}
+
+/// A vendored folder with a world: the four WIT files and the shape record,
+/// and three files that are not the world: one beside it, one deeper, and
+/// one that reads like the shapes but is not.
+fn world() -> BTreeMap<String, Vec<u8>> {
+    [
+        ("api/adapter/adapter.wit".to_owned(), b"wit a".to_vec()),
+        ("api/adapter/blobs.wit".to_owned(), b"wit b".to_vec()),
+        ("api/adapter/http.wit".to_owned(), b"wit h".to_vec()),
+        ("api/adapter/log.wit".to_owned(), b"wit l".to_vec()),
+        (
+            "api/adapter/shapes-2.0.0.txt".to_owned(),
+            b"shapes".to_vec(),
+        ),
+        (
+            "api/adapter/component.pin".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        (
+            "api/adapter/deep/other.wit".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        (
+            "api/adapter/shapes.json".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        ("api/adapter-routes.sample.json".to_owned(), b"{}".to_vec()),
+    ]
+    .into()
+}
+
+#[test]
+fn the_world_is_the_wit_and_the_shapes_directly_below_it() {
+    for take in [
+        "api/adapter/adapter.wit",
+        "api/adapter/blobs.wit",
+        "api/adapter/http.wit",
+        "api/adapter/log.wit",
+        "api/adapter/shapes-2.0.0.txt",
+        "api/adapter/shapes-2.1.0-beta.3.txt",
+    ] {
+        assert!(is_world_file(take), "{take}");
+    }
+    for leave in [
+        "api/adapter/component.pin",
+        "api/adapter/shapes.json",
+        "api/adapter/deep/adapter.wit",
+        "api/adapter/",
+        "api/adapter-routes.sample.json",
+        "api/adapterx/adapter.wit",
+        "console/adapter-api/src/words.rs",
+        "host/labels.tsv",
+    ] {
+        assert!(!is_world_file(leave), "{leave}");
+    }
+}
+
+#[test]
+fn the_adapter_pin_names_the_release_its_members_and_the_shapes() {
+    assert_eq!(
+        provision::layout::tehas_tarball("v1.2.0"),
+        "tehas-v1.2.0-linux-x86_64.tar.gz"
+    );
+    let pin = AdapterPin::of("v1.2.0", b"tarball", &members(), &world()).unwrap();
+    let mut want = vec![
+        "tag v1.2.0".to_owned(),
+        format!(
+            "release {} tehas-v1.2.0-linux-x86_64.tar.gz",
+            sha256_hex(b"tarball")
+        ),
+    ];
+    for path in ADAPTER_MEMBERS {
+        want.push(format!("file {} {path}", sha256_hex(path.as_bytes())));
+    }
+    want.push(format!("shapes {}", shapes_hash(&world())));
+    let lines: Vec<String> = pin
+        .render()
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    assert_eq!(lines, want);
+    assert_eq!(AdapterPin::parse(&pin.render()).unwrap(), pin);
+    // The shapes hold the world alone: the pin ignores every file that is
+    // not the world, however it changes.
+    let mut other = world();
+    other.insert(
+        "api/adapter/component.pin".to_owned(),
+        b"a new sum".to_vec(),
+    );
+    other.insert("host/labels.tsv".to_owned(), b"tehas:ready\n".to_vec());
+    assert_eq!(
+        shapes_hash(&other),
+        pin.shapes,
+        "a file that is not the world"
+    );
+    let mut moved = world();
+    moved.insert(
+        "api/adapter/adapter.wit".to_owned(),
+        b"an edited world".to_vec(),
+    );
+    assert_ne!(
+        shapes_hash(&moved),
+        pin.shapes,
+        "an edited world is the same hash"
+    );
+}
+
+#[test]
+fn an_adapter_pin_that_does_not_read_is_refused() {
+    let pin = AdapterPin::of("v1.2.0", b"tarball", &members(), &world()).unwrap();
+    let good = pin.render();
+    let release_line = format!("release {} tehas-v1.2.0-linux-x86_64.tar.gz", pin.release);
+    let member_line = format!(
+        "file {} libexec/tehas-adapter",
+        pin.files["libexec/tehas-adapter"]
+    );
+    let cases: Vec<(String, &str)> = vec![
+        (good.replace("tag v1.2.0\n", ""), "names no tag"),
+        (good.replace("tag v1.2.0", "tag main"), "not a release tag"),
+        (
+            good.replace(&format!("{release_line}\n"), ""),
+            "names no release",
+        ),
+        (
+            good.replace(
+                "tehas-v1.2.0-linux-x86_64.tar.gz",
+                "tehas-factory-v1.2.0.tar.gz",
+            ),
+            "the release is",
+        ),
+        (
+            good.replace(&format!("{member_line}\n"), ""),
+            "has no file line for libexec/tehas-adapter",
+        ),
+        (
+            format!(
+                "{good}file {} libexec/extra\n",
+                pin.files["libexec/tehas-adapter"]
+            ),
+            "a file it should not name: libexec/extra",
+        ),
+        (
+            good.replace(&pin.shapes, &pin.shapes[..63]),
+            "64 lower-case hex",
+        ),
+        (
+            good.replace(&format!("shapes {}", pin.shapes), "shapes"),
+            "a line it cannot read",
+        ),
+        (
+            good.replace(&format!("shapes {}\n", pin.shapes), ""),
+            "names no shapes",
+        ),
+        (format!("{good}extra words here\n"), "a line it cannot read"),
+    ];
+    for (bad, why) in cases {
+        let err = AdapterPin::parse(&bad).unwrap_err();
+        assert!(err.contains(why), "{why}: {err}");
+    }
+    assert!(AdapterPin::parse(&good).is_ok());
+}
+
+#[test]
+fn the_check_refuses_a_pin_that_is_not_the_vendored_world() {
+    let dir = TestDir::new("xtask-adapter-pin");
+    let (m, files) = sample();
+    xtask::write(&dir, &m, &files).unwrap();
+    let to = dir.join("tehas-adapter.pin");
+    let write_world = |dir: &std::path::Path, wit: &str| {
+        for (name, bytes) in [
+            ("adapter.wit", wit),
+            ("blobs.wit", "wit b"),
+            ("http.wit", "wit h"),
+            ("log.wit", "wit l"),
+            ("shapes-2.0.0.txt", "shapes"),
+            ("component.pin", "not the world"),
+        ] {
+            std::fs::write(dir.join("api/adapter").join(name), bytes).unwrap();
+        }
+    };
+    std::fs::create_dir_all(dir.join("api/adapter")).unwrap();
+    write_world(&dir, "wit a");
+    let pin = AdapterPin::of(
+        "v1.2.0",
+        b"tarball",
+        &members(),
+        &read_folder(&dir).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&to, pin.render()).unwrap();
+    assert_eq!(adapter_pin_refused(&to, &dir), None);
+    // The world moves under the pin: the check says so by that name.
+    std::fs::write(dir.join("api/adapter/adapter.wit"), "an edited world").unwrap();
+    let why = adapter_pin_refused(&to, &dir).expect("an edited world is refused");
+    assert!(why.contains("shapes"), "{why}");
+    write_world(&dir, "wit a");
+    assert_eq!(adapter_pin_refused(&to, &dir), None);
+    // A pin that is gone is refused too: a folder alone claims nothing.
+    std::fs::remove_file(&to).unwrap();
+    let why = adapter_pin_refused(&to, &dir).expect("a missing pin is refused");
+    assert!(why.contains(ADAPTER_PIN), "{why}");
+}
+
+#[test]
+fn the_adapter_pin_and_the_vendored_folder_name_one_world() {
+    let text = std::fs::read_to_string(root().join(ADAPTER_PIN)).unwrap();
+    assert!(
+        text.starts_with("# The adapter host industry runs"),
+        "{text}"
+    );
+    let pin = AdapterPin::parse(&text).unwrap();
+    assert_eq!(pin.render(), text, "the pin is as the step writes it");
+    assert!(release_tag(&pin.tag).is_some(), "{}", pin.tag);
+    assert_eq!(
+        pin.shapes,
+        shapes_hash(&read_folder(&root().join(VENDOR)).unwrap()),
+        "the pin and the folder name one world"
+    );
+    let mut members = ADAPTER_MEMBERS.to_vec();
+    members.sort_unstable();
+    assert_eq!(pin.files.keys().collect::<Vec<_>>(), members);
 }
