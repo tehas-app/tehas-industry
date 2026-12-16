@@ -2739,10 +2739,8 @@ impl App {
         };
         let factories = self.board.tabs.keys().map(String::as_str);
         let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
-        pages::Shell::bar(
-            login,
-            shell_entries(path, login, prefix, factories, &offers, &kept, &plugins),
-        )
+        let entries = shell_entries(path, login, prefix, factories, &offers, &kept, &plugins);
+        pages::Shell::bar(login, self.page_links(entries, &plugins, path, prefix))
     }
 
     /// Where factory `f` offers `offer`'s page, as the host bridge offers

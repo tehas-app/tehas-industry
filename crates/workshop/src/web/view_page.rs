@@ -4,8 +4,8 @@
 //! plugin. The page holds one frame the size of the page, from the copy
 //! industry vouched for, told the factory it was opened for by the
 //! `factory` query, when the annex is on for that factory (#2587). The
-//! bar keeps its own frame of the view until a change of its own takes it
-//! away.
+//! bar never frames such a view: it links to this page once for each
+//! factory the annex is on for ([`App::page_links`]).
 
 use super::view_lists::PluginView;
 use super::*;
@@ -66,6 +66,57 @@ impl App {
             &framing_policy(frames),
             pages::view_page(&frame, &v.label, factory.as_deref(), Some(&shell)),
         )
+    }
+
+    /// `entries`, the bar's, with each frame of a view that its manifest
+    /// opens as a page, one of `plugins`, put as links to its own route
+    /// in its place: one for each factory the annex is on for, which the
+    /// link names, so the page tells the view its factory. A page view is
+    /// never drawn inline in the bar, and with no factory it has no link.
+    pub(super) fn page_links(
+        &self,
+        entries: Vec<pages::MenuEntry>,
+        plugins: &[PluginView],
+        path: &str,
+        prefix: &str,
+    ) -> Vec<pages::MenuEntry> {
+        let mut out = Vec::with_capacity(entries.len());
+        for e in entries {
+            let page = e.view.as_ref().filter(|f| {
+                plugins
+                    .iter()
+                    .any(|p| p.page && p.annex == f.annex && p.plugin == f.name && p.id == f.view)
+            });
+            let Some(frame) = page else {
+                out.push(e);
+                continue;
+            };
+            let at = P_VIEW_PAGE
+                .replace("{part}", &frame.annex)
+                .replace("{view}", &frame.view);
+            let on: Vec<&str> = self
+                .board
+                .tabs
+                .keys()
+                .map(String::as_str)
+                .filter(|f| self.annex_on_for(&frame.annex, f))
+                .collect();
+            let several = on.len() > 1;
+            for f in on {
+                let label = if several {
+                    format!("{f} · {}", e.label)
+                } else {
+                    e.label.clone()
+                };
+                out.push(pages::MenuEntry {
+                    label,
+                    href: format!("{prefix}{at}?factory={f}"),
+                    current: !several && path == at,
+                    view: None,
+                });
+            }
+        }
+        out
     }
 
     /// Whether annex `annex` is on for factory `f`: a factory this

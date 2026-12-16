@@ -1959,6 +1959,9 @@ mod vouched_tests {
     const ORIGIN: &str = "http://obeya-view.tehas";
     /// A manifest with one view in the menu's place 450.
     const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450}]}"#;
+    /// [`ONE_VIEW`] with its view opened in the dock, not as a page: the
+    /// bar frames it inline.
+    const DOCK_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "dock", "order": 450}]}"#;
 
     use settings::view::annex::sha256sum_of as hex;
 
@@ -2802,7 +2805,7 @@ mod vouched_tests {
     #[test]
     fn the_bar_frames_a_served_annexs_view_and_an_annex_off_has_none() {
         let d = testing::TestDir::new("workshop-vouched-bar");
-        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let views = views_with(d.path(), DOCK_VIEW, PINNED);
         let app = |annexes: ViewListAnnexes| {
             let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
             let (notify, _) = broadcast::channel(16);
@@ -2847,7 +2850,7 @@ mod vouched_tests {
     #[test]
     fn a_render_after_an_apply_frames_the_new_version() {
         let d = testing::TestDir::new("workshop-vouched-version");
-        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let views = views_with(d.path(), DOCK_VIEW, PINNED);
         let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
@@ -2877,7 +2880,7 @@ mod vouched_tests {
         );
         // The apply of a release whose view changed: the same tag in these
         // tests, other bytes and so another digest in the set.
-        let manifest = ONE_VIEW.replace("\"Room\"", "\"Room two\"");
+        let manifest = DOCK_VIEW.replace("\"Room\"", "\"Room two\"");
         std::fs::remove_dir_all(&views).unwrap();
         let again = views_with(d.path(), &manifest, PINNED);
         assert_eq!(again, views);
@@ -3041,6 +3044,112 @@ mod vouched_tests {
         .await;
         assert!(!html.contains("plugin-page-view"), "{html}");
         assert!(html.contains("/auth/signin"), "{html}");
+    }
+
+    /// The bar never frames a page view: it links to the view's own
+    /// route once for each factory the annex is on for, naming the
+    /// factory, so the page tells the view its factory (#2587). With no
+    /// factory on, the view has no entry at all.
+    #[test]
+    fn the_bar_links_a_page_view_to_its_route_for_each_factory_it_is_on_for() {
+        let d = testing::TestDir::new("workshop-vouched-links");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("links.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), Arc::clone(&sink)),
+                ("acme-ops".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        let links = |app: &App, path: &str| -> Vec<(String, String, bool)> {
+            let bar = app.shell_bar(path, Some("jules"), "");
+            assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
+            assert_eq!(shell_policy(&bar), POLICY);
+            bar.entries
+                .into_iter()
+                .filter(|e| e.href.starts_with("/v/"))
+                .map(|e| (e.label, e.href, e.current))
+                .collect()
+        };
+        // No factory the annex is on for: no entry, and no frame.
+        assert_eq!(links(&app, "/"), []);
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned(), "acme-ops".to_owned()]),
+        );
+        assert_eq!(
+            links(&app, "/"),
+            [
+                (
+                    "acme-ops · Room".to_owned(),
+                    "/v/obeya/room?factory=acme-ops".to_owned(),
+                    false
+                ),
+                (
+                    "acme-web · Room".to_owned(),
+                    "/v/obeya/room?factory=acme-web".to_owned(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    /// One factory on: the link has the view's own label, and is the
+    /// current entry on the view's page.
+    #[test]
+    fn the_bar_links_a_page_view_for_its_one_factory_by_its_own_label() {
+        let d = testing::TestDir::new("workshop-vouched-link");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("link.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        for (path, current) in [("/", false), ("/v/obeya/room", true)] {
+            let bar = app.shell_bar(path, Some("jules"), "");
+            let room: Vec<_> = bar
+                .entries
+                .iter()
+                .filter(|e| e.href.starts_with("/v/"))
+                .map(|e| (e.label.as_str(), e.href.as_str(), e.current))
+                .collect();
+            assert_eq!(
+                room,
+                [("Room", "/v/obeya/room?factory=acme-web", current)],
+                "{path}"
+            );
+        }
     }
 
     /// A view the manifest does not open as a page has no page route.

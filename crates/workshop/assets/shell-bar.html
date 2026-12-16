@@ -6,8 +6,9 @@
    frames it on its view site, with its script and no driver (#2528). The
    element is told its annex for the page's relay, its view, the theme and
    the locale, and no factory, as the bar is no factory's (#2586, #2587).
-   A view the manifest opens as a page has its own route too, /v/<annex>/<view>;
-   its frame here goes in a change of its own. #}
+   A view the manifest opens as a page is never framed here: the bar
+   links to its own route, /v/<annex>/<view>, once for each factory the
+   annex is on for, and the link names the factory. #}
 {% if let Some(sh) = shell -%}
 <header class="shell-bar">
   <a class="shell-mark" href="/" aria-label="tehas industry">
