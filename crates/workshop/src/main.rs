@@ -46,15 +46,13 @@ const USAGE: &str =
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
-                     each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
-                     INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
-                     for the GitHub sign-in, each sender's
+                     each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
           --keys     the sign-in as root's files of mode 600, in a folder of
                      mode 700: with it serve must start as root, reads the
-                     three there, and becomes --user before anything else
+                     App's key there, and becomes --user before anything else
                      runs; any of the three still in --secrets stops the
                      start, as does a start that is not root
           --user     the user to become; belongs with --keys, and one without
@@ -66,7 +64,8 @@ const USAGE: &str =
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
           --github-web  GitHub's sign-in root (https://github.com), for a
-                     stand-in in tests
+                     stand-in in tests; the sign-in is not served yet
+                     (I-P15a), so it stands in for nothing until it is
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when GitHub was last
           read for it, and age, its seconds now (both null before the first
@@ -106,17 +105,17 @@ struct Serve {
     repo: PathBuf,
     state: PathBuf,
     secrets: PathBuf,
-    /// The root's folder of the three sign-in files, for the root start of
-    /// [`start_as_root`]; with it the process reads them as root, becomes
-    /// `user`, and runs everything else as that user. Without them serve
-    /// reads the three from `secrets` itself, as the user it was started as.
+    /// The root's folder of the sign-in files, for the root start of
+    /// [`start_as_root`]; with it the process reads the App's key from
+    /// there as root, becomes `user`, and runs everything else as that
+    /// user. Without it serve reads the App's key from `secrets` itself,
+    /// as the user it was started as.
     keys: Option<PathBuf>,
     user: Option<String>,
     pi: PathBuf,
     gate: String,
     relay: Option<String>,
     github_api: Option<String>,
-    github_web: Option<String>,
 }
 
 struct RelayArgs {
@@ -167,6 +166,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
             {
                 return Err(format!("--github-api {api:?} is not an http or https URL"));
             }
+            // The sign-in is cut (I-P15a): the flag stays so a start that
+            // names its stand-in still starts, and the URL is read for its
+            // shape alone until the sign-in comes back (I-P15b).
+            if let Some(web) = flags.get("--github-web")
+                && !(web.starts_with("https://") || web.starts_with("http://"))
+            {
+                return Err(format!("--github-web {web:?} is not an http or https URL"));
+            }
             if let Some(relay) = flags.get("--relay")
                 && !relay_url(relay)
             {
@@ -184,7 +191,6 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
                 github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
-                github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
             }))
         }
         [verb, rest @ ..] if verb == "relay" => {
@@ -406,35 +412,6 @@ struct ReadyFactory {
     own_login: Option<String>,
 }
 
-/// GitHub's web flow as the settings and the secrets give it.
-struct WebFlow {
-    web: String,
-    client_id: String,
-    client_secret: redact::Secret,
-}
-
-/// The sites the workshop's own tokens are minted through, one per
-/// repository, each the App's site on the workshop's `program`, built once
-/// and kept.
-fn token_sites(
-    program: &Arc<github_client::ports::Program>,
-    app: &github_client::app::App,
-    api: Option<String>,
-) -> workshop_sync::SiteOf {
-    let (program, app) = (Arc::clone(program), app.clone());
-    let kept: std::sync::Mutex<BTreeMap<String, Arc<dyn tehas_ports::Site>>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    Arc::new(move |repo: &str| {
-        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = kept.get(repo) {
-            return Ok(Arc::clone(site));
-        }
-        let (site, _) = program.app_site(TICKETS_AGENT, repo, app.clone(), api.as_deref(), None)?;
-        kept.insert(repo.to_owned(), Arc::clone(&site));
-        Ok(site)
-    })
-}
-
 /// The App's login, `<slug>[bot]`, as github-client's App setup reads it
 /// (`GET /app` as the App), off the runtime. Which account is the factory's
 /// own is decided by its numeric id and type in the ports, never by this.
@@ -447,13 +424,13 @@ async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result
 }
 
 /// The numeric id of the App's bot account, read with `Identity::me` on
-/// `home`'s site (`ports::bot_id`): what the workshop gives every site of
-/// its program, so the factory's own account is told by GitHub's type and
+/// `home`'s site (`port_site::pass::bot_id`): what the workshop gives every
+/// row's host, so the factory's own account is told by GitHub's type and
 /// that id, never by a login.
 async fn bot_id(sites: &workshop_sync::SiteOf, home: Option<&str>) -> Result<u64, String> {
     let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
     let site = sites(home)?;
-    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
+    port_site::pass::bot_id(&site, port_site::callers::WORKSHOP_TOKENS)
         .await
         .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
 }
@@ -475,9 +452,6 @@ struct Ready {
     archive: bool,
     scrub: redact::Known,
     sites: auth::Sites,
-    /// The App's side of GitHub's web flow: where people sign in, and its
-    /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
-    web_flow: WebFlow,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
@@ -536,16 +510,12 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     let secret = |name: &str, problems: &mut Vec<String>| {
         kept(&scrub, workshop::secret(&s.secrets.join(name)), problems)
     };
-    // The sign-in is handed, not read here: as root from the keys folder
+    // The App's key is handed, not read here: as root from the keys folder
     // before the drop, or as the user from the secrets folder.
     let pem = kept(&scrub, sign_in.app_key, &mut problems);
-    // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
-    // so the workshop does not start without one.
-    let client_id = kept(&scrub, sign_in.client_id, &mut problems);
-    let client_secret = kept(&scrub, sign_in.client_secret, &mut problems);
     if workshop.url.is_none() {
         problems.push(
-            "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
+            "industry.toml: [workshop] url is needed: the landing page and the chats answer under it"
                 .to_owned(),
         );
     }
@@ -739,14 +709,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         pem: pem.unwrap_or_default(),
     };
     let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
-    let web_flow = WebFlow {
-        client_id: client_id.unwrap_or_default(),
-        client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
-        web: s
-            .github_web
-            .clone()
-            .unwrap_or_else(|| "https://github.com".to_owned()),
-    };
     let sites = auth::Sites {
         origin: workshop.url.clone().unwrap_or_default(),
     };
@@ -754,7 +716,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         sites,
-        web_flow,
         obeya,
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
@@ -813,21 +774,33 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // Every GitHub site of the workshop is on its one program: the ledger
-    // under its state, its notices, the factory's tokens and the board's
-    // cache, so one outage or spent pool holds them all and is said once
-    // (I4 slices 18 and 20a).
-    let program = Arc::new(github_client::ports::Program::new(&s.state));
-    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
+    // Every site of the workshop comes from the seam: the rows file names
+    // the repositories a host stands for, and each site's passes go on that
+    // host's sockets (DS2). The rows not reading stops the start before
+    // anything runs, as any missing setting does (fail closed).
+    let sites = match port_site::sites::Sites::open() {
+        Ok(sites) => sites,
+        Err(why) => {
+            eprintln!("industry-workshop: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    let sites_of: workshop_sync::SiteOf = {
+        let sites = sites.clone();
+        Arc::new(move |repo: &str| sites.site(repo))
+    };
     // The App's bot account by its numeric id, read once and given to
     // every site, so the factory's own account is told by GitHub's type
-    // and that id, never by a login. Every site of the program holds it in
-    // one cell of the App's (I4 slice 19). Not read, no account is ours
+    // and that id, never by a login. Not read, no account is ours
     // (fail closed): the queues' sites ask again at the start of each sync
-    // until one reads it (`github::ask_me`), and every site of the
-    // workshop takes it from that read, the ticket pages' among them.
+    // until one reads it (`github::ask_me`).
     let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
-        Ok(id) => Some(id),
+        Ok(id) => {
+            // Held for every connection the seam's sites make after it, so
+            // an account is the App's own by its id.
+            sites.bot(id);
+            Some(id)
+        }
         Err(e) => {
             eprintln!(
                 "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
@@ -836,15 +809,15 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         }
     };
     // One flag for every queue: once one sync reads the App's account, no
-    // other queue asks again, since the program's sites share its id.
+    // other queue asks again, since every site of a row answers from the
+    // same host.
     let me = if bot.is_some() {
         workshop_sync::github::Me::known()
     } else {
         workshop_sync::github::Me::unread()
     };
-    // Each queue reads and writes through the workshop's own site of its
-    // repository: the same site its tokens are minted through. The seam
-    // keeps no reads, so a sync asks its own.
+    // Each queue reads and writes through the seam's site of its
+    // repository. The seam keeps no reads, so a sync asks its own.
     let mut queues = BTreeMap::new();
     for f in &r.factories {
         match sites_of(&f.c.repo) {
@@ -995,54 +968,15 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
-    // The landing site and the chat's each start a GitHub sign-in, so each
-    // has a site of its own with its own callback; the people signed in
-    // are held once for those and the ticket pages' sites.
-    let people = github_client::ports::People::new();
-    let sign_in_origins = [r.sites.site(false), r.sites.site(true)];
-    let mut sign_in_sites = BTreeMap::new();
-    if let Some(home) = watched.first().map(|(w, _)| w.repo.clone()) {
-        for origin in sign_in_origins.into_iter().filter(|o| !o.is_empty()) {
-            // The link a browser is sent to is `https`, as the port's links
-            // are: a stand-in on plain http (a test's) trades the code, and
-            // the link names GitHub's own root.
-            let link_root = if r.web_flow.web.starts_with("https://") {
-                r.web_flow.web.clone()
-            } else {
-                "https://github.com".to_owned()
-            };
-            let client = github_client::ports::SignInClient {
-                web: link_root,
-                exchange: r.web_flow.web.clone(),
-                id: r.web_flow.client_id.clone(),
-                secret: tehas_ports::Secret::new(r.web_flow.client_secret.expose()),
-                callback: auth::callback(&origin),
-            };
-            match program.person_site(
-                TICKETS_AGENT,
-                &home,
-                r.app.clone(),
-                r.github_api.as_deref(),
-                bot,
-                &people,
-                Some(client),
-            ) {
-                Ok(site) => {
-                    sign_in_sites.insert(origin, site);
-                }
-                Err(e) => {
-                    eprintln!("industry-workshop: the sign-in's site: {e}");
-                    return ExitCode::from(78);
-                }
-            }
-        }
-    }
+    // The sign-in itself is cut (I-P15a): the workshop serves no GitHub
+    // sign-in until the credential host takes a person's token (I-P15b),
+    // so no origin has a sign-in site. The auth below still opens the
+    // sessions the hand-off hands over.
     app.sign_in_with(Arc::new(
         auth::Auth::new(r.sites)
             .with_factories(sites)
             .with_host_sites(r.workshop.url.is_some()),
     ));
-    app.sign_in_sites(sign_in_sites, people.clone());
     app.senders_with(r.senders);
     // The annexes the list poll asks, and those whose view site is
     // served, for every annex of the registry, not only Obeya's (#2528):
@@ -1055,19 +989,12 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
-    // Each factory's ticket pages read and press through tehas's ports, on
-    // a site of its repository; the people signed in are held once for all.
+    // Each factory's ticket pages read through tehas's ports, on the seam's
+    // site of its repository. A person's press is refused where it would
+    // go to the site (I-P14), until a host can take a lent person's token.
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
-        match program.person_site(
-            TICKETS_AGENT,
-            &w.repo,
-            r.app.clone(),
-            r.github_api.as_deref(),
-            bot,
-            &people,
-            None,
-        ) {
+        match sites_of(&w.repo) {
             Ok(site) => {
                 ticket_sites.insert(w.name.clone(), site);
             }
@@ -1091,17 +1018,10 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             ))
         })
         .collect();
-    // Obeya's debug output is filed in its repository as the person, on a
-    // site of that repository with the same people (I4 slice 20b).
-    match program.person_site(
-        TICKETS_AGENT,
-        workshop::report::REPO,
-        r.app.clone(),
-        r.github_api.as_deref(),
-        bot,
-        &people,
-        None,
-    ) {
+    // Obeya's debug output is filed in its repository, on the seam's site
+    // of that repository. The filing itself waits on a person's credential
+    // (I-P14), as the presses do.
+    match sites_of(workshop::report::REPO) {
         Ok(site) => app.keep_report_site(site),
         Err(e) => {
             eprintln!("industry-workshop: the debug report's site: {e}");
@@ -1120,7 +1040,6 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             })
             .collect(),
         ticket_sites,
-        Some(people),
     );
     app.keep_floor(Arc::new(workshop_sync::GateFloor {
         gate: gate.clone(),
@@ -1253,21 +1172,18 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The App's side of the sign-in, as three reads: the App's key, its client
-/// id and its client secret. `ready` takes these handed: read as root from
-/// the keys folder before the drop, or from the secrets folder as the user.
+/// The App's key, the one read the workshop still needs from the sign-in
+/// folder: the client id and secret served the GitHub sign-in alone and
+/// left with it (I-P15a). `ready` takes this handed: read as root from the
+/// keys folder before the drop, or from the secrets folder as the user.
 struct SignIn {
     app_key: Result<String, String>,
-    client_id: Result<String, String>,
-    client_secret: Result<String, String>,
 }
 
-/// The three, read from `dir` as the settings' writes name them.
+/// The one, read from `dir` as the settings' writes name it.
 fn read_sign_in(dir: &Path) -> SignIn {
     SignIn {
         app_key: workshop::secret(&dir.join(settings::GITHUB_APP_KEY)),
-        client_id: workshop::secret(&dir.join(settings::GITHUB_CLIENT_ID)),
-        client_secret: workshop::secret(&dir.join(settings::GITHUB_CLIENT_SECRET)),
     }
 }
 

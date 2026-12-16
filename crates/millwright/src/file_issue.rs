@@ -22,7 +22,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use github_client::ports;
+use port_site::pass;
 use queue::ticket;
 use tehas_ports::{
     Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
@@ -227,14 +227,6 @@ impl Stop {
             why,
         }
     }
-
-    /// A body refused for a marker it holds, before any request.
-    fn marker(what: &str) -> Stop {
-        Stop {
-            code: MARKER,
-            why: format!("the body holds a marker of tehas or industry; not {what}"),
-        }
-    }
 }
 
 /// A finding to file in the backlog.
@@ -351,10 +343,10 @@ pub fn uncertain(outcome: &Outcome) -> bool {
 async fn on<T: Send + 'static>(
     at: &impl Places,
     site: &Arc<dyn Site>,
-    run: impl FnOnce(&ports::Handles, &Actor, &mut Vec<Report>) -> Got<T> + Send + 'static,
+    run: impl FnOnce(&pass::Handles, &Actor, &mut Vec<Report>) -> Got<T> + Send + 'static,
 ) -> Got<T> {
     let by = crate::site::OPERATOR;
-    let (got, reports) = ports::blocking(site, at.caller(), move |h| {
+    let (got, reports) = pass::blocking(site, at.caller(), move |h| {
         let mut reports = Vec::new();
         let got = run(h, &by, &mut reports);
         Ok((got, reports))
@@ -484,9 +476,6 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         return Err(stop);
     }
     let text = filed_body(&f.text, s, &f.component);
-    if ports::holds_marker(&text) || ports::holds_marker(&f.title) {
-        return Err(Stop::marker("filed"));
-    }
     let backlog = s.backlog.as_str();
     let open = search_repo(
         at,
@@ -572,9 +561,6 @@ pub async fn comment(
 ) -> Result<String, Stop> {
     if let Some(stop) = secret("the body", text, "posted") {
         return Err(stop);
-    }
-    if ports::holds_marker(text) {
-        return Err(Stop::marker("posted"));
     }
     let Some(key) = std::num::NonZeroU64::new(issue).map(TicketKey::Number) else {
         return Err(Stop {
@@ -679,16 +665,6 @@ pub async fn run(
             if let Some(why) = secret(&body.display().to_string(), &text, "filed") {
                 return stop(err, why);
             }
-            if ports::holds_marker(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} holds a marker of tehas or industry; not filed",
-                        body.display()
-                    ),
-                );
-                return MARKER;
-            }
             let finding = Finding {
                 component: component.clone(),
                 severity: severity.clone(),
@@ -710,16 +686,6 @@ pub async fn run(
             };
             if let Some(why) = secret(&body.display().to_string(), &text, "posted") {
                 return stop(err, why);
-            }
-            if ports::holds_marker(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} holds a marker of tehas or industry; not posted",
-                        body.display()
-                    ),
-                );
-                return MARKER;
             }
             match comment(s, at, *issue, &text).await {
                 Ok(link) => {

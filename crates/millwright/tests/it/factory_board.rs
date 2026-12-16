@@ -58,7 +58,7 @@ fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
 fn item(w: &World, n: u64) -> WorkItem {
     let site = site(w);
     let mut board = site
-        .board(&Actor::Operator, github_client::ports::MILLWRIGHT)
+        .board(&Actor::Operator, port_site::callers::MILLWRIGHT)
         .unwrap();
     board
         .work_item(&key(n), &BoardAsk::new(Depth::All))

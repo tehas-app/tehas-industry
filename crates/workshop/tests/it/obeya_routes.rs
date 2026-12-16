@@ -1253,7 +1253,6 @@ async fn rig_keyed(
             },
         }],
         BTreeMap::from([(FACTORY.to_owned(), tracker.site())]),
-        None,
     );
     let report = Report::new();
     app.keep_report_site(report.person.site());
