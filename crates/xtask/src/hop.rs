@@ -32,46 +32,56 @@ use provision::layout::{arch, download, files, sum_matches, verify_industry};
 
 /// A signed release a hop starts from: its tag, and the SHA-256 of its
 /// tarball for each architecture, so a release made again under the same
-/// tag is not taken for it.
+/// tag is not taken for it. The sums are written in the hex consts below;
+/// they are held as strings so a test can stand a made release beside the
+/// real ones.
 struct Release {
     tag: &'static str,
-    sums: [(&'static str, &'static str); 2],
+    sums: [(&'static str, String); 2],
 }
 
 /// The release a host runs the guide's first steps with: v2.0.0, signed,
 /// not a later 2.0.x.
-const FROM_2_0: Release = Release {
-    tag: "v2.0.0",
-    sums: [
-        (
-            "x86_64",
-            "a39dedc540fd9ce1a42997b578a836e22de16bd5e49cd2a83e899b973e8ebc1b",
-        ),
-        (
-            "aarch64",
-            "f7467bed2046e8c41064b4d844835ee8968fdd37eb1e5f571a90ea65ad618019",
-        ),
-    ],
-};
+const HEX_2_0: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "a39dedc540fd9ce1a42997b578a836e22de16bd5e49cd2a83e899b973e8ebc1b",
+    ),
+    (
+        "aarch64",
+        "f7467bed2046e8c41064b4d844835ee8968fdd37eb1e5f571a90ea65ad618019",
+    ),
+];
 
 /// The release whose settings and state stand for 2.1's: v2.1.0, signed.
 /// Only its settings and state are claimed here. The two sums are the ones
 /// its two `industry-v2.1.0-linux-<arch>.tar.gz.sha256` files hold, so a
 /// release made again under the same tag is not taken for it. Nothing else
-/// names the release; after changing it, run `cargo xtask hop 2.1`.
-const FROM_2_1: Release = Release {
-    tag: "v2.1.0",
-    sums: [
-        (
-            "x86_64",
-            "96275653f82e739acb5ddfa03fe14bdfa973d79553818f96ac54522d4b7e86b5",
-        ),
-        (
-            "aarch64",
-            "e0a92c7bc2ad5e995bc7b7934c1b662bbbd90978a3ff4d7cad95a2cacfb9e408",
-        ),
-    ],
-};
+/// names the release; after changing them, run `cargo xtask hop 2.1`.
+const HEX_2_1: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "96275653f82e739acb5ddfa03fe14bdfa973d79553818f96ac54522d4b7e86b5",
+    ),
+    (
+        "aarch64",
+        "e0a92c7bc2ad5e995bc7b7934c1b662bbbd90978a3ff4d7cad95a2cacfb9e408",
+    ),
+];
+
+fn release_2_0() -> Release {
+    Release {
+        tag: "v2.0.0",
+        sums: HEX_2_0.map(|(a, s)| (a, s.to_owned())),
+    }
+}
+
+fn release_2_1() -> Release {
+    Release {
+        tag: "v2.1.0",
+        sums: HEX_2_1.map(|(a, s)| (a, s.to_owned())),
+    }
+}
 
 /// The guide's states, as settings repositories.
 const FIXTURES: &str = "crates/settings/tests/fixtures/obeya-from-2.0";
@@ -91,10 +101,11 @@ const STATES: [(&str, i32, &str); 4] = [
 /// should be. A hop that fails does not keep the other from running.
 pub fn run(which: Option<&str>) -> Result<(), String> {
     let root = xtask::root();
+    let releases = [release_2_0(), release_2_1()];
     let mut wrong = Vec::new();
     for (name, release, hop) in [
-        ("2.0", &FROM_2_0, states as Hop),
-        ("2.1", &FROM_2_1, from_2_1::run as Hop),
+        ("2.0", &releases[0], states as Hop),
+        ("2.1", &releases[1], from_2_1::run as Hop),
     ] {
         if which.is_some_and(|w| w != name) {
             continue;
@@ -312,7 +323,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FROM_2_1, Release, checked, files, fresh, kept_at, make, read};
+    use super::{Release, System, checked, files, fresh, kept_at, make, read, release_2_1};
     use std::path::PathBuf;
 
     /// A parent of the test's own, made new by the code under test.
@@ -361,32 +372,34 @@ mod tests {
     fn a_kept_release_passes_every_check_or_is_refused() {
         let p = parent("checked");
         let key = read(&xtask::root().join("deploy/minisign.pub")).unwrap();
-        let names = files(FROM_2_1.tag, "x86_64");
+        let from = release_2_1();
+        let names = files(from.tag, "x86_64");
         let refused = |release: &Release| {
             checked(&p, &names, &key, release, "x86_64").expect_err("taken unchecked")
         };
-        assert!(refused(&FROM_2_1).starts_with(&names[0]));
+        assert!(refused(&from).starts_with(&names[0]));
 
         std::fs::write(p.join(&names[0]), "abc").unwrap();
         let line = |sum: &str| format!("{sum}  {}\n", names[0]);
         std::fs::write(p.join(&names[1]), line(&"0".repeat(64))).unwrap();
-        assert!(refused(&FROM_2_1).contains("SHA-256"));
+        assert!(refused(&from).contains("SHA-256"));
 
         // The SHA-256 of "abc", and a signature of nobody.
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         std::fs::write(p.join(&names[1]), line(abc)).unwrap();
         std::fs::write(p.join(&names[2]), "untrusted comment: x\n").unwrap();
         let why = refused(&Release {
-            tag: FROM_2_1.tag,
-            sums: [("x86_64", abc), ("aarch64", abc)],
+            tag: from.tag,
+            sums: [("x86_64", abc.to_owned()), ("aarch64", abc.to_owned())],
         });
         assert!(!why.contains("SHA-256"), "{why}");
         std::fs::remove_dir_all(&p).unwrap();
     }
 
-    /// A runner with no network: asking runs nothing and fetching
-    /// reaches nothing, as curl from a closed port does.
-    struct NoNet;
+    /// A runner with no network: asking runs nothing and fetching reaches
+    /// nothing, as curl from a closed port does. The machine port stays
+    /// the real one's: this runner is never asked to boot a machine.
+    struct NoNet(System);
 
     impl provision::create::Runner for NoNet {
         fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<std::process::Output> {
@@ -407,6 +420,20 @@ mod tests {
         ) -> Result<Option<Vec<u8>>, String> {
             Err(format!("{url}: cannot reach it"))
         }
+
+        fn machines(&self) -> impl provision::Machines + '_
+        where
+            Self: Sized,
+        {
+            self.0.machines()
+        }
+
+        fn machine_host(&self) -> impl provision::MachineHost + '_
+        where
+            Self: Sized,
+        {
+            self.0.machine_host()
+        }
     }
 
     /// The no-network path of the download is a tested one: with nothing
@@ -416,8 +443,9 @@ mod tests {
     #[test]
     fn without_the_network_and_nothing_kept_it_fails_and_says_why() {
         let p = parent("no-network");
-        let keep = p.join(FROM_2_1.tag);
-        let why = kept_at(&xtask::root(), &FROM_2_1, &keep, &NoNet)
+        let from = release_2_1();
+        let keep = p.join(from.tag);
+        let why = kept_at(&xtask::root(), &from, &keep, &NoNet(System))
             .expect_err("a hop with no network and nothing kept was taken");
         assert!(why.contains("cannot download it"), "{why}");
         assert!(why.contains("cannot reach it"), "{why}");
@@ -436,10 +464,11 @@ mod tests {
     fn a_signed_release_under_another_sum_is_refused_as_the_pinned_one() {
         use sha2::{Digest, Sha256};
         let p = parent("pinned");
-        let names = files(FROM_2_1.tag, "x86_64");
+        let from = release_2_1();
+        let names = files(from.tag, "x86_64");
         let (made, key) = provision::layout::signed_tehas_release_under_comment(
-            &format!("industry {} {}", FROM_2_1.tag, names[0]),
-            FROM_2_1.tag,
+            &format!("industry {} {}", from.tag, names[0]),
+            from.tag,
             &[("industry", b"a made tarball of its own")],
         );
         let data = made[0].1.clone();
@@ -453,8 +482,8 @@ mod tests {
 
         // The very bytes under the sum written here pass every check.
         let held = Release {
-            tag: FROM_2_1.tag,
-            sums: [("x86_64", hex.as_str()), ("aarch64", hex.as_str())],
+            tag: from.tag,
+            sums: [("x86_64", hex.clone()), ("aarch64", hex.clone())],
         };
         assert_eq!(checked(&p, &names, &key, &held, "x86_64").unwrap(), data);
 
@@ -462,8 +491,8 @@ mod tests {
         // one's mismatch, not the `.sha256`'s or the signature's.
         let other = "0".repeat(64);
         let wrong = Release {
-            tag: FROM_2_1.tag,
-            sums: [("x86_64", other.as_str()), ("aarch64", other.as_str())],
+            tag: from.tag,
+            sums: [("x86_64", other.clone()), ("aarch64", other.clone())],
         };
         let why = checked(&p, &names, &key, &wrong, "x86_64")
             .expect_err("a sum not written here was taken");
