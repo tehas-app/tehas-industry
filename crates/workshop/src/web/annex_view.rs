@@ -254,12 +254,28 @@ pub(crate) fn scope(origin: &str, version: &str, plugin: &str) -> String {
 /// or the plugin, or the digest is not one.
 pub(crate) fn version(views: &Path, pinned: &str, annex: &str, plugin: &str) -> Option<String> {
     let set = set_of(views, annex, pinned)?;
-    let digest = set.digest(plugin)?;
+    versioned(set.digest(plugin)?).map(str::to_owned)
+}
+
+/// Whether some plugin of `annex`'s copy in `views` is served under
+/// `version` while the set beside it names `pinned`: what a page framed
+/// from that version may still call (#2586).
+pub(crate) fn serves_version(views: &Path, pinned: &str, annex: &str, version: &str) -> bool {
+    set_of(views, annex, pinned).is_some_and(|set| {
+        set.plugins
+            .iter()
+            .any(|p| versioned(&p.package_sha256) == Some(version))
+    })
+}
+
+/// The version a plugin whose package digest is `digest` is served
+/// under: its first 16 hex digits, or None when the digest is not one.
+fn versioned(digest: &str) -> Option<&str> {
     let hex = digest.len() == 64
         && digest
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    hex.then(|| digest[..16].to_owned())
+    hex.then(|| &digest[..16])
 }
 
 /// What the site is asked: the method, the raw path and query as they

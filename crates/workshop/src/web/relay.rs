@@ -11,14 +11,18 @@
 //! annex's own door, the bridge's, with the annex key and a frame session
 //! of the person, as the annex's own calls of the workshop carry them,
 //! through the one ask of the door ([`ask::relay_door`]). Nothing of the
-//! browser's request goes on but the method, the path, the framed version
-//! and the JSON body: no cookie, no origin, no other header.
+//! browser's request goes on but the method, the path and the JSON body:
+//! no cookie, no origin, no other header. The framed version is the view
+//! site's own word, its `/_v/<version>/`: the route ends a call framed
+//! from a version the site no longer serves `reload` itself, and tells
+//! the annex the release the view was framed from, the tag the settings
+//! pin, which the annex holds to its own version.
 //!
 //! What the route says itself it says in [`RELAY_HEADER`], as the word the
 //! view's call ends with: `refused` (signed out, not the page's own call,
 //! an annex not served, a path, method, version or body the relay does
 //! not send), `down` (the annex cannot be reached in time), `reload` (the
-//! annex does not serve the framed version) or `failed` (an answer over
+//! view site or the annex does not serve the framed version) or `failed` (an answer over
 //! the view's cap, or of a type the relay does not pass on). Every other
 //! answer is the annex's own, its status and body passed on with JSON or
 //! text as the relay spells it, or its event stream as it comes. Every
@@ -312,7 +316,7 @@ impl App {
         let Some(person) = auth.person(cookie, now()) else {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(access) = self.relay_access(annex) else {
+        let Some((access, pinned)) = self.relay_access(annex) else {
             return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
         };
         let method = if req.method() == Method::GET {
@@ -341,6 +345,14 @@ impl App {
             Some(None) => {
                 return refused(StatusCode::BAD_REQUEST, "not a version the relay sends");
             }
+        };
+        // The framed version is the view site's: a page framed from one no
+        // plugin of the annex is served under now was loaded before an
+        // apply, and loads again. The annex is told the release instead.
+        let framed = match framed {
+            None => None,
+            Some(v) if self.serves_framed(annex, &pinned, &v) => Some(pinned),
+            Some(_) => return answer_of(Relayed::Reload),
         };
         let stream = method == Method::GET
             && req
@@ -401,14 +413,27 @@ impl App {
     /// view site this workshop serves, on for a factory with a release,
     /// pinned at a tag now, and the one annex whose key and door the
     /// workshop holds, the annex module's ([`settings::view::annex::NAME`]).
-    /// A name the view site does not serve picks nothing.
-    fn relay_access(&self, annex: &str) -> Option<&workshop_sync::obeya::ObeyaAccess> {
+    /// A name the view site does not serve picks nothing. The tag the
+    /// annex is pinned at comes with it.
+    fn relay_access(&self, annex: &str) -> Option<(&workshop_sync::obeya::ObeyaAccess, String)> {
         let (on, pins) = self.view_annexes.get()?;
         if annex != settings::view::annex::NAME || !on.contains(annex) {
             return None;
         }
-        pins.now(annex)?;
-        self.obeya.get()
+        let pinned = pins.now(annex)?;
+        Some((self.obeya.get()?, pinned))
+    }
+
+    /// Whether the view site serves a plugin of `annex`, pinned at
+    /// `pinned`, under `version` now.
+    fn serves_framed(&self, annex: &str, pinned: &str, version: &str) -> bool {
+        let dir = self
+            .view_dir
+            .get()
+            .map_or(std::path::Path::new(super::annex_view::FOLDER), |d| {
+                d.as_path()
+            });
+        super::annex_view::serves_version(dir, pinned, annex, version)
     }
 
     /// A frame session of `person` for the relayed calls, as the annex's
@@ -450,6 +475,8 @@ mod tests {
     const PLANT: &str = "https://plant.example.org";
     const KEY: &str = "annex-key-not-real";
     const PINNED: &str = "v2.0.0";
+    /// The version the view site serves the annex's one plugin under.
+    const FRAMED: &str = "0123456789abcdef";
 
     /// What the fake door heard: each request's head and body.
     type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -515,6 +542,7 @@ mod tests {
     async fn rig_serving(answer: Vec<u8>, served: &[(&str, &str)]) -> Rig {
         let d = testing::TestDir::new("workshop-relay");
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let views = d.path().join("views");
         std::mem::forget(d);
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
@@ -525,6 +553,20 @@ mod tests {
         let (at, heard) = door(answer).await;
         app.obeya_with(ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned()).with_door(at));
         app.view_list_annexes(ViewListAnnexes::serving(served));
+        // The set beside the annex's copy, as the apply writes it: its one
+        // plugin's package digest gives the version it is served under.
+        std::fs::create_dir_all(&views).unwrap();
+        let set = serde_json::json!({
+            "annex": settings::view::annex::NAME,
+            "tag": PINNED,
+            "plugins": [{"name": "room", "package_sha256": format!("{FRAMED}{}", "0".repeat(48))}],
+        });
+        std::fs::write(
+            views.join(format!("{}.set.json", settings::view::annex::NAME)),
+            set.to_string(),
+        )
+        .unwrap();
+        app.annex_views_in(views);
         let id = auth
             .session_for(
                 auth::Person::new("jules".into(), "gho_secret".into()),
@@ -588,7 +630,7 @@ mod tests {
             &r,
             call(&r, Method::GET, "/relay/obeya/f/acme-web/board?since=3")
                 .header(header::ORIGIN, LANDING)
-                .header(settings::view::annex::FRAMED_HEADER, "2.0.0")
+                .header(settings::view::annex::FRAMED_HEADER, FRAMED)
                 .header(header::AUTHORIZATION, "Bearer page"),
             Vec::new(),
         )
@@ -615,9 +657,11 @@ mod tests {
             header_in(head, settings::view::annex::ANNEX_KEY_HEADER).as_deref(),
             Some(KEY)
         );
+        // The annex is told the release the view was framed from, the
+        // tag the settings pin, never the view site's own version.
         assert_eq!(
             header_in(head, settings::view::annex::FRAMED_HEADER).as_deref(),
-            Some("2.0.0")
+            Some(PINNED)
         );
         // The person is a frame session of their own, never the page's
         // cookie, and nothing else of the browser's request goes on.
@@ -731,13 +775,47 @@ mod tests {
                 &r,
                 call(&r, Method::GET, "/relay/obeya/f/1/live")
                     .header(header::ACCEPT, accept)
-                    .header(settings::view::annex::FRAMED_HEADER, "1.9.0"),
+                    .header(settings::view::annex::FRAMED_HEADER, FRAMED),
                 Vec::new(),
             )
             .await;
             assert_eq!(a.status(), StatusCode::CONFLICT);
             assert_eq!(word(&a), Some("reload"));
         }
+    }
+
+    /// A view framed from a version the view site no longer serves, a
+    /// page loaded before an apply, ends `reload` at the relay, and the
+    /// annex is never asked (#2586).
+    #[tokio::test]
+    async fn a_view_framed_from_a_version_not_served_now_ends_reload_unasked() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        for (method, accept) in [
+            (Method::GET, "application/json"),
+            (Method::GET, "text/event-stream"),
+            (Method::POST, "application/json"),
+        ] {
+            let mut req = call(&r, method.clone(), "/relay/obeya/f/1/live")
+                .header(header::ACCEPT, accept)
+                .header(settings::view::annex::FRAMED_HEADER, "fedcba9876543210");
+            if method == Method::POST {
+                req = req.header(METHOD_HEADER, "POST");
+            }
+            let a = ask(&r, req, b"{}".to_vec()).await;
+            assert_eq!(a.status(), StatusCode::CONFLICT);
+            assert_eq!(word(&a), Some("reload"));
+        }
+        assert!(r.heard.lock().unwrap().is_empty());
+        // The release's tag is no version the site serves either.
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board")
+                .header(settings::view::annex::FRAMED_HEADER, PINNED),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::CONFLICT);
+        assert!(r.heard.lock().unwrap().is_empty());
     }
 
     /// Each refusal says `refused` and reaches no door.

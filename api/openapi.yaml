@@ -181,7 +181,7 @@ paths:
         "404":
           description: No annex served here by that name. refused.
         "409":
-          description: The annex does not serve the framed version. reload.
+          description: The view site or the annex does not serve the framed version. reload.
         "502":
           description: The annex cannot be reached, down, or its answer is
             too large or of a type the relay does not pass on, failed.
@@ -207,7 +207,7 @@ paths:
         "404":
           description: No annex served here by that name. refused.
         "409":
-          description: The annex does not serve the framed version. reload.
+          description: The view site or the annex does not serve the framed version. reload.
         "413":
           description: The call is too big. refused.
         "502":
