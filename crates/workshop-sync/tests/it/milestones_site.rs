@@ -541,7 +541,7 @@ impl Repo {
     /// queue and a person's press alike over this World.
     pub fn sites(&self) -> Sites {
         Sites {
-            queue: QueueSite::new(Arc::clone(&self.site), None),
+            queue: QueueSite::new(Arc::clone(&self.site)),
             person: Some(Arc::clone(&self.site)),
         }
     }

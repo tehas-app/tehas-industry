@@ -140,7 +140,7 @@ fn site_of(world: &World, fault: Option<(Fault, u32)>) -> QueueSite {
                 .after(after),
         ),
     };
-    QueueSite::new(site, None)
+    QueueSite::new(site)
 }
 
 /// A closed-issue read that fails keeps the issues of the pass before, and
@@ -826,7 +826,6 @@ fn setup_queue_faulty(
                     .on(Op::Board(BoardOp::OpenWork), f)
                     .times(times),
             ),
-            kept: None,
             me: workshop_sync::github::Me::known(),
         },
     };
@@ -1260,9 +1259,8 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
 
 /// The milestones read the epics through the factory's queue site (I4
 /// slices 18 and 19): the pass's view holds the epics of the open tickets.
-/// Taking a recent read of the sync's in place of a read of their own is
-/// the GitHub site's `KeptReads` (github-client's board cache tests);
-/// tehas's fake site keeps nothing, so each reads.
+/// The seam keeps no reads, so the milestones' pass asks a read of its
+/// own, as the sync asks its own.
 #[tokio::test]
 async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());

@@ -287,12 +287,11 @@ impl Pass {
     async fn keep(&self, refused: &mut Refused, now: i64) -> Result<workshop_sync::Report, String> {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
-            kept: None,
             me: workshop_sync::github::Me::known(),
         };
         let (work, _) = github::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
-        let q = QueueSite::new(site, None);
+        let q = QueueSite::new(site);
         workshop_sync::keep(&q, &work, REPO, &view(), refused, now).await
     }
 

@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-pub use github_client::agent_scope;
-use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of};
+use github_client::ports::label_of;
+use port_site::{callers::WORKSHOP_SYNC, pass::blocking, targets::milestone_of};
 use queue::Mark as PullMark;
 use queue::epoch_of;
 pub use queue::split_repo;
@@ -78,10 +78,11 @@ pub const FIELDS_HISTORY: [(HappenedKind, Window); 2] = [
 /// read. Past it the read fails, never a short queue.
 pub const OPEN_MAX: u32 = 2000;
 
-/// How old a kept read of the open tickets may be for a sync, or the
-/// milestones' pass, to take it rather than ask GitHub again (the lead's
-/// ruling 6 of slice 18): the floor between syncs and a minute more. Every
-/// write through a site of the program drops what was kept of the project.
+/// The age callers hand to [`open_work`]: the floor between syncs and a
+/// minute more, as the kept reads of the built in client once allowed (the
+/// lead's ruling 6 of slice 18). The seam keeps nothing, so the number
+/// asks nothing of a read; it stands until those callers hold sites of
+/// their own.
 pub const OPEN_REUSE: i64 = 180;
 
 /// Who the queue reads and writes as: the factory's account, whole, as the
@@ -107,23 +108,21 @@ pub fn open_bound() -> Bound {
     Bound::new(OPEN_MAX).unwrap_or(tehas_ports::ALL_MAX)
 }
 
-/// A factory's queue on tehas's ports: the site its tickets are read
-/// through, on GitHub its kept reads of them, and whether the site knows
-/// the App's bot account (`me`).
+/// A factory's queue on tehas's ports: the site its tickets are read and
+/// written through, and whether the site knows the App's bot account
+/// (`me`). The seam keeps no reads: every ask is a read.
 #[derive(Clone)]
 pub struct QueueSite {
     pub site: Arc<dyn Site>,
-    pub kept: Option<KeptReads>,
     pub me: Me,
 }
 
 impl QueueSite {
     /// The queue of `site`, which knows the App's bot account already (it
     /// was given its id, or tells the factory's account its own way).
-    pub fn new(site: Arc<dyn Site>, kept: Option<KeptReads>) -> QueueSite {
+    pub fn new(site: Arc<dyn Site>) -> QueueSite {
         QueueSite {
             site,
-            kept,
             me: Me::known(),
         }
     }
@@ -173,7 +172,7 @@ pub async fn ask_me(q: &QueueSite) -> Option<String> {
     if q.me.is_known() {
         return None;
     }
-    let me = ports::blocking(&q.site, WORKSHOP_SYNC, |h| {
+    let me = blocking(&q.site, WORKSHOP_SYNC, |h| {
         h.identity(&Actor::Ours(tehas_ports::Scope::Read))?.me()
     })
     .await;
@@ -197,32 +196,22 @@ impl fmt::Debug for QueueSite {
     }
 }
 
-/// The open work of `q`'s project as the queue asks it: kept while younger
-/// than `max_age` seconds when the site keeps reads, else read now. One pass
-/// of `ports::blocking` under `WORKSHOP_SYNC`. With it, when its read began,
-/// in Unix seconds: a kept read's own time, never the time it was taken
-/// again, so what is shown from it is dated by the read.
-pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
-    let kept = q.kept.clone();
+/// The open work of `q`'s project as the queue asks it, on the seam's
+/// pass: one pass of `blocking` under `WORKSHOP_SYNC`. Nothing is kept, so
+/// every ask is a read of its own, paid for whole. With it, when its read
+/// began, in Unix seconds, so what is shown from it is dated by the read.
+/// `_max_age` stands for the callers that took a kept read of the sync's
+/// before: it asks nothing of this read.
+pub async fn open_work(q: &QueueSite, _max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
     let asked = net::now();
-    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| match kept {
-        Some(k) => {
-            let (work, at) = k.open_work(
-                &QUEUE_ACTOR,
-                h.caller(),
-                &queue_ask(),
-                open_bound(),
-                max_age,
-            )?;
-            Ok((work, at.unwrap_or(asked)))
-        }
-        None => Ok((
+    blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        Ok((
             Arc::new(
                 h.board(&QUEUE_ACTOR)?
                     .open_work(&queue_ask(), open_bound())?,
             ),
             asked,
-        )),
+        ))
     })
     .await
 }
@@ -849,7 +838,7 @@ fn hand_release(item: &WorkItem) -> Option<queue::milestone::Version> {
     Some(queue::milestone::hand_rank(
         &t.title,
         t.due.map(|d| d.secs()),
-        ports::milestone_of(&t.id)?,
+        milestone_of(&t.id)?,
     ))
 }
 
@@ -1009,9 +998,9 @@ pub struct SyncReport {
     pub unread: BTreeMap<u64, Outcome>,
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
-    /// When the read of `work` began, in Unix seconds: a kept read's own
-    /// time when the sync took one, so the queue's `generatedAt` and `age`
-    /// are the read's, not the sync's.
+    /// When the read of `work` began, in Unix seconds: the time of the
+    /// read itself, so the queue's `generatedAt` and `age` are the read's,
+    /// not the sync's.
     pub read_at: i64,
 }
 
@@ -1236,7 +1225,7 @@ pub(crate) fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, 
                 .digest
                 .target
                 .as_ref()
-                .and_then(|t| ports::milestone_of(&t.id)),
+                .and_then(|t| milestone_of(&t.id)),
             parts: parts(item),
         });
     }
@@ -1299,7 +1288,7 @@ pub async fn pull_files(
         return Ok(BTreeMap::new());
     }
     let bound = Bound::new(FILES_MAX).unwrap_or(tehas_ports::ALL_MAX);
-    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+    blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let paths = |files: Vec<tehas_ports::ChangedFile>| -> Vec<String> {
             files
                 .into_iter()
@@ -1430,7 +1419,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
         return Vec::new();
     }
     let all = numbers.clone();
-    let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+    let got = blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
         let epic = Mark::Epic;
         // The one mark this pass writes is made sure of first (Decided
@@ -1466,7 +1455,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 /// `epic` on each open ticket whose title marks it an epic (`queue::epic`).
 /// `factory_status` is read first: when it cannot be read, nothing changes.
 /// The open tickets are read through the board as the factory's account,
-/// taking a read kept at most [`OPEN_REUSE`] seconds; a ticket that did not
+/// on the seam's pass, which keeps nothing; a ticket that did not
 /// read is left out of the view alone, never read as closed, and a marker
 /// naming it still holds; while one does not read, every ticket that names
 /// a path is held ([`unread_holds`]) and the order is never cleared. The

@@ -1682,7 +1682,7 @@ fn milestones_world(
     });
     let site = inner(&world);
     let sites = workshop_sync::milestones::Sites {
-        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site)),
         person: Some(site),
     };
     (world, sites)
