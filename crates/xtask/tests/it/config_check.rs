@@ -428,13 +428,14 @@ fn past_the_kit(dir: &testing::TestDir, instance: &str, factory: &str) {
 }
 
 /// The vendored kit is the one whose words open the upstream and the
-/// login's line: the render of a factory past the kit opens the block to
-/// its five lines, the login the command's stand-in under the comment
-/// that names it. The closed path, four lines and no login line
-/// anywhere, is held by the render's own laws in src/config_check.rs,
-/// which open and close the word by hand.
+/// login's line: the render of a factory past the kit writes the four
+/// lines and no login line and no millwright stand-in, because the
+/// fifth line and the millwright's line were both looked up as App
+/// facts and that lookup is cut. The closed path, four lines and no
+/// login line anywhere, is held by the render's own laws in the
+/// module, which open and close the word by hand.
 #[test]
-fn the_render_of_a_factory_past_the_kit_writes_the_five_lines_and_the_stand_in() {
+fn the_render_of_a_factory_past_the_kit_writes_the_four_lines_and_no_stand_in() {
     let dir = checkout(&["example-org"]);
     past_the_kit(&dir, "example-org", "web");
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
@@ -444,8 +445,7 @@ fn the_render_of_a_factory_past_the_kit_writes_the_five_lines_and_the_stand_in()
     let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
     assert!(
         env.contains(
-            "# Set by industry: the gateway's adapter listener, its pins, \
-             the client certificate and the login its tokens act as.\n\
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"
         ),
         "{env}"
@@ -454,10 +454,8 @@ fn the_render_of_a_factory_past_the_kit_writes_the_five_lines_and_the_stand_in()
         env.contains("TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n"),
         "{env}"
     );
-    assert!(
-        env.contains("TEHAS_BOT_LOGIN=\"industry-app-stand-in[bot]\"\n"),
-        "{env}"
-    );
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    assert!(!env.contains("TEHAS_MILLWRIGHT_APP"), "{env}");
     assert!(
         env.ends_with("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"),
         "{env}"
@@ -567,11 +565,12 @@ fn a_render_inside_the_settings_is_refused() {
     assert!(out_dir.join("web/instance.env").is_file());
 }
 
-/// A factory with an app of its own acts as it, and trusts industry's app
-/// as its millwright: the render writes a stand-in for industry's login,
-/// which provision asks GitHub for and the render cannot.
+/// A factory with an app of its own acts as that app: the render names
+/// it and writes neither the millwright's line nor the login's line,
+/// which were looked up as App facts through the built-in client this
+/// cut removes, as the install and the upgrade now write neither.
 #[test]
-fn a_factory_with_its_own_app_is_rendered_with_a_stand_in_millwright() {
+fn a_factory_with_its_own_app_is_rendered_without_the_cut_stand_ins() {
     let dir = checkout(&["example-org"]);
     let toml = dir.join("example-org/factories/web/factory.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
@@ -588,12 +587,12 @@ fn a_factory_with_its_own_app_is_rendered_with_a_stand_in_millwright() {
     assert!(
         env.ends_with(
             "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
-             # Set by industry: its millwright, industry's app.\n\
-             TEHAS_MILLWRIGHT_APP=industry-app-stand-in[bot]\n\
              # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
         ),
         "{env}"
     );
+    assert!(!env.contains("TEHAS_MILLWRIGHT_APP"), "{env}");
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
 }
 
 /// The staging directory each instance is written through is gone after
