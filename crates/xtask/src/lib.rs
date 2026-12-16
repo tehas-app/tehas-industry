@@ -15,9 +15,10 @@
 //!
 //! The release tarball is checked against the release key already trusted
 //! (the vendored one, or `--key` for the first pull or a new key). `api/`,
-//! the ports crate ([`PORTS`]) and tehas's update module are not in the
-//! tarball, so they come from the source of the tag's commit, fetched from
-//! GitHub by that commit's hash.
+//! the ports crate ([`PORTS`]), the adapter's api crate ([`ADAPTER_API`],
+//! whose caller's half industry builds with the component feature off) and
+//! tehas's update module are not in the tarball, so they come from the
+//! source of the tag's commit, fetched from GitHub by that commit's hash.
 //!
 //! The front-end kit (`host/fun/kit/`) comes with the release from the tag
 //! that first ships it. Until then `cargo xtask tehas kit <checkout>` takes
@@ -181,6 +182,16 @@ pub fn from_release(path: &str) -> bool {
 /// (docs/specs/2026-11-23-taking-tehas-ports.md).
 pub const PORTS: &str = "console/ports/";
 
+/// Where tehas's adapter api crate is, in tehas's source and in [`VENDOR`],
+/// beside [`PORTS`] so its relative dependence on the ports crate reads.
+/// Industry builds the caller's half as a path crate, with
+/// `default-features = false`: the `component` feature holds the bindings,
+/// the crossing, the import check, the shim and the request gate with their
+/// wasmtime and URL reader, so those stay out of industry's build and lock.
+/// The pull takes the folder whole, as it takes the ports crate: the laws
+/// of the runtime half are the factory's to run.
+pub const ADAPTER_API: &str = "console/adapter-api/";
+
 /// Where tehas's update module is, in tehas's source and in [`VENDOR`]:
 /// the code `tehas update` runs, whose unpack keeps a version that is
 /// already on the host, whose switch moves `current` and appends the
@@ -200,19 +211,21 @@ pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
     LEGAL.contains(&path)
-        || ["api/", PORTS, UPDATE]
+        || ["api/", PORTS, ADAPTER_API, UPDATE]
             .iter()
             .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
 }
 
-/// The source's files have tehas's ports crate, its manifest and its lib,
-/// the update module's `release.rs` that the same-tag law reads, and
-/// tehas's [`LEGAL`] files: a later tag that moves one of them fails the
-/// pull by these words, not a law far away.
+/// The source's files have tehas's ports crate and the adapter's api crate,
+/// each with its manifest and its lib, the update module's `release.rs`
+/// that the same-tag law reads, and tehas's [`LEGAL`] files: a later tag
+/// that moves one of them fails the pull by these words, not a law far away.
 fn check_source(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
-    for want in ["Cargo.toml", "src/lib.rs"] {
-        if !files.contains_key(&format!("{PORTS}{want}")) {
-            return Err(format!("{what} has no {PORTS}{want}"));
+    for dir in [PORTS, ADAPTER_API] {
+        for want in ["Cargo.toml", "src/lib.rs"] {
+            if !files.contains_key(&format!("{dir}{want}")) {
+                return Err(format!("{what} has no {dir}{want}"));
+            }
         }
     }
     if !files.contains_key(&format!("{UPDATE}release.rs")) {
@@ -314,6 +327,239 @@ pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
         .map_err(|e| format!("{file}.minisig: {e}"))?;
     verify_front(key, &data, &sig, tag)?;
     Ok(front_pin(tag, &data))
+}
+
+/// The pin of the adapter host industry runs on a machine, from the
+/// repository's root. It is apart from the vendored folder like
+/// [`FRONT_PIN`]: the adapter is the factory's own released program, and
+/// industry pins its bytes rather than building it.
+pub const ADAPTER_PIN: &str = "vendor/tehas-adapter.pin";
+
+/// The adapter's members in tehas's release tarball, as `pack` writes them
+/// below its top folder: the program, its component, and the two tables the
+/// component is served from. The one place they are named here; the pin
+/// names each with its hash, and the packing step of the host unit compares
+/// every member against it.
+pub const ADAPTER_MEMBERS: [&str; 4] = [
+    "libexec/tehas-adapter",
+    "libexec/adapter/adapter.wasm",
+    "libexec/adapter/dist/routes.json",
+    "libexec/adapter/dist/operations.json",
+];
+
+/// The adapter's world in [`VENDOR`]: the WIT files and the shape record
+/// whose bytes the pin's shapes line holds to. The vendored caller's half
+/// and the pinned program speak one world, so they move together.
+pub const WORLD: &str = "api/adapter/";
+
+/// `path` is one of the world's files: a `.wit` or a `shapes-*.txt` directly
+/// below [`WORLD`], none deeper.
+pub fn is_world_file(path: &str) -> bool {
+    let Some(name) = path.strip_prefix(WORLD) else {
+        return false;
+    };
+    !name.contains('/')
+        && (name.ends_with(".wit") || (name.starts_with("shapes-") && name.ends_with(".txt")))
+}
+
+/// The shapes of the world the vendored folder holds: the SHA-256 of the
+/// bytes of every [`is_world_file`] file, concatenated in path order. The
+/// caller's vendored code and the pinned program speak the same frames and
+/// shapes, so the check refuses a pin whose shapes line is not this hash:
+/// a chain pass moves the vendored folder and the pin together.
+pub fn shapes_hash(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut digest = Sha256::new();
+    for (path, data) in files {
+        if is_world_file(path) {
+            digest.update(data);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for b in digest.finalize() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// The pin of the released adapter: the tehas release it is from, that
+/// tarball's hash, the hash of each [`ADAPTER_MEMBERS`] member of it, and
+/// the [`shapes_hash`] of the vendored world at the time of the pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterPin {
+    pub tag: String,
+    pub release: String,
+    pub files: BTreeMap<String, String>,
+    pub shapes: String,
+}
+
+/// `hash` is a SHA-256 as these pins write one: 64 lower-case hex digits.
+fn is_hash(hash: &str, what: &str) -> Result<(), String> {
+    if hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{ADAPTER_PIN}: {what}: not 64 lower-case hex digits"
+        ))
+    }
+}
+
+impl AdapterPin {
+    /// The pin of the adapter of `tag`: the tarball's bytes and its members,
+    /// taken after the signature check, and the vendored folder's files for
+    /// the shapes line.
+    pub fn of(
+        tag: &str,
+        tarball: &[u8],
+        members: &BTreeMap<String, Vec<u8>>,
+        vendored: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<AdapterPin, String> {
+        let mut files = BTreeMap::new();
+        for want in ADAPTER_MEMBERS {
+            let data = members
+                .get(want)
+                .ok_or_else(|| format!("{} has no {want}", tehas_tarball(tag)))?;
+            files.insert(want.to_owned(), sha256_hex(data));
+        }
+        Ok(AdapterPin {
+            tag: tag.to_owned(),
+            release: sha256_hex(tarball),
+            files,
+            shapes: shapes_hash(vendored),
+        })
+    }
+
+    pub fn render(&self) -> String {
+        let mut out = String::from(
+            "# The adapter host industry runs on a machine, taken from the tehas\n\
+             # release its tag line names, after that release's signature was\n\
+             # checked with the vendored release key. Written by\n\
+             # `cargo xtask tehas adapter <tag>`. The file lines are the members of\n\
+             # that release's signed tarball; the shapes line is the hash of the\n\
+             # vendored world files beside this folder, so the vendored caller's\n\
+             # half and the pinned program are always moved together. Never edit\n\
+             # this file by hand: run the step with the new tag.\n",
+        );
+        let _ = writeln!(out, "tag {}", self.tag);
+        let _ = writeln!(out, "release {} {}", self.release, tehas_tarball(&self.tag));
+        for path in ADAPTER_MEMBERS {
+            let _ = writeln!(out, "file {} {}", self.files[path], path);
+        }
+        let _ = writeln!(out, "shapes {}", self.shapes);
+        out
+    }
+
+    /// The pin's text, read back: a `tag`, a `release` line naming that
+    /// tag's tarball, a `file` line for every [`ADAPTER_MEMBERS`] member and
+    /// for nothing else, and a `shapes` line, each hash a SHA-256 as
+    /// [`is_hash`] holds it. A pin that does not read is refused, not
+    /// repaired.
+    pub fn parse(text: &str) -> Result<AdapterPin, String> {
+        let (mut tag, mut release, mut shapes) = (None, None, None);
+        let mut files = BTreeMap::new();
+        for line in text.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["tag", t] => tag = Some((*t).to_owned()),
+                ["release", h, name] => {
+                    is_hash(h, "the release hash")?;
+                    release = Some(((*h).to_owned(), (*name).to_owned()));
+                }
+                ["file", h, p] => {
+                    is_hash(h, &format!("the hash of {p}"))?;
+                    files.insert((*p).to_owned(), (*h).to_owned());
+                }
+                ["shapes", h] => {
+                    is_hash(h, "the shapes hash")?;
+                    shapes = Some((*h).to_owned());
+                }
+                _ => return Err(format!("{ADAPTER_PIN}: a line it cannot read: {line:?}")),
+            }
+        }
+        let tag = tag.ok_or_else(|| format!("{ADAPTER_PIN} names no tag"))?;
+        queue::milestone::release_tag(&tag)
+            .ok_or_else(|| format!("{ADAPTER_PIN}: {}", not_a_release_tag(&tag)))?;
+        let (release, name) = release.ok_or_else(|| format!("{ADAPTER_PIN} names no release"))?;
+        if name != tehas_tarball(&tag) {
+            return Err(format!(
+                "{ADAPTER_PIN}: the release is {name:?}, not {:?}",
+                tehas_tarball(&tag)
+            ));
+        }
+        for want in ADAPTER_MEMBERS {
+            if !files.contains_key(want) {
+                return Err(format!("{ADAPTER_PIN} has no file line for {want}"));
+            }
+        }
+        if files.len() != ADAPTER_MEMBERS.len() {
+            let extra = files
+                .keys()
+                .find(|p| !ADAPTER_MEMBERS.contains(&p.as_str()))
+                .cloned()
+                .unwrap_or_default();
+            return Err(format!("{ADAPTER_PIN}: a file it should not name: {extra}"));
+        }
+        let shapes = shapes.ok_or_else(|| format!("{ADAPTER_PIN} names no shapes"))?;
+        Ok(AdapterPin {
+            tag,
+            release,
+            files,
+            shapes,
+        })
+    }
+}
+
+/// Take the adapter of `tag`, trusting `key` alone: the release's tarball
+/// must be signed with it and must carry it, as the front's pull checks, so
+/// its signed bytes are where every hash of the pin comes from. `vendored`
+/// are the vendored folder's files; the world among them gives the shapes
+/// line.
+pub fn pull_adapter(
+    tag: &str,
+    key: &str,
+    vendored: &BTreeMap<String, Vec<u8>>,
+) -> Result<AdapterPin, String> {
+    queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
+    let file = tehas_tarball(tag);
+    let base = release_url(tag, &file);
+    let data = fetch(&base)?;
+    let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
+        .map_err(|e| format!("{file}.minisig: {e}"))?;
+    let sum = String::from_utf8(fetch(&format!("{base}.sha256"))?)
+        .map_err(|e| format!("{file}.sha256: {e}"))?;
+    verify_release(key, &data, &sig, &sum, tag)?;
+    let members = untar(&data, |p| ADAPTER_MEMBERS.contains(&p))?;
+    AdapterPin::of(tag, &data, &members, vendored)
+}
+
+/// Why the check refuses the adapter pin against the vendored folder: the
+/// pin does not read, or its shapes line is not the [`shapes_hash`] of the
+/// folder's world files. None when they agree. The pin lives beside the
+/// folder, not in it, so the folder's manifest holds it to nothing: this is
+/// the law that keeps the two to one world.
+pub fn adapter_pin_refused(pin: &Path, vendor_dir: &Path) -> Option<String> {
+    let text = match std::fs::read_to_string(pin) {
+        Ok(text) => text,
+        Err(e) => return Some(format!("{ADAPTER_PIN}: {e}")),
+    };
+    let have = match AdapterPin::parse(&text) {
+        Ok(pin) => pin,
+        Err(e) => return Some(e),
+    };
+    let files = match read_folder(vendor_dir) {
+        Ok(files) => files,
+        Err(e) => return Some(format!("{vendor_dir:?}: {e}")),
+    };
+    let want = shapes_hash(&files);
+    if have.shapes != want {
+        return Some(format!(
+            "{ADAPTER_PIN}: its shapes line is {:?}, not the hash of the vendored world files, {want}",
+            have.shapes
+        ));
+    }
+    None
 }
 
 /// The commit a tag points at, from `git ls-remote` output: the peeled line
@@ -1153,13 +1399,19 @@ mod tests {
         gz.finish().unwrap()
     }
 
-    /// The files every complete source holds: `api/`, the ports crate and
-    /// the update module's `release.rs` that the same-tag law reads.
+    /// The files every complete source holds: `api/`, the ports crate, the
+    /// adapter's api crate, and the update module's `release.rs` that the
+    /// same-tag law reads.
     fn whole_source<'a>() -> Vec<(&'a str, &'a [u8])> {
         vec![
             ("api/status.busy.json", b"{}".as_slice()),
             ("console/ports/Cargo.toml", b"[package]".as_slice()),
             ("console/ports/src/lib.rs", b"//! ports".as_slice()),
+            ("console/adapter-api/Cargo.toml", b"[package]".as_slice()),
+            (
+                "console/adapter-api/src/lib.rs",
+                b"//! the adapter's world".as_slice(),
+            ),
             (
                 "console/ops/src/update/release.rs",
                 b"//! release".as_slice(),
@@ -1184,6 +1436,7 @@ mod tests {
         assert_eq!(api["NOTICE"], b"tehas");
         assert!(api.contains_key("api/status.busy.json"));
         assert!(api.contains_key(&format!("{PORTS}src/lib.rs")));
+        assert!(api.contains_key("console/adapter-api/src/lib.rs"));
     }
 
     #[test]
@@ -1196,6 +1449,22 @@ mod tests {
     fn a_tag_source_with_no_notice_is_refused() {
         let err = take_tag_source(&tag_source(&["LICENSE"]), "v9.9.9").unwrap_err();
         assert_eq!(err, format!("{REPO} at v9.9.9 has no NOTICE"));
+    }
+
+    /// The caller's half is what industry links, so its manifest and lib
+    /// must stand: a source whose adapter's api crate has no lib stops the
+    /// pull by that name, not a law far away.
+    #[test]
+    fn a_tag_source_with_no_adapter_api_lib_is_refused() {
+        let mut files = whole_source();
+        files.retain(|(path, _)| *path != "console/adapter-api/src/lib.rs");
+        files.push(("LICENSE", b"tehas".as_slice()));
+        files.push(("NOTICE", b"tehas".as_slice()));
+        let err = take_tag_source(&gz_source(&files), "v9.9.9").unwrap_err();
+        assert_eq!(
+            err,
+            format!("{REPO} at v9.9.9 has no console/adapter-api/src/lib.rs")
+        );
     }
 
     /// The update module's `release.rs` is what the same-tag law reads: a
