@@ -396,14 +396,3 @@ crates/millwright rules::a_park_marker_is_read_only_for_its_issue_and_in_its_exa
 crates/millwright rules::millwright_s_marker_reads_as_its_decision_on_its_issue
 crates/millwright rules::a_comment_carries_the_marker_tehas_reads_beside_its_words
 crates/millwright rules::is_millwrights_is_any_marker_of_millwright_s
-
-# The same cut, through the hold fixtures of unit I-P6's file, which still
-# quote 1.x comment text: their comments carry no markers until that unit
-# (tehas-app/tehas-industry#2915) moves the millwright test text helpers
-# onto the fake's marker text.
-crates/millwright hold::a_held_issue_is_never_readied_by_the_millwright
-crates/millwright hold::a_released_issue_is_readied_again_as_before
-crates/millwright hold::a_ready_before_the_hold_does_not_release_it
-crates/millwright hold::a_hold_in_another_s_name_holds_as_its_author_s
-crates/millwright hold::a_hold_that_does_not_read_holds
-crates/millwright hold::a_hold_edited_by_someone_else_is_not_a_hold
