@@ -327,3 +327,10 @@ crates/service-containers obeya::the_workshops_settings_clone_is_pulled_after_th
 crates/service-containers obeya::whatever_is_at_bin_is_cleared_and_the_install_goes_on
 crates/service-containers obeya::when_the_workshop_cannot_be_asked_the_run_fails
 crates/service-containers obeya::with_the_workshop_not_running_no_view_copy_is_pushed
+
+# The om marker refusal cut, tehas-app/tehas-industry#2900 unit I-P8: om
+# reads its text with the adapter's marker reader, which is cut with the
+# adapter; the two tests wait for the marker check the seam will answer.
+# I-P4b brings the refusal back.
+crates/industry om::a_refused_draft_is_said_once
+crates/industry om::a_text_that_still_holds_a_marker_is_refused
