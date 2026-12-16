@@ -330,7 +330,7 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
         said.contains(
             "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
              a host on 2.0 takes Obeya out before the upgrade, and where people use \
-             Obeya takes the guide's steps 1 to 6 in one go, pinning Obeya v2.0.0 or later \
+             Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
              (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"

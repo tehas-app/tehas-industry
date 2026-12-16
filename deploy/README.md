@@ -2334,8 +2334,8 @@ Which steps a host takes:
   to 5 are for the day the host is to run Obeya on 2.1, and follow in
   their order then. Obeya's container `obeya` and its state stay where
   they are: nothing in these steps removes them.
-- People use Obeya on the host: take steps 1 to 6 in one go, pinning
-  Obeya v2.0.0 or later in step 2.
+- People use Obeya on the host: take steps 1 to 5 in one go, pinning
+  Obeya v2.0.0 or later in step 2, and step 6 when it suits.
 
 Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
 in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,

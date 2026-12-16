@@ -13,6 +13,15 @@ These versions belong together: industry v2.1.1, tehas v2.1.0 and Obeya v2.0.0.
 - Industry serves the `obeya` API at `2.1`, in `api/versions.toml` and in every answer's `x-industry-apis`: it adds the two relay headers that reach an annex's door, `x-industry-framed` and `x-industry-relay`. The `obeya` 2.0 record stays as v2.1.0 released it, and an annex that needs `obeya` 2.0 still fits. `x-industry-method`, which a framed view's write sends to industry's own relay route alone, is in no `obeya` record.
 - The upgrade no longer takes 2.0's names for Obeya's settings out of the settings by itself when this release or a later one runs it: the code that did so when 2.1 drives the upgrade is removed. An upgrade run by industry v2.1.0 itself still takes them out, because the running release drives the upgrade and v2.1.0 carries that code; the deploy guide says what to do then. An upgrade from 2.0, or one run by this release or a later one, of a host whose settings still hold `[obeya]` or an `obeya` line under `[workshop]` is refused before anything changes, with one sentence for each name in each file; the person takes the names out by hand as the deploy guide's "[Obeya from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1.1/deploy/README.md#obeya-from-20)" says. That section now says which of its steps a host takes when nobody there uses Obeya and when people do, and what a host that already runs 2.1 does if 2.0's names come back.
 
+- Every workshop page follows its factory's repository (#2969).
+- A factory upgrade stopped by a termination signal says so instead of reporting success (#2956).
+- A check run cleans up after itself, also when it is stopped (#2961).
+- A machine whose create stopped early drains, stops and is destroyed through industry (#2953).
+- Releases are read with the app's token, and a spent budget is named as the reason (#2954).
+- The Milestones page gives a refusal's title as its reason (#2952).
+- A running cycle whose start is null reads as running with no age (#2949).
+- Pull requests run a light check that stops at the first failure; the release keeps the full suite (#2948), and the route snapshots no longer change with the version (#2911).
+
 ## v2.1.0 (2026-12-15)
 
 Industry 2.1 takes the ticket wizard away, makes the create and the upgrade of a factory end well by themselves, and makes the settings ready for annexes, of which Obeya is the first. GitHub works as in 2.0: a factory keeps its App key.
