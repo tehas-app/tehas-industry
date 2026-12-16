@@ -5287,14 +5287,26 @@ async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options(
     );
 }
 
-/// The tag of the vendored kit, read from its PIN and never as a literal: a
-/// release that takes the upstream, whose first tag is fixed and does not
-/// move with the kit ([`released_parts`] shows it). It is also the tag the
-/// update module under `vendor/tehas/console/ops/src/update/` was
-/// read at, whose bytes the same-tag laws keep in `UPDATE_PINS`.
+/// The release of the vendored world, read from its PIN and never as a
+/// literal. A release pull pins the kit by tag, bare or behind a `tag `
+/// word; a commit pull of this line pins the factory commit and the
+/// folder is no release, so the machine of these laws stands at the
+/// newest published release of the line ([`LINE_RELEASE`]), the plain
+/// final the pinned files are moving past. It is also the release the
+/// update module under `vendor/tehas/console/ops/src/update/` is read
+/// beside, whose bytes the same-tag laws keep in `UPDATE_PINS` at the
+/// pinned world's own bytes.
 fn kit_tag() -> &'static str {
-    include_str!("../../../../vendor/tehas/PIN").trim()
+    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
+    match pin.strip_prefix("commit ") {
+        Some(_) => LINE_RELEASE,
+        None => pin.strip_prefix("tag ").unwrap_or(pin),
+    }
 }
+
+/// The newest published tehas release of this line: what a machine runs
+/// while the pinned commit of the line works toward its next final.
+const LINE_RELEASE: &str = "v2.1.0";
 
 /// At the kit's tag the plugins call is given the four options.
 #[tokio::test]
@@ -6350,7 +6362,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "host.rs",
-        "a47b50ea23ab1a5e6a7bd59606be989f6a1fabd0e88bfb14da6eac62edaf7b0e",
+        "917a758fe9dbbc01e15cb0a24d55c3616f2a2ff72626a9ce552a796d30a040d6",
     ),
     (
         "kit.rs",
@@ -6463,9 +6475,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
 fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
     let tag = kit_tag();
     let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    // The MANIFEST must carry the PIN's own line: a tag pull writes it as
+    // its `tag` line, a commit pull of this line as its `commit` line, so
+    // the folder, the PIN and this law's machine name one world in every
+    // form the pull step takes.
+    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
     assert!(
-        manifest.lines().any(|l| l == format!("tag {tag}")),
-        "the vendored update source is the pinned tag's"
+        manifest.lines().any(|l| l == pin),
+        "the vendored update source is the pinned world's: the PIN says \
+         {pin:?} and the MANIFEST carries no such line"
     );
     let update = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
     // The whole function, header to closing brace, pinned byte for byte:
