@@ -7995,12 +7995,24 @@ fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
 
 // --- The create's rerun at its tag, on the factory's own installer (#2701) --
 
-/// tehas's release tag as the pull step pinned it: what the factory's own
-/// scripts are vendored at, named here from the vendored file and never
-/// as a literal.
+/// tehas's release as the pull step pinned it. At a release pull the PIN
+/// names the release tag, bare or behind a `tag ` word. At a commit pull
+/// of this line the PIN names the factory commit and the folder is no
+/// release: the machine of these laws then stands at the newest published
+/// release of the line, the plain final the pinned files are moving past
+/// ([`LINE_RELEASE`]). Every law of this section reads the world through
+/// this and never a literal.
 fn pinned_tag() -> &'static str {
-    include_str!("../../../../vendor/tehas/PIN").trim()
+    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
+    match pin.strip_prefix("commit ") {
+        Some(_) => LINE_RELEASE,
+        None => pin.strip_prefix("tag ").unwrap_or(pin),
+    }
 }
+
+/// The newest published tehas release of this line: what a machine runs
+/// while the pinned commit of the line works toward its next final.
+const LINE_RELEASE: &str = "v2.1.0";
 
 /// The installer the create runs on every run, as the pull step vendored
 /// it from the pinned release's tarball. The laws of this section read the
@@ -8651,6 +8663,23 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
     install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
     changed=1
   done
+  # The adapter host's drop in, beside its unit. It changed with the unit
+  # when an upstream came or went: the unit is restarted once either did. A
+  # run that leaves the adapter host out writes no unit, so it writes no
+  # drop in for one either.
+  if [ "$plug_no_ad" = 0 ]; then
+    want=$(plugin_ad_dropin_path "$id")
+    plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
+    if ! cmp -s "$tmp" "$want"; then
+      # A drop in that was there with other text is one reason to restart the
+      # adapter host: the unit's own name goes in once, from either change.
+      if [ -e "$want" ]; then
+        case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
+      fi
+      install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+      changed=1
+    fi
+  fi
   plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
   want=$plugin_sudoers/tehas-$id
   if ! cmp -s "$tmp" "$want"; then
@@ -8691,6 +8720,7 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
   else
+    plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
     if [ -n "$plug_up" ]; then
       echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
@@ -8817,11 +8847,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e",
+        "5642a33cb7ce653c30c6f371fbd43860391812656a5f0855f28f1a7fd4b1e1ba",
     ),
     (
         "host/versions.env",
-        "d9effe02255b1fb49462c0bd6c98dd638ea80d4a1559923c3574a992608e4fda",
+        "c71e646d41a969015ddc87899e37d3ee5019bbc77ce85f687535757448d4f080",
     ),
 ];
 
@@ -8888,9 +8918,15 @@ const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
 fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     let tag = pinned_tag();
     let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    // The MANIFEST must carry the PIN's own line: a tag pull writes it
+    // as its `tag` line, a commit pull of this line as its `commit`
+    // line, so the folder, the PIN and this law's machine name one
+    // world in every form the pull step takes.
+    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
     assert!(
-        manifest.lines().any(|l| l == format!("tag {tag}")),
-        "the vendored bootstrap.sh is the pinned tag's"
+        manifest.lines().any(|l| l == pin),
+        "the vendored bootstrap.sh is the pinned world's: the PIN says \
+         {pin:?} and the MANIFEST carries no such line"
     );
     let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
     // Every function the root part runs that changes the host, pinned
