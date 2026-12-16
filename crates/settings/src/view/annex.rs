@@ -418,9 +418,15 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
-/// The header a relayed call carries the framed version in: the
-/// `/_v/<version>/` the view was loaded from, when it has one. An annex
-/// that does not serve that version answers with [RELAY_HEADER] `reload`.
+/// The header a relayed call carries the framed version in, a word with
+/// two readings. From the page to the workshop's relay route it is the
+/// view site's own version, the `/_v/<version>/` the view was loaded from,
+/// the first 16 hex digits of the plugin's package digest, which no annex
+/// knows. From the relay to the annex it is the release tag that version
+/// maps to, the tag the settings pin the annex at, such as `v2.0.0`: the
+/// relay checks the digest against the view site and sends the tag in its
+/// place. An annex that does not serve that release answers with
+/// [RELAY_HEADER] `reload`.
 pub const FRAMED_HEADER: &str = "x-industry-framed";
 
 /// The header that says the word a relayed call ends with. An annex's
