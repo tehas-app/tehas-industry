@@ -194,6 +194,7 @@ mklist 'crates/workshop obeya_routes::a_press'
 run --changed
 check "the same red on the light check is green too" [ "$rc" = 0 ]
 check "with the note" has "$out" "red tests stood on the red list"
+check "and the light check runs every test while a list stands" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
 
 fresh
 printf '%s\n' \

@@ -139,9 +139,11 @@ test_step() { # name [filterset]
 # hold tests, and the whole workspace holds many.
 tests() { # [filterset]
   local out=$tmp/tests rc=0 keep_on=(--no-fail-fast)
-  # The light check stops at the first failed test; the whole gate runs
-  # them all, so that one run names every fault.
-  [ "$changed" = 0 ] || keep_on=()
+  # The light check stops at the first failed test while no red list of the
+  # alpha stage stands; the whole gate, and every run the red list must
+  # read, runs them all, so that one run names every fault: a run cut short
+  # would hide the failures the reader has to weigh.
+  [ "$changed" = 0 ] || [ -f "$red_list" ] || keep_on=()
   if cargo nextest --version >/dev/null 2>&1; then
     cargo nextest run --workspace --all-targets --locked --cargo-quiet \
       --show-progress none --status-level fail --final-status-level fail \
