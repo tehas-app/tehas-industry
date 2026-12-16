@@ -88,11 +88,10 @@ never name it or quote its runs in a public repository.
 - The factory's files come into this repository one way only: `cargo xtask
   tehas pull` writes them to `vendor/tehas/` with a manifest naming where
   they are from. `pull <tag>` takes a signed tehas release. `pull --commit
-  <sha>` takes one commit on tehas's `refactor/coding-standard-v2`,
-  unsigned, by its full sha, and is for industry's
-  `refactor/coding-standard-v2` only, while nothing is tagged from the v2
-  branches: the vendored job (`check --base`) takes it only on a pull
-  request into that branch, and is red on a pull request into main or a
+  <sha>` takes one commit on tehas's `v22_riphub`, unsigned, by its full
+  sha, and is for industry's `v22_riphub` only, while nothing is tagged
+  from those branches: the vendored job (`check --base`) takes it only on
+  a pull request into that branch, and is red on a pull request into main or a
   push to main while the folder is a commit pin. At the trio the pin moves
   to tehas's signed v2.0.0 tag before the merge into main. Never edit that
   folder by hand. The tests read the samples there,

@@ -4,12 +4,12 @@
 # that differs. The gate (scripts/verify.sh) checks the files against the
 # manifest offline; this checks the manifest against the release.
 #
-# On a pull request into industry's refactor/coding-standard-v2, and only
-# there, the files may come unsigned from one commit on tehas's
-# refactor/coding-standard-v2 (`cargo xtask tehas pull --commit <sha>`),
-# until tehas-obeya 1.0.0, tehas-industry 2.0.0 and tehas 2.0.0 are tagged
-# together. `check --base` picks the check from the pull request's base:
-# there it pulls that commit again and checks the branch still reaches it.
+# On a pull request into industry's v22_riphub, and only there, the files
+# may come unsigned from one commit on tehas's v22_riphub (`cargo xtask
+# tehas pull --commit <sha>`), until tehas-obeya 1.0.0, tehas-industry
+# 2.0.0 and tehas 2.0.0 are tagged together. `check --base` picks the
+# check from the pull request's base: there it pulls that commit again
+# and checks the branch still reaches it.
 # Anywhere else it refuses a commit pin, so this job is red on a pull
 # request into main and on a push to main while the folder is one, and the
 # trio does not merge into main while it is red: the folder is pulled from

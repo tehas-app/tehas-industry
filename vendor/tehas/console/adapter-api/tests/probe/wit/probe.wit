@@ -1,0 +1,8 @@
+// The probe's world: the adapter's site, imported from the test's host
+// and exported again (tests/probe/mod.rs).
+package probe:adapter;
+
+world probe {
+  import tehas:adapter/site@2.0.0;
+  export tehas:adapter/site@2.0.0;
+}
