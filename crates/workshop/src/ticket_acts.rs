@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use github_client::ports::{self, People, WORKSHOP_PERSON};
+use github_client::ports::{self, People, WORKSHOP_PAGE, WORKSHOP_PERSON};
 use queue::ticket::{self, Ticket};
 use serde_json::{Value, json};
 use site::param;
@@ -251,6 +251,11 @@ struct Standing {
 #[derive(Default)]
 pub struct Kept {
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
+    /// Whether GitHub said each factory's repository is public, kept
+    /// [`KEEP`]: the read gate's one word on answering a page without a
+    /// sign-in (tehas-app/tehas-industry#2943). Only a read that reached
+    /// GitHub is kept: no answer is no page, never a guess.
+    public: Mutex<HashMap<String, (i64, bool)>>,
     /// Held from reading the filed draft to writing it, so two calls with
     /// one draft file one issue.
     filing: tokio::sync::Mutex<()>,
@@ -654,6 +659,48 @@ pub async fn triage(env: &Env<'_>, person: &Person, factory: &str) -> Result<Opt
     repo_of(env, factory)?;
     let s = standing(env, person, factory).await?;
     Ok(s.can_read.then_some(s.triage))
+}
+
+/// Whether the person may read `factory`'s repository, for the workshop's
+/// pages (tehas-app/tehas-industry#2943): what GitHub said of the person
+/// and the repository, kept for [`KEEP`], the same read Obeya's gate makes.
+/// A repository GitHub hides from them is one they may not read; what
+/// GitHub cannot tell is an `Err`, and the page stays shut.
+pub async fn can_read(env: &Env<'_>, person: &Person, factory: &str) -> Result<bool, Reply> {
+    repo_of(env, factory)?;
+    Ok(standing(env, person, factory).await?.can_read)
+}
+
+/// Whether GitHub said `factory`'s repository is public, for the workshop's
+/// read gate (tehas-app/tehas-industry#2943): a page of a public repository
+/// answers without a sign-in, and this is the gate's one word on it. Read
+/// as the factory's App, for reading; a repository GitHub hides answers
+/// private, and what GitHub cannot tell is an `Err`, which answers no page
+/// either. Kept for [`KEEP`], as a person's standing is.
+pub async fn repo_public(env: &Env<'_>, factory: &str) -> Result<bool, Reply> {
+    repo_of(env, factory)?;
+    if let Some((at, p)) = env
+        .kept
+        .public
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(factory)
+        && env.now - at < KEEP
+    {
+        return Ok(*p);
+    }
+    let site = site_of(env, factory)?;
+    let got = ports::blocking(&site, WORKSHOP_PAGE, move |h| h.code_host(&READER)?.facts()).await;
+    let facts = match got {
+        Ok(f) => f,
+        Err(o) => return Err(refused(&o, "read the repository")),
+    };
+    env.kept
+        .public
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(factory.to_owned(), (env.now, facts.public));
+    Ok(facts.public)
 }
 
 async fn may_walk_back(

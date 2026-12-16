@@ -72,6 +72,7 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+mod reader;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -1726,13 +1727,29 @@ fn auth_router() -> Router<Arc<App>> {
 }
 
 /// The door's layer: the gate's own table (`gate_check`), asked before
-/// the sign-in's arms and the dispatcher. It answers headers alone; the
-/// sign-in's arms, the ones that wait on GitHub, live in `auth_router`
-/// and the dispatcher below it (#2090).
+/// the sign-in's arms and the dispatcher. The table answers headers alone;
+/// the sign-in's arms, the ones that wait on GitHub, live in `auth_router`
+/// and the dispatcher below it (#2090). The table passed the request, the
+/// read gate of #2943 is next: the one that asks GitHub whether a factory's
+/// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req) {
         Some(r) => r,
-        None => next.run(req).await,
+        // The millwright's own queue read keeps its door: a program with
+        // no session, which the gate's table already exempted (#2943).
+        None if app.millwright_queue(&req) => next.run(req).await,
+        None => {
+            // The read gate is asked before the tables: the gate's future
+            // waits on GitHub, so the parts it reads are handed over
+            // owned, the body's handle staying with the door (#2943).
+            let headers = req.headers().clone();
+            let path = req.uri().path().to_owned();
+            let method = req.method().clone();
+            match app.page_gate(headers, path, method).await {
+                Some(r) => r,
+                None => next.run(req).await,
+            }
+        }
     }
 }
 
@@ -2128,8 +2145,10 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     app.milestones_json(name)
 }
 
-/// A factory's releases page, which stands outside the sign-in, as the
-/// gate says (#2090).
+/// A factory's releases page, which follows its repository: public for a
+/// public one, its readers only for a private one, the owner's ruling on
+/// tehas-app/tehas-industry#2943; the read gate of #2943 answers it before
+/// this arm (#2090).
 async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
@@ -2137,7 +2156,8 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
     app.releases_page(name)
 }
 
-/// A factory's releases as JSON, exempt as its page is (#2090).
+/// A factory's releases as JSON, which follows its repository as its page
+/// does (#2090, the owner's ruling on tehas-app/tehas-industry#2943).
 async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
         return not_found();
@@ -2990,6 +3010,35 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
+    /// Whether this request is the millwright's own queue read from the
+    /// loopback: the door exempts it from the sign-in, a program with a
+    /// mover's word and no GitHub sign-in, and the door's layer exempts
+    /// it from the read gate too, as the mover holds no session (#2943).
+    fn millwright_queue(&self, req: &AxumRequest) -> bool {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if self.site_of(host) != Some(Site::Chat)
+            || !matches!(
+                site::segments(req.uri().path()).as_slice(),
+                ["api", _, "queue"]
+            )
+        {
+            return false;
+        }
+        req.extensions()
+            .get::<Peer>()
+            .copied()
+            .is_some_and(|Peer(peer)| {
+                matches!(
+                    mover_of(req.headers().get("x-viewer"), peer.ip()),
+                    Ok(Who::Millwright)
+                )
+            })
+    }
+
     /// The gate as the door's layer: the response when the request has no
     /// live session and nothing exempts it, None when it may reach the
     /// tables. The sign-in's own arms ride `auth_router`, whose fallback
@@ -3037,17 +3086,10 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request.
-        if site == Site::Chat && matches!(parts.as_slice(), ["api", _, "queue"]) {
-            let peer = req.extensions().get::<Peer>().copied();
-            if peer.is_some_and(|Peer(peer)| {
-                matches!(
-                    mover_of(req.headers().get("x-viewer"), peer.ip()),
-                    Ok(Who::Millwright)
-                )
-            }) {
-                return None;
-            }
+        // accept loop puts the door's own address on the request. The
+        // door's layer keeps the same word for the read gate (#2943).
+        if self.millwright_queue(req) {
+            return None;
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
@@ -3061,17 +3103,15 @@ impl App {
         {
             return None;
         }
-        // The read-only Releases view is for anyone who can see the
-        // factory's dashboard, which has no sign-in: release names, counts
-        // and issue titles, and no press or login (owner's call, spec
-        // 2026-11-12-release-target.md).
-        if site == Site::Industry
-            && *method == Method::GET
-            && matches!(
-                parts.as_slice(),
-                ["factory", _, "releases"] | ["factory", _, "releases.json"]
-            )
-        {
+        // A page or a file of a factory whose repository this workshop
+        // knows follows that repository (#2943): the door's layer asks the
+        // read gate for it, signed-in or not, in place of the tail. The
+        // releases view and its JSON follow their repository too, by the
+        // owner's ruling on the ticket's open question: they no longer
+        // stand outside the sign-in. A factory the workshop does not know
+        // keeps the tail below, as it always did: the rule never opens a
+        // door the sign-in kept shut.
+        if reader::answers_get(self, &site, &parts, method) {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,

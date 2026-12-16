@@ -4972,9 +4972,10 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
-    // The Releases view has no sign-in, as the dashboard has none.
+    // The Releases view follows its repository now (#2943, the owner's
+    // ruling): a reader of the private one sees it, with the same links.
     let (status, _, page) = s
-        .shell("GET", "/factory/acme-web/releases", false, None, None)
+        .shell("GET", "/factory/acme-web/releases", true, None, None)
         .await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");
