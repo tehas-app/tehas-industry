@@ -21,11 +21,13 @@
 //! `featured` prints what the features that are on install besides the rest
 //! (core/src/features.rs) from the tree at `<root>`, one per line: `program
 //! <name>` for a program of the workspace, `file <path>` for a file a release
-//! carries beside one, its path under the tree and under the home alike,
-//! `unit <name>` for a unit of host/systemd, and `refused <feature> <reason>`
-//! for a feature that is on and that the tree cannot install: the adapter,
-//! whose component only a release carries. It reads the settings from its
-//! environment. Exit 0, 64 usage.
+//! carries beside one, its path under the tree and under the home alike
+//! (the adapter's component, its route table and its operations go
+//! together), `unit <name>` for a unit of host/systemd, and
+//! `refused <feature> <reason>` for a feature that is on and that the tree
+//! cannot install: the adapter, whose component and route table only a
+//! release carries. It reads the settings from its environment.
+//! Exit 0, 64 usage.
 //!
 //! `login` compares the command root installed for the other accounts,
 //! `<login command>` (/usr/local/bin/tehas), with `<root>/host/login/tehas`.
@@ -178,22 +180,47 @@ pub fn featured_verb(given: &[String]) -> u8 {
 
 fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
     let (mut programs, units) = features::installs_in(get);
-    let component = Path::new("libexec").join(features::ADAPTER_COMPONENT);
-    // Only a release carries the adapter's component: a checkout builds none.
-    let refused = programs.contains(&"tehas-adapter") && !root.join(&component).is_file();
-    if refused {
+    let at = |p: &str| Path::new("libexec").join(p);
+    // Only a release carries the adapter's component and the route table
+    // and operations the host reads beside it: a checkout builds none. The
+    // three go together: a host given the component alone has no wire and
+    // refuses every request of the component as off its routes, so an
+    // install that cannot give all three gives none (#5102).
+    let on = programs.contains(&"tehas-adapter");
+    let refusal = on
+        .then(|| {
+            [
+                (features::ADAPTER_COMPONENT, features::ADAPTER_LEFT_OUT),
+                (features::ADAPTER_ROUTES, features::ADAPTER_TABLE_LEFT_OUT),
+                (
+                    features::ADAPTER_OPERATIONS,
+                    features::ADAPTER_TABLE_LEFT_OUT,
+                ),
+            ]
+            .into_iter()
+            .find(|(p, _)| !root.join(at(p)).is_file())
+            .map(|(_, why)| format!("refused adapter {why}"))
+        })
+        .flatten();
+    if refusal.is_some() {
         programs.retain(|p| *p != "tehas-adapter");
     }
-    // The adapter host reads its component beside it.
-    let files = programs
-        .contains(&"tehas-adapter")
-        .then(|| format!("file {}", component.display()));
-    let refusals = refused.then(|| format!("refused adapter {}", features::ADAPTER_LEFT_OUT));
+    // The adapter host reads its component, and its table and operations
+    // beside it.
+    let files = (on && refusal.is_none()).then(|| {
+        [
+            features::ADAPTER_COMPONENT,
+            features::ADAPTER_ROUTES,
+            features::ADAPTER_OPERATIONS,
+        ]
+        .into_iter()
+        .map(|p| format!("file {}", at(p).display()))
+    });
     let programs = programs.iter().map(|p| format!("program {p}"));
     programs
-        .chain(files)
+        .chain(files.into_iter().flatten())
         .chain(units.into_iter().map(|u| format!("unit {u}")))
-        .chain(refusals)
+        .chain(refusal)
         .collect()
 }
 
@@ -437,13 +464,17 @@ mod tests {
         }
     }
 
-    /// A tree as a release unpacks it: the adapter's component in libexec/.
+    /// A tree as a release unpacks it: the adapter's component in libexec/,
+    /// with its route table and its operations beside it.
     fn release_tree(name: &str) -> super::super::testing::Dir {
         let d = dir(name);
-        d.file(
-            Path::new("libexec").join(features::ADAPTER_COMPONENT),
-            "wasm",
-        );
+        for p in [
+            features::ADAPTER_COMPONENT,
+            features::ADAPTER_ROUTES,
+            features::ADAPTER_OPERATIONS,
+        ] {
+            d.file(Path::new("libexec").join(p), "x");
+        }
         d
     }
 
@@ -451,11 +482,20 @@ mod tests {
         format!("refused adapter {}", features::ADAPTER_LEFT_OUT)
     }
 
+    fn table_refused() -> String {
+        format!("refused adapter {}", features::ADAPTER_TABLE_LEFT_OUT)
+    }
+
     #[test]
     fn featured_names_the_programs_and_units_of_the_features_that_are_on() {
         let tree = release_tree("featured-release");
         let root = tree.0.path();
-        let adapter = ["program tehas-adapter", "file libexec/adapter/adapter.wasm"];
+        let adapter = [
+            "program tehas-adapter",
+            "file libexec/adapter/adapter.wasm",
+            "file libexec/adapter/dist/routes.json",
+            "file libexec/adapter/dist/operations.json",
+        ];
         // The adapter is on with its selector unset: its host is installed
         // and its component beside it.
         assert_eq!(featured(root, &get(&[])), adapter);
@@ -478,6 +518,8 @@ mod tests {
                 "program tehas-plugin-gate",
                 "program tehas-adapter",
                 "file libexec/adapter/adapter.wasm",
+                "file libexec/adapter/dist/routes.json",
+                "file libexec/adapter/dist/operations.json",
                 "unit tehas-plugin-gate.service"
             ]
         );
@@ -493,6 +535,8 @@ mod tests {
                 "program tehas-plugin-gate",
                 "program tehas-adapter",
                 "file libexec/adapter/adapter.wasm",
+                "file libexec/adapter/dist/routes.json",
+                "file libexec/adapter/dist/operations.json",
                 "unit tehas-plugin-gate.service"
             ]
         );
@@ -527,10 +571,35 @@ mod tests {
             let pairs: &'static [(&'static str, &'static str)] = set;
             assert_eq!(
                 featured(tree.0.path(), &get(pairs)),
-                ["program tehas-adapter", "file libexec/adapter/adapter.wasm"],
+                [
+                    "program tehas-adapter",
+                    "file libexec/adapter/adapter.wasm",
+                    "file libexec/adapter/dist/routes.json",
+                    "file libexec/adapter/dist/operations.json"
+                ],
                 "{set:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_tree_with_the_component_and_no_table_installs_no_part_of_the_adapter() {
+        // The shape a release before #5102 carried: a host given the
+        // component alone has no wire and refuses every request as off its
+        // routes, so an install that cannot give all three gives none.
+        for leave_out in [features::ADAPTER_ROUTES, features::ADAPTER_OPERATIONS] {
+            let tree = release_tree("featured-no-table");
+            fs::remove_file(tree.0.join("libexec").join(leave_out)).unwrap();
+            assert_eq!(
+                featured(tree.0.path(), &get(&[])),
+                [table_refused()],
+                "{leave_out}"
+            );
+        }
+        // The component itself missing says so, whatever else stands there.
+        let tree = release_tree("featured-no-component");
+        fs::remove_file(tree.0.join("libexec").join(features::ADAPTER_COMPONENT)).unwrap();
+        assert_eq!(featured(tree.0.path(), &get(&[])), [refused()]);
     }
 
     #[test]
