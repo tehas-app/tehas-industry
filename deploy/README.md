@@ -861,7 +861,7 @@ acts as industry's app, and an industry may run on one app alone.
 
 | | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
 | --- | --- | --- |
-| Acts for | sign-in (workshop, chat, Obeya), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
+| Acts for | sign-in (workshop, chat, Obeya), the millwright, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
 | Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
 | Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
@@ -875,20 +875,14 @@ manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
 factory's own copy of `instance.env` is dropped; industry writes it. The
 settings refuse one on a line that sets another name too.
 
-To give a factory its own app, one factory at a time:
-
-```
-sudo industry github setup --factory acme-web    # make it: one link, one code
-sudo industry github setup --factory acme-web --existing --app-id 77 --app-key-file ~/acme-web.pem
-```
-
-The wizard is the one above with the factory's name as the app's default
-name and no sign-in callback. It stores the key in the factory's layer
-(never `industry.env`: `factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
-there), prints the install link with the factory's repositories to pick
-under "Only select repositories", waits for the installation, checks the
-app on those repositories and prints the lines to add to the factory's
-`factory.toml`:
+To give a factory its own app, one factory at a time: make the app on
+GitHub's own app pages, with the factory's name as the app's default name
+and no sign-in callback, and install it under "Only select repositories"
+on the factory's repositories alone. Store its key in the factory's layer,
+never `industry.env` (`factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
+there), with `printf '%s' "$KEY" | sudo industry secrets set
+INDUSTRY_FACTORY_APP_KEY --factory acme-web`. The `[github]` lines name
+the app in the factory's `factory.toml`:
 
 ```toml
 [github]
@@ -904,10 +898,6 @@ stops when they differ. `industry factory set acme-web --repo DIR --app-id 77
 --app-slug acme-web` writes the table, and `--no-app` takes it out. Merge them, then `sudo industry factory create
 acme-web`. Industry's app stays installed on the factory's repositories:
 the millwright and the sign-in still need it there.
-
-`industry github check` checks industry's app as before, then each factory
-with an app of its own on that factory's repositories alone;
-`industry github check --factory acme-web` checks one.
 
 #### Names that are no longer used
 

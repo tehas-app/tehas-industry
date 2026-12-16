@@ -1717,6 +1717,7 @@ flag industry github setup --existing	#2820
 flag industry github setup --factory	#2820
 flag industry github setup --name	#2820
 flag industry github setup --owner	#2820
+
 # The reads of App facts cut from provision (tehas-app/tehas-industry#2817):
 # the mint and its read, the whose-key-is-this login, the installation ask,
 # the app login method, the labels prepare, the bot login lookup of the

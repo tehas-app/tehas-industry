@@ -2,16 +2,14 @@
 //! pull requests and comments, as tehas's ports gave them, with full-text
 //! search. It holds nothing the site does not, so a lost index is rebuilt.
 //!
-//! Schema 2 (I4 slice 14): a comment is keyed by the site's opaque id
+//! Schema 3: a comment is keyed by the site's opaque id
 //! within its project, its text is kept without our markers, the park sig
 //! and the decision are read from the markers the adapter gave, and its
 //! author's kind and id are kept beside the login, so whose a comment is
-//! is told by kind and id, never by login. An index of schema 1 is brought
-//! over in place when it is opened: each comment's id as text, its stored
-//! text read again through the adapter's reader of markers, its author of
-//! kind `legacy` (told by login, for one release), and the deltas' cursors
-//! started from 1.x's times, everything of those seconds read again. A
-//! 1.x binary does not read schema 2: going back is deleting the index.
+//! is told by kind and id, never by login. An index below the version is
+//! emptied when it is opened, and the site is read again, one bounded
+//! page a pass: `catching_up` is true until that ends, and the readers
+//! say the index partial, as after a deleted index.
 
 use std::fmt::Display;
 use std::path::Path;
@@ -20,18 +18,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use tehas_ports::{ChangeDigest, ChangeState, CloseReason, Comment, TicketChange, TicketState};
 
-use github_client::ports::{DeltaOf, resume_cursor};
-use tehas_ports::{AccountKind, At};
+use tehas_ports::AccountKind;
 
 use crate::facts::{self, iso};
 use crate::marker;
 
-/// The index's schema: 2 since comments are keyed by the site's id.
-pub(crate) const VERSION: i64 = 2;
-
-/// The kind of a comment's author an index of schema 1 brought over: its
-/// login alone is known, and decides for one release.
-const LEGACY: &str = "legacy";
+/// The index's schema: 3 since an older index is emptied when opened, not brought over.
+pub(crate) const VERSION: i64 = 3;
 
 /// The cursor that says a project's deltas held more when last read: the
 /// index is still reading its history.
@@ -46,9 +39,6 @@ pub const BOT_ID: &str = "bot-id";
 pub const TICKETS: &str = "tickets";
 pub const BLUEPRINTS: &str = "blueprints";
 pub const CHANGES: &str = "changes";
-
-/// Schema 1's cursor of its comments list.
-const OLD_COMMENTS: &str = "comments";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tickets (
@@ -237,13 +227,6 @@ fn kind_word(kind: Option<AccountKind>) -> &'static str {
     }
 }
 
-/// The time 1.x's cursor held, `YYYY-MM-DDTHH:MM:SSZ`.
-fn time_of(text: &str) -> Option<At> {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|t| At::new(t.timestamp()))
-}
-
 /// A comment of a precedent, as the model reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Said {
@@ -325,121 +308,28 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 impl Index {
-    /// The index at `path`, made or brought to schema 2. One of schema 1
+    /// The index at `path`, made or opened. An index below the version
     /// is emptied first: what it held is read again from the site.
     pub fn open(path: &Path) -> Result<Index, String> {
-        let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(sqlerr)?;
-        let old = version < VERSION && has_comments(&db)?;
-        if old {
-            db.execute_batch("ALTER TABLE comments RENAME TO comments_v1")
-                .map_err(sqlerr)?;
+        if version < VERSION {
+            let tx = db.transaction().map_err(sqlerr)?;
+            for table in ["tickets", "comments", "cursors", "search"] {
+                tx.execute(&format!("DROP TABLE IF EXISTS {table}"), [])
+                    .map_err(sqlerr)?;
+            }
+            tx.commit().map_err(sqlerr)?;
         }
         db.execute_batch(SCHEMA).map_err(sqlerr)?;
-        let mut index = Index { db };
-        if old {
-            index.bring_over()?;
-        }
+        let index = Index { db };
         index
             .db
             .execute_batch(&format!("PRAGMA user_version = {VERSION}"))
             .map_err(sqlerr)?;
         Ok(index)
-    }
-
-    /// Schema 1's comments, read again into schema 2, and the deltas'
-    /// cursors started from schema 1's times; then the old table goes.
-    fn bring_over(&mut self) -> Result<(), String> {
-        let rows: Vec<(String, i64, i64, String, String, String, String)> = {
-            let mut stmt = self
-                .db
-                .prepare(
-                    "SELECT project, number, id, author, created_at, updated_at, body
-                     FROM comments_v1",
-                )
-                .map_err(sqlerr)?;
-            stmt.query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })
-            .map_err(sqlerr)?
-            .collect::<Result<_, _>>()
-            .map_err(sqlerr)?
-        };
-        let mut by_project: std::collections::BTreeMap<String, Vec<TicketComment>> =
-            std::collections::BTreeMap::new();
-        for (project, number, id, author, created_at, updated_at, body) in rows {
-            let row = format!("comment {id} of {project}#{number}");
-            let number = unsigned(number, "number", &row)?;
-            let (markers, text) = github_client::ports::markers_of(&body, number);
-            by_project.entry(project).or_default().push(TicketComment {
-                number,
-                id: id.to_string(),
-                author,
-                created_at,
-                updated_at,
-                body: text,
-                park_sig: marker::park_sig(&markers, number),
-                decision: marker::decision(&markers, number).map(|a| a.word().to_owned()),
-                author_kind: LEGACY.to_owned(),
-                author_id: None,
-            });
-        }
-        for (project, comments) in &by_project {
-            self.put_comments(project, comments)?;
-        }
-        // 1.x's two cursors were times: each delta starts from them, and
-        // reads everything of those seconds again.
-        let olds: Vec<(String, String, String)> = {
-            let mut stmt = self
-                .db
-                .prepare("SELECT project, what, since FROM cursors")
-                .map_err(sqlerr)?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(sqlerr)?
-                .collect::<Result<_, _>>()
-                .map_err(sqlerr)?
-        };
-        let mut projects: std::collections::BTreeMap<String, (Option<At>, Option<At>)> =
-            std::collections::BTreeMap::new();
-        for (project, what, since) in olds {
-            let at = time_of(&since);
-            let p = projects.entry(project).or_default();
-            match what.as_str() {
-                TICKETS => p.0 = at,
-                OLD_COMMENTS => p.1 = at,
-                _ => {}
-            }
-        }
-        for project in by_project.keys() {
-            projects.entry(project.clone()).or_default();
-        }
-        for (project, (items, comments)) in &projects {
-            for (what, of, c) in [
-                (TICKETS, DeltaOf::Tickets, None),
-                (BLUEPRINTS, DeltaOf::Blueprints, *comments),
-                (CHANGES, DeltaOf::Changes, *comments),
-            ] {
-                let cursor = resume_cursor(of, *items, c);
-                self.set_cursor(project, what, cursor.as_str())?;
-            }
-            self.set_cursor(project, MORE, "1")?;
-        }
-        self.db
-            .execute("DELETE FROM cursors WHERE what = ?1", params![OLD_COMMENTS])
-            .map_err(sqlerr)?;
-        self.db
-            .execute_batch("DROP TABLE comments_v1")
-            .map_err(sqlerr)
     }
 
     /// Keeps the factory's own App's bot account id the run read, or
@@ -806,16 +696,4 @@ impl Index {
             })
             .collect()
     }
-}
-
-/// Whether `db` holds schema 1's comments table, keyed by GitHub's number.
-fn has_comments(db: &Connection) -> Result<bool, String> {
-    let n: i64 = db
-        .query_row(
-            "SELECT count(*) FROM pragma_table_info('comments') WHERE name = 'id' AND type = 'INTEGER'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sqlerr)?;
-    Ok(n > 0)
 }

@@ -146,7 +146,15 @@ jobs:
           "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
           echo "$dir" >> "$GITHUB_PATH"
       - name: the gate
-        run: scripts/verify.sh
+        # An alpha runs the gate without the property tests at their larger
+        # numbers and the hop (std4 section 7, and the owner: the whole
+        # suite from the first beta on). A beta, a candidate and a final run
+        # all of it.
+        run: |
+          case $TAG in
+            *-alpha.*) scripts/verify.sh --alpha ;;
+            *) scripts/verify.sh ;;
+          esac
       - name: the release's own checks
         run: scripts/pack-release_test.sh
       - name: build both architectures, static

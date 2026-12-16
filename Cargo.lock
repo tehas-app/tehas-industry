@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.1.0"
+version = "2.2.0-alpha.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.1.0"
+version = "2.2.0-alpha.1"
 dependencies = [
  "base64",
  "chrono",
@@ -1614,6 +1614,14 @@ name = "pom"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60f6ce597ecdcc9a098e7fddacb1065093a3d66446fa16c675e7e71d1b5c28e6"
+
+[[package]]
+name = "port-site"
+version = "0.1.0"
+dependencies = [
+ "tehas-ports",
+ "tokio",
+]
 
 [[package]]
 name = "postscript"
@@ -2814,6 +2822,7 @@ dependencies = [
  "net",
  "nix",
  "pdf-extract",
+ "port-site",
  "queue",
  "quick-xml",
  "redact",
@@ -2877,6 +2886,7 @@ dependencies = [
  "mcp",
  "model-client",
  "net",
+ "port-site",
  "queue",
  "redact",
  "rusqlite",

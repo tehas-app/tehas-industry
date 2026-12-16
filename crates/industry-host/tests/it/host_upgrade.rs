@@ -954,6 +954,30 @@ fn only_the_secret_with_a_factory_layer_that_differs_is_refused() {
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
 
+#[test]
+fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    // The refusal names the settings repository, the one place the app's
+    // ID is added now that no command writes it.
+    assert!(e.contains("settings repository"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+}
+
+#[test]
+fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_change() {
+    let (_r, l, h) = host();
+    let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
+    h.answer("systemd-creds decrypt", 0, &key);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
+}
+
 const CHAT: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 
 /// A host where an earlier release put the chat's programs and skills.

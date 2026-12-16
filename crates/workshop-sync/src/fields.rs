@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-use github_client::ports::{self, WORKSHOP_SYNC};
+use port_site::{callers::WORKSHOP_SYNC, pass::blocking};
 use queue::{Changes, Fields, FieldsLink, Options, Place, Refused};
 use queue::{State, View};
 use tehas_ports::{
@@ -328,7 +328,7 @@ pub async fn keep(
     refused: &mut Refused,
     now: i64,
 ) -> Result<Report, String> {
-    let kinds = ports::blocking(&q.site, WORKSHOP_SYNC, |h| {
+    let kinds = blocking(&q.site, WORKSHOP_SYNC, |h| {
         Ok(h.tickets(&QUEUE_ACTOR)?.kinds()?.into_items())
     })
     .await
@@ -367,7 +367,7 @@ pub async fn keep(
         .filter_map(|(i, b)| Some(((i, b), seen(by_number.get(&i)?, by_number.get(&b)?, repo))))
         .collect();
     let types = org.types.clone();
-    let done = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+    let done = blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut out = Vec::new();
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
         for write in writes {

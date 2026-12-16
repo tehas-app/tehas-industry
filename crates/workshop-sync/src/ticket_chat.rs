@@ -1154,19 +1154,19 @@ pub fn milestone(item: &WorkItem) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-fn carries(item: &WorkItem, label: &str) -> bool {
-    let mark = mark_of(label);
-    item.ticket.digest.marks.contains(&mark)
-}
-
 /// Whether a done ticket shipped: the factory said so with its shipped
-/// label, or a merged pull request closed it.
+/// mark, or a merged pull request closed it.
 pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
-    carries(item, ticket::SHIPPED)
+    item.ticket
+        .digest
+        .marks
+        .contains(&Mark::State(tehas_ports::State::Shipped))
         || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
-/// Whether a planning flow's label is on the ticket.
+/// Whether a planning flow's mark is on the ticket.
 pub fn planning_labels(item: &WorkItem) -> bool {
-    carries(item, ticket::PLAN) || carries(item, ticket::REFINE)
+    let marks = &item.ticket.digest.marks;
+    marks.contains(&Mark::Act(tehas_ports::Act::Plan))
+        || marks.contains(&Mark::Act(tehas_ports::Act::Refine))
 }

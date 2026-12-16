@@ -4446,10 +4446,9 @@ fn in_process(
 #[tokio::test]
 async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
     let s = server().await;
-    let queue = workshop_sync::github::QueueSite::new(
-        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
-        None,
-    );
+    let queue = workshop_sync::github::QueueSite::new(Arc::new(tehas_ports::fake::FakeSite::new(
+        s.fake.world(),
+    )));
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -4531,7 +4530,6 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
         .times(1);
     let queue = workshop_sync::github::QueueSite {
         site: Arc::new(faulty),
-        kept: None,
         me: workshop_sync::github::Me::unread(),
     };
     let me = queue.me.clone();

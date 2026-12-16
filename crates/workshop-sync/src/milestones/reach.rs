@@ -1,6 +1,6 @@
 //! The milestones' reads and writes of GitHub, on tehas's ports (I4 slice
 //! 19): what 1.x's `Forge` did over its own client, each call one pass of
-//! `ports::blocking` under `WORKSHOP_MILESTONES`, its handles made in it
+//! the seam's `blocking` under `WORKSHOP_MILESTONES`, its handles made in it
 //! and dropped with it, so no task shares one and none is called on a
 //! runtime thread. The decisions stay pure in `queue::milestone` and
 //! `queue::release`; what comes back here is the milestones' own shapes,
@@ -8,7 +8,7 @@
 //! GitHub's.
 //!
 //! - The milestones are the tickets port's targets (`Tickets::targets`),
-//!   each one's number read by the adapter (`ports::milestone_of`); one
+//!   each one's number read by the adapter (`milestone_of`); one
 //!   that names no number fails the read. The tags are `CodeHost::tags`.
 //!   Neither is ever read short: past the bound the read fails.
 //! - The tickets closed since a time are `Board::closed_work`; those of a
@@ -37,13 +37,17 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use github_client::ports::{self, WORKSHOP_MILESTONES};
+use port_site::{
+    callers::WORKSHOP_MILESTONES,
+    pass::{Handles, blocking},
+    targets::milestone_of,
+};
 use queue::milestone::Closed;
 use tehas_ports::{
     Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
     ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
     Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum,
-    TagName, Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
+    TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window, WorkItem,
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
@@ -190,9 +194,9 @@ impl Reach {
     async fn read<T, F>(&self, what: &str, pass: F) -> Result<T, Failed>
     where
         T: Send + 'static,
-        F: FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+        F: FnOnce(&Handles) -> Got<T> + Send + 'static,
     {
-        ports::blocking(&self.reads(), WORKSHOP_MILESTONES, pass)
+        blocking(&self.reads(), WORKSHOP_MILESTONES, pass)
             .await
             .map_err(|o| Failed::of(what, o))
     }
@@ -209,7 +213,7 @@ impl Reach {
             .into_items()
             .into_iter()
             .map(|t| {
-                let number = ports::milestone_of(&t.id).ok_or_else(|| {
+                let number = milestone_of(&t.id).ok_or_else(|| {
                     Failed::of(
                         "the milestones' read",
                         Outcome::Unread(tehas_ports::Unread::Malformed),
@@ -288,7 +292,7 @@ impl Reach {
     /// Every ticket of milestone `m`, read with `ask`: each must read.
     async fn of_milestone(&self, m: u64, ask: BoardAsk) -> Result<Vec<WorkItem>, Failed> {
         let what = "the milestone's tickets' read";
-        let target = ports::target_of(m);
+        let target = TargetId::new(m.to_string());
         let got = self
             .read(what, move |h| {
                 h.board(&READER)?
@@ -349,10 +353,10 @@ impl Reach {
     async fn write<T, F>(&self, by: &By, what: &str, pass: F) -> Result<T, Failed>
     where
         T: Send + 'static,
-        F: FnOnce(&ports::Handles, &Actor) -> Got<T> + Send + 'static,
+        F: FnOnce(&Handles, &Actor) -> Got<T> + Send + 'static,
     {
         let (site, actor) = self.writes(by)?;
-        ports::blocking(&site, WORKSHOP_MILESTONES, move |h| pass(h, &actor))
+        blocking(&site, WORKSHOP_MILESTONES, move |h| pass(h, &actor))
             .await
             .map_err(|o| by.failed(what, o))
     }
@@ -379,7 +383,8 @@ impl Reach {
         if let Some(t) = title {
             let edit = TargetEdit::Retitle(t.to_owned());
             self.write(by, &what, move |h, a| {
-                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+                h.ticket_writes(a)?
+                    .edit_target(&TargetId::new(m.to_string()), &edit)
             })
             .await?;
         }
@@ -395,7 +400,8 @@ impl Reach {
                 ""
             };
             self.write(by, &format!("{what}{done}"), move |h, a| {
-                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+                h.ticket_writes(a)?
+                    .edit_target(&TargetId::new(m.to_string()), &edit)
             })
             .await?;
         }
@@ -408,7 +414,7 @@ impl Reach {
         let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
         self.write(by, &what, move |h, a| {
             h.ticket_writes(a)?
-                .set_target(&key, Some(&ports::target_of(m)))
+                .set_target(&key, Some(&TargetId::new(m.to_string())))
         })
         .await
     }
@@ -471,7 +477,7 @@ impl Reach {
         let p = proposal(base, bump)?;
         let files = Files::of(&bump.files);
         let (site, actor) = self.writes(by)?;
-        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+        let got = blocking(&site, WORKSHOP_MILESTONES, move |h| {
             let mut w = h.code_host_writes(&actor)?;
             Ok(w.propose(&p, &files))
         })
@@ -555,7 +561,7 @@ impl Reach {
         let n = ChangeNo::new(no).ok_or_else(|| Failed::of(what, Outcome::NotFound))?;
         let at = CommitId::new(head).map_err(|_| Failed::of(what, Outcome::NotFound))?;
         let (site, actor) = self.writes(by)?;
-        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+        let got = blocking(&site, WORKSHOP_MILESTONES, move |h| {
             Ok(h.code_host_writes(&actor)?.merge(n, &at, MergeHow::Merge))
         })
         .await

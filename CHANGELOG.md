@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.1 (2026-12-16)
+
+The first alpha of the 2.2 line: the GitHub work starts leaving the core and lives in the GitHub plugin instead. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.1`), since `latest` never points at a pre-release.
+
 ## v2.1.0 (2026-12-15)
 
 Industry 2.1 takes the ticket wizard away, makes the create and the upgrade of a factory end well by themselves, and makes the settings ready for annexes, of which Obeya is the first. GitHub works as in 2.0: a factory keeps its App key.

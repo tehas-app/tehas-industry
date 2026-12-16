@@ -310,12 +310,8 @@ const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
-const TEXT: &str = "crates/github-client/src/ports/text.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
-/// The adapter's reader of markers, which names the field of the
-/// millwright's question in the form 1.0 wrote it.
-const MARKER_TEXT: &str = "crates/github-client/src/ports/marker_text.rs";
 /// tehas's table of markers, vendored: the millwright's decision is its
 /// row, which the adapter writes (I4 slice 14).
 const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
@@ -413,10 +409,8 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         OBEYA,
         OBEYA_SAYS,
         TICKET,
-        TEXT,
         MILESTONE,
         MARKER,
-        MARKER_TEXT,
         RELEASE,
         FLEET_UNLOCK,
         settings::SOURCE,
@@ -449,7 +443,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     }
     bridge(&code, &mut all)?;
     gateway(&code, root, &mut all)?;
-    github(&code, root, &mut all)?;
+    site_words(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
         .str_list(factory_api::MODULES[0].0, "NEEDED")?
@@ -1711,21 +1705,56 @@ fn status_number(name: &str) -> Option<u16> {
     })
 }
 
-/// What industry writes on GitHub and posts elsewhere: its label, its
-/// markers, how it knows a release's tracking issue, and the analytics copy.
-fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
+/// The rows of a tehas table: its lines but the empty ones and the `#`
+/// comments, split on their tabs, as the adapter's own words reader
+/// reads them.
+fn table_rows(table: &str) -> impl Iterator<Item = [&str; 4]> {
+    table
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let cols: Vec<&str> = l.split('\t').collect();
+            let [kind, open, close, fields] = cols[..] else {
+                return None;
+            };
+            Some([kind, open, close, fields])
+        })
+}
+
+/// A tehas table read from `root`, with its path in every error.
+fn tehas_table(root: &Path, rel: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
+}
+
+/// What industry writes on the code host and posts elsewhere: its label,
+/// its markers, how it knows a release's tracking issue, and the analytics
+/// copy. tehas's marker words stand in its vendored table, read as the
+/// adapter's words reader reads them; no word is parsed from an adapter's
+/// crate. Its label is the queue's own word, as tehas's labels' table has
+/// one reader by rule, the adapter's words table.
+fn site_words(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     // The millwright's escalation, named among tehas's labels.
     all.insert(format!(
         "label {}",
         code.str_const(TICKET, "label::ESCALATED")?
     ));
+    let markers = tehas_table(root, MARKERS_TSV)?;
+    let row = |kind: &str| -> Option<[&str; 4]> {
+        table_rows(&markers).find(|[kind_of_row, ..]| *kind_of_row == kind)
+    };
     // The adapter writes a marker in an HTML comment, a project's own with
-    // its fields as `name=value` words (`text::write`); the hold's fields
-    // are queue's.
-    let (open, close) = (
-        code.str_const(TEXT, "WRAP")?,
-        code.str_const(TEXT, "WRAP_END")?,
-    );
+    // its fields as `name=value` words; the hold's fields are queue's. The
+    // comment's wrap is what every row of the table stands in: the text
+    // before its first space and after its last.
+    let blocked = row("Blocked").ok_or_else(|| format!("{MARKERS_TSV}: no Blocked row"))?;
+    let at = blocked[1]
+        .find(' ')
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Blocked row holds no space"))?;
+    let (open, rest) = blocked[1].split_at(at + 1);
+    let at = rest
+        .rfind(' ')
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Blocked row does not close its comment"))?;
+    let close = &rest[at..];
     let hold = format!(
         "{open}{} {}=<login>",
         code.str_const(TICKET, "HOLD")?,
@@ -1736,33 +1765,28 @@ fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), St
         "marker {hold} {}=<n>,<n>{close}",
         code.str_const(TICKET, "HOLD_WAITED_ON")?
     ));
-    let blocked = format!(
-        "{open}{}{}<n>,<n>{close}",
-        code.str_const(TICKET, "label::BLOCKED")?,
-        code.str_const(TEXT, "BY")?,
-    );
-    all.insert(format!("marker {blocked}"));
+    // The blocked marker as tehas's row writes it, its field standing for
+    // the ticket numbers it lists.
+    all.insert(format!("marker {}", blocked[1].replace("{by}", "<n>,<n>")));
     // The millwright's decision, as tehas's table writes it, and its
     // question's mark in the form 1.0 wrote it, under the same word.
-    let table = std::fs::read_to_string(root.join(MARKERS_TSV))
-        .map_err(|e| format!("{MARKERS_TSV}: {e}"))?;
-    let row = table
-        .lines()
-        .find_map(|l| l.strip_prefix("Millwright\t"))
-        .and_then(|rest| rest.split('\t').next())
-        .ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
+    let millwright =
+        row("Millwright").ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
     all.insert(format!(
         "marker {}",
-        row.replace("{issue}", "<n>")
+        millwright[1]
+            .replace("{issue}", "<n>")
             .replace("{action}", "<action>")
     ));
-    let word = row
-        .strip_prefix(open.as_str())
+    let word = millwright[1]
+        .strip_prefix(open)
         .and_then(|rest| rest.split(' ').next())
         .ok_or_else(|| format!("{MARKERS_TSV}: the Millwright row is not wrapped as {open:?}"))?;
+    // The field of the 1.0 question's mark is the word the millwright's
+    // own reader answers: tehas's table has no row for the form 1.0 wrote.
     all.insert(format!(
         "marker {open}{word} {}=<key>{close}",
-        code.str_const(MARKER_TEXT, "ASKED_FIELD")?
+        code.str_const(MARKER, "ASKED_FIELD")?
     ));
     for w in literals(code.function(MARKER, "word")?.block) {
         all.insert(format!("marker-action {w}"));

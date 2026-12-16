@@ -1,6 +1,7 @@
 //! What runs beside the sessions: the factory's events handed to its
-//! session, its queue kept in step with GitHub, the App's token kept fresh
-//! for pi's `gh`, and industry's status and token use for the landing page.
+//! session, its queue kept in step with GitHub, and industry's status and
+//! token use for the landing page. The mint of the workshop's own token is
+//! cut: the token keepers refuse and say so, and write nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,9 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::mcp::Event;
-use github_client::limit::Notice;
 use mcp::{FactoryTool, McpError};
-use queue::View;
+use queue::{Notice, View};
 use serde_json::Value;
 use tehas_ports::Site;
 use tokio::sync::Notify;
@@ -41,8 +41,10 @@ pub const FEATURES_EVERY: Duration = Duration::from_secs(600);
 pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
 /// How often industry's status is read for the landing page.
 pub const STATUS_EVERY: Duration = Duration::from_secs(30);
-/// How often the App's token is checked; it is renewed five minutes before
-/// it expires, so this must be shorter than that.
+/// How often a token keeper checks the directory it keeps. The mint of the
+/// workshop's own token is cut, so a check is a refusal; this is what a
+/// keeper sleeps between checks, and what renewal will use again once the
+/// mint comes back with the mint unit of the adapter plugin.
 pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
 /// How often `/tmp` and the sessions' scratch are measured. Under the time
 /// a session takes to write a gigabyte of clones, and a walk of both is
@@ -567,26 +569,28 @@ pub fn unsure_lines(
     lines
 }
 
-/// Where the workshop's tokens are minted: the site of a repository
-/// (`owner/name`) on tehas's ports, as the program builds it on its one
-/// `Program` (I4 slice 20a).
+/// The site of a repository (`owner/name`) on tehas's ports, as the program
+/// builds it on its one `Program` (I4 slice 20a). The token keepers are
+/// handed one and never reach it: the mint that built its request on a site
+/// is cut.
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
 
-/// A token a keeper holds a `gh` directory on.
+/// A token the watch refuses: the shape of what each `gh` directory of the
+/// workshop used to hold, kept so a refusal can name what it refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    /// pi's: what an agent may do over `projects`, `home` first, one
-    /// grant's (`Identity::token_over`, `Scope::Agent`).
+    /// pi's: one agent's grant over `projects`, `home` first, which was
+    /// asked as a single token of `Scope::Agent`.
     Pi { home: String, projects: Vec<String> },
     /// The settings pull's: code read over `repo` alone (`Scope::Files`).
     Pull { repo: String },
 }
 
-/// Keeps pi's `gh` configuration in `dir` on a fresh token of the
-/// factory's, over the factories' repositories of the first one's owner
-/// (`Identity::token_over`, `Scope::Agent`), and tells `scrub` each one
-/// before pi can read it. The token is checked every `every`; the port
-/// renews it, never a wider one.
+/// Keeps pi's `gh` directory `dir` tokenless: the mint of the workshop's own
+/// agent token over the factories is cut, so each check of `dir` is a
+/// refusal in `want`'s words, said once while it stands. Nothing is written
+/// into `dir`, nothing is told to `scrub`, and `sites` is never reached: pi
+/// holds no token, and the workshop does not pretend otherwise.
 pub async fn keep_token(
     sites: SiteOf,
     dir: PathBuf,
@@ -594,16 +598,19 @@ pub async fn keep_token(
     repos: Vec<String>,
     every: Duration,
 ) {
-    match pi_want(&repos) {
-        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
-        Err(e) => eprintln!("industry-workshop: {e}"),
-    }
+    let want = match pi_want(&repos) {
+        Ok(want) => want,
+        Err(e) => {
+            eprintln!("industry-workshop: {e}");
+            return;
+        }
+    };
+    refused_forever(&sites, &dir, &scrub, &want, every).await;
 }
 
-/// Keeps the settings pull's own `gh` configuration in `dir` on a fresh
-/// token that only reads `settings_repo` (`owner/name`). The pull timer
-/// uses this directory, never pi's, whose token covers the factories only.
-/// pi runs as the same user, so `scrub` is told each token too.
+/// Keeps the settings pull's own `gh` directory `dir` tokenless too: the
+/// mint of its files token over `settings_repo` is cut with pi's, and the
+/// pull runs with none until the mint comes back.
 pub async fn keep_pull_token(
     sites: SiteOf,
     dir: PathBuf,
@@ -611,9 +618,62 @@ pub async fn keep_pull_token(
     settings_repo: String,
     every: Duration,
 ) {
-    match pull_want(&settings_repo) {
-        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
-        Err(e) => eprintln!("industry-workshop: the settings repository: {e}"),
+    let want = match pull_want(&settings_repo) {
+        Ok(want) => want,
+        Err(e) => {
+            eprintln!("industry-workshop: the settings repository: {e}");
+            return;
+        }
+    };
+    refused_forever(&sites, &dir, &scrub, &want, every).await;
+}
+
+/// What the refused keeper last said, so a refusal that stands is said
+/// once and not on every pass. The queue's [`Notice`] says a hold or an
+/// outage once each way, but a plain refusal is one an operator must act
+/// on, so it repeats; the standing refusal of the cut mint is no fault to
+/// act on but the shape of the world until the mint comes back. So the
+/// keeper remembers what stands and says it once, through the same
+/// `Notice`, until the answer changes.
+#[derive(Debug, Default)]
+struct Said {
+    notice: Notice,
+    stood: Option<String>,
+}
+
+impl Said {
+    /// The line to print for a pass that answered `why`: none while the
+    /// same answer stands already said, one line when it first stands or
+    /// when a different answer stands in its place.
+    fn pass(&mut self, why: &str) -> Option<String> {
+        if self.stood.as_deref() == Some(why) {
+            return None;
+        }
+        self.stood = Some(why.to_owned());
+        self.notice.failed(why)
+    }
+}
+
+/// One keeper, refused: the loop the keepers share. Each check of `dir` is
+/// [`token_once`]'s refusal, said once while it stands (the queue's
+/// `Notice`, the same one the sync says its holds with, remembered by
+/// [`Said`] so a standing refusal is not said again on every check); a
+/// check that ever answered a token would say that too, once, and `dir`
+/// is left alone either way.
+async fn refused_forever(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
+    let mut said = Said::default();
+    loop {
+        let why = match token_once(sites, dir, scrub, want) {
+            Ok(_) => format!(
+                "{}: a token reached the watch where it must mint none",
+                dir.display()
+            ),
+            Err(why) => why,
+        };
+        if let Some(line) = said.pass(&why) {
+            eprintln!("industry-workshop: {line}");
+        }
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -624,10 +684,10 @@ pub fn pi_want(repos: &[String]) -> Result<Want, String> {
         .first()
         .cloned()
         .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
-    let (owner, _) = github::split_repo(&home)?;
+    let (owner, _) = queue::split_repo(&home)?;
     let mut projects = vec![home.clone()];
     for r in repos {
-        if github::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
+        if queue::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
             projects.push(r.clone());
         }
     }
@@ -636,75 +696,37 @@ pub fn pi_want(repos: &[String]) -> Result<Want, String> {
 
 /// The settings pull's: code read over `settings_repo` alone.
 pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
-    github::split_repo(settings_repo)?;
+    queue::split_repo(settings_repo)?;
     Ok(Want::Pull {
         repo: settings_repo.to_owned(),
     })
 }
 
-/// The token `want` names, minted or kept by the port.
-async fn mint(sites: &SiteOf, want: &Want) -> Result<String, String> {
-    let token = |t: tehas_ports::Got<tehas_ports::Token>| {
-        t.map(|t| t.secret.expose().to_owned())
-            .map_err(|o| format!("the App's token: {o:?}"))
-    };
-    use tehas_ports::{Actor, ProjectName, Scope};
-    match want {
-        Want::Pi { home, projects } => {
-            let site = sites(home)?;
-            let projects: Vec<ProjectName> = projects
-                .iter()
-                .map(|p| ProjectName::new(p.as_str()))
-                .collect();
-            let got = github_client::ports::blocking(
-                &site,
-                github_client::ports::WORKSHOP_TOKENS,
-                move |h| {
-                    h.identity(&Actor::Ours(Scope::Agent))?
-                        .token_over(Scope::Agent, &projects)
-                },
-            )
-            .await;
-            token(got)
-        }
-        Want::Pull { repo } => {
-            let site = sites(repo)?;
-            let got =
-                github_client::ports::blocking(&site, github_client::ports::WORKSHOP_TOKENS, |h| {
-                    h.identity(&Actor::Ours(Scope::Files))?.token(Scope::Files)
-                })
-                .await;
-            token(got)
-        }
-    }
-}
-
-/// One check of the token in `dir`: the token `want` names, written when
-/// it is not `written` (the one written last), and told to `scrub` first.
-/// Returns the token the directory holds now.
-pub async fn token_once(
-    sites: &SiteOf,
-    dir: &Path,
-    scrub: &Known,
+/// One check of the token in `dir`: there is none, and there never will be
+/// one while the mint is cut. Every check gives back [`refused`]: no site
+/// is asked, nothing is written into `dir`, and nothing is told to `scrub`.
+pub fn token_once(
+    _sites: &SiteOf,
+    _dir: &Path,
+    _scrub: &Known,
     want: &Want,
-    written: &str,
 ) -> Result<String, String> {
-    let token = mint(sites, want).await?;
-    if token != written {
-        scrub.rotate(&token);
-        github::write_gh_config(dir, &token).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    Ok(token)
+    Err(refused(want))
 }
 
-async fn keep(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
-    let mut written = String::new();
-    loop {
-        match token_once(sites, dir, scrub, want, &written).await {
-            Ok(token) => written = token,
-            Err(e) => eprintln!("industry-workshop: {e}"),
+/// The refusal of `want` in its own words. The mint of the workshop's own
+/// token is cut because the socket side refuses it by design; it comes back
+/// with the mint unit of the adapter plugin, and until then the directories
+/// the keepers hold stay empty and the factories' `gh` goes unauthenticated.
+fn refused(want: &Want) -> String {
+    match want {
+        Want::Pi { home, projects } => format!(
+            "{home}: the watch mints no agent token over the factories' {} repositories; pi's gh holds none",
+            projects.len()
+        ),
+        Want::Pull { repo } => {
+            format!("{repo}: the watch mints no files token; the settings pull holds none")
         }
-        tokio::time::sleep(every).await;
     }
 }
 
@@ -1068,5 +1090,39 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             }
         }
         tokio::time::sleep(SCRATCH_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cadence of the refused keepers: a refusal that stands is said
+    /// once, not on every check; a different answer that stands is said
+    /// once when it takes the place; the first answer is said again when
+    /// it stands again. This is the law of the cut mint's once said
+    /// refusal, pinned so a passing fix cannot make the keepers shout.
+    #[test]
+    fn the_refused_keeper_says_its_standing_refusal_once() {
+        let want = Want::Pull {
+            repo: "acme/settings".to_owned(),
+        };
+        let refusal = refused(&want);
+        let mut said = Said::default();
+        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
+        for _ in 0..64 {
+            assert_eq!(
+                said.pass(&refusal),
+                None,
+                "the standing refusal was said again",
+            );
+        }
+        let fault = "a token reached the watch where it must mint none".to_owned();
+        assert_eq!(said.pass(&fault).as_deref(), Some(fault.as_str()));
+        for _ in 0..8 {
+            assert_eq!(said.pass(&fault), None, "the standing fault was said again");
+        }
+        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
+        assert_eq!(said.pass(&refusal), None);
     }
 }

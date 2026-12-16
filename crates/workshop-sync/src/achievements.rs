@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use factory_api::{Cycle, CycleKind};
 use std::num::NonZeroU32;
 
-use github_client::ports::{self, WORKSHOP_ACHIEVEMENTS};
+use port_site::{callers::WORKSHOP_ACHIEVEMENTS, pass::blocking};
 use tehas_ports::{
     At, BoardAsk, ChangeStates, CloseReason, Depth, Outcome, TicketState, Window as PortWindow,
     WorkItem,
@@ -826,7 +826,7 @@ pub fn closed_ask() -> BoardAsk {
 /// read, as a page of 1.x's did: the panel keeps its last good read rather
 /// than draw a week with a card missing.
 pub async fn closed_read(q: &QueueSite, since: i64) -> Result<Vec<WorkItem>, String> {
-    let got = ports::blocking(&q.site, WORKSHOP_ACHIEVEMENTS, move |h| {
+    let got = blocking(&q.site, WORKSHOP_ACHIEVEMENTS, move |h| {
         h.board(&QUEUE_ACTOR)?
             .closed_work(&closed_ask(), At::new(since), tehas_ports::ALL_MAX)
     })

@@ -113,7 +113,7 @@ fn index(dir: &Path) -> Connection {
          CREATE TABLE IF NOT EXISTS cursors (
            project TEXT NOT NULL, what TEXT NOT NULL, since TEXT NOT NULL,
            PRIMARY KEY (project, what));
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )
     .unwrap();
     db
@@ -1090,27 +1090,6 @@ fn a_factory_still_being_read_says_its_records_may_be_partial() {
     );
     let quiet = records("caught-up", &["millwright-inbox"], rows);
     assert!(String::from_utf8(quiet.stderr).unwrap().is_empty());
-}
-
-/// A comment a 1.x index brought over is told by its login for one
-/// release: millwright's is a decision, another's of the same words not.
-#[test]
-fn a_decision_brought_over_from_a_one_x_index_is_told_by_its_login() {
-    let out = ok(&records("legacy", &["millwright-decisions"], |db| {
-        rows(db);
-        db.execute("UPDATE comments SET author_kind = 'legacy'", [])
-            .unwrap();
-    }));
-    assert!(!out.is_empty());
-    let alone = ok(&records("legacy-other", &["millwright-decisions"], |db| {
-        rows(db);
-        db.execute(
-            "UPDATE comments SET author_kind = 'legacy', author = 'mallory'",
-            [],
-        )
-        .unwrap();
-    }));
-    assert!(alone.is_empty(), "{alone:?}");
 }
 
 /// A factory with an App of its own: its parks are a Bot account's of the
