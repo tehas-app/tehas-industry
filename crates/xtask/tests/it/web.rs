@@ -1,25 +1,12 @@
-//! Each crate's `assets.rs` is the one `cargo xtask web` writes from the
-//! files now: a script changed without the step fails the gate, and a
-//! changed script gets a new name.
+//! What `cargo xtask web` writes of a crate's scripts and styles: a changed
+//! script gets a new name. The pages' own `assets.rs` is the Interface's and
+//! is held to its files there.
 
 use xtask::root;
 use xtask::web::{
-    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, imports, kind,
-    plain_graph, relative, resolve, rustfmt, target_files, text,
+    File, HASH_LEN, Source, Target, constant, generate, hashed_name, imports, kind, plain_graph,
+    relative, resolve, rustfmt, target_files,
 };
-
-#[test]
-fn the_generated_files_are_current() {
-    for target in &TARGETS {
-        let want = text(&root(), target).unwrap();
-        let have = std::fs::read_to_string(root().join(target.generated)).unwrap();
-        assert!(
-            have == want,
-            "{} is stale: run cargo xtask web",
-            target.generated
-        );
-    }
-}
 
 #[test]
 fn a_shared_file_is_included_from_its_own_crate() {
@@ -39,7 +26,7 @@ fn a_named_file_that_is_missing_stops_the_step() {
         generated: "crates/other/src/assets.rs",
         prefix: "/assets/",
         sources: &[Source {
-            dir: "crates/workshop/assets",
+            dir: "vendor/tehas/host/fun",
             only: &["gone.js"],
             pick: &[],
             keep_path: false,
@@ -209,34 +196,6 @@ fn a_path_resolves_as_a_browser_resolves_it() {
 }
 
 #[test]
-fn the_workshop_serves_the_kit_and_solid() {
-    let text = text(&root(), &TARGETS[0]).unwrap();
-    for name in [
-        "ISLAND_JS",
-        "FEED_JS",
-        "STATE_JS",
-        "PARTS_JS",
-        "KIT_CSS",
-        "SOLID_JS",
-    ] {
-        assert!(
-            text.contains(&format!("pub const {name}: &str")),
-            "{name}: {text}"
-        );
-    }
-    // The kit's own modules ask for each other beside them, at the kit's
-    // path in the repository, and the server answers there.
-    for want in [
-        "(\"/vendor/tehas/host/fun/kit/state.js\", STATE_JS)",
-        "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
-        "(\"/kit.js\", KIT_JS)",
-    ] {
-        assert!(text.contains(want), "{want}: {text}");
-    }
-    assert!(!text.contains("(\"/state.js\""), "{text}");
-}
-
-#[test]
 fn each_import_is_answered_where_a_browser_asks() {
     let solid = module(
         "vendor/tehas/host/fun/kit/vendor",
@@ -344,14 +303,6 @@ fn a_script_that_imports_what_the_site_does_not_serve_stops_the_step() {
     assert!(err.contains("relative path"), "{err}");
 }
 
-#[test]
-fn every_site_serves_what_its_scripts_import() {
-    for target in &TARGETS {
-        let text = text(&root(), target).unwrap();
-        assert!(text.contains("pub const PLAIN:"), "{}", target.generated);
-    }
-}
-
 /// The names the vendored theme gives its tokens: `--good`, `--font` and so on.
 fn theme_tokens(css: &str) -> std::collections::BTreeSet<String> {
     css.lines()
@@ -389,99 +340,5 @@ fn no_theme_token_or_font_file_is_a_copy() {
                 .collect();
             assert!(own.is_empty(), "crates/{path} sets the theme's {own:?}");
         }
-    }
-}
-
-#[test]
-fn every_page_wears_the_vendored_theme() {
-    for target in &TARGETS {
-        let files = target_files(&root(), target).unwrap();
-        let theme = files
-            .iter()
-            .find(|f| f.name == "theme-beesknees26.css")
-            .unwrap_or_else(|| panic!("{} serves no theme", target.generated));
-        assert!(
-            theme
-                .include
-                .ends_with("vendor/tehas/host/fun/theme-beesknees26.css"),
-            "{}: {}",
-            target.generated,
-            theme.include
-        );
-        assert!(
-            files.iter().any(|f| f.name == "theme-industry.css"),
-            "{} serves the theme without industry's additions",
-            target.generated
-        );
-    }
-}
-
-/// A stylesheet's top-level rules as their selector, spaces made single,
-/// and their declarations.
-fn rules(css: &str) -> Vec<(String, Vec<String>)> {
-    let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    site::theme::top_level_rules(css)
-        .unwrap()
-        .into_iter()
-        .map(|rule| {
-            let (head, body) = rule.split_once('{').unwrap();
-            let body = body.trim_end().trim_end_matches('}');
-            let decls = body
-                .split(';')
-                .map(squeeze)
-                .filter(|d| !d.is_empty())
-                .collect();
-            (squeeze(head), decls)
-        })
-        .collect()
-}
-
-/// The workshop's pages take the base, the top bar, the panels and the foot
-/// from the factory's dashboard: no stylesheet of theirs sets again what a
-/// shared rule already sets for the same selector.
-#[test]
-fn no_page_style_repeats_a_dashboard_rule() {
-    let shared = rules(&site::theme::pages().unwrap());
-    assert_eq!(shared.len(), site::theme::SHARED.len());
-    let assets = xtask::read_folder(&root().join("crates/workshop/assets")).unwrap();
-    for (path, bytes) in &assets {
-        if !path.ends_with(".css") {
-            continue;
-        }
-        for (selector, decls) in rules(&String::from_utf8_lossy(bytes)) {
-            let Some((_, theirs)) = shared.iter().find(|(s, _)| *s == selector) else {
-                continue;
-            };
-            let again: Vec<&String> = decls.iter().filter(|d| theirs.contains(d)).collect();
-            assert!(
-                again.is_empty(),
-                "crates/workshop/assets/{path}: {selector} sets {again:?} again"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_workshop_serves_only_the_dashboard_rules_it_shares() {
-    let workshop = TARGETS
-        .iter()
-        .find(|t| t.generated == "crates/workshop/src/assets.rs")
-        .unwrap();
-    let files = target_files(&root(), workshop).unwrap();
-    let pages = files.iter().find(|f| f.name == "pages.css").unwrap();
-    assert!(
-        pages.include.ends_with("vendor/tehas/host/fun/pages.css"),
-        "{}",
-        pages.include
-    );
-    // The name holds the hash of what is served, not of the whole file.
-    assert_eq!(pages.bytes, site::theme::pages().unwrap().into_bytes());
-    for other in TARGETS.iter().filter(|t| t.generated != workshop.generated) {
-        let files = target_files(&root(), other).unwrap();
-        assert!(
-            !files.iter().any(|f| f.name == "pages.css"),
-            "{}",
-            other.generated
-        );
     }
 }

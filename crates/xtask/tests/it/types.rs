@@ -1,52 +1,20 @@
-//! The pages' scripts pass the pinned `tsc`, and a type error in a script
-//! fails the gate. The checks that need `tsc` run when it is there (CI
-//! installs it and names it in `INDUSTRY_TSC`) and say so when it is not.
+//! How `cargo xtask web` runs the pinned `tsc` over a crate's scripts. The
+//! pages' scripts are the Interface's, whose gate checks them with it.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use testing::{TestDir, write_exe};
 use xtask::root;
 use xtask::types::{
-    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, held_errors,
-    parse_version, scripts,
+    OPTIONS, TSC_VAR, TSC_VERSION, args, check, choose, held_errors, parse_version, scripts,
 };
-use xtask::web::{TARGETS, WORKSHOP};
-
-/// The pinned `tsc`, or `None` after saying the check did not run: on
-/// stderr past cargo's capture, and in the GitHub Actions job summary.
-fn tsc_or_skip(test: &str) -> Option<PathBuf> {
-    let found = find_tsc().unwrap();
-    if found.is_none() {
-        let line = format!(
-            "SKIPPED {test}: no tsc {TSC_VERSION}. Name it in {TSC_VAR} or put it on PATH.\n"
-        );
-        let _ = std::io::stderr().write_all(line.as_bytes());
-        if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|v| !v.is_empty()) {
-            let _ = std::fs::OpenOptions::new()
-                .append(true)
-                .open(summary)
-                .and_then(|mut f| f.write_all(line.as_bytes()));
-        }
-    }
-    found
-}
+use xtask::web::{Source, Target};
 
 fn names(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect()
-}
-
-#[test]
-fn the_scripts_pass_the_type_check() {
-    let Some(tsc) = tsc_or_skip("the_scripts_pass_the_type_check") else {
-        return;
-    };
-    if let Err(e) = check_targets(&tsc, &root(), &TARGETS) {
-        panic!("{e}");
-    }
 }
 
 #[test]
@@ -66,44 +34,30 @@ fn errors_in_the_vendored_kit_are_not_held_against_the_scripts() {
     );
 }
 
-#[test]
-fn a_type_error_in_a_script_fails_the_check() {
-    let Some(tsc) = tsc_or_skip("a_type_error_in_a_script_fails_the_check") else {
-        return;
-    };
-    let dir = TestDir::new("xtask-types");
-    let kit = root().join("crates/workshop/assets/kit.js");
-    let import = format!("import {{ Kit }} from {:?};\n", kit.to_str().unwrap());
-    let script = |name: &str, text: String| {
-        let path = dir.join(name);
-        std::fs::write(&path, text).unwrap();
-        path
-    };
-
-    let good = script(
-        "good.js",
-        format!("{import}const n = Kit.ago(0, 60);\nn.length;\n"),
-    );
-    check(&tsc, &root(), &[good]).unwrap();
-
-    let bad = script(
-        "bad.js",
-        format!("{import}const n = Kit.ago(0, 60);\nn.count();\n"),
-    );
-    let err = check(&tsc, &root(), &[bad]).unwrap_err();
-    assert!(err.contains("bad.js(3,3): error TS2339"), "{err}");
-
-    // Each script is a module: a name it does not import is unknown, even
-    // when another script checked with it has that name.
-    let other = script("other.js", "const Kit = 1;\nKit;\n".to_owned());
-    let unknown = script("unknown.js", "Kit.ago(0, 60);\n".to_owned());
-    let err = check(&tsc, &root(), &[other, unknown]).unwrap_err();
-    assert!(err.contains("unknown.js(1,1): error TS2304"), "{err}");
-}
+/// The pages' own scripts beside the kit's stream, as the Interface serves
+/// them.
+const PAGES: Target = Target {
+    generated: "crates/pages/src/assets.rs",
+    prefix: "/",
+    sources: &[
+        Source {
+            dir: workshop::ASSETS_DIR,
+            only: &[],
+            pick: &[],
+            keep_path: false,
+        },
+        Source {
+            dir: "vendor/tehas/host/fun/kit",
+            only: &["stream.js"],
+            pick: &[],
+            keep_path: true,
+        },
+    ],
+};
 
 #[test]
 fn each_crate_checks_the_scripts_it_serves() {
-    let workshop = names(&scripts(&root(), &WORKSHOP).unwrap());
+    let workshop = names(&scripts(&root(), &PAGES).unwrap());
     for want in [
         "chat.js",
         "kit.js",

@@ -24,21 +24,11 @@ tag=$1 dist=$2 arch=$3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
 root=$(cd "$(dirname "$0")/.." && pwd)
-# std4's R13, as the written departure of tehas-app/tehas-industry#2438
-# says: a release candidate and a final ride the property tests of the
-# page models run at their larger numbers, a step of the gate. A step that
-# fails stops the release run at the gate itself; a step taken out of the
-# gate is refused here, before a byte of a pack is made. An alpha and a
-# beta ride the written departure and are held to nothing here.
-case $tag in
-  *-alpha.[0-9]* | *-beta.[0-9]*) ;;
-  *)
-    grep -q 'the property tests at their larger numbers' "$root/scripts/verify.sh" || {
-      echo "refusing $tag: scripts/verify.sh has no step running the property tests at their larger numbers" >&2
-      exit 1
-    }
-    ;;
-esac
+# No step of the gate is asked for by name here. The page models' property
+# tests at their larger numbers, which a release candidate and a final ride,
+# are the Interface's: its own gate runs them on every run from
+# v2.3.0-alpha.5 on, and industry takes it by tag only
+# (tehas-app/tehas-interface#22).
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

@@ -1,4 +1,4 @@
-//! `cargo xtask web`: the scripts and styles of the workshop get names that
+//! `cargo xtask web`: the scripts and styles of a crate's pages get names that
 //! hold a hash of their bytes, written to a generated `assets.rs` in the
 //! crate that its pages and server read. A changed file gets a new name, so the server can let a
 //! browser keep every file for good, and a page never runs a stale script.
@@ -42,91 +42,11 @@ pub struct Target {
     pub sources: &'static [Source],
 }
 
-/// The workshop's files, from the repository's root.
-pub const WORKSHOP_ASSETS: &str = "crates/workshop/assets";
-
-/// The factory's theme as the pinned tehas release ships it. No crate keeps
-/// a copy: each serves this file, naming its fonts where it keeps them.
-pub const THEME: Source = Source {
-    dir: "vendor/tehas/host/fun",
-    only: &["theme-beesknees26.css"],
-    pick: &[],
-    keep_path: false,
-};
-
-/// The rules of the factory dashboard's stylesheet that the workshop's pages
-/// share, as the pinned tehas release writes them: the base, the top bar, the
-/// panels and the foot. `chat.css` loads after them and keeps only what
-/// differs.
-pub const PAGES: Source = Source {
-    dir: "vendor/tehas/host/fun",
-    only: &[site::theme::PAGES_NAME],
-    pick: &site::theme::SHARED,
-    keep_path: false,
-};
-
-/// tehas's front-end kit as the vendored folder holds it: the island base,
-/// the feeds, the streams and presses with their request helpers, the page
-/// stores, the shared parts and its stylesheet, and
-/// beside them Solid as one module. A page that loads no island loads none
-/// of it.
-pub const KIT: Source = Source {
-    dir: "vendor/tehas/host/fun/kit",
-    only: &[
-        "island.js",
-        "feed.js",
-        "request.js",
-        "stream.js",
-        "press.js",
-        "state.js",
-        "parts.js",
-        "kit.css",
-    ],
-    pick: &[],
-    keep_path: true,
-};
-
-/// Solid, the kit's one library.
-pub const SOLID: Source = Source {
-    dir: "vendor/tehas/host/fun/kit/vendor",
-    only: &["solid.js"],
-    pick: &[],
-    keep_path: true,
-};
-
-/// tehas's element that frames a plugin's view, `<tehas-plugin-view>`, as
-/// the vendored folder holds it, with its channel and its limits: the
-/// workshop's shell frames an annex's embedded plugin views with it
-/// (#2528). It imports nothing, and only the workshop serves it.
-pub const PLUGIN_VIEW: Source = Source {
-    dir: "vendor/tehas/host/fun/kit",
-    only: &["plugin-view.js"],
-    pick: &[],
-    keep_path: true,
-};
-
-/// The workshop serves its files, the theme, the dashboard's stylesheet,
-/// the kit and the plugin view element at the root of each of its sites.
-pub const WORKSHOP: Target = Target {
-    generated: "crates/workshop/src/assets.rs",
-    prefix: "/",
-    sources: &[
-        Source {
-            dir: WORKSHOP_ASSETS,
-            only: &[],
-            pick: &[],
-            keep_path: false,
-        },
-        THEME,
-        PAGES,
-        KIT,
-        SOLID,
-        PLUGIN_VIEW,
-    ],
-};
-
-/// Every generated file `cargo xtask web` writes.
-pub const TARGETS: [Target; 1] = [WORKSHOP];
+/// Every generated file `cargo xtask web` writes: none, since the workshop's
+/// pages and their files are the Interface's, which writes their `assets.rs`
+/// itself (tehas-app/tehas-interface#22). What is left of this step goes
+/// with tehas-app/tehas-interface#23.
+pub const TARGETS: [Target; 0] = [];
 
 /// One file a page loads: its name, the folder it lies in, the path
 /// `include_bytes!` reads it by from the generated file, and its bytes.
@@ -141,7 +61,7 @@ pub struct File {
 }
 
 impl File {
-    /// A file beside the crate's own `src/`, as the workshop's are.
+    /// A file beside the crate's own `src/`.
     pub fn local(name: &str, bytes: &[u8]) -> File {
         File {
             name: name.to_owned(),

@@ -54,6 +54,13 @@ impl Sink for Quiet {
     fn input(&self, _: Input) {}
 }
 
+/// The text of a file of the pages, as the Interface keeps it: what a test
+/// compares industry's own words and addresses with.
+pub fn page_file(name: &str) -> String {
+    let path = std::path::Path::new(workshop::ASSETS_DIR).join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 /// The code in the frame page's script.
 pub fn code_in(page: &str) -> String {
     let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
