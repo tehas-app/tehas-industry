@@ -1003,6 +1003,14 @@ fn workshop<R: Runner>(
     say(what);
     match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
         Ok(out) if out.ok() => Ok(()),
+        // systemd counts an end by a termination signal as clean and
+        // reports it as success: the supervisor of the elevated line
+        // turns it into the stopped code, which says so here; the caller
+        // adds the unit to wait for and the create that continues it
+        // (#2942).
+        Ok(out) if matches!(creds::end(out.status), creds::End::Stopped) => Err(format!(
+            "{what}: the run was stopped by a termination signal"
+        )),
         Ok(out) => Err(format!("{what}: {}", out.failure())),
         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
             // The wait is over and the unit may still run: it is told to

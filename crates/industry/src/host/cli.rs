@@ -183,19 +183,29 @@ fn annex(rest: &[String]) -> Option<ExitCode> {
         [apply, name] if apply == "apply" && !name.starts_with('-') => Some(name.as_str()),
         _ => return None,
     };
-    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name))
+    let command = match name {
+        Some(name) => format!("annex apply {name}"),
+        None => "annex apply".to_owned(),
+    };
+    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name), &command)
 }
 
 fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
-    elevated(elevate)
+    elevated(elevate, "workshop create")
 }
 
 /// Run what `elevate` names through `systemd-run` as root, on a host init
 /// set up, when this is root; None otherwise, for `main.rs` to parse.
-fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
+/// A run a termination signal stopped is a failure with the words of
+/// [`creds::stopped_host`]: systemd counts such an end as clean, so the
+/// exit code alone would say the run finished (#2942).
+fn elevated(
+    elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>,
+    command: &str,
+) -> Option<ExitCode> {
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let a = provision::layout::load(&l).ok().flatten()?;
@@ -211,7 +221,13 @@ fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<Exi
         .args(elevate(&l, &dir, layer))
         .status();
     Some(match ran {
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Ok(s) => match creds::end(s.code()) {
+            creds::End::Stopped => {
+                say(&creds::stopped_host(command));
+                ExitCode::from(EX_FAILED)
+            }
+            creds::End::Code(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
+        },
         Err(e) => {
             say(&format!("systemd-run: {e}"));
             ExitCode::from(EX_FAILED)
@@ -1094,7 +1110,17 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .args(args)
         .status();
     Some(match ran {
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        // A run a termination signal stopped counts as a clean end to
+        // systemd, which would report it as success with the machine not
+        // at its end: the factory of a stopped upgrade stays drained
+        // (#2942).
+        Ok(s) => match creds::end(s.code()) {
+            creds::End::Stopped => {
+                say(&creds::stopped_factory(rest));
+                ExitCode::from(EX_FAILED)
+            }
+            creds::End::Code(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
+        },
         Err(e) => {
             say(&format!("systemd-run: {e}"));
             ExitCode::from(EX_FAILED)

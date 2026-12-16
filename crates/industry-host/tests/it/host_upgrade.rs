@@ -1256,7 +1256,9 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     // The new program, as root, with the settings the host uses.
     assert!(line.contains("--uid=root"), "{line}");
     assert!(
-        line.contains(&format!("-- {bin}/industry workshop create --repo ")),
+        line.contains(&format!(
+            "industry-elevated {bin}/industry workshop create --repo "
+        )),
         "{line}"
     );
     let calls = h.calls.borrow();
@@ -1320,6 +1322,49 @@ fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
     );
     let bin = l.bin().display().to_string();
     assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
+}
+
+/// A bring-up whose run was stopped by a termination signal says so and
+/// names the command that finishes it: systemd counts such an end as clean
+/// and would report it as a done bring-up, with the container not brought
+/// up (tehas-app/tehas-industry#2942).
+#[test]
+fn a_stopped_bring_up_says_the_run_was_stopped() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer_containing(" workshop create --repo", 143, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: the run was stopped by a termination \
+             signal\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
+}
+
+/// A bring-up that fails by an exit code keeps its old words: the code and
+/// the first error line, as before the stopped end had words of its own.
+#[test]
+fn a_bring_up_that_fails_by_code_keeps_its_old_words() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer_containing(" workshop create --repo", 5, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: exit 5: failed\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
 }
 
 #[test]
