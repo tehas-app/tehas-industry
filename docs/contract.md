@@ -69,8 +69,8 @@ for them.
   1.0 plan's "Before the freeze" (`docs/plans/2026-11-19-v1.0.0.md`) lists
   those that will. From rc.1 on, nothing on
   the list goes in 1.x.
-- On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
-  public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
+- On `v22_riphub`, the branch industry 2.0 is made on, a public name may
+  go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
   the name to `retired.names`, with exceptions by design. These leave the
@@ -240,7 +240,7 @@ parser takes them.
 tehas-obeya reads industry's answers through its own client, from copies of
 the samples in `crates/workshop/tests/samples/obeya/`. The owner made what
 it reads public (2026-11-22), from industry 2.0.0, the release
-`refactor/coding-standard-v2` ships as: each public sample's status and its
+`v22_riphub` ships as: each public sample's status and its
 field names, and the four sentences it matches. The other parts of an
 answer, its values and the order of its fields, are not promised.
 
@@ -4098,8 +4098,8 @@ keeps it: the `init --units-only` of an upgrade takes
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
 public surface, or an answer or refusal a reader sees, by the day it
-landed (OD 16). A date is that day on `refactor/coding-standard-v2`, in
-UTC. A pull request carried by a merge train names the train's commit and
+landed (OD 16). A date is that day on `v22_riphub`, in UTC. A pull
+request carried by a merge train names the train's commit and
 the train. The last column says whether "Changed in 2.0" above says the
 change. This list says when; the sections above say what each change
 means and who reads it, and win where the two differ.
