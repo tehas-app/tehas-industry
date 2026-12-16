@@ -2319,6 +2319,24 @@ to check the settings first: 2.1 refuses settings that still hold 2.0's
 names for Obeya, and nothing changes. So 2.0's names come out before the
 upgrade, and 2.1's go in after it.
 
+Nothing takes them out for you: neither 2.0's upgrade nor 2.1's own
+takes `[obeya]` and the `obeya` line under `[workshop]` out of the
+settings. Whichever program runs the upgrade, the new release's check
+refuses settings that still hold one, with one sentence for each name in
+each file, naming the file and this section, and nothing changes. The
+steps below are the whole way, by hand.
+
+Which steps a host takes:
+
+- Nobody on the host uses Obeya: step 1, which takes 2.0's names out and
+  upgrades, and step 6 when it suits. 2.1 then runs without Obeya. Steps 2
+  to 5 are for the day the host is to run Obeya on 2.1, and follow in
+  their order then. Obeya's container `obeya` and its state stay where
+  they are: nothing in these steps removes them.
+- People use Obeya on the host: stay on 2.0 for now, as above. On a test
+  host, or once a release brings the room to life, take every step, 1 to
+  6, with steps 1 to 5 in one go.
+
 Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
 in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,
 is kept throughout.
@@ -2432,7 +2450,7 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `sudo incus exec workshop -- journalctl -u industry-workshop`, fix what
    it says, and run this command again.
 
-6. Unset 2.0's key, which nothing reads since step 3, and remove the copy
+6. Unset 2.0's key, which 2.1 reads nowhere, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
    workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
    create` leaves that copy where it is:
@@ -2480,21 +2498,15 @@ the workshop's container. Remove it if you stay on 2.0:
 sudo incus exec workshop -- rm -rf -- /var/lib/industry-workshop-keys
 ```
 
-**A host that already runs 2.1.** When 2.1's own program runs the upgrade,
-to a later release, and the settings checkout still holds 2.0's names, the
-upgrade carries the checkout itself. This is never the upgrade from 2.0.
-Once every gate has passed, it takes `[obeya]`, `[obeya.limits]` and
-`[obeya.release]` out of `industry.toml`, with the `obeya` line under
-`[workshop]`, and the `obeya` line under `[workshop]` out of each
-`factory.toml`. It says each change, the file it is in and the lines it
-took: keep them, and go on from step 2 with those lines. It changes the
-checkout alone, not the repository. So once step 2 is merged, put the
-changed files back in the checkout with `git checkout`, as the upgrade says,
-and only then have the host pull: a changed file stops the pull. Until then
-the workshop's own clone still holds 2.0's names, and the upgrade can report
-that the workshop did not take the release: step 4 puts that right. A
-checkout that would not load with the names taken out is refused, with
-nothing written.
+**A host that already runs 2.1.** 2.1 loads no settings that hold one of
+2.0's names for Obeya, so its settings hold none. If one comes back, by a
+merge into the settings repository, 2.1 refuses the settings with the same
+sentences, and its upgrade to a later release stops before anything
+changes, as from 2.0. Nothing takes the name out for you here either.
+Write it in 2.1's name as step 2 says, in place of 2.0's, in one change:
+2.1 reads 2.1's names, so there is nothing to take out first. Check your
+clone with `industry settings check --repo <your clone>`, merge, pull as in
+step 1, and upgrade again.
 
 The settings of each state are in this repository, under
 `crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before step 1,

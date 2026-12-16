@@ -750,20 +750,19 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
 /// stand for the root run that judges the upgrade's copy, without one.
 ///
 /// A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
-/// so the check never writes the settings it is given. The one tree this
-/// check judges carried is the copy the upgrade made in root's folder,
-/// which `industry upgrade` made in the carried form. The check writes
-/// nothing anywhere: the upgrade is the one carrier of the settings
-/// checkout, writing the carried form into it through
-/// [`settings::Rewrite::write_in`], on its own rewrite of that checkout,
-/// only once every gate it runs has passed (#2335).
+/// so the check never writes the settings it is given. Every tree is
+/// judged as it is otherwise, whoever runs the check and wherever the
+/// copy is: 2.1's own upgrade's copy in root's folder, a released 2.0
+/// program's copy in the home folder, and a clone given by hand alike. A
+/// tree that holds 2.0's names for Obeya's settings is refused with the
+/// load's own sentences, one per name and file, each naming the deploy
+/// guide's "Obeya from 2.0", and nothing is written.
 pub fn check_settings_on(
     status: &str,
     l: &Layout,
     given: &Path,
     secrets: Option<&Path>,
 ) -> Option<ExitCode> {
-    let upgrading = check_carries(status, l, given);
     let scratch = match check_scratch(status, l) {
         Ok(scratch) => scratch,
         Err(e) => {
@@ -786,28 +785,9 @@ pub fn check_settings_on(
         None
     };
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = check_rewritten(given, &scratch, secrets, upgrading);
+    let checked = check_rewritten(given, &scratch, secrets);
     let _ = std::fs::remove_dir_all(&scratch);
-    // The check judges and writes nothing: the upgrade alone carries the
-    // checkout, on its own rewrite of that checkout, once every gate it
-    // runs has passed (#2335). A copy the upgrade made uncarried, as a
-    // released 2.0 program's upgrade makes in the home folder, is judged
-    // strictly here and refused with 2.0's names in place, sending the
-    // person to the deploy guide's manual path.
     checked
-}
-
-/// Whether `industry settings check --repo DIR`, as the process `status`
-/// describes it on the host `l`, is judging the settings copy that
-/// `industry upgrade` made in root's own folder: that copy is the one tree
-/// this check judges carried (#2335). Only root's run on the host sees it:
-/// the copy is in a folder of root's alone, and a 1.0.x upgrade points the
-/// check at the checkout itself, never here. A released 2.0 program's
-/// upgrade makes its copy in the host's home folder instead: this says no
-/// there, so that copy is judged strictly and 2.0's names for Obeya are
-/// refused, the deploy guide's manual path for such a host.
-pub fn check_carries(status: &str, l: &Layout, given: &Path) -> bool {
-    is_root(status) && given == l.upgrade().join("settings")
 }
 
 /// The lock of the settings check's copy in root's folder, taken: the
@@ -931,22 +911,9 @@ pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
-/// Judge the settings in `given` on a copy under `dir`: rewritten, and,
-/// when `carry`, with 2.0's names for Obeya taken out of the copy too
-/// ([`settings::copy_carried`], #2335), which is how the check of the
-/// upgrade's own copy judges it.
-fn check_rewritten(
-    given: &Path,
-    dir: &Path,
-    secrets: Option<&Path>,
-    carry: bool,
-) -> Option<ExitCode> {
-    let copied = if carry {
-        settings::copy_carried(given, dir).map(Some)
-    } else {
-        settings::copy(given, dir, true)
-    };
-    match copied {
+/// Judge the settings in `given` on a copy under `dir`, rewritten.
+fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
+    match settings::copy(given, dir, true) {
         Ok(rewrite) => rewrite
             .iter()
             .flat_map(|r| &r.changes)
@@ -1587,7 +1554,7 @@ mod tests {
         std::fs::create_dir_all(&secrets).unwrap();
         HOST.with(|h| *h.borrow_mut() = Some(l));
         SAID.with(|s| s.borrow_mut().clear());
-        let code = check_rewritten(&given, &dir, Some(&secrets), false);
+        let code = check_rewritten(&given, &dir, Some(&secrets));
         HOST.with(|h| *h.borrow_mut() = None);
         (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
     }
@@ -1784,10 +1751,9 @@ mod tests {
         );
     }
 
-    /// A host with its answers kept, its checkout holding the gate's 2.0
-    /// Obeya tree, and the copy the upgrade made beside it in root's
-    /// folder: the tree, the copy's path, and the host's layout.
-    fn host_with_the_upgrades_copy(name: &str) -> (testing::TestDir, Layout, PathBuf) {
+    /// A host with its answers kept and its checkout holding the gate's
+    /// 2.0 Obeya tree: the tree and the host's layout.
+    fn host_with_the_2_0_obeya_tree(name: &str) -> (testing::TestDir, Layout) {
         let root = testing::TestDir::new(name);
         let l = Layout::under(&root);
         provision::layout::save(
@@ -1800,78 +1766,79 @@ mod tests {
         )
         .unwrap();
         copy_obeya_tree(&l.settings());
-        let given = l.upgrade().join("settings");
-        copy_obeya_tree(&given);
-        (root, l, given)
+        (root, l)
     }
 
-    /// The check of the copy the upgrade made (#2335, decision 478): root
-    /// judges it carried and says the settings are good, and writes
-    /// nothing: it says no carry line, and the checkout still holds 2.0's
-    /// names and still refuses to load. The upgrade alone is the carrier,
-    /// on its own rewrite of that checkout, once its gates have passed.
-    #[test]
-    fn the_check_of_the_upgrades_copy_judges_carried_and_writes_nothing() {
-        let (_root, l, given) = host_with_the_upgrades_copy("industry-carry-wiring");
-        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
-        SAID.with(|s| s.borrow_mut().clear());
-        let code = check_settings_on("Uid:\t0\t0\t0\t0\n", &l, &given, None);
-        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
-        HOST.with(|h| *h.borrow_mut() = None);
-        assert_eq!(code, Some(ExitCode::SUCCESS), "{said:#?}");
-        assert!(
-            said.iter().any(|s| s == "the settings are good"),
-            "{said:#?}"
-        );
-        assert!(
-            !said
-                .iter()
-                .any(|s| s.starts_with("industry upgrade carries")),
-            "the check is not a carrier: {said:#?}"
-        );
-        assert!(
-            provision::layout::load_settings(&l, &l.settings()).is_err(),
-            "the check wrote the checkout nothing"
-        );
+    /// Every file under `root` with its bytes, so a test can say that
+    /// nothing under it was written.
+    fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push((e.path(), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
-    /// The check stays strict everywhere else: another user's run is no
-    /// carry at all, and a root run judges any other tree as it is. 2.0's
-    /// names refuse the checkout with the load's own sentences, and the
-    /// checkout is left as it was.
+    /// Every check this release makes of a tree that holds 2.0's names for
+    /// Obeya refuses it with 78 and writes nothing: the copy 2.1's own
+    /// upgrade makes in root's folder, the copy a released 2.0 program's
+    /// upgrade stages in the home folder, the checkout itself, and another
+    /// user's run. Each refusal is the load's own sentence, one for each
+    /// name in each file, and each points at the deploy guide's section.
+    /// Nothing takes the names out: the person does, by the guide.
     #[test]
-    fn a_check_of_any_other_tree_refuses_the_2_0_names_and_carries_nothing() {
-        let (_root, l, given) = host_with_the_upgrades_copy("industry-carry-strict");
+    fn every_check_refuses_the_2_0_obeya_names_and_writes_nothing() {
+        let (_root, l) = host_with_the_2_0_obeya_tree("industry-check-obeya-2-0");
+        let ours = l.upgrade().join("settings");
+        copy_obeya_tree(&ours);
+        let staged = l.home().join("upgrade-settings");
+        copy_obeya_tree(&staged);
+        let before = tree_bytes(&l.settings());
+        let root = "Uid:\t0\t0\t0\t0\n";
+        let other = "Uid:\t1000\t1000\t1000\t1000\n";
         HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
-        SAID.with(|s| s.borrow_mut().clear());
-        // Another user, even at the copy's own name: strict, and no carry.
-        let code = check_settings_on("Uid:\t1000\t1000\t1000\t1000\n", &l, &given, None);
-        assert_eq!(code, Some(ExitCode::from(EX_CONFIG)));
-        // Root at the checkout itself: the old names are refused, and the
-        // checkout carries nothing.
-        let code = check_settings_on("Uid:\t0\t0\t0\t0\n", &l, &l.settings(), None);
-        assert_eq!(code, Some(ExitCode::from(EX_CONFIG)));
-        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        let guide = "(deploy/README.md, \"Obeya from 2.0\")";
+        for (status, given) in [
+            (root, &ours),
+            (root, &staged),
+            (root, &l.settings()),
+            (other, &ours),
+        ] {
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = check_settings_on(status, &l, given, None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            let at = given.display();
+            assert_eq!(code, Some(ExitCode::from(EX_CONFIG)), "{at}: {said:#?}");
+            let name = settings::view::annex::NAME;
+            for start in [
+                format!("industry.toml: [{name}] is not read since 2.1"),
+                format!("industry.toml: [workshop] {name} is not read since 2.1"),
+                format!("factories/acme-api/factory.toml: [workshop] {name} is not read since 2.1"),
+            ] {
+                assert_eq!(
+                    said.iter()
+                        .filter(|s| s.starts_with(&start) && s.ends_with(guide))
+                        .count(),
+                    1,
+                    "{at}: {start}: {said:#?}"
+                );
+            }
+            assert!(
+                !said.iter().any(|s| s == "the settings are good"),
+                "{at}: {said:#?}"
+            );
+            assert_eq!(tree_bytes(&l.settings()), before, "{at}: the check wrote");
+        }
         HOST.with(|h| *h.borrow_mut() = None);
-        assert!(
-            said.iter()
-                .any(|s| s.contains("[obeya] is not read since 2.1")),
-            "{said:#?}"
-        );
-        assert!(
-            said.iter()
-                .any(|s| s.contains("[workshop] obeya is not read since 2.1")),
-            "{said:#?}"
-        );
-        assert!(
-            !said
-                .iter()
-                .any(|s| s.starts_with("industry upgrade carries")),
-            "{said:#?}"
-        );
-        assert!(
-            provision::layout::load_settings(&l, &l.settings()).is_err(),
-            "the checkout was not carried"
-        );
+        assert!(provision::layout::load_settings(&l, &l.settings()).is_err());
     }
 }

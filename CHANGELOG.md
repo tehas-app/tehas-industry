@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The upgrade no longer takes 2.0's names for Obeya's settings out of the settings by itself, whichever release runs it: the code that would have done so when 2.1 drives the upgrade is removed. A host whose settings still hold `[obeya]` or an `obeya` line under `[workshop]` is refused before anything changes, with one sentence for each name in each file, and takes the names out by hand as the deploy guide's "[Obeya from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1/deploy/README.md#obeya-from-20)" says. That section now says which of its steps a host takes when nobody there uses Obeya and when people do, and what a host that already runs 2.1 does if 2.0's names come back.
+
 ## v2.1.0 (2026-12-15)
 
 Industry 2.1 takes the ticket wizard away, makes the create and the upgrade of a factory end well by themselves, and makes the settings ready for annexes, of which Obeya is the first. GitHub works as in 2.0: a factory keeps its App key.

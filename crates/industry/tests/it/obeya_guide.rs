@@ -847,8 +847,8 @@ fn gaps(guide_text: &str) -> Vec<String> {
 
     // 2.0's names for Obeya, each against the program's own record of
     // what the #2263 move departed: the tables of the settings, and the
-    // key under the workshop's own table, which the upgrade's carry
-    // takes out and the guide's step 2 writes again in 2.1's names.
+    // key under the workshop's own table, which the person takes out by
+    // hand in the guide's step 1 and writes again in 2.1's names in step 2.
     let tables_2_0: Vec<String> = departed("section")
         .into_iter()
         .map(|w| w[w.len() - 1].clone())
@@ -1192,7 +1192,7 @@ fn a_changed_name_in_the_guide_is_caught() {
             "sudo industry upgrade --version=v2.1.0".to_owned(),
         ),
         (
-            "the carry's obeya line, one place",
+            "the hand path's obeya line, one place",
             "and the `obeya` line under".to_owned(),
             "and the `obeyah` line under".to_owned(),
         ),
@@ -1272,7 +1272,7 @@ fn the_hostile_edits_of_the_guide_are_caught() {
             "`[obeya.releases]`".into(),
         ),
         (
-            "2.0's table in the carry sentence",
+            "2.0's table in the hand path sentence",
             "takes `[obeya]`".into(),
             "takes `[obeyah]`".into(),
         ),
