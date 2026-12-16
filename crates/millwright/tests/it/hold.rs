@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 use millwright::facts::{self, Factory, Read, Skip};
 use millwright::marker::Action;
 use millwright::{hold_line, live};
-use tehas_ports::{
-    BlueprintNo, MarkName, Marker, MarkerKind, MarkerWord, ParkMarker, Sha256,
-};
+use tehas_ports::{BlueprintNo, MarkName, Marker, MarkerKind, MarkerWord, ParkMarker, Sha256};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -37,11 +35,19 @@ fn event(kind: EventKind, actor: &str, minute: u32) -> Event {
 }
 
 fn ready(actor: &str, minute: u32) -> Event {
-    event(EventKind::Labeled(item::word(&facts::APPROVE)), actor, minute)
+    event(
+        EventKind::Labeled(item::word(&facts::APPROVE)),
+        actor,
+        minute,
+    )
 }
 
 fn unready(actor: &str, minute: u32) -> Event {
-    event(EventKind::Unlabeled(item::word(&facts::APPROVE)), actor, minute)
+    event(
+        EventKind::Unlabeled(item::word(&facts::APPROVE)),
+        actor,
+        minute,
+    )
 }
 
 /// The word the site names the parked state with: the label a fixture
@@ -211,18 +217,16 @@ fn a_hold_that_does_not_read_holds() {
     }
     let no_name = queue::ticket::hold_marker("", &[]);
     let unreadable = Marker::Unreadable {
-        kind: MarkerKind::Project(
-            MarkName::new(queue::ticket::HOLD).expect("a mark name"),
-        ),
+        kind: MarkerKind::Project(MarkName::new(queue::ticket::HOLD).expect("a mark name")),
     };
     for (body, marker) in [
         ("The person's words, in another shape.", rest),
-        (
-            "Held by alice: x, but its time does not read.",
-            time,
-        ),
+        ("Held by alice: x, but its time does not read.", time),
         ("Held by alice: x, but its marker names nobody.", no_name),
-        ("Held by alice: x, but its wrapper does not read.", unreadable),
+        (
+            "Held by alice: x, but its wrapper does not read.",
+            unreadable,
+        ),
     ] {
         item::marked(body, &[marker]);
         let i = issue(
