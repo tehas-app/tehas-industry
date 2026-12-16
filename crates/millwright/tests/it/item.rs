@@ -5,8 +5,8 @@
 //! gives them as a site's read gives them. The adapter's reader of marker
 //! text is gone with unit I-P5t; no port reads marker words yet, so the
 //! laws that pinned that reader stand red in `.tehas/riphub-red.list`
-//! until the marker text read of DS5 brings it back (I-P4b, and I-P6 for
-//! the fixtures of hold, industry and reserved).
+//! until the marker text read of DS5 brings it back (I-P4b). The hold
+//! fixtures take their markers as typed objects since unit I-P6.
 //!
 //! Who an account is goes by the factory of the test: millwright's login
 //! is `Ours`, the factory's own App's and any `[bot]` a Bot, anyone else a
