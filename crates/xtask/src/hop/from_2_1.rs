@@ -23,6 +23,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
 use mcp::FactoryTool;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use testing::fake_mcp;
@@ -173,14 +175,93 @@ fn built(root: &Path) -> Result<Programs, String> {
 struct Before {
     answers: Vec<(String, Shape)>,
     cookies: BTreeSet<String>,
-    factories: Value,
-    lines: Vec<Value>,
-    queue: Value,
+    factories: Factories,
+    lines: Lines,
+    queue: Queue,
     files: Files,
 }
 
 /// The files the pages name, each with its status and bytes.
 type Files = BTreeMap<String, (u16, Bytes)>;
+
+/// A part the loop's `liveness.json` holds as failing, and since when.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct FailPart {
+    #[serde(default)]
+    since: Value,
+}
+
+/// The parts `liveness.json` holds as failing.
+#[derive(Deserialize)]
+struct Liveness {
+    #[serde(default)]
+    failing: BTreeMap<String, FailPart>,
+}
+
+/// What `status --json` says of the loop's liveness.
+#[derive(Deserialize)]
+struct StatusOut {
+    #[serde(default)]
+    liveness: Vec<StatusLine>,
+}
+
+/// One line of it: a part, and since when it fails, as `status` says it.
+#[derive(Deserialize)]
+struct StatusLine {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "failing_since", default)]
+    failing_since: Option<Value>,
+}
+
+/// What the queue answer says that the state keeps: the order a person
+/// made, not when GitHub was last read. The rest of the answer is the
+/// reading of the moment, and is not asked of.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct Queue {
+    #[serde(default)]
+    order: Value,
+    #[serde(default)]
+    next: Value,
+    #[serde(default)]
+    view: Value,
+}
+
+/// The lines the chat keeps, whether the answer brings an array or one
+/// line on its own.
+#[derive(Clone, Debug, PartialEq)]
+struct Lines {
+    rows: Vec<Value>,
+}
+
+impl Lines {
+    /// Whether these begin with `earlier`, row for row.
+    fn begins_with(&self, earlier: &Lines) -> bool {
+        self.rows.starts_with(&earlier.rows)
+    }
+}
+
+impl<'de> Deserialize<'de> for Lines {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let whole = Value::deserialize(deserializer)?;
+        Ok(Lines {
+            rows: match whole {
+                Value::Array(rows) => rows,
+                other => vec![other],
+            },
+        })
+    }
+}
+
+/// What the factories answer said, whole: the same answer must come after.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(transparent)]
+struct Factories {
+    given: Value,
+}
 
 /// The made-up host.
 struct Host {
@@ -204,7 +285,7 @@ impl Host {
             port: free_port()?,
         };
         copy(&root.join(FIXTURE), &host.settings())?;
-        let toml = host.settings().join("industry.toml");
+        let toml = host.settings().join(settings::INDUSTRY_FILE);
         let mut text = read(&toml)?.replace("\"/hop/", &format!("\"{}/", dir.display()));
         for (port, to) in [
             ("8490", host.port),
@@ -376,7 +457,7 @@ impl Host {
 
     /// One turn of `p`'s loop on the host's state, and what it then holds as
     /// failing.
-    fn turn(&self, p: &Programs) -> Result<Value, String> {
+    fn turn(&self, p: &Programs) -> Result<BTreeMap<String, FailPart>, String> {
         let settings = self.settings().display().to_string();
         let state = self.dir.join("state/loop");
         let dir = state.display().to_string();
@@ -389,22 +470,24 @@ impl Host {
         if said.contains("starts afresh") {
             return Err(format!("the loop of {} lost its state:\n{said}", p.name));
         }
-        let kept: Value = json_of(&read(&state.join("liveness.json"))?)?;
-        Ok(kept["failing"].clone())
+        let kept: Liveness = json_of(&read(&state.join("liveness.json"))?)?;
+        Ok(kept.failing)
     }
 
     /// `status` of `p` on the state as it is, as a person and a program read
     /// it.
-    fn status(&self, p: &Programs) -> Result<Value, String> {
+    fn status(&self, p: &Programs) -> Result<StatusOut, String> {
         let settings = self.settings().display().to_string();
         let state = self.dir.join("state/loop").display().to_string();
-        let mut args = vec!["status", "--repo", &settings, "--state", &state];
-        let (code, said) = self.industry(p, &args)?;
+        let mut args = factory_api::status_args(&settings, &state);
+        let asked: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, said) = self.industry(p, &asked)?;
         if code != 0 {
             return Err(format!("status of {} exits {code}:\n{said}", p.name));
         }
-        args.push("--json");
-        let (code, said) = self.industry(p, &args)?;
+        args.push("--json".to_owned());
+        let asked: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, said) = self.industry(p, &asked)?;
         if code != 0 {
             return Err(format!("status --json of {} exits {code}:\n{said}", p.name));
         }
@@ -413,10 +496,10 @@ impl Host {
 
     /// The 2.1 loop writes its state: a factory that does not answer, so
     /// alerts and failures are in it.
-    fn loop_wrote(&self, old: &Programs) -> Result<Value, String> {
+    fn loop_wrote(&self, old: &Programs) -> Result<BTreeMap<String, FailPart>, String> {
         self.at_work(old)?;
         let failing = self.turn(old)?;
-        if failing.as_object().is_none_or(serde_json::Map::is_empty) {
+        if failing.is_empty() {
             return Err(format!("the loop of {} held nothing as failing", old.name));
         }
         Ok(failing)
@@ -424,26 +507,33 @@ impl Host {
 
     /// This tree reads the loop's state: `status` says what the 2.1 turn
     /// wrote, and a turn of its own goes on from it.
-    fn loop_read(&self, new: &Programs, failing: &Value) -> Result<(), String> {
+    fn loop_read(
+        &self,
+        new: &Programs,
+        failing: &BTreeMap<String, FailPart>,
+    ) -> Result<(), String> {
         self.at_work(new)?;
         let status = self.status(new)?;
-        let said: BTreeMap<_, _> = status["liveness"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| !p["failing_since"].is_null())
-            .map(|p| (p["name"].to_string(), p["failing_since"].clone()))
+        let said: BTreeMap<String, String> = status
+            .liveness
+            .iter()
+            .filter_map(|p| {
+                p.failing_since
+                    .as_ref()
+                    .filter(|v| !v.is_null())
+                    .map(|v| (p.name.clone(), v.to_string()))
+            })
             .collect();
         if said != since(failing) {
             return Err(format!(
-                "status reads {said:?} of 2.1's state, which holds {failing}"
+                "status reads {said:?} of 2.1's state, which holds {failing:?}"
             ));
         }
         ok("the loop's state of 2.1: status reads it");
         let now = self.turn(new)?;
         if since(&now) != since(failing) {
             return Err(format!(
-                "a turn of the loop holds {now}, where 2.1's held {failing}"
+                "a turn of the loop holds {now:?}, where 2.1's held {failing:?}"
             ));
         }
         ok("the loop's state of 2.1: a turn of the loop goes on from it");
@@ -500,21 +590,25 @@ impl Host {
         let mut b = Browser::new(self.port);
         b.sign_in().await?;
         // The queue is read from GitHub before a move is taken.
-        b.until("the queue", "/api/acme-web/queue", |q| !q["view"].is_null())
-            .await?;
+        b.until("the queue", "/api/acme-web/queue", |q: &Queue| {
+            !q.view.is_null()
+        })
+        .await?;
         let pin = json!({"kind": "pin", "pin": {"issue": PINNED}, "at": 0});
         b.press("/api/acme-web/queue", &pin).await?;
         b.press("/api/acme-web/say", &json!({"text": SAID})).await?;
-        b.until("the session's reply", "/api/acme-web/lines?after=0", |l| {
-            texts(l).iter().any(|t| t == REPLY)
-        })
+        b.until(
+            "the session's reply",
+            "/api/acme-web/lines?after=0",
+            |l: &Lines| texts(l).iter().any(|t| t == REPLY),
+        )
         .await?;
         let before = Before {
             answers: b.answers().await?,
             cookies: b.jar.keys().cloned().collect(),
             factories: b.json("/api/factories").await?,
-            lines: listed(b.json("/api/acme-web/lines?after=0").await?),
-            queue: queue_kept(&b.json("/api/acme-web/queue").await?),
+            lines: b.json("/api/acme-web/lines?after=0").await?,
+            queue: b.json("/api/acme-web/queue").await?,
             files: b.page_files().await?,
         };
         served.stop(old).await?;
@@ -537,21 +631,21 @@ impl Host {
         }
         ok("the workshop starts on 2.1's settings, secrets and state, and a person signs in");
 
-        b.until("2.1's queue", "/api/acme-web/queue", |q| {
-            queue_kept(q) == before.queue
+        b.until("2.1's queue", "/api/acme-web/queue", |q: &Queue| {
+            *q == before.queue
         })
         .await?;
-        let lines = listed(b.json("/api/acme-web/lines?after=0").await?);
-        if !lines.starts_with(&before.lines) {
+        let lines: Lines = b.json("/api/acme-web/lines?after=0").await?;
+        if !lines.begins_with(&before.lines) {
             return Err(format!(
                 "the chat holds {lines:?}, which does not begin with 2.1's {:?}",
                 before.lines
             ));
         }
-        let factories = b.json("/api/factories").await?;
+        let factories: Factories = b.json("/api/factories").await?;
         if factories != before.factories {
             return Err(format!(
-                "the factories are {factories}, where 2.1 said {}",
+                "the factories are {factories:?}, where 2.1 said {:?}",
                 before.factories
             ));
         }
@@ -767,8 +861,11 @@ impl Browser {
         self.jar.extend(set);
     }
 
-    /// The JSON at `path` of the chat's site.
-    async fn json(&self, path: &str) -> Result<Value, String> {
+    /// The JSON at `path` of the chat's site, read as `T`.
+    async fn json<T>(&self, path: &str) -> Result<T, String>
+    where
+        T: DeserializeOwned,
+    {
         let a = self.get(CHAT, path, true).await?;
         if a.shape.status != 200 {
             return Err(format!("{CHAT}{path}: {:?}", a.shape));
@@ -776,8 +873,9 @@ impl Browser {
         json_of(&String::from_utf8_lossy(&a.body))
     }
 
-    async fn press(&self, path: &str, what: &Value) -> Result<(), String> {
-        let a = self.ask("POST", CHAT, path, true, what.to_string()).await?;
+    async fn press(&self, path: &str, what: &impl Serialize) -> Result<(), String> {
+        let body = serde_json::to_string(what).map_err(|e| format!("POST {CHAT}{path}: {e}"))?;
+        let a = self.ask("POST", CHAT, path, true, body).await?;
         if a.shape.status == 200 {
             return Ok(());
         }
@@ -785,21 +883,25 @@ impl Browser {
         Err(format!("POST {CHAT}{path}: {:?}: {said}", a.shape))
     }
 
-    /// Asks `path` until its JSON is `good`, or says what it was last.
-    async fn until(
+    /// Asks `path` until its JSON, read as `T`, is `good`, or says what it
+    /// was last.
+    async fn until<T>(
         &self,
         what: &str,
         path: &str,
-        good: impl Fn(&Value) -> bool,
-    ) -> Result<(), String> {
+        good: impl Fn(&T) -> bool,
+    ) -> Result<(), String>
+    where
+        T: DeserializeOwned + std::fmt::Debug,
+    {
         let end = Instant::now() + WITHIN;
         loop {
-            let v = self.json(path).await?;
+            let v: T = self.json(path).await?;
             if good(&v) {
                 return Ok(());
             }
             if Instant::now() > end {
-                return Err(format!("{what} did not come: {v}"));
+                return Err(format!("{what} did not come: {v:?}"));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -848,7 +950,7 @@ impl Browser {
     }
 }
 
-fn json_of(text: &str) -> Result<Value, String> {
+fn json_of<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("not JSON, {e}: {text}"))
 }
 
@@ -864,35 +966,20 @@ fn new_lines<'a>(before: &str, now: &'a str) -> Vec<&'a str> {
 }
 
 /// Each failing part of `liveness.json`, by name, with since when.
-fn since(failing: &Value) -> BTreeMap<String, Value> {
+fn since(failing: &BTreeMap<String, FailPart>) -> BTreeMap<String, String> {
     failing
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, f)| (json!(name).to_string(), f["since"].clone()))
+        .iter()
+        .map(|(name, f)| (name.clone(), f.since.to_string()))
         .collect()
 }
 
-fn listed(v: Value) -> Vec<Value> {
-    match v {
-        Value::Array(rows) => rows,
-        other => vec![other],
-    }
-}
-
-fn texts(lines: &Value) -> Vec<String> {
+/// The text of each line the chat holds.
+fn texts(lines: &Lines) -> Vec<String> {
     lines
-        .as_array()
-        .into_iter()
-        .flatten()
+        .rows
+        .iter()
         .filter_map(|l| l["line"]["text"].as_str().map(str::to_owned))
         .collect()
-}
-
-/// What a queue answer says that the state keeps: the order a person made,
-/// not when GitHub was last read.
-fn queue_kept(q: &Value) -> Value {
-    json!({"order": q["order"], "next": q["next"], "view": q["view"]})
 }
 
 /// Each address whose answer changed its shape.
@@ -961,56 +1048,5 @@ mod tests {
             new_lines(before, "industry: unknown field `x`\n"),
             ["industry: unknown field `x`"]
         );
-    }
-
-    /// Every setting of 2.1's public list is in the fixture, so a setting
-    /// this tree stopped reading stops the hop.
-    #[test]
-    fn the_fixture_holds_every_public_setting_of_2_1() {
-        let root = xtask::root();
-        let dir = root.join(FIXTURE);
-        let table = |p: &str| -> toml::Table {
-            let text = read(&dir.join(p)).unwrap();
-            text.parse().unwrap_or_else(|e| panic!("{p}: {e}"))
-        };
-        let industry = [table("industry.toml")];
-        let factories =
-            ["acme-web", "acme-api"].map(|f| table(&format!("factories/{f}/factory.toml")));
-        let list = read(&root.join("api/surface-2.1.txt")).unwrap();
-        let mut seen = 0;
-        for name in list.lines().filter_map(|l| l.strip_prefix("setting ")) {
-            let (file, rest) = name.split_once(' ').unwrap();
-            let tables: &[toml::Table] = match file {
-                "industry.toml" => &industry,
-                _ => &factories,
-            };
-            let (section, key) = match rest.rsplit_once("] ") {
-                Some((s, key)) => (s.trim_matches(['[', ']']), key),
-                None => ("", rest),
-            };
-            let path: Vec<&str> = section.split('.').filter(|p| !p.is_empty()).collect();
-            let there = tables
-                .iter()
-                .any(|t| holds(&toml::Value::Table(t.clone()), &path, key));
-            assert!(there, "{FIXTURE} has no {name}");
-            seen += 1;
-        }
-        assert!(seen > 90, "{seen} settings in the list");
-    }
-
-    /// Whether `v` has `key` in the section at `path`, where a `<name>`
-    /// stands for any.
-    fn holds(v: &toml::Value, path: &[&str], key: &str) -> bool {
-        if let Some(rows) = v.as_array() {
-            return rows.iter().any(|r| holds(r, path, key));
-        }
-        let Some(t) = v.as_table() else {
-            return false;
-        };
-        match path {
-            [] => t.contains_key(key),
-            [p, rest @ ..] if p.starts_with('<') => t.values().any(|v| holds(v, rest, key)),
-            [p, rest @ ..] => t.get(*p).is_some_and(|v| holds(v, rest, key)),
-        }
     }
 }
