@@ -614,9 +614,8 @@ async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
 }
 
 /// The escalation's label is set up before the mark goes on: with the
-/// mark refused, the world still holds the label, prepared, as the adapter
-/// makes a missing label with tehas's colour and text (github-client's
-/// prepare_one tests).
+/// mark refused, the world still holds the label, prepared, as the ports
+/// answer `prepare_one` with tehas's colour and text.
 #[tokio::test(flavor = "current_thread")]
 async fn the_escalations_label_is_prepared_before_the_mark() {
     let w = parked(world(), 8, false);
@@ -632,7 +631,7 @@ async fn the_escalations_label_is_prepared_before_the_mark() {
 
 /// The marks the site holds, prepared or in use.
 async fn marks_held(s: &Arc<dyn Site>) -> Vec<Mark> {
-    let got = github_client::ports::blocking(s, github_client::ports::MILLWRIGHT, |h| {
+    let got = port_site::pass::blocking(s, port_site::callers::MILLWRIGHT, |h| {
         let mut t = h.tickets(&millwright::BATCH)?;
         t.marks(tehas_ports::ALL_MAX)
     })

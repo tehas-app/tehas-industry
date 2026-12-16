@@ -1,7 +1,7 @@
 //! What the tehas adapter reads of the factory's repository: its stopped
 //! issues, its ready ones, an issue's label changes and park comment, and
-//! an epic's chain. Each is read on tehas's ports as the operator's `gh`
-//! login, one pass of handles at a time (`crate::site::pass`), and made
+//! an epic's chain. Each is read on tehas's ports as the operator,
+//! one pass of handles at a time (`crate::site::pass`), and made
 //! into the verb's lines by `read`. No GitHub path, document or word is
 //! here: the adapter alone knows GitHub.
 //!
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use github_client::ports::Handles;
+use port_site::pass::Handles;
 use tehas_ports::{
     At, Board, BoardAsk, Bound, ChangeFilter, ChangeStates, CodeHost, Depth, Filter, Got,
     HappenedKind, Item, Outcome, Report, Site, TicketKey, TicketState, Tickets, Unread, Window,

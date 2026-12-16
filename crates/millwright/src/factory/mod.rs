@@ -6,8 +6,8 @@
 //! The tehas adapter talks to the factory only as the factory API allows
 //! (AGENTS.md rule 1): its own commands as its user over SSH, through
 //! factory-api's `Factory` handle over millwright's `Backend` (`backend`),
-//! or its read-only MCP server through `industry-mcp`, and GitHub on tehas's
-//! ports as `gh` is logged in (`board`).
+//! or its read-only MCP server through `industry-mcp`, and the repository
+//! reads on tehas's ports (`board`).
 //! The reads of the factory's files where the API has no answer yet are
 //! marked GAP: each is a thing to propose for the factory API, not a habit
 //! to spread.
@@ -48,7 +48,6 @@ use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
 use factory_api::{History, HistoryLines, Status};
-use github_client::ports::GhLogin;
 use tehas_ports::Site;
 
 use crate::site::{self, Operator, Said};
@@ -707,7 +706,7 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
-            operator: Operator::new(GhLogin::new(), env.set(site::API_SETTING).map(String::from)),
+            operator: Operator::default(),
             rt: OnceCell::new(),
             loud: Ssh::new(env, false),
             quiet: Ssh::new(env, true),
