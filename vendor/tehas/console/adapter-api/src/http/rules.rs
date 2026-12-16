@@ -1,0 +1,646 @@
+//! The request gate's pure rules (spec 10.1 and 10.3): the path rules, a
+//! template filled into one path, the typed values, and the header lists.
+//! No effect: each takes text and answers whether it keeps its rule.
+
+use super::grant::{Type, Var};
+
+/// Whether `path` keeps 10.3's path rules, raw and once percent-decoded:
+/// `^/[!-~]*$`, no `?`, `#` or `\`, no `%2F` or `%5C` in either case, no
+/// `//` anywhere and no `.` or `..` segment.
+pub fn path_ok(path: &str) -> bool {
+    if !path.starts_with('/') || !path.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    let Some(decoded) = decode(path) else {
+        return false;
+    };
+    [path, decoded.as_str()].iter().all(|p| {
+        !p.contains(['?', '#', '\\'])
+            && !p.contains("//")
+            && !p.split('/').any(|s| s == "." || s == "..")
+    })
+}
+
+/// `p` percent-decoded, or None where a `%` is not followed by two hex
+/// digits or the bytes are not UTF-8.
+fn decode(p: &str) -> Option<String> {
+    let b = p.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The variable a template segment names, as `{name}`.
+pub fn variable(segment: &str) -> Option<&str> {
+    let name = segment.strip_prefix('{')?.strip_suffix('}')?;
+    let ok = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    ok.then_some(name)
+}
+
+/// Whether `template` is a route's path template: the path rules, and every
+/// `{` or `}` part of a whole-segment variable.
+pub fn template_ok(template: &str) -> bool {
+    path_ok(template)
+        && template
+            .split('/')
+            .skip(1)
+            .all(|s| variable(s).is_some() || !s.contains(['{', '}']))
+}
+
+/// Whether `a` and `b`, each a template or a filled path, can name one
+/// path: as many segments, a trailing slash read as absent, and each pair
+/// the same once percent-decoded, in any ASCII case, or one of the two a
+/// variable and the other not empty. The one test of which routes a path
+/// is charged to, and of which routes overlap: it errs on the side of
+/// overlap, as a supplier may serve a path with a trailing slash as the
+/// path without it and read a literal in either case, so a route set it
+/// cannot tell apart never begins.
+pub fn overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (segments(a), segments(b));
+    let same = |x: &str, y: &str| {
+        x.eq_ignore_ascii_case(y)
+            || decode(x).is_some_and(|d| decode(y).is_some_and(|e| d.eq_ignore_ascii_case(&e)))
+    };
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| match (variable(x), variable(y)) {
+                (None, None) => same(x, y),
+                _ => !x.is_empty() && !y.is_empty(),
+            })
+}
+
+/// The segments of `path` split on `/`, a trailing empty one dropped but
+/// the root's.
+fn segments(path: &str) -> Vec<&str> {
+    let mut s: Vec<&str> = path.split('/').collect();
+    if s.len() > 2 && s.last() == Some(&"") {
+        s.pop();
+    }
+    s
+}
+
+/// Why a template could not be filled.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unfilled {
+    /// A variable has no value, or the adapter gave one the template does
+    /// not name, or one twice.
+    Args,
+    /// The adapter gave a value the host fills, other than the host's.
+    Host,
+    /// A value is not of its type or breaks the segment rules.
+    Value,
+}
+
+/// `template` filled from `vars` (the route's sources) and `args` (what the
+/// adapter gave), each value checked and encoded as exactly one segment.
+pub fn fill(
+    template: &str,
+    vars: &[(String, Var)],
+    args: &[(String, String)],
+) -> Result<String, Unfilled> {
+    let mut used = vec![false; args.len()];
+    let mut out = String::new();
+    for segment in template.split('/').skip(1) {
+        out.push('/');
+        let Some(name) = variable(segment) else {
+            out.push_str(segment);
+            continue;
+        };
+        let given = args.iter().position(|(k, _)| k == name);
+        if let Some(i) = given {
+            used[i] = true;
+        }
+        let given = given.map(|i| args[i].1.as_str());
+        let source = vars.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+        let value = match (source, given) {
+            (None, _) => return Err(Unfilled::Args),
+            (Some(Var::Instance(_)), Some(_)) => return Err(Unfilled::Host),
+            (Some(Var::Instance(v)), None) => v.as_str(),
+            (Some(Var::Intent(v)), Some(g)) if g != v => return Err(Unfilled::Host),
+            (Some(Var::Intent(v)), _) => v.as_str(),
+            (Some(Var::Adapter(ty)), Some(g)) if typed(g, *ty) => g,
+            (Some(Var::Adapter(_)), _) => return Err(Unfilled::Value),
+            (Some(Var::Argument(..) | Var::Arguments(..)), _) => return Err(Unfilled::Host),
+        };
+        out.push_str(&segment_of(value).ok_or(Unfilled::Value)?);
+    }
+    let twice = args
+        .iter()
+        .enumerate()
+        .any(|(i, (k, _))| args[..i].iter().any(|(j, _)| j == k));
+    if twice || used.contains(&false) {
+        return Err(Unfilled::Args);
+    }
+    Ok(out)
+}
+
+/// Whether `path`, a filled path such as a redirect's, is one `fill` could
+/// have made of `template` and `vars`: as many segments, each literal one
+/// the same once percent-decoded, and each variable's segment, decoded,
+/// the host's value where the host fills it and of its type and the
+/// segment rules where the adapter does.
+pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
+    let t: Vec<&str> = template.split('/').collect();
+    let p: Vec<&str> = path.split('/').collect();
+    t.len() == p.len()
+        && t.iter().zip(&p).all(|(x, y)| {
+            let Some(got) = decode(y) else {
+                return false;
+            };
+            let Some(name) = variable(x) else {
+                return decode(x).is_some_and(|want| want == got);
+            };
+            match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+                Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
+                Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
+                Some(Var::Argument(..) | Var::Arguments(..)) | None => false,
+            }
+        })
+}
+
+/// Whether `query`, a redirect's decoded query pairs, keeps the route's
+/// `keys`: each key the route's, each once, and each value of its type.
+pub fn query_ok(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
+    query.iter().enumerate().all(|(n, (k, v))| {
+        let ty = keys.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
+        !query[..n].iter().any(|(j, _)| j == k) && ty.is_some_and(|t| typed(v, t))
+    })
+}
+
+/// `value` percent-encoded as one segment, every byte but the unreserved
+/// ones of RFC 3986; None where it is empty, `.` or `..`, or holds a `/`,
+/// a `%`, a control character or NUL.
+pub fn segment_of(value: &str) -> Option<String> {
+    let refused = value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains(['/', '%'])
+        || value.chars().any(char::is_control);
+    if refused {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
+}
+
+/// Whether a type may fill a path segment: text and a branch name may not
+/// (a `ref` holds `/`), so they travel as a query value or in a body.
+pub fn segment_type(ty: Type) -> bool {
+    !matches!(ty, Type::Text(_) | Type::Ref | Type::Bool)
+}
+
+/// Whether `value` is of the type `ty` (spec 10.1's typed values).
+pub fn typed(value: &str, ty: Type) -> bool {
+    let digits =
+        |max: usize| (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+    match ty {
+        Type::Number => digits(10),
+        Type::BigId => digits(20),
+        Type::Sha => {
+            value.len() == 40
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }
+        Type::Ref => git_ref(value),
+        Type::Tag => git_ref(value) && !value.contains('/'),
+        Type::Label => {
+            (1..=50).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+        }
+        Type::Login => login(value),
+        Type::Datetime => datetime(value),
+        Type::Text(max) => value.len() <= max as usize && !value.chars().any(char::is_control),
+        Type::Bool => value == "true" || value == "false",
+    }
+}
+
+/// A branch or tag name under git's rules (`git check-ref-format`), at
+/// most 255 bytes.
+fn git_ref(v: &str) -> bool {
+    let bad_byte = |b: u8| b < 0x20 || b == 0x7f || b" ~^:?*[\\".contains(&b);
+    !v.is_empty()
+        && v.len() <= 255
+        && !v.bytes().any(bad_byte)
+        && !v.contains("..")
+        && !v.contains("@{")
+        && !v.contains("//")
+        && v != "@"
+        && !v.starts_with('/')
+        && !v.ends_with('/')
+        && !v.ends_with('.')
+        && v.split('/')
+            .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
+}
+
+/// A supplier account name: 1 to 39 letters, digits or single inner
+/// hyphens, with an optional `[bot]` suffix.
+fn login(v: &str) -> bool {
+    let name = v.strip_suffix("[bot]").unwrap_or(v);
+    (1..=39).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+/// An RFC 3339 time in UTC with a `Z`, to the second.
+fn datetime(v: &str) -> bool {
+    let b = v.as_bytes();
+    let num = |r: std::ops::Range<usize>, lo: u32, hi: u32| {
+        b.get(r.clone())
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+            && v[r].parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
+    };
+    b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && num(0..4, 0, 9999)
+        && num(5..7, 1, 12)
+        && num(8..10, 1, 31)
+        && num(11..13, 0, 23)
+        && num(14..16, 0, 59)
+        && num(17..19, 0, 60)
+}
+
+/// The request headers any adapter may send, lower case.
+const SENT: [&str; 3] = ["accept", "content-type", "if-none-match"];
+
+/// Request headers never sent from an adapter, whatever a grant names. A
+/// `*` ends a prefix.
+const NEVER_SENT: [&str; 11] = [
+    "host",
+    "proxy-*",
+    "forwarded",
+    "x-forwarded-*",
+    "connection",
+    "transfer-encoding",
+    "content-length",
+    "authorization",
+    "cookie",
+    "tehas-*",
+    "idempotency-key",
+];
+
+/// The answer headers any adapter may read, lower case.
+const READ: [&str; 6] = [
+    "content-type",
+    "content-length",
+    "etag",
+    "last-modified",
+    "link",
+    "retry-after",
+];
+
+/// Answer headers that never reach an adapter, whatever a grant names.
+const NEVER_READ: [&str; 3] = ["set-cookie", "www-authenticate", "location"];
+
+fn listed(name: &str, list: &[&str]) -> bool {
+    let name = name.to_ascii_lowercase();
+    list.iter().any(|l| match l.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == *l,
+    })
+}
+
+/// Whether a grant may name `name` as an extra request header.
+pub fn extra_sent_ok(name: &str) -> bool {
+    token(name) && !listed(name, &NEVER_SENT)
+}
+
+/// Whether a grant may name `name` as an extra answer header.
+pub fn extra_read_ok(name: &str) -> bool {
+    token(name) && !listed(name, &NEVER_READ)
+}
+
+/// Whether the adapter may send the header `name: value`, with `extras`
+/// the grant's.
+pub fn sent(name: &str, value: &str, extras: &[String]) -> bool {
+    let named = listed(name, &SENT) || extras.iter().any(|e| e.eq_ignore_ascii_case(name));
+    named && token(name) && !listed(name, &NEVER_SENT) && field_value(value)
+}
+
+/// The most bytes of one request header's value.
+const VALUE_MAX: usize = 1024;
+
+/// Whether `value` is an HTTP field value (RFC 9110, 5.5) of at most
+/// `VALUE_MAX` bytes: visible ASCII, space and HTAB, with no space or HTAB
+/// at either end. No other control byte, no DEL and no byte past ASCII.
+fn field_value(value: &str) -> bool {
+    let b = value.as_bytes();
+    let blank = |c: &u8| *c == b' ' || *c == b'\t';
+    b.len() <= VALUE_MAX
+        && b.iter().all(|c| blank(c) || (b'!'..=b'~').contains(c))
+        && !b.first().is_some_and(blank)
+        && !b.last().is_some_and(blank)
+}
+
+/// Whether the adapter may read the answer header `name`, with `extras` the
+/// grant's.
+pub fn read(name: &str, extras: &[String]) -> bool {
+    let named = listed(name, &READ) || extras.iter().any(|e| e.eq_ignore_ascii_case(name));
+    named && !listed(name, &NEVER_READ)
+}
+
+/// An HTTP header name (RFC 9110's token).
+fn token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$&'*+-.^_`|~".contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_paths_overlap_where_one_path_fits_both() {
+        assert!(overlap("/items/{item}/{what}", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/lock"));
+        assert!(overlap("/items/{item}", "/items/{other}"));
+        assert!(overlap("/items/9/lock", "/items/9/%6Cock"));
+        assert!(overlap("/items/kind:bug", "/items/kind%3Abug"));
+        assert!(!overlap("/items/{item}", "/items/{item}/lock"));
+        assert!(!overlap("/items/{item}/lock", "/items/{item}/unlock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/Lock"));
+        assert!(overlap("/items/{item}/Lock", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/LOCK", "/items/{item}/%6Cock"));
+        assert!(!overlap("/items/{item}/lock", "/items/{item}/locks"));
+        assert!(!overlap("/items/{item}", "/items/"));
+        assert!(overlap("/items/{item}/{what}/", "/items/{item}/lock"));
+        assert!(overlap("/items/{item}/lock", "/items/9/lock/"));
+        assert!(overlap("/x/", "/x"));
+        assert!(overlap("/", "/"));
+        assert!(!overlap("/", "/x"));
+        assert!(!overlap("/x//", "/x"));
+    }
+
+    #[test]
+    fn the_path_rules_hold_raw_and_decoded() {
+        assert!(path_ok("/items/7/marks"));
+        assert!(path_ok("/items/kind%3Abug"));
+        for p in [
+            "items",
+            "/a?b",
+            "/a#b",
+            "/a\\b",
+            "/a//b",
+            "//a",
+            "/a/./b",
+            "/a/../b",
+            "/a/%2e%2e/b",
+            "/a/%2E/b",
+            "/a%2Fb",
+            "/a%2fb",
+            "/a%5Cb",
+            "/a%5cb",
+            "/a%3Fb",
+            "/a%23b",
+            "/a b",
+            "/a\u{7f}",
+            "/a%zz",
+            "/a/%",
+            "/é",
+        ] {
+            assert!(!path_ok(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_label_with_a_colon_is_one_encoded_segment() {
+        assert_eq!(segment_of("kind:bug").as_deref(), Some("kind%3Abug"));
+        for v in ["", ".", "..", "a/b", "a%2Fb", "50%", "a\nb", "a\0b"] {
+            assert_eq!(segment_of(v), None, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn each_type_refuses_what_is_outside_it() {
+        let cases: [(Type, &[&str], &[&str]); 9] = [
+            (
+                Type::Number,
+                &["7", "1234567890"],
+                &["", "12345678901", "-1", "7a"],
+            ),
+            (
+                Type::BigId,
+                &["12345678901234567890"],
+                &["123456789012345678901", "x"],
+            ),
+            (
+                Type::Sha,
+                &[&"a".repeat(40)],
+                &[&"A".repeat(40), &"a".repeat(39)],
+            ),
+            (
+                Type::Ref,
+                &["main", "feat/x"],
+                &["a..b", "/a", "a/", "a.lock", "a b", "@", ""],
+            ),
+            (Type::Tag, &["v1.0.0"], &["v1/0", "v1..0"]),
+            (
+                Type::Label,
+                &["kind:bug", "a_b-c"],
+                &["a b", &"a".repeat(51), ""],
+            ),
+            (
+                Type::Login,
+                &["octo-cat", "app[bot]"],
+                &["-a", "a-", "a--b", "", &"a".repeat(40)],
+            ),
+            (
+                Type::Datetime,
+                &["2026-12-07T08:00:00Z"],
+                &[
+                    "2026-12-07T08:00:00+00:00",
+                    "2026-13-07T08:00:00Z",
+                    "2026-12-07 08:00:00Z",
+                ],
+            ),
+            (Type::Text(4), &["abcd", "é"], &["abcde", "a\nb", "a\0"]),
+        ];
+        for (ty, good, bad) in cases {
+            for v in good {
+                assert!(typed(v, ty), "{ty:?} {v:?}");
+            }
+            for v in bad {
+                assert!(!typed(v, ty), "{ty:?} {v:?}");
+            }
+        }
+        assert!(!segment_type(Type::Text(10)) && !segment_type(Type::Ref));
+        assert!(segment_type(Type::Label) && segment_type(Type::Tag));
+    }
+
+    #[test]
+    fn a_template_is_filled_by_the_host_and_the_adapter() {
+        let vars = vec![
+            ("space".to_string(), Var::Instance("acme".to_string())),
+            ("item".to_string(), Var::Intent("7".to_string())),
+            ("mark".to_string(), Var::Adapter(Type::Label)),
+        ];
+        let t = "/r/{space}/items/{item}/marks/{mark}";
+        let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            fill(t, &vars, &[arg("mark", "kind:bug")]).as_deref(),
+            Ok("/r/acme/items/7/marks/kind%3Abug")
+        );
+        assert_eq!(
+            fill(t, &vars, &[arg("mark", "x"), arg("item", "7")]).as_deref(),
+            Ok("/r/acme/items/7/marks/x")
+        );
+        let cases = [
+            (vec![arg("mark", "x"), arg("space", "acme")], Unfilled::Host),
+            (vec![arg("mark", "x"), arg("item", "8")], Unfilled::Host),
+            (vec![arg("mark", "a/b")], Unfilled::Value),
+            (vec![arg("mark", "kind%3Abug")], Unfilled::Value),
+            (vec![], Unfilled::Value),
+            (vec![arg("mark", "x"), arg("other", "y")], Unfilled::Args),
+            (vec![arg("mark", "x"), arg("mark", "x")], Unfilled::Args),
+        ];
+        for (args, want) in cases {
+            assert_eq!(fill(t, &vars, &args), Err(want), "{args:?}");
+        }
+        assert_eq!(fill("/a/{nope}", &vars, &[]), Err(Unfilled::Args));
+    }
+
+    #[test]
+    fn a_filled_path_fits_its_template_by_the_fill_rules() {
+        let vars = vec![
+            ("space".to_string(), Var::Instance("acme".to_string())),
+            ("item".to_string(), Var::Intent("7".to_string())),
+            ("mark".to_string(), Var::Adapter(Type::Label)),
+        ];
+        let t = "/r/{space}/items/{item}/marks/{mark}";
+        assert!(fits(t, &vars, "/r/acme/items/7/marks/kind%3Abug"));
+        assert!(fits(t, &vars, "/r/acme/items/%37/marks/x"));
+        assert!(fits(t, &vars, "/%72/acme/items/7/marks/x"));
+        for p in [
+            "/r/other/items/7/marks/x",
+            "/r/acme/items/8/marks/x",
+            "/r/acme/items/7/marks/a%20b",
+            "/r/acme/items/7/marks/",
+            "/r/acme/items/7/marks/x/y",
+            "/r/acme/things/7/marks/x",
+            "/r/acme/items/7/marks/%zz",
+        ] {
+            assert!(!fits(t, &vars, p), "{p}");
+        }
+        assert!(!fits("/a/{nope}", &vars, "/a/x"));
+        let keys = vec![("page".to_string(), Type::Number)];
+        let q = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert!(query_ok(&keys, &[]));
+        assert!(query_ok(&keys, &q(&[("page", "2")])));
+        assert!(!query_ok(&keys, &q(&[("page", "x")])));
+        assert!(!query_ok(&keys, &q(&[("sig", "abc")])));
+        assert!(!query_ok(&keys, &q(&[("page", "1"), ("page", "2")])));
+    }
+
+    #[test]
+    fn templates_name_whole_segments() {
+        assert!(template_ok("/r/{space}/items/{item}"));
+        assert!(template_ok("/"));
+        assert!(template_ok("/r/{space}/"));
+        assert!(template_ok("/items/{item}/{what}/"));
+        for t in [
+            "/r/x{space}",
+            "/r/{Space}",
+            "/r/{}",
+            "/r/{a",
+            "/r/../{a}",
+            "r/{a}",
+        ] {
+            assert!(!template_ok(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn headers_go_by_allow_list() {
+        let extras = vec!["X-Api-Version".to_string()];
+        assert!(sent("Accept", "application/json", &extras));
+        assert!(sent("x-api-version", "2022-11-28", &extras));
+        assert!(!sent("X-Other", "1", &extras));
+        assert!(!sent("Accept", "a\r\nb", &extras));
+        assert!(!sent("Accept", "a\0", &extras));
+        assert!(sent("Accept", "", &extras));
+        assert!(sent(
+            "Accept",
+            "text/html,\tapplication/json; q=0.9",
+            &extras
+        ));
+        assert!(sent("If-None-Match", "W/\"abc\"", &extras));
+        assert!(sent("Accept", &"a".repeat(1024), &extras));
+        assert!(!sent("Accept", &"a".repeat(1025), &extras));
+        for v in [
+            "a\u{1}b",
+            "a\u{1f}",
+            "a\u{7f}",
+            "a\u{1b}[0m",
+            "é",
+            " a",
+            "a ",
+            "\ta",
+            "a\t",
+        ] {
+            assert!(!sent("Accept", v, &extras), "{v:?}");
+        }
+        for name in [
+            "Host",
+            "Proxy-Authorization",
+            "Forwarded",
+            "X-Forwarded-For",
+            "Connection",
+            "Transfer-Encoding",
+            "Content-Length",
+            "Authorization",
+            "Cookie",
+            "Tehas-Call",
+            "Idempotency-Key",
+        ] {
+            assert!(!extra_sent_ok(name), "{name}");
+            assert!(!sent(name, "x", &[name.to_string()]), "{name}");
+        }
+        assert!(read("ETag", &[]) && read("link", &[]));
+        assert!(!read("X-Other", &[]));
+        for name in ["Set-Cookie", "WWW-Authenticate", "Location"] {
+            assert!(!extra_read_ok(name));
+            assert!(!read(name, &[name.to_string()]));
+        }
+    }
+}
