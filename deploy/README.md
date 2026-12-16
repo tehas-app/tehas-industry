@@ -2330,7 +2330,9 @@ them out: see "A host that already runs 2.1" below.)
 Which steps a host takes:
 
 - Nobody on the host uses Obeya: step 1, which takes 2.0's names out and
-  upgrades, and step 6 when it suits. 2.1 then runs without Obeya. Steps 2
+  upgrades, and step 6 when it suits if Obeya was ever on there: 2.0
+  made `INDUSTRY_OBEYA_KEY` only on such a host, and `secrets unset` stops
+  with "is not set" where it never did. 2.1 then runs without Obeya. Steps 2
   to 5 are for the day the host is to run Obeya on 2.1, and follow in
   their order then. Obeya's container `obeya` and its state stay where
   they are: nothing in these steps removes them.
@@ -2464,7 +2466,8 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `secrets unset` restarts the units that read the shared layer:
    `industry-gateway.service` and `industry-loop.service`, so run it when
    that suits, as for any secret change. The workshop and Obeya do not
-   restart: the workshop read its key at step 4 and reads no other.
+   restart: the workshop read its key at step 4 and reads no other, and a
+   host that has not taken step 4 gives the workshop no Obeya key at all.
    `secrets unset` keeps the previous copy of the shared layer at
    `/etc/credstore.encrypted/industry.env.previous`, which still holds
    `INDUSTRY_OBEYA_KEY`: delete it with
