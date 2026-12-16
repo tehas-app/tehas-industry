@@ -210,25 +210,10 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop are served by names that hold a
-hash of their bytes, from the generated `src/assets.rs` of the crate.
-After changing a file in its `assets/` folder, run `cargo xtask web`; the
-gate fails while the generated file is stale. Pages name a script or
-style by its constant there, never by a fixed path. The server sends
-those files gzip,
-compressed once, through `site::gzip`.
-
-Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
-them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
-when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
-tests in `crates/xtask/tests/it/types.rs`; CI installs it, so a type error fails
-the run.
-
-The scripts are JavaScript modules. A script imports another by its relative
-path in the repository (`import { Kit } from "../../workshop/assets/kit.js"`),
-never through a global, so `tsc`, Node and the test pages read the files as
-they are. `cargo xtask web` reads those imports and writes the import map
-(`IMPORTS`) and, for each script, what its page preloads (`CHAT_JS_IMPORTS`
-and so on). A page holds the map in its head, from `site::modules`, and
-its policy allows that one inline script by its hash. A script that imports
-a file its site does not serve stops the step.
+The pages, their scripts and their styles are the Interface's
+(tehas-app/tehas-interface), pinned by one tag in `Cargo.toml`. Change and
+test them there, try them here, then move the pin: `docs/pages.md` has the
+steps. In what industry ships, only `crates/workshop/src/ui.rs` and
+`crates/site` name its crates; xtask's tests read A2UI with a fourth, which
+nothing ships. The server sends the files gzip, compressed
+once, through `site::gzip`.
