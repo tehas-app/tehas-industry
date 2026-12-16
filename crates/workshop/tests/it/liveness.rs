@@ -1,10 +1,9 @@
-//! What workshop shows of the loop's liveness check: the landing page's panel
-//! and each change in the chat, once.
+//! What workshop says of the loop's liveness check: each change in the chat,
+//! once. The landing page's panel is the Interface's.
 
 use serde_json::{Value, json};
 use wire::Beat;
 use wire::View;
-use workshop::panel;
 use workshop_sessions::carried;
 use workshop_sync::due;
 
@@ -51,87 +50,6 @@ fn status() -> View {
         ]
     }))
     .expect("a status")
-}
-
-#[test]
-fn the_panel_shows_each_part_and_how_long_it_has_failed() {
-    let html = panel(Some(&status()), T);
-    assert!(html.contains("id=\"liveness\""), "{html}");
-    assert!(html.contains("<h2>Liveness</h2>"), "{html}");
-    assert!(html.contains("1 of 2 failing"), "{html}");
-    assert!(
-        html.contains("<tr><td>workshop</td><td>working</td></tr>"),
-        "{html}"
-    );
-    assert!(
-        html.contains("failing for 10 min: no pass finished for 40 min, more than &lt;30 min&gt;"),
-        "escaped: {html}"
-    );
-}
-
-#[test]
-fn no_parts_is_no_panel() {
-    assert_eq!(panel(None, T), "");
-    let empty: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": []})).unwrap();
-    assert_eq!(panel(Some(&empty), T), "");
-}
-
-/// The health panel lists each annex after the parts (#2272): the
-/// factories it is on for, its release, whether it answered and the age
-/// of its view list, as the text status says them, its words escaped. One that did not answer counts as
-/// failing; one whose answer cannot be told does not.
-#[test]
-fn the_panel_lists_each_annex() {
-    let mut v = serde_json::to_value(status()).unwrap();
-    v["annexes"] = json!([
-        {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
-         "reachable": true, "view_list_at": T - 600, "fault": null, "plugins": [], "plugins_fault": null},
-        {"name": "yard", "factories": [], "release": null,
-         "reachable": false, "view_list_at": null, "fault": "<timeout>", "plugins": [], "plugins_fault": null},
-        {"name": "dock", "factories": ["acme-api"], "release": null,
-         "reachable": null, "view_list_at": null, "fault": null, "plugins": [], "plugins_fault": null}
-    ]);
-    let s: View = serde_json::from_value(v).unwrap();
-    let html = panel(Some(&s), T);
-    assert!(html.contains("2 of 5 failing"), "{html}");
-    for row in [
-        "<tr><td>annex obeya</td><td>on for acme-web, acme-api; release v1.1.0; \
-         reachable; view list 10 min old</td></tr>",
-        "<tr><td>annex yard</td><td>on for no factory; no release run here; \
-         <span class=\"problem\">not reachable: &lt;timeout&gt;</span>; no view list read</td></tr>",
-        "<tr><td>annex dock</td><td>on for acme-api; no release run here; \
-         reachable not known; no view list read</td></tr>",
-    ] {
-        assert!(html.contains(row), "{row} not in {html}");
-    }
-    // Annexes alone still make the panel.
-    let alone: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": [],
-        "annexes": [{"name": "obeya", "factories": [], "release": null,
-                     "reachable": true, "view_list_at": T, "fault": null, "plugins": [], "plugins_fault": null}]}))
-    .unwrap();
-    assert!(
-        panel(Some(&alone), T).contains("every part working"),
-        "{}",
-        panel(Some(&alone), T)
-    );
-}
-
-#[test]
-fn the_landing_page_carries_the_panel() {
-    let opts = workshop::pages::Landing {
-        obeya: None,
-        now: T,
-        domain: None,
-        usage: String::new(),
-        activity: String::new(),
-        achievements: String::new(),
-        login: None,
-        shell: None,
-    };
-    let known = workshop_sync::Known::default();
-    let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
-    assert!(html.contains("<h2>Liveness</h2>"), "{html}");
-    assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");
 }
 
 #[test]

@@ -5,8 +5,8 @@
 //! `cards` is the whole rule and is pure: it takes the issues of the
 //! closed-issues query and the lines of `factory history` as plain values,
 //! and the moment the panel is drawn as `now`. No network, clock or files:
-//! the reads are #376, and the drawing #377 is the module
-//! `achievements_panel`, which reads this one and is not read by it.
+//! the reads are #376, and the drawing #377 is the Interface's, whose
+//! page model the workshop fills from these (its `ui` module).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,11 +70,6 @@ const THROUGH: &[&str] = &["closed", "merged", "finished"];
 /// short by a reboot or a deploy reads as
 /// (`docs/specs/2026-10-17-industry.md`), and `failed` needs no guess.
 const NOT_THROUGH: &[&str] = &["interrupted", "failed"];
-/// A rate at or above this reads whole, and below it with one decimal: the
-/// drawing (#377) owns the formats and this band, and the card's numbers are
-/// what it formats. Recorded here so the panel and the cards break at the
-/// same number.
-pub const RATE_WHOLE: f64 = 10.0;
 
 /// The mark beside a card's success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

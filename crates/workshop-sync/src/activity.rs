@@ -3,8 +3,8 @@
 //! edit, a block, a comment, a decision), read from its memory. The chat's
 //! own lines are not here: talk is not an action.
 //!
-//! This is the read: it touches the file. The panel is drawn by
-//! `activity_panel`, purely, with the clock passed in.
+//! This is the read: it touches the file. The panel is the Interface's,
+//! drawn from what this keeps.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -102,18 +102,6 @@ pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, Strin
 /// Whether `a` changed something, and so belongs on the panel.
 pub fn is_action(a: &Act) -> bool {
     !NOT_ACTIONS.contains(&a.verb.to_lowercase().as_str())
-}
-
-/// The newest `LATEST` of `acts`, of `factory` alone when given, newest
-/// first.
-pub fn latest<'a>(acts: &'a [Act], factory: Option<&str>) -> Vec<&'a Act> {
-    let mut picked: Vec<&Act> = acts
-        .iter()
-        .filter(|a| is_action(a) && factory.is_none_or(|f| a.factory == f))
-        .collect();
-    picked.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
-    picked.truncate(LATEST as usize);
-    picked
 }
 
 /// What the page has of the memory.

@@ -1,9 +1,6 @@
-//! One fixture, both readers. `fixtures/waits.json` holds waits-lines and the
-//! row each must produce, and this file reads it twice: once in Rust and once
-//! in the page's JavaScript. The page and the library read the same shape, so
-//! a line that is a row in one is a row in the other, with the same fields.
-//! A line the two disagree about is a bug in one of them, and this is where
-//! it says so.
+//! The Rust reader of what a report says waits: `fixtures/waits.json` holds
+//! waits-lines and the row each must produce. The page reads the same shape
+//! with a reader of its own, which the Interface holds to its own cases.
 
 use std::path::Path;
 
@@ -40,23 +37,4 @@ fn the_rust_reader_makes_the_fixture_says() {
         });
         assert_eq!(got, case.row, "the line {:?}", case.line);
     }
-}
-
-/// The same cases through the page's own reader, in the page's own file. Run
-/// as a test so the two readers cannot drift apart unnoticed: the shape a
-/// report is written in is not owned by either side alone.
-#[test]
-fn the_page_reader_makes_the_fixture_says_too() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let page = dir.join("ask_page.js");
-    // Node is how the page is checked ([`testing::node`]): an untested page
-    // is not a tested one.
-    let Some(out) = testing::node::run(&dir, &[page.as_os_str()], "the page reader's tests") else {
-        return;
-    };
-    assert!(
-        out.status.success(),
-        "the page's reader disagrees with the fixture:\n{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
 }

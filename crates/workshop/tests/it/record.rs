@@ -1,6 +1,6 @@
 //! The line's record: one pass read from a fixed queue fixture writes the
-//! expected record, the app puts the status and the sync together, and the
-//! landing page shows a stale record as stale.
+//! expected record, and the app puts the status and the sync together. The
+//! table the landing page draws of the records is in `pages_frozen.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -147,47 +147,4 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
 
 fn snapshot(v: Value) -> View {
     serde_json::from_value(v).expect("a status")
-}
-
-fn status_with(record: &Value) -> View {
-    snapshot(json!({
-        "api": 2,
-        "at": NOW,
-        "pools": [],
-        "lines": [
-            { "factory": FACTORY, "record": record, "problem": null },
-            { "factory": "lab", "record": null, "problem": "no line record read: cat: no such file" },
-        ],
-    }))
-}
-
-#[test]
-fn the_landing_page_shows_each_record_and_a_stale_one_as_stale() {
-    let record = fixture("record.json");
-    let fresh = workshop::record::panel(Some(&status_with(&record)), NOW + 60);
-    assert!(fresh.contains("<h2>Line</h2>"), "{fresh}");
-    assert!(fresh.contains("<th>tehas</th><th>lab</th>"), "{fresh}");
-    assert!(fresh.contains("<td>60 s ago</td>"), "{fresh}");
-    assert!(fresh.contains("<td>16 days</td>"), "{fresh}");
-    assert!(fresh.contains("no record: no line record read"), "{fresh}");
-    assert!(!fresh.contains("stale</span>"), "{fresh}");
-
-    let stale = workshop::record::panel(Some(&status_with(&record)), NOW + 1801);
-    assert!(
-        stale.contains("<span class=\"problem\">30 min ago, stale</span>"),
-        "{stale}"
-    );
-    assert!(stale.contains("1 stale, 1 missing"), "{stale}");
-}
-
-#[test]
-fn a_status_without_records_draws_no_panel() {
-    assert_eq!(workshop::record::panel(None, NOW), "");
-    assert_eq!(
-        workshop::record::panel(
-            Some(&snapshot(json!({ "api": 2, "at": NOW, "pools": [] }))),
-            NOW
-        ),
-        ""
-    );
 }

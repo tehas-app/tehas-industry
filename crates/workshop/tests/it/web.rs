@@ -20,7 +20,7 @@ use workshop_sync::Store;
 
 use crate::support::{
     Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, made_up_sign_ins, padded,
-    seconds_now,
+    page_file, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -1874,7 +1874,7 @@ fn held_back_says_why_a_held_issue_does_not_start() {
 /// chat's note cannot say different things.
 #[test]
 fn the_page_holds_the_queues_words_for_each_reason() {
-    let js = include_str!("../../assets/industry-chat-queue.model.js");
+    let js = page_file("industry-chat-queue.model.js");
     for why in [
         Unnamed::NoMarker,
         Unnamed::Edited,
@@ -2137,13 +2137,13 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     // (the shell's address is pinned in ticket_page.rs).
     assert!(page.contains("data-tickets=\"\""), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
-    let js = include_str!("../../assets/milestones.js");
+    let js = page_file("milestones.js");
     assert!(js.contains("? tickets + n"), "{js}");
     assert!(
         js.contains(": \"https://github.com/\" + repo + \"/issues/\" + n"),
         "{js}"
     );
-    let js = include_str!("../../assets/industry-chat-queue.model.js");
+    let js = page_file("industry-chat-queue.model.js");
     assert!(js.contains("f.tickets ? f.tickets + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));

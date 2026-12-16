@@ -336,7 +336,7 @@ impl Board {
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
     /// the streams hear of it.
     pub fn set_live(&self, live: LiveLine, at: i64) {
-        lock(&self.usage).live = Some((live, at));
+        lock(&self.usage).live = Some((Arc::new(live), at));
         let _ = self.live.send(());
     }
 }
@@ -572,33 +572,6 @@ impl Usage {
     pub fn answer(&self) -> &Answer {
         &self.answer
     }
-
-    /// The answer as one factory may see it: the rows of `factory` only, and
-    /// no `first_error`, whose text can come from any line of the records.
-    /// The count in `unreadable` stays, and a missing `in_flight` stays
-    /// missing, since "not known" is not "none". Done before drawing, so a
-    /// mistake there cannot leak a row.
-    ///
-    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
-    /// the whole map in would keep every other factory's tokens in what a
-    /// factory's page is drawn from.
-    pub fn narrow(&self, factory: &str) -> Usage {
-        let mut a = self.answer.clone();
-        if let Some(f) = a.in_flight.as_mut() {
-            f.retain(|r| r.factory == factory);
-        }
-        a.last_5m.retain(|r| r.factory == factory);
-        a.last_60m.retain(|r| r.factory == factory);
-        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
-            rows.retain(|r| r.factory == factory);
-        }
-        a.by_issue.retain(|f, _| f == factory);
-        a.first_error = None;
-        Usage {
-            at: self.at,
-            answer: a,
-        }
-    }
 }
 
 /// The token use the landing page shows.
@@ -610,7 +583,8 @@ pub struct KeptUsage {
     pub failed: bool,
     pub book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    pub live: Option<(LiveLine, i64)>,
+    /// Shared, so a reader can tell the line it has from a newer one.
+    pub live: Option<(Arc<LiveLine>, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -618,7 +592,7 @@ pub struct KeptUsage {
 pub const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    pub fn live(&self) -> Option<&LiveLine> {
+    pub fn live(&self) -> Option<&Arc<LiveLine>> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)

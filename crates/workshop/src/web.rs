@@ -43,13 +43,11 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tower_service::Service;
 
-use crate::achievements_panel;
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
-use crate::pages;
 use crate::ticket_acts;
-use crate::ticket_parts;
-use crate::usage::{self, Panel};
+use crate::ui::usage::{self, Panel};
+use crate::ui::{self, achievements_panel, activity_panel, pages, ticket_parts};
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
@@ -450,6 +448,8 @@ pub struct App {
     /// When each sender's messages to each factory were taken, by (sender,
     /// factory), within the last `MESSAGE_WINDOW`.
     sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
+    /// The token panel's reads as the pages draw them.
+    drawn: ui::Kept,
     /// The moment the landing and factory pages are drawn at when a test
     /// names one ([`App::draw_at`]), else the clock's.
     drawn_at: OnceLock<i64>,
@@ -2173,6 +2173,7 @@ impl App {
         notify: broadcast::Sender<(String, i64)>,
         tabs: Vec<(String, Arc<dyn Sink>)>,
     ) -> Arc<App> {
+        ui::name_release();
         // Colours that do not read cost a repaint, not the page.
         let book = store.colours().unwrap_or_else(|e| {
             eprintln!("industry-workshop: {e}");
@@ -2209,6 +2210,7 @@ impl App {
             consoles: OnceLock::new(),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
+            drawn: ui::Kept::default(),
             drawn_at: OnceLock::new(),
         })
     }
@@ -3328,14 +3330,17 @@ impl App {
     /// does not read changes nothing and is the caller's failed read.
     pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
+        let drawn = Arc::new(ui::usage_read(read.answer())?);
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();
-        usage::keep_colours(&mut k.book, &read);
+        usage::keep_colours(&mut k.book, &drawn);
         if k.book != before
             && let Err(e) = self.store.set_colours(&k.book)
         {
             eprintln!("industry-workshop: {e}");
         }
+        // Under the board's lock, so no page draws one with the other's age.
+        self.drawn.set_usage(drawn);
         k.last = Some((read, at));
         k.failed = false;
         drop(k);
@@ -3346,20 +3351,21 @@ impl App {
     /// `then`, on the panel as it stands, with the kept answer and its age.
     fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
         let k = lock(&self.board.usage);
-        match &k.last {
-            Some((read, at)) => {
+        match (&k.last, self.drawn.usage()) {
+            (Some((read, at)), Some(drawn)) => {
                 let age = self.drawing_at().saturating_sub(*at).max(0);
+                let live = k.live().and_then(|l| self.drawn.live(l));
                 let view = Panel::Read {
-                    usage: read,
+                    usage: &drawn,
                     book: &k.book,
                     age,
                     failed: k.failed,
-                    live: k.live(),
+                    live: live.as_deref(),
                 };
                 then(&view, Some((read, age)))
             }
-            None if k.failed => then(&Panel::Unavailable, None),
-            None => then(&Panel::Unread, None),
+            _ if k.failed => then(&Panel::Unavailable, None),
+            _ => then(&Panel::Unread, None),
         }
     }
 
@@ -3370,17 +3376,18 @@ impl App {
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let k = lock(&self.board.usage);
-        let Some((answer, at)) = &k.last else {
+        let (Some((_, at)), Some(drawn)) = (&k.last, self.drawn.usage()) else {
             return then(if k.failed {
                 &Panel::Unavailable
             } else {
                 &Panel::Unread
             });
         };
-        let read = answer.narrow(factory);
+        let read = drawn.narrow(factory);
         let mut book = k.book.clone();
         usage::keep_colours(&mut book, &read);
-        let live = k.live().map(|l| usage::live_of(l, factory));
+        let live = k.live().and_then(|l| self.drawn.live(l));
+        let live = live.map(|l| usage::live_of(&l, factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
@@ -3433,14 +3440,10 @@ impl App {
             })
             .collect();
         let cards = workshop_sync::cards(&issues, &lines, &tokens, at);
-        let landing = self.landing_site();
         then(&achievements_panel::Panel::Read {
-            cards: &cards,
-            kept: &kept,
-            links: pages::TicketLinks {
-                landing: landing.as_deref(),
-                repos: &known.repos,
-            },
+            cards: &ui::achievements(cards),
+            kept: &ui::achievements_read(&kept),
+            links: &ui::ticket_links(self.landing_site(), known),
             factories: &factories,
             tabs,
             now: at,
@@ -4862,10 +4865,7 @@ impl App {
             };
             match self.store.chat_row(f, n, login, id) {
                 Ok(Some(r)) if r.logged.is_none() && r.shaped => {
-                    return Err(refuse(
-                        StatusCode::CONFLICT,
-                        crate::ticket_parts::SHAPED_NO_LOG,
-                    ));
+                    return Err(refuse(StatusCode::CONFLICT, ticket_parts::SHAPED_NO_LOG));
                 }
                 Ok(Some(r))
                     if r.logged.is_none()
@@ -5666,15 +5666,16 @@ impl App {
         let known = lock(&self.board.known).clone();
         let chat: Vec<String> = self.board.tabs.keys().cloned().collect();
         let at = self.drawing_at();
-        let site = self.landing_site();
-        let links = pages::TicketLinks {
-            landing: site.as_deref(),
-            repos: &known.repos,
-        };
-        let activity = crate::activity_panel::section(
-            &lock(&self.board.activity),
+        // A status the pages cannot read is drawn as one not read yet.
+        let drawn = status.as_ref().and_then(|s| {
+            ui::status(s)
+                .map_err(|e| eprintln!("industry-workshop: {e}"))
+                .ok()
+        });
+        let activity = activity_panel::section(
+            &ui::activity(&lock(&self.board.activity)),
             &known.factories,
-            &links,
+            &ui::ticket_links(self.landing_site(), &known),
             at,
         );
         let opts = pages::Landing {
@@ -5690,7 +5691,8 @@ impl App {
                 achievements_panel::section,
             ),
             login: login.clone(),
-            obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
+            line: status.as_ref().map(|s| ui::line_rows(s, at)),
+            obeya: self.obeya.get().map(|o| ui::ObeyaLinks {
                 origin: o.origin.clone(),
                 factories: o.served().map(str::to_owned).collect(),
             }),
@@ -5702,7 +5704,7 @@ impl App {
             .map_or_else(|| POLICY.to_owned(), shell_policy);
         page_under(
             &policy,
-            pages::landing(status.as_ref(), &known, &chat, &opts),
+            pages::landing(drawn.as_ref(), &ui::known(&known), &chat, &opts),
         )
     }
 
@@ -7548,7 +7550,7 @@ mod tests {
     #[test]
     fn the_plugin_view_element_is_served_as_vendored() {
         use sha2::Digest;
-        let served = crate::assets::FILES
+        let served = ui::assets::FILES
             .iter()
             .find(|a| a.bytes == PLUGIN_VIEW)
             .expect("plugin-view.js is served");
@@ -7991,7 +7993,7 @@ mod tests {
         );
         let script = format!(
             "<script type=\"module\" src=\"{}\"></script>",
-            crate::assets::PLUGIN_VIEW_JS
+            ui::assets::PLUGIN_VIEW_JS
         );
         assert_eq!(page.matches(&script).count(), 1, "{page}");
         assert!(!page.contains("driver"), "{page}");

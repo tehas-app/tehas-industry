@@ -1,8 +1,0 @@
-# The pages are templates among the files they load, and every value they
-# write goes through the one HTML escape, site's.
-[general]
-dirs = ["assets"]
-
-[[escaper]]
-path = "site::Html"
-extensions = ["html"]

@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 # The settings clone's git words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
-askama.workspace = true
 # The route table answers the site arms (web.rs, #2090); the dependency
 # entry is the workspace's (#2091).
 axum.workspace = true
@@ -33,6 +32,9 @@ github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# The pages and what they are drawn from; only src/ui.rs names these two.
+interface-model.workspace = true
+interface-pages.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 serde.workspace = true

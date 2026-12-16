@@ -681,6 +681,18 @@ pub fn row_text(name: &str, format: Format, size: usize, how: &str, text: &str) 
 mod tests {
     use super::*;
 
+    /// The page tells the browser these limits and checks a file against them
+    /// before it is sent; what it draws is the Interface's copy of them, so
+    /// the two must say the same.
+    #[test]
+    fn the_page_draws_the_limits_the_server_holds() {
+        use crate::ui::ticket_parts as page;
+        assert_eq!(page::ACCEPT, ACCEPT);
+        assert_eq!(page::FILE_MAX, FILE_MAX);
+        assert_eq!(page::FILES_MAX, FILES_MAX);
+        assert_eq!(page::FILES_TOTAL, FILES_TOTAL);
+    }
+
     #[test]
     fn a_file_is_known_by_its_extension_only_from_the_list() {
         assert_eq!(format_of("notes.MD"), Some(Format::Plain));
