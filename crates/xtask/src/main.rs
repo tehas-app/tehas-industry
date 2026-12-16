@@ -15,8 +15,6 @@
 //! the commit named, until a tag ships it; the check fails while it does.
 //! `cargo xtask tehas front <tag>` pins the front of that tehas release,
 //! checked with the vendored release key, in `vendor/tehas-front.pin`.
-//! `cargo xtask web` does nothing but say where the pages are: their files
-//! and the step that names them are the Interface's.
 //! `cargo xtask surface` writes `api/surface-2.1.txt`, the public names of
 //! industry 2.1, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
@@ -105,12 +103,6 @@ fn main() -> ExitCode {
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
-        ["web"] | ["web", "check"] => {
-            // AGENTS.md names the command still; it goes when that does
-            // (tehas-app/tehas-interface#23).
-            println!("the pages are the Interface's, which names their files: docs/pages.md");
-            Ok(())
-        }
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
         ["api-versions"] => api_versions(false),
