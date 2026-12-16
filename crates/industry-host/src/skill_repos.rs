@@ -1,8 +1,6 @@
 //! Skills from other repositories (spec `2026-11-05-skills-repos.md`). The
-//! fetch that read them over GitHub on the machine that runs the install is
-//! cut: the reads come back as a child host over the direct wire. What
-//! stands is the host's own record: what it has in place, and whether the
-//! settings name more than that.
+//! fetch that read them over GitHub is cut: the reads come back as a
+//! child host over the direct wire. What stands is the host's own record.
 
 use std::path::Path;
 

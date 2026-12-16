@@ -611,9 +611,8 @@ pub fn clear_view<R: Runner>(r: &R, spec: &Spec, say: &mut impl FnMut(&str)) -> 
 /// once the release's signed declaration fits `served`, this industry's
 /// table of the APIs it serves; a misfit is a setting, refused before
 /// anything is unpacked. A release already on disk that checks and fits
-/// keeps working; one that is not there was downloaded from GitHub here,
-/// and the reader that did is cut, so it is refused with a plain reason
-/// until the child host serves the reads again.
+/// keeps working; the download of one that is not is cut with the
+/// reader, and refused with a plain reason.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -661,10 +660,7 @@ fn program<R: Runner>(
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
         release.tarball
     } else {
-        // A release that is not on this host was downloaded here: the
-        // reader that asked GitHub for its files is cut, and nothing is
-        // written in its place yet, so where the tree downloaded it now
-        // refuses with this plain reason.
+        // Where the tree downloaded, nothing stands in its place yet.
         return Err(failed(format!(
             "{tarball} is not on this host, and the reader that downloads a release \
              is not served yet"

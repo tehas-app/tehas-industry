@@ -5015,13 +5015,9 @@ pub fn install<R: Runner>(
             } else {
                 None
             };
-            // A create carried its own copy of the release, fetched and
-            // checked over the bytes as they were downloaded: its sum, its
-            // signature and the installer taken out of it. The reader that
-            // asked for those files is cut, so a create now refuses where
-            // it downloaded. An upgrade still carries the folder its own
-            // run made before the bump, and downloads nothing here
-            // (tehas-app/tehas-industry#2664).
+            // The create carried its own copy of the release; the reader
+            // that fetched it is cut, so a create refuses where it did.
+            // An upgrade carries the folder its own run made, if any.
             let work_dir = work.0.join(RELEASE_FOLDER);
             let dir: &Path = if upgrade {
                 checked.unwrap_or(&work_dir)

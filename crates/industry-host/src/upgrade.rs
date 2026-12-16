@@ -655,10 +655,9 @@ enum Rollback {
 }
 
 /// The upgrade from the release unpacked in the work folder, once every
-/// check before the download has passed: the rewrite, the swap, the units
-/// and the workshop, with the rollback. The fetch of the skills
-/// repositories is cut with the reader; the settings that name them keep
-/// saying so until the child host serves the reads again.
+/// check before the download has passed: the skills repositories, the
+/// rewrite, the swap, the units and the workshop, with the rollback.
+/// The skills fetch is cut with the reader.
 #[allow(clippy::too_many_arguments)]
 fn finish<R: HostRunner>(
     r: &R,

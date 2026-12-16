@@ -4,9 +4,8 @@
 //! fake `World` in its place.
 //!
 //! A release, a tag and a repository's tarball are read by nothing here
-//! yet: the reader that asked for them is cut, and the reads come back as
-//! a child host over the direct wire. What stands is the site itself, the
-//! stranger's view of a repository, and this machine's own sign-in.
+//! yet: the reader that asked for them is cut, and the reads come back
+//! as a child host over the direct wire.
 
 use std::sync::Arc;
 use std::time::Duration;

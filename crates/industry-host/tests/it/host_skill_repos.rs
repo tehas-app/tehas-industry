@@ -1,7 +1,5 @@
-//! Skills from other repositories: the record the host keeps, and whether
-//! the settings name more than it has. The fetch laws died with the reader
-//! that asked GitHub for the repositories; they come back with the child
-//! host over the direct wire.
+//! Skills from other repositories: the record the host keeps. The fetch
+//! laws died with the reader that asked GitHub for the repositories.
 
 use std::path::Path;
 
