@@ -54,6 +54,15 @@ const SERVED: &[(&str, &str)] = &[
     ("a2ui", "2.0"),
     ("gateway", "2.0"),
 ];
+/// The APIs industry serves now, as `api/versions.toml` holds them: the
+/// samples tehas-obeya reads are written with this table, as
+/// `industry annex apply obeya` writes it from `industry::SERVED_APIS`.
+const SERVED_NOW: &[(&str, &str)] = &[
+    ("obeya", "2.1"),
+    ("view-list", "2.0"),
+    ("a2ui", "2.0"),
+    ("gateway", "2.0"),
+];
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// The program in the release's tarball.
@@ -1733,7 +1742,7 @@ fn the_samples_are_what_obeya_create_writes() {
     let w = world();
     let pair = AnnexPair {
         industry_version: INDUSTRY_VERSION,
-        served_apis: SERVED,
+        served_apis: SERVED_NOW,
         plugin_list: &[],
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
