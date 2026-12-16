@@ -1655,10 +1655,7 @@ async fn a_spent_budget_ends_the_pass_and_the_next_waits_for_a_fresh_read() {
     let loose: Vec<(u64, Option<&str>)> = (100..110).map(|n| (n, None)).collect();
     let l = lineup(&loose, 1500);
     let got = keep_with(&r.sites(), &kept(), &s, 2000, Some(&l)).await;
-    assert!(
-        matches!(&got, Err(w) if github_client::limit::is_spent(w)),
-        "{got:?}"
-    );
+    assert!(matches!(&got, Err(w) if queue::is_spent(w)), "{got:?}");
     assert_eq!(placed(&r), [100, 101, 102]);
     // The next pass on the same read writes nothing, so it does not knock
     // on the budget again; a fresh read places the rest.

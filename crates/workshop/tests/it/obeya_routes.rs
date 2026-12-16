@@ -1269,7 +1269,7 @@ async fn rig_keyed(
     let bumps = Arc::new(Bumps::default());
     let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
     let milestone_sites = workshop_sync::milestones::Sites {
-        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site)),
         person: Some(site),
     };
     let milestone_setup = MilestoneSetup {

@@ -15,6 +15,7 @@ github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 net = { path = "../net" }
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
 rusqlite.workspace = true

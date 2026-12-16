@@ -842,21 +842,17 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     } else {
         workshop_sync::github::Me::unread()
     };
+    // Each queue reads and writes through the workshop's own site of its
+    // repository: the same site its tokens are minted through. The seam
+    // keeps no reads, so a sync asks its own.
     let mut queues = BTreeMap::new();
     for f in &r.factories {
-        match program.queue_site(
-            TICKETS_AGENT,
-            &f.c.repo,
-            r.app.clone(),
-            r.github_api.as_deref(),
-            bot,
-        ) {
-            Ok((site, kept)) => {
+        match sites_of(&f.c.repo) {
+            Ok(site) => {
                 queues.insert(
                     f.c.repo.clone(),
                     workshop_sync::github::QueueSite {
                         site,
-                        kept: Some(kept),
                         // Not read at the start: each sync asks again
                         // until one reads it, quietly, and says it once read.
                         me: me.clone(),
