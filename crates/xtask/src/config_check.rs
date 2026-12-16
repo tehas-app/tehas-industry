@@ -54,12 +54,6 @@ pub struct Checked {
     pub refused: Option<String>,
 }
 
-/// The kit's word of the login's line. The line it used to load was
-/// looked up as an App fact and the lookup is cut, so no render and no
-/// push writes it; the word stands in the kit's list and the tests
-/// below keep it opening nothing.
-const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
-
 /// Check every instance under `settings`, copying each into `scratch`,
 /// which must not be inside `settings`. A tree with no instance fails: the
 /// check never passes on nothing. With `render`, each loaded factory's
@@ -431,6 +425,13 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kit's word of the login's line. The line it used to load was
+    /// looked up as an App fact and the lookup is cut, so no render and
+    /// no push writes it; the word stands in the kit's list and these
+    /// tests keep it opening nothing. The name it was spelled under is
+    /// retired with the lookups.
+    const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
     /// The acme fixture, rewritten and loaded in a directory of its own.
     fn acme() -> (testing::TestDir, settings::Settings) {
