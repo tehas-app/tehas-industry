@@ -170,7 +170,7 @@ reaches() { # package
   [ -n "$deps" ] || return 0
   while read -r name; do
     grep -qxF "$name" <<<"$deps" && return 0
-  done < <(grep -oE 'rdeps\(=[A-Za-z0-9_-]+\)' <<<"$selection" | sed -E 's/rdeps\(=(.*)\)/\1/')
+  done < <(grep -oE 'rdeps\(=[^)]+\)' <<<"$selection" | sed -E 's/rdeps\(=(.*)\)/\1/')
   return 1
 }
 
@@ -220,16 +220,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap finish EXIT
 
-selection=all
-if [ "$changed" = 1 ]; then
-  base=${INDUSTRY_VERIFY_BASE:-origin/main}
-  if ! selection=$(cargo run -q -p xtask --locked -- changed "$base" 2>"$tmp/sel"); then
-    echo "note  the selection failed, so every test runs: $(tail -n 1 "$tmp/sel")"
-    selection=all
-  fi
-  echo "note  the change since $base: $selection"
-fi
-
 if ! cargo nextest --version >/dev/null 2>&1; then
   if [ -n "${CI:-}" ]; then
     echo "FAIL  the test runner (cargo nextest is not installed)"
@@ -246,6 +236,17 @@ step "lints (cargo clippy -D warnings)" \
 step "the public item checks (scripts/architecture_checks_test.py)" \
   python3 -I scripts/architecture_checks_test.py
 step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
+# The selection of the change builds xtask, so it comes after the cheap
+# checks, and not at all once one of them has failed.
+selection=all
+if [ "$changed" = 1 ] && [ "$failed" = 0 ]; then
+  base=${INDUSTRY_VERIFY_BASE:-origin/main}
+  if ! selection=$(cargo run -q -p xtask --locked -- changed "$base" 2>"$tmp/sel"); then
+    echo "note  the selection failed, so every test runs: $(tail -n 1 "$tmp/sel")"
+    selection=all
+  fi
+  echo "note  the change since $base: $selection"
+fi
 case $selection in
   none) echo "skip  tests (the change touches no package and no document a test reads)" ;;
   all) test_step "tests (cargo nextest)" ;;

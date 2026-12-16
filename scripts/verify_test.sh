@@ -27,7 +27,7 @@ cat >"$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "nextest --version") [ ! -e "$T/on.no-nextest" ] ;;
-  *" -- changed "*) [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
+  *" -- changed "*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
   tree*) cat "$T/deps" 2>/dev/null ;;
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
   "nextest run"*)
@@ -98,6 +98,12 @@ check "a failure fails the light check" [ "$rc" = 1 ]
 check "the light check stops at the first failure" lacks "$calls" "clippy"
 check "the light check names what it left out" has "$out" "note  stopped at the first failure, not run: lints"
 check "nothing after the failure ran" lacks "$calls" "nextest run"
+check "a light check that failed a cheap step builds no selection" lacks "$calls" "-- changed"
+
+fresh
+run --changed
+check "a light check that passed the cheap steps selects the change after them" has "$calls" "-- changed"
+check "and only after them" [ "$(grep -n -- '-- changed' <<<"$calls" | cut -d: -f1)" -gt "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" ]
 
 fresh
 touch "$T/on.fmt"
@@ -123,6 +129,10 @@ rm -f "$T/deps"
 run --changed
 check "a list of packages that cannot be read runs every check it guards" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the hop too" has "$calls" "-- hop"
+echo "filter rdeps(=odd.name)" >"$T/selection"
+printf '%s\n' millwright odd.name >"$T/deps"
+run --changed
+check "a package name with a dot is read, not passed over" has "$calls" "ran skills/millwright/scripts/test.sh"
 
 fresh
 echo none >"$T/selection"
