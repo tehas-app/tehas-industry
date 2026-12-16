@@ -10,6 +10,7 @@
 //! with its calls, which the verb says once at its end.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use port_site::callers::{FILE_ISSUE, MILLWRIGHT};
@@ -32,6 +33,32 @@ pub const OPERATOR: Actor = Actor::Operator;
 /// name stands until the sweep leaves it out with its unit.
 pub const API_SETTING: &str = "MW_GITHUB_API";
 
+/// The rows file the hidden `--adapter-rows` gave at the start, when a
+/// test's host named one: the sites then open over that file
+/// and the folder it stands in, the seam's own naming giving every other
+/// path.
+static ADAPTER_ROWS: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// What `main` calls before any verb: the rows file the hidden
+/// `--adapter-rows` named, if it named one.
+pub fn set_adapter_rows(rows: Option<PathBuf>) {
+    let _ = ADAPTER_ROWS.set(rows);
+}
+
+/// The skill's sites: the host's rows file, or the file a test's host
+/// named with the hidden argument.
+fn sites() -> Result<Sites, String> {
+    match ADAPTER_ROWS.get().and_then(|given| given.as_ref()) {
+        Some(rows) => {
+            let folder = rows
+                .parent()
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            Sites::at(rows, folder)
+        }
+        None => Sites::open(),
+    }
+}
+
 /// The skill's sites: the row's site of each repository, as the rows file
 /// gives it (DS2, 3.4). The file is read when a verb first reaches the
 /// code host, so a verb that stops before never opens it; its plain words
@@ -46,7 +73,7 @@ impl Operator {
     /// rows file does not read, or no row names the repository.
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         self.made
-            .get_or_init(Sites::open)
+            .get_or_init(sites)
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|sites| sites.site(repo))

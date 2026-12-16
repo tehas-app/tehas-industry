@@ -363,8 +363,37 @@ fn number(n: &str) -> Result<u64, String> {
     }
 }
 
+/// The hidden `--adapter-rows <path>` of a test's host, and
+/// the arguments without it: no verb parses this one, so it is cut here,
+/// before any verb sees its arguments. A second one gives the file.
+fn adapter_rows(
+    args: impl Iterator<Item = String>,
+) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
+    let mut rest = Vec::new();
+    let mut rows = None;
+    let mut it = args;
+    while let Some(a) = it.next() {
+        if a == "--adapter-rows" {
+            let given = it.next().ok_or("--adapter-rows needs a value")?;
+            rows = Some(std::path::PathBuf::from(given));
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((rest, rows))
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The test host names the rows file with the hidden argument; the sites
+    // open there, over that file's folder, before any verb reads a setting.
+    let (args, rows) = match adapter_rows(std::env::args().skip(1)) {
+        Ok(got) => got,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    millwright::set_adapter_rows(rows);
     // The whole environment through the one reader before any verb runs: a
     // millwright setting that is not UTF-8 stops every verb here with 78,
     // naming it and never printing its value, before a parse or a read
