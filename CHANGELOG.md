@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.3 (2026-12-16)
+
+The third alpha of the 2.2 line: the GitHub work keeps leaving the core and lives in the GitHub plugin instead. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.3`), since `latest` never points at a pre-release.
+
 ## v2.2.0-alpha.2 (2026-12-16)
 
 The second alpha of the 2.2 line: the GitHub work keeps leaving the core and lives in the GitHub plugin instead. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.2`), since `latest` never points at a pre-release.
