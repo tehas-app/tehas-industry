@@ -5312,9 +5312,6 @@ fn is_plain_path(v: &str) -> bool {
 /// The keys a shipped build trusts for a tehas release: the vendored key
 /// the binary carries, [`RELEASE_KEY`], and nothing else. A constant so
 /// the law under it holds at compile time, in every build that ships.
-/// Under the `fakes` feature the shipped key list has no reader (the
-/// release fetch and its trusted-key helper are cut), so it is allowed to
-/// stand unused there; the shipping law below is its only reader.
 #[cfg_attr(feature = "fakes", allow(dead_code))]
 const SHIPPED_TEHAS_KEYS: &[&str] = &[RELEASE_KEY];
 
