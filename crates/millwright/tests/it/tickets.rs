@@ -406,13 +406,12 @@ fn a_number_below_zero_in_the_index_refuses_its_row() {
     );
 }
 
-/// An index of schema 1 kept comments by GitHub's number with their
-/// markers in the text: it is brought over in place when opened, each
-/// comment read again through the adapter's reader and kept as a legacy
-/// author's, and the deltas start from 1.x's times (I4 slice 14).
+/// An index below the version is emptied when opened: the tickets, comments
+/// and cursors go, and the site is read again, one bounded page a pass,
+/// `catching_up` true while it runs and the readers saying the index partial.
 #[test]
-fn an_index_of_schema_one_is_brought_over_in_place() {
-    let dir = testing::TestDir::new("millwright-tickets-schema-one");
+fn an_index_below_the_version_is_emptied_and_read_again() {
+    let dir = testing::TestDir::new("millwright-tickets-emptied");
     let path = dir.join("tickets.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
@@ -430,55 +429,50 @@ fn an_index_of_schema_one_is_brought_over_in_place() {
                since TEXT NOT NULL, PRIMARY KEY (project, what));
              INSERT INTO tickets VALUES ('acme-web', 3, 0, 'Export the report', 'b', 'closed',
                NULL, 0, '[]', '2026-10-01T00:00:00Z', '2026-10-03T00:00:00Z', NULL);
-             INSERT INTO tickets VALUES ('acme-web', 7, 0, 'Add the export button', 'b', 'open',
-               NULL, 0, '[]', '2026-10-01T00:00:00Z', '2026-10-07T00:00:00Z', NULL);
              INSERT INTO comments VALUES ('acme-web', 3, 30, 'acme-bot',
                '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', '{park}', NULL, NULL);
-             INSERT INTO comments VALUES ('acme-web', 7, 71, 'acme-millwright',
-               '2026-10-06T00:00:00Z', '2026-10-06T00:00:00Z',
-               '<!-- tehas:millwright issue=7 action=retry -->
-Again.', NULL, 'retry');
-             INSERT INTO comments VALUES ('acme-web', 7, 72, 'acme-bot',
-               '2026-10-07T00:00:00Z', '2026-10-07T00:00:00Z', '{park7}', NULL, NULL);
              INSERT INTO cursors VALUES ('acme-web', 'tickets', '2026-10-07T00:00:00Z');
              INSERT INTO cursors VALUES ('acme-web', 'comments', '2026-10-07T00:00:00Z');",
             park = park(3),
-            park7 = park(7)
         ))
         .unwrap();
-    }
-    let i = Index::open(&path).unwrap();
-    // The rows are kept, the comments keyed by their id as text.
-    assert!(i.holds("acme-web", 3, Some("30")).unwrap());
-    // The park sig and the decision are read again from the text.
-    let found = i
-        .precedent("acme-web", 7, Some(SIG), "", &machine(), 8)
+        db.execute_batch(
+            "INSERT INTO cursors VALUES ('acme-web', 'bot-id', '42');
+             PRAGMA user_version = 1;",
+        )
         .unwrap();
-    assert_eq!((found[0].issue, found[0].found_by), (3, "sig"));
-    assert_eq!(
-        found[0].comments[0].text, "Parked.",
-        "the text without its marker"
-    );
-    let past = i.past("acme-web", &machine(), 10).unwrap();
-    let got: Vec<(u64, &str)> = past.iter().map(|p| (p.issue, p.then.as_str())).collect();
-    assert_eq!(got, [(7, "parked again")]);
-    // The deltas start from 1.x's times, that second read again, and the
-    // index says it is still reading its history.
-    let at = chrono::DateTime::parse_from_rfc3339("2026-10-07T00:00:00Z")
-        .unwrap()
-        .timestamp();
-    assert_eq!(
-        i.cursor("acme-web", "tickets").unwrap().as_deref(),
-        Some(format!("v1 tickets i={at}: c=- p=-").as_str())
-    );
-    assert_eq!(
-        i.cursor("acme-web", "changes").unwrap().as_deref(),
-        Some(format!("v1 changes i={at}: c={at}: p=-").as_str())
-    );
+    }
+    let mut i = Index::open(&path).unwrap();
+    // Nothing of the old rows answers; the bot's id is read again next run.
+    assert!(!i.holds("acme-web", 3, None).unwrap());
+    assert!(!i.holds("acme-web", 3, Some("30")).unwrap());
+    assert_eq!(i.cursor("acme-web", "tickets").unwrap(), None);
     assert_eq!(i.cursor("acme-web", "comments").unwrap(), None);
-    assert!(i.catching_up("acme-web").unwrap());
+    assert_eq!(i.cursor("acme-web", "bot-id").unwrap(), None);
+    assert!(!i.catching_up("acme-web").unwrap());
+    // The schema is the current one: the sync's writes land and stand.
+    i.put_tickets(
+        "acme-web",
+        &[ticket(
+            3,
+            "Export the report",
+            "closed",
+            &[],
+            "2026-10-03T00:00:00Z",
+        )],
+    )
+    .unwrap();
+    i.put_comments(
+        "acme-web",
+        &[comment(3, 30, "acme-bot", "2026-10-02T00:00:00Z", &park(3))],
+    )
+    .unwrap();
     drop(i);
-    // Opened again, nothing is brought over twice.
     let i = Index::open(&path).unwrap();
-    assert!(i.holds("acme-web", 7, Some("71")).unwrap());
+    assert!(i.holds("acme-web", 3, Some("30")).unwrap());
+    let version: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3, "the index carries the current version");
 }

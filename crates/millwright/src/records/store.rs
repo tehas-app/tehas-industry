@@ -8,8 +8,8 @@ use crate::records;
 /// The one SQL statement of the decisions: the comments of `projects` that
 /// carry a decision, newest first. `Index::past` is not used: it keeps only a
 /// decision that started a cycle, and the records answer for `person` and `ask`
-/// too. The author is narrowed by its fold (`queue::login::login_fold`) and then
-/// decided in Rust with [`queue::login::same_login`], not matched by SQL's `=`
+/// too. The author is narrowed by its fold (`queue::login::login_fold`) and is
+/// not matched by SQL's `=`
 /// alone: the index holds the login GitHub returned and the settings hold what
 /// a person typed, and a record that silently vanished over a letter's case or
 /// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
@@ -29,7 +29,6 @@ fn decision_sql(projects: usize, folded: usize) -> String {
     let limit_at = fold_at + folded;
     format!(
         "SELECT c.project, c.number, c.id, c.created_at, c.body,
-           lower(replace(c.author, '[bot]', '')),
            t.pull, t.state, t.state_reason, t.merged, t.labels, c.decision, c.author_kind
          FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
          WHERE c.project IN ({projects})
@@ -224,8 +223,7 @@ impl Store {
     }
 
     /// The bot's parks on `issue` written after `after`, oldest first. The
-    /// author is matched on its fold, which is what the statement's `=` can
-    /// reach, and then with `same_login`, which is what an account means: the
+    /// bot is told by its kind and id, never its login: the
     /// same rows answer both whether the decision was parked and what its sig
     /// is, so one comment cannot say parked and another give the sig.
     fn parks_of_bot(
@@ -236,12 +234,10 @@ impl Store {
         bot: &str,
         me: &str,
     ) -> Result<Vec<String>, String> {
-        let fold = queue::login::login_fold(bot);
         // The factory's bot is millwright's App, `ours`, or an App of its
         // own: a Bot account of the id millwright's last run read for it by
         // its login (the index's `bot-id`), never its login. With no id
-        // known, no comment is that bot's. A comment a 1.x index brought
-        // over is told by its login, for one release.
+        // known, no comment is that bot's.
         let bot_is_me = i64::from(queue::login::same_login(bot, me));
         let bot_id = self.bot_id(project)?;
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
@@ -249,16 +245,14 @@ impl Store {
             "SELECT p.park_sig FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
              WHERE p.project = ?1 AND p.number = ?2 AND p.created_at > ?3
-               AND ((?5 = 1 AND p.author_kind = 'ours')
-                 OR (?5 = 0 AND p.author_kind = 'bot' AND p.author_id = ?6)
-                 OR (p.author_kind = 'legacy' AND lower(replace(p.author, '[bot]', '')) = ?4))
+               AND ((?4 = 1 AND p.author_kind = 'ours')
+                 OR (?4 = 0 AND p.author_kind = 'bot' AND p.author_id = ?5))
                AND pt.pull = 0 AND p.park_sig IS NOT NULL
              ORDER BY p.created_at ASC, p.id ASC",
             Arguments::new()
                 .text(project)
                 .with(&issue)
                 .text(after)
-                .text(&fold)
                 .with(&bot_is_me)
                 .with(&bot_id),
             |r| r.get::<_, Option<String>>(0),
@@ -355,14 +349,13 @@ impl records::Records for Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, bool>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    r.get::<_, bool>(9)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, bool>(8)?,
+                    r.get::<_, String>(9)?,
                     r.get::<_, String>(10)?,
                     r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
                 ))
             },
         )?;
@@ -373,7 +366,6 @@ impl records::Records for Store {
             comment,
             at,
             body,
-            folded,
             pull,
             state,
             reason,
@@ -383,9 +375,7 @@ impl records::Records for Store {
             kind,
         ) in rows
         {
-            // Millwright's own are the App's account, `ours`; a comment a
-            // 1.x index brought over is told by its login, for one release.
-            if kind != "ours" && !queue::login::same_login(&folded, me) {
+            if kind != "ours" {
                 continue;
             }
             let row = format!("decision {comment} of {project}#{issue}");
