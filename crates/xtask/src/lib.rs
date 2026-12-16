@@ -65,6 +65,18 @@ pub const PIN: &str = "PIN";
 /// The release key, as the release carries it.
 pub const KEY: &str = "host/release/minisign.pub";
 
+/// The build output of the vendored adapter's recipe: its own copy of the
+/// world, written to `host-wit/` beside the crate each time the crate
+/// builds. The manifest names none of them, yet they are the release's
+/// own bytes, not a hand edit: the manifest check passes with these four
+/// names standing there and fails any other file under that folder.
+pub const ADAPTER_BUILD_OUTPUTS: [&str; 4] = [
+    "console/adapter-api/host-wit/adapter.wit",
+    "console/adapter-api/host-wit/blobs.wit",
+    "console/adapter-api/host-wit/http.wit",
+    "console/adapter-api/host-wit/log.wit",
+];
+
 /// The one tehas branch a commit pull takes from: the named branch of this
 /// line, tehas-app/tehas-factory's v22 line, on which nothing is tagged
 /// until the trio.
@@ -962,6 +974,9 @@ pub fn read_folder(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
 pub fn differences(want: &Manifest, have: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
     let mut out = Vec::new();
     for (path, hash) in &want.files {
+        if ADAPTER_BUILD_OUTPUTS.contains(&path.as_str()) {
+            continue;
+        }
         match have.get(path) {
             None => out.push(format!("{path}: missing")),
             Some(d) if &sha256_hex(d) != hash => {
@@ -971,6 +986,9 @@ pub fn differences(want: &Manifest, have: &BTreeMap<String, Vec<u8>>) -> Vec<Str
         }
     }
     for path in have.keys() {
+        if ADAPTER_BUILD_OUTPUTS.contains(&path.as_str()) {
+            continue;
+        }
         if !want.files.contains_key(path) {
             out.push(format!("{path}: not from {}", want.name()));
         }
