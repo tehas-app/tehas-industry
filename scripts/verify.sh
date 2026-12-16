@@ -68,6 +68,14 @@ case "${1:-}" in
 esac
 left=()
 
+# The red list of the alpha stage (tehas-app/tehas-industry#2989): while this
+# file stands, a tests step whose every failure is a test it names ends green
+# with a note. A line is the package directory, one space, the test path as
+# the test runner prints it; a line beginning with the number sign is a
+# comment. The list holds the contract of the cut ledger, only shrinks, and
+# stands empty at the first beta. Without the file the step behaves as ever.
+red_list=.tehas/riphub-red.list
+
 # Whether the step still runs: in a run that stops, a step after a failure
 # is only named as left out.
 runs() { # name
@@ -96,10 +104,33 @@ step() { # name command...
 }
 
 # The tests step, with its output: tests is called by name, not through step.
+# When the red list of the alpha stage stands and every failure of the run is
+# a test it names, the step is green with a note; anything else, and every
+# run of a tree without the file, fails as before.
 test_step() { # name [filterset]
-  local out rc=0
+  local out rc=0 reds bad
   runs "$1" || return 0
   out=$(tests "${2:-}" 2>&1) || rc=$?
+  # A run cut short by a signal leaves tests unrun: nothing is tolerated
+  # then, as the nextest warning names them.
+  if [ "$rc" != 0 ] && [ -f "$red_list" ] && ! grep -q 'not run due to' "$tmp/tests"; then
+    reds=$tmp/red-failures
+    failures_of "$tmp/tests" >"$reds"
+    bad=$(awk '
+      NR == FNR {
+        if ($0 ~ /^[ ]*#/ || NF != 2) next
+        d = $1; sub(/^.*\//, "", d)
+        ok[d "\036" $2] = 1
+        next
+      }
+      NF == 2 && !(($1 "\036" $2) in ok) { print }
+    ' "$red_list" "$reds")
+    if [ -s "$reds" ] && [ -z "$bad" ]; then
+      echo "ok    $1"
+      echo "note  $(wc -l <"$reds" | tr -d ' ') red tests stood on the red list: $(paste -sd ',' "$reds" | sed 's/,/, /g')"
+      return 0
+    fi
+  fi
   report "$1" "$rc" "$out"
 }
 
@@ -108,9 +139,11 @@ test_step() { # name [filterset]
 # hold tests, and the whole workspace holds many.
 tests() { # [filterset]
   local out=$tmp/tests rc=0 keep_on=(--no-fail-fast)
-  # The light check stops at the first failed test; the whole gate runs
-  # them all, so that one run names every fault.
-  [ "$changed" = 0 ] || keep_on=()
+  # The light check stops at the first failed test while no red list of the
+  # alpha stage stands; the whole gate, and every run the red list must
+  # read, runs them all, so that one run names every fault: a run cut short
+  # would hide the failures the reader has to weigh.
+  [ "$changed" = 0 ] || [ -f "$red_list" ] || keep_on=()
   if cargo nextest --version >/dev/null 2>&1; then
     cargo nextest run --workspace --all-targets --locked --cargo-quiet \
       --show-progress none --status-level fail --final-status-level fail \
@@ -129,6 +162,34 @@ tests() { # [filterset]
   return "$rc"
 }
 
+# The failures of a red run, one "<package> <test path>" line each, sorted and
+# deduplicated: nextest prints a FAIL line per failure with the package double
+# colon its target and the test path, and the cargo test fallback prints test
+# lines that end with FAILED, the package given by the preceding Running line.
+# $1 is the log the run wrote.
+failures_of() { # run-log
+  if grep -q '^ *Summary \[' "$1"; then
+    grep -E '^ +FAIL' "$1" |
+      sed -E 's/^ +FAIL[A-Z0-9 -]* \[ *[0-9.]+s\] +//; s/^\([0-9]+\/[0-9]+\) //' |
+      awk 'NF == 2 { split($1, a, "::"); print a[1] " " $2 }'
+  else
+    awk '
+      /^ +Running / {
+        pkg = ""
+        p = $NF
+        gsub(/^\(|\)$/, "", p)
+        n = split(p, seg, "/")
+        bin = seg[n]
+        sub(/-[0-9a-f]{6,}$/, "", bin)
+        for (i = 1; i < n; i++) if (seg[i] == "build") pkg = seg[i + 1]
+        if (pkg == "") pkg = bin
+        next
+      }
+      /^test .* FAILED$/ && NF >= 4 { print pkg " " $2 }
+    ' "$1"
+  fi | sort -u
+}
+
 # Whether the change reaches a package: the selection names it or one of
 # its normal dependencies, the ones its programs are built from. When they
 # cannot be listed, it does.
@@ -143,22 +204,12 @@ reaches() { # package
   [ -n "$deps" ] || return 0
   while read -r name; do
     grep -qxF "$name" <<<"$deps" && return 0
-  done < <(grep -oE 'rdeps\(=[A-Za-z0-9_-]+\)' <<<"$selection" | sed -E 's/rdeps\(=(.*)\)/\1/')
+  done < <(grep -oE 'rdeps\(=[^)]+\)' <<<"$selection" | sed -E 's/rdeps\(=(.*)\)/\1/')
   return 1
 }
 
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-
-selection=all
-if [ "$changed" = 1 ]; then
-  base=${INDUSTRY_VERIFY_BASE:-origin/main}
-  if ! selection=$(cargo run -q -p xtask --locked -- changed "$base" 2>"$tmp/sel"); then
-    echo "note  the selection failed, so every test runs: $(tail -n 1 "$tmp/sel")"
-    selection=all
-  fi
-  echo "note  the change since $base: $selection"
-fi
 
 if ! cargo nextest --version >/dev/null 2>&1; then
   if [ -n "${CI:-}" ]; then
@@ -176,6 +227,17 @@ step "lints (cargo clippy -D warnings)" \
 step "the public item checks (scripts/architecture_checks_test.py)" \
   python3 -I scripts/architecture_checks_test.py
 step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
+# The selection of the change builds xtask, so it comes after the cheap
+# checks, and not at all once one of them has failed.
+selection=all
+if [ "$changed" = 1 ] && [ "$failed" = 0 ]; then
+  base=${INDUSTRY_VERIFY_BASE:-origin/main}
+  if ! selection=$(cargo run -q -p xtask --locked -- changed "$base" 2>"$tmp/sel"); then
+    echo "note  the selection failed, so every test runs: $(tail -n 1 "$tmp/sel")"
+    selection=all
+  fi
+  echo "note  the change since $base: $selection"
+fi
 case $selection in
   none) echo "skip  tests (the change touches no package and no document a test reads)" ;;
   all) test_step "tests (cargo nextest)" ;;

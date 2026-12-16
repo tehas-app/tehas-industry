@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The gate's own cases: scripts/verify.sh run in a scratch copy whose steps
 # and cargo are stubs. It checks the order, the stop of --changed at the
-# first failure, the selection the tests run, and what stands in for a
-# missing nextest. Run by scripts/verify.sh; needs bash, git and python3.
+# first failure, the selection the tests run, what stands in for a
+# missing nextest, and what the red list of the alpha stage tolerates.
+# Run by scripts/verify.sh; needs bash, git and python3.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d) || exit 1
@@ -23,13 +24,18 @@ cat >"$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "nextest --version") [ ! -e "$T/on.no-nextest" ] ;;
-  *" -- changed "*) [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
+  *" -- changed "*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.sel-fails" ] || { echo "no merge base" >&2; exit 1; }; cat "$T/selection" ;;
   tree*) cat "$T/deps" 2>/dev/null ;;
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
   "nextest run"*)
     echo "$*" >>"$T/calls"
     [ -e "$T/on.no-summary" ] || echo "     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped"
+    [ ! -e "$T/reds" ] || { cat "$T/reds"; exit 100; }
     [ ! -e "$T/on.tests" ] || { echo "        FAIL [   0.1s] crate tests::bad"; exit 100; }
+    ;;
+  "test --workspace"*)
+    echo "$*" >>"$T/calls"
+    [ ! -e "$T/redtest" ] || { cat "$T/redtest"; exit 100; }
     ;;
   *) echo "$*" >>"$T/calls" ;;
 esac
@@ -42,7 +48,17 @@ run() { # args...: runs the gate in the scratch copy, sets out and rc
   out=$(cd "$tree" && PATH="$T/bin:$PATH" scripts/verify.sh "$@" 2>&1) || rc=$?
   calls=$(cat "$T/calls" 2>/dev/null)
 }
-fresh() { rm -f "$T"/on.* "$T/deps"; echo all >"$T/selection"; unset CI; }
+fresh() {
+  rm -f "$T"/on.* "$T/deps" "$T/reds" "$T/redtest"
+  rm -rf "$tree/.tehas"
+  echo all >"$T/selection"
+  unset CI
+}
+# The red list the tests step reads, with these lines.
+mklist() {
+  mkdir -p "$tree/.tehas"
+  printf '%s\n' "$@" >"$tree/.tehas/riphub-red.list"
+}
 check() { # what condition...
   local what=$1
   shift
@@ -73,6 +89,12 @@ check "a failure fails the light check" [ "$rc" = 1 ]
 check "the light check stops at the first failure" lacks "$calls" "clippy"
 check "the light check names what it left out" has "$out" "note  stopped at the first failure, not run: lints"
 check "nothing after the failure ran" lacks "$calls" "nextest run"
+check "a light check that failed a cheap step builds no selection" lacks "$calls" "-- changed"
+
+fresh
+run --changed
+check "a light check that passed the cheap steps selects the change after them" has "$calls" "-- changed"
+check "and only after them" [ "$(grep -n -- '-- changed' <<<"$calls" | cut -d: -f1)" -gt "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" ]
 
 fresh
 touch "$T/on.fmt"
@@ -98,6 +120,10 @@ rm -f "$T/deps"
 run --changed
 check "a list of packages that cannot be read runs every check it guards" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the hop too" has "$calls" "-- hop"
+echo "filter rdeps(=odd.name)" >"$T/selection"
+printf '%s\n' millwright odd.name >"$T/deps"
+run --changed
+check "a package name with a dot is read, not passed over" has "$calls" "ran skills/millwright/scripts/test.sh"
 
 fresh
 echo none >"$T/selection"
@@ -146,6 +172,74 @@ check "but not the property tests at their larger numbers" lacks "$calls" "the_p
 check "nor the hop" lacks "$calls" "-- hop"
 check "and says so" has "$out" "skip  the property tests at their larger numbers and the hop"
 check "the millwright cases still run" has "$calls" "ran skills/millwright/scripts/test.sh"
+
+# The red list of the alpha stage (.tehas/riphub-red.list): while it stands,
+# a tests step red only on listed tests is green with a note; anything else
+# fails as before.
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/3) workshop::it obeya_routes::a_press' \
+  '     FAIL [   0.200s] (2/3) workshop::it ticket_page::a_reply' >"$T/reds"
+mklist '# a comment' 'crates/workshop obeya_routes::a_press' 'crates/workshop ticket_page::a_reply'
+run
+check "a run red only on listed tests ends green" [ "$rc" = 0 ]
+check "and prints the ok line of a green step" has "$out" "ok    tests (cargo nextest)"
+check "and a note of how many stood on the list" has "$out" "note  2 red tests stood on the red list"
+check "naming each" has "$out" "workshop obeya_routes::a_press, workshop ticket_page::a_reply"
+
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/2) workshop::it obeya_routes::a_press' >"$T/reds"
+mklist 'crates/workshop obeya_routes::a_press'
+run --changed
+check "the same red on the light check is green too" [ "$rc" = 0 ]
+check "with the note" has "$out" "red tests stood on the red list"
+check "and the light check runs every test while a list stands" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
+
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/2) workshop::it obeya_routes::a_press' >"$T/reds"
+mklist 'crates/workshop ticket_page::a_reply'
+run
+check "a failure off the list fails the step" [ "$rc" = 1 ]
+check "naming the failed test as today" has "$out" "obeya_routes::a_press"
+check "and printing no note" lacks "$out" "red tests stood on the red list"
+
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/3) workshop::it obeya_routes::a_press' \
+  '     FAIL [   0.200s] (2/3) workshop::it obeya_routes::a_filing' >"$T/reds"
+mklist 'crates/workshop obeya_routes::a_press'
+run
+check "a mix of listed and unlisted failures fails" [ "$rc" = 1 ]
+check "naming them" has "$out" "obeya_routes::a_filing"
+check "and printing no note" lacks "$out" "red tests stood on the red list"
+
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/2) workshop::it obeya_routes::a_press' >"$T/reds"
+run
+check "without the list a red test fails as today" [ "$rc" = 1 ]
+check "naming the failed test" has "$out" "obeya_routes::a_press"
+
+fresh
+printf '%s\n' \
+  '     FAIL [   0.100s] (1/2) workshop::it obeya_routes::a_press' >"$T/reds"
+mklist '# only a comment, so the list stands empty'
+run
+check "an empty list tolerates nothing" [ "$rc" = 1 ]
+check "naming the failed test" has "$out" "obeya_routes::a_press"
+
+fresh
+printf '%s\n' \
+  '     Running tests/it/main.rs (/cache/target/debug/build/workshop/deadbeefcafe1234/out/it-deadbeefcafe1234)' \
+  'test obeya_routes::a_press ... FAILED' \
+  'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s' >"$T/redtest"
+touch "$T/on.no-nextest"
+mklist 'crates/workshop obeya_routes::a_press'
+run
+check "without nextest the cargo test fallback reads the list too" [ "$rc" = 0 ]
+check "with the note" has "$out" "1 red tests stood on the red list"
 
 fresh
 run --all
