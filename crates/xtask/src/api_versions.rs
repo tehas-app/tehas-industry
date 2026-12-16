@@ -1826,6 +1826,77 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The tree's own git, read with no global or system settings; `None`
+    /// where git cannot answer.
+    fn git_here(args: &[&str]) -> Option<String> {
+        let words = argv_owners::git_argv(args);
+        let out = std::process::Command::new(words[0])
+            .args(&words[1..])
+            .current_dir(root())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Every record a release candidate or a release carries is here as
+    /// that tag carries it, byte for byte (spec 11.2, rule 5 and P6). The
+    /// check cannot see a record edited together with its lock line, so a
+    /// released record rewritten in place, and its lock line with it, is
+    /// caught here against the tags. A checkout with no tags or a shallow
+    /// one has nothing to hold the records to, and says so.
+    #[test]
+    fn a_released_record_is_the_one_its_tag_carries() {
+        if git_here(&["rev-parse", "--is-shallow-repository"]).as_deref() != Some("false\n") {
+            eprintln!("not a full clone: the records are not held to the tags");
+            return;
+        }
+        let tags = git_here(&["tag", "--list", "v*"]).unwrap_or_default();
+        let tags: Vec<&str> = tags
+            .lines()
+            .filter(|t| !t.is_empty() && locks_records(t))
+            .collect();
+        if tags.is_empty() {
+            eprintln!("no release tag here: the records are not held to the tags");
+            return;
+        }
+        // Each released record's blob, with the first tag that carries it.
+        let mut blobs: BTreeMap<(String, String), &str> = BTreeMap::new();
+        for tag in &tags {
+            let tree = format!("refs/tags/{tag}");
+            let listed = git_here(&["ls-tree", "-r", tree.as_str(), "--", DIR])
+                .unwrap_or_else(|| panic!("git ls-tree {tree}"));
+            for line in listed.lines() {
+                let (meta, rel) = line.split_once('\t').expect("<mode> <type> <blob>\t<path>");
+                let blob = meta.rsplit(' ').next().unwrap_or_default();
+                if rel.ends_with(".txt") {
+                    blobs
+                        .entry((rel.to_owned(), blob.to_owned()))
+                        .or_insert(*tag);
+                }
+            }
+        }
+        let mut problems = Vec::new();
+        for ((rel, blob), tag) in &blobs {
+            let released = git_here(&["cat-file", "blob", blob.as_str()])
+                .unwrap_or_else(|| panic!("git cat-file blob {blob}"));
+            match std::fs::read_to_string(root().join(rel)) {
+                Ok(here) if here == released => {}
+                Ok(_) => problems.push(format!(
+                    "{rel} is not the record {tag} released: a record is never edited; an \
+                     addition is a new minor, a removal or a change a new major"
+                )),
+                Err(e) => problems.push(format!(
+                    "{rel}, which {tag} released, is gone ({e}): a record is never removed"
+                )),
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     #[test]
     fn only_a_release_candidate_or_a_release_locks_the_records() {
         for tag in ["v2.1.0-rc.1", "v2.1.0-rc.2", "v2.0.0", "v2.0.2"] {
