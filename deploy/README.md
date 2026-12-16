@@ -353,21 +353,15 @@ others) runs as `industry` through `systemd-run`, with that factory's
 credentials, so a person never handles the tokens. `init` prints the `create`
 line of each factory in the settings that has no machine yet.
 
-Before you create a factory, put this line into its
-`factories/<project>/instance.env` in the settings repository:
-
-```
-TEHAS_HOST_ADDR=0.0.0.0
-```
-
-Without it the factory's dashboard listens only inside its own machine, so
-the host's Caddy cannot reach it and the workshop gets 502 from the factory.
-For a factory that runs already, merge the line and let the host pull it.
-Then run `sudo industry factory drain <project>` and wait until it says
-`drained: no cycle runs`. If it stops waiting while a cycle still runs, run
-it again, and do not go on before it has said so. Then run `sudo industry
-factory create <project>` and, once that has ended with 0, `sudo industry
-factory undrain <project>`.
+The factory's dashboard must listen on every address of its machine, or
+the host's Caddy cannot reach it and the workshop gets 502 from the
+factory. Industry sees to it: when a factory's
+`factories/<project>/instance.env` sets no `TEHAS_HOST_ADDR`, `create` and
+`upgrade` put `TEHAS_HOST_ADDR=0.0.0.0` into the copy they push into the
+machine. A value the file sets by hand goes in as it is, and industry adds
+nothing beside it. The settings file itself is not changed. A factory that
+an industry before 2.1.2 made without the line gets it at its next
+`sudo industry factory upgrade <project>`.
 
 `create` makes a factory from the signed tehas release at the factory's tag
 (the settings' `[backend]`): it asks the release for its tarball, the
