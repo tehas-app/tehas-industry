@@ -29,6 +29,11 @@
 #                        docs/ tests everything. It stops at the first step
 #                        that fails and names on a "note" line what it left
 #                        out.
+#   scripts/verify.sh --alpha
+#                        the gate of an alpha's release: the whole gate
+#                        without the property tests at their larger numbers
+#                        and without the hop, which std4 section 7 and the
+#                        owner leave to a beta, a candidate and a final.
 #
 # The steps run by cost, the cheapest first. The tests run under cargo
 # nextest, every test of every program in one pool; where nextest is not
@@ -47,11 +52,17 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
 failed=0
 changed=0
+alpha=0
+[ "$#" -le 1 ] || {
+  echo "usage: scripts/verify.sh [--changed | --alpha]" >&2
+  exit 2
+}
 case "${1:-}" in
   "") ;;
   --changed) changed=1 ;;
+  --alpha) alpha=1 ;;
   *)
-    echo "usage: scripts/verify.sh [--changed]" >&2
+    echo "usage: scripts/verify.sh [--changed | --alpha]" >&2
     exit 2
     ;;
 esac
@@ -175,7 +186,7 @@ case $selection in
     failed=1
     ;;
 esac
-if reaches workshop; then
+if [ "$alpha" = 0 ] && reaches workshop; then
   # Each property of the page models' tests at the larger number it names,
   # the release gate's run of std4's R13 (docs/architecture.md, #2438). The
   # pull request's run of a hundred cases of each rides the tests step above;
@@ -192,7 +203,9 @@ if reaches millwright; then
     env INDUSTRY_MILLWRIGHT="$target/debug/industry-millwright" \
     skills/millwright/scripts/test.sh
 fi
-if reaches xtask; then
+if [ "$alpha" = 1 ]; then
+  echo "skip  the property tests at their larger numbers and the hop (an alpha: a beta runs them)"
+elif reaches xtask; then
   # A host on 2.0 follows the guide with 2.0's program: it must read each
   # state before the upgrade and refuse the one in 2.1's names (#2335).
   step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
