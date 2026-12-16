@@ -11,16 +11,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use queue::milestone::Version;
 use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
+use port_site::{callers, pass};
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
 use workshop_sync::github::Speaker;
-use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
+use workshop_sync::milestones::{Kind, Offer, Offers, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
@@ -51,8 +51,6 @@ const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
-/// A prepare GitHub's state refused after the offer allowed it.
-const PREPARE_REFUSED: &str = "The release cannot be prepared now. Look at the releases again.";
 const NO_CURRENT: &str =
     "There is no current release before the first one. Move it to the next release.";
 /// How long what GitHub said of a person's write access is used again, in
@@ -274,8 +272,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -342,7 +338,7 @@ impl App {
             .cloned()
             .ok_or_else(|| format!("no site reaches {repo}"))?;
         let login = tehas_ports::Login::new(login);
-        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PAGE, move |h| {
+        pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
             let mut who = h.identity(&tehas_ports::Actor::Ours(tehas_ports::Scope::Read))?;
             let id = match who.account_by_login(&login) {
                 Ok(a) => a.id,
@@ -738,21 +734,14 @@ impl App {
         v
     }
 
-    /// The milestones pass of `f` reads the releases again, and every
-    /// stream of the factory is told to.
-    fn release_pressed(&self, f: &str) {
-        if let Some(w) = self.milestones_wanted(f) {
-            w.notify_one();
-        }
-        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
-    }
-
-    /// The kind of release a press names, and the sites to make it through.
+    /// The sites a release press would go through, and the offer the named
+    /// kind stands on: the kind is checked here, though the press that
+    /// would use it is not served yet.
     async fn release_press<B>(
         &self,
         f: &str,
         req: Request<B>,
-    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>>
+    ) -> Result<(Option<Sites>, Offer), Box<Response<Out>>>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -775,138 +764,72 @@ impl App {
         } else {
             offers.patch
         };
-        Ok((kind, gh, offer))
-    }
-
-    /// A press that GitHub failed: a sign-in it no longer takes
-    /// (`Refused::SignedOut`, read from the outcome) ends the person's
-    /// sessions, as the other writes do.
-    fn release_failed(
-        &self,
-        f: &str,
-        person: &auth::Person,
-        why: &str,
-        signed_out: bool,
-    ) -> Response<Out> {
-        eprintln!("industry-workshop: {f}: release: {why}");
-        if signed_out && let Some(auth) = self.auth.get() {
-            auth.end_login(&person.login);
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
-        }
-        error(
-            StatusCode::BAD_GATEWAY,
-            "The tracker did not take the press.",
-        )
+        Ok((gh, offer))
     }
 
     /// `POST .../releases/prepare {"kind"}`: the first step of a release,
-    /// the Milestones page's own press. It opens the version bump pull
-    /// request as the person, and nothing is merged.
+    /// the Milestones page's own press. It opened the version bump pull
+    /// request as the person; a press as the person is not served yet, so
+    /// it is refused fail closed once the offer stands, and no pull request
+    /// is opened.
     async fn obeya_prepare<B>(
         &self,
         f: &str,
-        person: &auth::Person,
+        _person: &auth::Person,
         req: Request<B>,
     ) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let (kind, gh, offer) = match self.release_press(f, req).await {
+        let (gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
         };
         if let Some(why) = offer.prepare.why.as_deref().filter(|_| !offer.prepare.can) {
             return error(StatusCode::CONFLICT, why);
         }
-        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
+        if self.milestone_setup(f).is_none() || gh.is_none() {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
-        };
-        let what = if kind == Kind::Minor {
-            Press::Release
-        } else {
-            Press::Patch
-        };
-        let key = self.hold_person(person);
-        let done = workshop_sync::milestones::press(
-            &gh,
-            setup,
-            &self.store,
-            &person.login,
-            key,
-            &what,
-            now(),
-        )
-        .await;
-        self.release_pressed(f);
-        match done {
-            Ok(Pressed {
-                pending: Some(p), ..
-            }) => json_answer(
-                StatusCode::OK,
-                &json!({
-                    "ok": true,
-                    "said": format!("The release of {} is prepared.", p.version),
-                    "version": p.version,
-                    "pull": { "number": p.pull, "url": p.url },
-                }),
-            ),
-            Ok(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Nothing was prepared."),
-            Err(Refused::Conflict(why)) => {
-                eprintln!("industry-workshop: {f}: prepare refused: {why}");
-                error(StatusCode::CONFLICT, PREPARE_REFUSED)
-            }
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
-            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ticket_port::PERSON_NOT_SERVED,
+        )
     }
 
-    /// `POST .../releases/release {"kind"}`: the second step, which merges
-    /// the prepared bump as the person. The person presses it, so a person
-    /// still merges every release. Read again from GitHub first; the pass
-    /// then tags the merge commit.
+    /// `POST .../releases/release {"kind"}`: the second step, which merged
+    /// the prepared bump as the person, so a person still merged every
+    /// release. A press as the person is not served yet: refused fail
+    /// closed once the offer stands, and nothing is merged.
     async fn obeya_release<B>(
         &self,
         f: &str,
-        person: &auth::Person,
+        _person: &auth::Person,
         req: Request<B>,
     ) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let (kind, gh, offer) = match self.release_press(f, req).await {
+        let (gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
         };
-        // The gate itself is read again from GitHub below; what the pass
-        // read last only answers a release that is not prepared.
+        // The gate itself was read again above; what the pass read last
+        // only answers a release that is not prepared.
         if offer.state == Stage::None
             && let Some(why) = offer.release.why.as_deref()
         {
             return error(StatusCode::CONFLICT, why);
         }
-        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
+        if self.milestone_setup(f).is_none() || gh.is_none() {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
-        };
-        let key = self.hold_person(person);
-        let done =
-            workshop_sync::milestones::release_bump(&gh, setup, &self.store, key, kind).await;
-        self.release_pressed(f);
-        match done {
-            Ok(r) => json_answer(
-                StatusCode::OK,
-                &json!({
-                    "ok": true,
-                    "said": format!("The version bump to {} is merged. The release is tagged next.", r.version),
-                    "version": r.version,
-                    "pull": { "number": r.pull, "url": r.url },
-                }),
-            ),
-            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
-            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
-            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ticket_port::PERSON_NOT_SERVED,
+        )
     }
 
     /// `POST .../releases/plan`: what Auto release would move. Nothing is
@@ -924,78 +847,21 @@ impl App {
         )
     }
 
-    /// Writes each milestone of `writes` as the person, and keeps them in
-    /// the sync's copy and as their choice, so the board shows them before
-    /// the next sync reads them back.
+    /// Writes each milestone of `writes` as the person. Each write is a
+    /// press as the person, whose credential is not served yet: refused
+    /// fail closed, so nothing is written and the board keeps standing as
+    /// the last sync read it.
     async fn write_releases(
         &self,
-        f: &str,
-        p: &Plans,
-        writes: &[Write],
-        person: &auth::Person,
+        _f: &str,
+        _p: &Plans,
+        _writes: &[Write],
+        _person: &auth::Person,
     ) -> Result<(), Box<Response<Out>>> {
-        let auth = self
-            .auth
-            .get()
-            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
-        let sites = self
-            .milestone_sites(f)
-            .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES))?;
-        let key = self.hold_person(person);
-        let mut done: Vec<(u64, Version, u64)> = Vec::new();
-        let mut failed = None;
-        let mut signed_out = false;
-        for w in writes {
-            let Some(m) = p.r.milestone(w.to) else {
-                failed = Some(format!("The release of #{} is not open.", w.issue));
-                break;
-            };
-            let placed =
-                workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
-            if let Err(r) = placed {
-                let why = match r {
-                    Refused::SignedOut(why) => {
-                        auth.end_login(&person.login);
-                        signed_out = true;
-                        why
-                    }
-                    Refused::Conflict(why) | Refused::Failed(why) => why,
-                };
-                eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
-                failed = Some(format!("#{} could not be moved: {why}", w.issue));
-                break;
-            }
-            done.push((w.issue, w.to, m.number));
-        }
-        if let Some(tab) = self.board.tabs.get(f)
-            && let Some(view) = lock(&tab.synced).view.as_mut()
-        {
-            for (issue, to, _) in &done {
-                view.releases.insert(*issue, *to);
-            }
-        }
-        let kept = self.store.update_releases(f, |r| {
-            for (issue, _, number) in &done {
-                r.chosen.insert(*issue, *number);
-            }
-            Ok(())
-        });
-        if let Err(e) = kept {
-            eprintln!("industry-workshop: {f}: releases chosen: {e}");
-        }
-        match failed {
-            Some(why) => {
-                // What was written stays written: every page reads it again.
-                if !done.is_empty() {
-                    let _ = self.board.changes.send(Change::Queue(f.to_owned()));
-                }
-                if signed_out {
-                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
-                }
-                Err(refuse(StatusCode::BAD_GATEWAY, &why))
-            }
-            None => Ok(()),
-        }
+        Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ticket_port::PERSON_NOT_SERVED,
+        ))
     }
 
     /// Keeps the work order in the order a plan's board shows: `order`
@@ -1195,8 +1061,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -1822,14 +1686,12 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
-        let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
+        let r = ticket_acts::append(&env, &setup.factory, number, &point).await;
         if r.status != 200 {
             if r.signed_out {
                 auth.end_login(&person.login);
@@ -1959,7 +1821,7 @@ impl App {
             .cloned()
             .ok_or(Outcome::NotFound)?;
         let key = self.hold_person(person);
-        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PERSON, move |h| {
+        pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
             let mut w = h.ticket_writes(&tehas_ports::Actor::Person(key))?;
             write(w.as_mut())
         })
@@ -2048,8 +1910,6 @@ impl App {
         }
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -2083,7 +1943,7 @@ impl App {
                 "title": t,
                 "body": b,
             });
-            let mut r = ticket_acts::file(&env, &one, person).await;
+            let mut r = ticket_acts::file(&env, &one).await;
             if r.status != 200 {
                 if r.signed_out {
                     auth.end_login(&person.login);

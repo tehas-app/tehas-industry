@@ -80,7 +80,6 @@ pub use obeya::KEY_ON_WAY;
 pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
-use ticket_port::Pressed;
 mod view_lists;
 /// What the ticket pages ask of the board, the key a person's token is
 /// held under, and what a page says of an outcome: the tests build their
@@ -2545,11 +2544,6 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// Where people's user tokens are held for the ticket pages' sites.
-    fn people(&self) -> Option<&github_client::ports::People> {
-        self.tickets.get().and_then(|t| t.people.as_ref())
-    }
-
     /// The key `person`'s user token is held under for a press through
     /// the ticket pages' sites, held there now, as a ticket's press holds
     /// it (`send_press`).
@@ -2954,8 +2948,6 @@ impl App {
                 let repos = lock(&self.board.known).repos.clone();
                 let env = ticket_acts::Env {
                     kept: &self.obeya_kept,
-                    people: self.people(),
-                    store: &self.store,
                     repos: &repos,
                     sites: self.tickets.get().map(|t| &t.sites),
                     access: o,
@@ -4445,8 +4437,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: walk.kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: walk.access,
@@ -5313,10 +5303,11 @@ impl App {
             .await
     }
 
-    /// Sends `step` of `action` as `person` and keeps what came of it: a
-    /// whole press in the chats and as pending, as every press; a press
-    /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
-    /// press of the same action finishes. `base` is the cut this finishes.
+    /// Sends `step` of `action` as `person`. A press acts as the person,
+    /// and a person's credential is not served yet: the press is refused
+    /// fail closed, with nothing asked. The step and the cut stay in the
+    /// signature so a host that can take a lent person's token answers the
+    /// press as before.
     #[allow(clippy::too_many_arguments)]
     async fn send_press(
         &self,
@@ -5324,10 +5315,10 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         person: &auth::Person,
-        action: &queue::ticket::Action,
+        _action: &queue::ticket::Action,
         step: tehas_ports::Step,
-        base: Option<&ticket_chat::Cut>,
-        logs: Option<i64>,
+        _base: Option<&ticket_chat::Cut>,
+        _logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
@@ -5336,107 +5327,11 @@ impl App {
         if let Some(people) = &t.people {
             people.hold(&key, login, person.token());
         }
-        let started = base.map_or_else(now, |c| c.at);
-        let failed = |o: &tehas_ports::Outcome, says: String| {
-            eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
-            if *o == tehas_ports::Outcome::SignedOut
-                && let Some(auth) = self.auth.get()
-            {
-                auth.end_login(login);
-                return refuse(StatusCode::UNAUTHORIZED, "sign in first");
-            }
-            refuse(StatusCode::BAD_GATEWAY, &says)
-        };
-        // What is left to finish, the note as first pressed kept to find it by.
-        let keep = |mut cut: ticket_chat::Cut| {
-            if let Some(b) = base {
-                cut.note.clone_from(&b.note);
-                cut.markers.clone_from(&b.markers);
-                cut.posted = cut.posted.or_else(|| b.posted.clone());
-            }
-            if let Err(e) = self.store.set_cut(f, n, login, &cut) {
-                eprintln!("industry-workshop: {f}: #{n}: {e}");
-            }
-        };
-        let url = match ticket_port::press(&site, key, n, step.clone()).await {
-            Pressed::Done(link) => link.unwrap_or_default(),
-            Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
-            Pressed::Unsure(o) => {
-                keep(ticket_chat::Cut::of(action, &step, &[], None, started));
-                t.read.forget(&(f.to_owned(), n));
-                return Err(failed(
-                    &o,
-                    format!(
-                        "{} GitHub did not say whether the note was posted. Press it again: \
-                         it is finished, and the note is not posted twice.",
-                        ticket_port::says(&o)
-                    ),
-                ));
-            }
-            Pressed::Cut {
-                link,
-                posted,
-                done,
-                why,
-            } => {
-                keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
-                self.keep_cut(t, f, n, login, action, link.as_deref(), logs);
-                return Err(failed(
-                    &why,
-                    format!(
-                        "GitHub took part of the press and stopped: {} Press it again to \
-                         finish it: the note is not posted twice.",
-                        ticket_port::says(&why)
-                    ),
-                ));
-            }
-        };
-        if let Err(e) = self.store.clear_cut(f, n, login) {
-            eprintln!("industry-workshop: {f}: #{n}: {e}");
-        }
-        self.keep_press(
-            t,
-            f,
-            n,
-            login,
-            action,
-            Some(url.as_str()).filter(|u| !u.is_empty()),
-            logs,
-        );
-        Ok(url)
-    }
-
-    /// A press cut after its note: the note is kept in the chats as
-    /// written, logged at `url`, with nothing pending, and every page reads
-    /// the ticket afresh.
-    #[allow(clippy::too_many_arguments)]
-    fn keep_cut(
-        &self,
-        t: &Tickets,
-        f: &str,
-        n: u64,
-        login: &str,
-        action: &queue::ticket::Action,
-        url: Option<&str>,
-        logs: Option<i64>,
-    ) {
-        let words = format!("{} (cut short)", ticket_chat::pressed(action, login));
-        let kept = self
-            .store
-            .chat_add(f, n, login, now(), ChatKind::Press, &words)
-            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
-            .and_then(|()| match (logs, url) {
-                (Some(id), Some(u)) => self.store.chat_logged(id, u),
-                _ => Ok(()),
-            });
-        if let Err(e) = kept {
-            eprintln!("industry-workshop: {f}: #{n}: {e}");
-        }
-        t.read.forget(&(f.to_owned(), n));
-        if let Some(tab) = self.board.tabs.get(f) {
-            tab.sync.notify_one();
-        }
-        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
+        let _ = ticket_port::press(&site, key, n, step).await;
+        Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ticket_port::PERSON_NOT_SERVED,
+        ))
     }
 
     /// The tail of every press once the factory or GitHub has it: the press

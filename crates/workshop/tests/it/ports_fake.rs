@@ -550,12 +550,12 @@ fn put_parts(world: &World, issues: &[Value]) {
     }
 }
 
-/// A site over another, for Obeya's calls as a person (I4 slice
+/// A site over another, for the reads behind a page (I4 slice
 /// 20b): what GitHub says a person's standing is can be set apart from the
 /// World's account, since the World lets an account below `Write` close
 /// and mark nothing, where GitHub lets an author close their own issue and
-/// a triager close anyone's; and a repository can be hidden from a person,
-/// as GitHub hides a private one.
+/// a triager close anyone's; and a repository can be hidden, as GitHub
+/// hides a private one from who may not read it.
 #[derive(Clone)]
 pub struct PersonSite {
     pass: Arc<crate::ports_forward::PassSite>,
@@ -581,9 +581,7 @@ impl PersonSite {
         {
             let facts = Arc::clone(&facts);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
-                if let Some(o) = facts.lock().unwrap().clone()
-                    && matches!(by, tehas_ports::Actor::Person(_))
-                {
+                if let Some(o) = facts.lock().unwrap().clone() {
                     return Err(o);
                 }
                 site.code_host(by, c)
@@ -639,7 +637,7 @@ impl PersonSite {
         self.facts_fail(hidden.then_some(tehas_ports::Outcome::NotFound));
     }
 
-    /// Every person's read of the repository answered with `o`.
+    /// Every read of the repository answered with `o`.
     pub fn facts_fail(&self, o: Option<tehas_ports::Outcome>) {
         *self.facts.lock().unwrap() = o;
     }
