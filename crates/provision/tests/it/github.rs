@@ -1,35 +1,20 @@
 //! What industry asks of GitHub from the host through github-client's ports
 //! (I4 slice 22b), against tehas's fake site over a `World`: whether a
-//! stranger sees a repository, the App's tokens by their scope and what
-//! they cover, and the token `gh` is signed in with on a laptop. The App's
-//! own setup (its installation, its login) is github-client's, tested
-//! there.
+//! stranger sees a repository, and the token `gh` is signed in with on a
+//! laptop. The App's own setup and its tokens are the credential port's,
+//! tested there once the seam answers.
 
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use github_client::ports::HOST;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Reach, Scope, ambient_token, download_release, is_public, mint, mint_read,
-    release_files_if_any, stranger_facts,
+    Reach, ambient_token, download_release, is_public, release_files_if_any, stranger_facts,
 };
-use tehas_ports::fake::{Asked, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
-use tehas_ports::{
-    Actor, Body, Caller, Covers, NewRelease, ProjectName, Scope as PortScope, Site, SiteId, TagName,
-};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, MemoryTokens, Op, World};
+use tehas_ports::{Actor, Body, Caller, NewRelease, Scope as PortScope, Site, TagName};
 use testing::TestDir;
-
-/// A key made for these tests alone.
-const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-
-fn app() -> App {
-    App {
-        id: 5452597,
-        pem: KEY.to_owned(),
-    }
-}
 
 /// Runs nothing; its code host is `world`, whose site keeps the tokens it
 /// mints in `tokens`.
@@ -83,18 +68,6 @@ fn host(world: World) -> Host {
     }
 }
 
-/// What the App's tokens were kept under, in order.
-fn kept(h: &Host) -> Vec<(Covers, PortScope)> {
-    h.tokens
-        .asked()
-        .into_iter()
-        .filter_map(|a| match a {
-            Asked::Keep(covers, scope) => Some((covers, scope)),
-            Asked::Forget(..) => None,
-        })
-        .collect()
-}
-
 #[test]
 fn a_repository_is_public_when_a_stranger_sees_it() {
     let h = host(World::new().named("acme/w"));
@@ -104,79 +77,11 @@ fn a_repository_is_public_when_a_stranger_sees_it() {
     assert!(!is_public(&h, "acme/w"));
 }
 
+/// A malformed name makes no site: never public, and nothing asked.
 #[test]
-fn a_release_is_read_with_a_token_that_reads_code_of_that_repository_alone() {
-    let h = host(World::new().named("acme/w").private());
-    let token = mint_read(&h, &app(), "acme/w").unwrap();
-    assert!(!token.is_empty());
-    assert_eq!(
-        kept(&h),
-        [(Covers::Site(SiteId::new("acme/w")), PortScope::Files)]
-    );
-    assert_eq!(*h.reaches.lock().unwrap(), ["app"]);
-}
-
-#[test]
-fn an_unscoped_token_covers_its_repository_alone() {
-    let h = host(World::new().named("acme/w"));
-    mint(&h, &app(), "acme/w", None, HOST).unwrap();
-    assert_eq!(
-        kept(&h),
-        [(Covers::Site(SiteId::new("acme/w")), PortScope::Full)]
-    );
-}
-
-#[test]
-fn an_agents_token_covers_the_repositories_its_scope_names() {
-    let h = host(
-        World::new()
-            .named("acme/w")
-            .grant(&["acme/w", "acme/w-backlog"]),
-    );
-    let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
-    mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap();
-    let kept = kept(&h);
-    let [(Covers::Projects { projects, .. }, PortScope::Agent)] = kept.as_slice() else {
-        panic!("{kept:?}")
-    };
-    assert_eq!(
-        projects.as_slice(),
-        [
-            ProjectName::new("acme/w"),
-            ProjectName::new("acme/w-backlog")
-        ]
-    );
-}
-
-#[test]
-fn a_set_past_the_grant_is_refused_and_nothing_kept() {
-    let h = host(World::new().named("acme/w").grant(&["acme/w"]));
-    let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
-    let e = mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap_err();
-    assert!(e.contains("acme/w") && e.contains("may not do this"), "{e}");
-    assert!(kept(&h).is_empty());
-}
-
-#[test]
-fn permissions_industry_does_not_mint_are_refused_before_any_request() {
-    let h = host(World::new().named("acme/w"));
-    let mut scope = Scope::read(&["w".to_owned()]);
-    scope
-        .permissions
-        .insert("administration".to_owned(), "write".to_owned());
-    let e = mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap_err();
-    assert!(e.contains("industry does not mint"), "{e}");
-    assert!(h.reaches.lock().unwrap().is_empty());
-    assert_eq!(h.world.sent(), 0);
-}
-
-/// A malformed name makes no site: never public, never minted for, and
-/// nothing asked.
-#[test]
-fn a_malformed_name_is_never_public_and_never_minted_for() {
+fn a_malformed_name_is_never_public() {
     let l = Laptop::new("http://127.0.0.1:9", None);
     assert!(!is_public(&l, "not-a-repo"));
-    assert!(mint_read(&l, &app(), "not-a-repo").is_err());
 }
 
 /// A draft is no release: its files are not listed and nothing of it is
@@ -333,24 +238,5 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
     ] {
         let l = Laptop::new("http://127.0.0.1:9", gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
-    }
-}
-
-/// A mint the code host fails says why after naming the repository, and
-/// keeps nothing. That no secret is in what GitHub's wire gives back is
-/// the adapter's, tested there (github-client's `command_site`).
-#[test]
-fn a_mint_that_fails_says_why_and_keeps_nothing() {
-    for (fault, says) in [
-        (Fault::SignedOut, "no longer good"),
-        (Fault::Forbidden, "may not do this"),
-        (Fault::Malformed, "the answer does not read"),
-        (Fault::Unreachable, "reached"),
-    ] {
-        let mut h = host(World::new().named("acme/w"));
-        h.fault = Some((Op::Identity(IdentityOp::Token), fault));
-        let e = mint(&h, &app(), "acme/w", None, HOST).unwrap_err();
-        assert!(e.contains("acme/w") && e.contains(says), "{fault:?}: {e}");
-        assert!(kept(&h).is_empty(), "{fault:?}: a token was kept");
     }
 }

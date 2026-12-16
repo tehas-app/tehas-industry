@@ -693,12 +693,12 @@ pub fn create_factory<R: Runner>(
 }
 
 /// What the upgrade read before its bump: the Apps the factory's files
-/// name, their logins asked once, the tokens they mint from, and the
-/// release of the tag the machine will follow, fetched and checked into a
-/// folder of the run's own. The pushes after the bump take the answers
-/// and the bytes and ask or download no more (tehas-app/tehas-industry
-/// #2664 and #2667). The folder and the guard that removes it are the
-/// run's, and go with it whatever the upgrade did next.
+/// name, read from the settings and the tokens, the tokens they mint
+/// from, and the release of the tag the machine will follow, fetched and
+/// checked into a folder of the run's own. The pushes after the bump take
+/// the Apps and the bytes and download no more
+/// (tehas-app/tehas-industry#2664). The folder and the guard that removes
+/// it are the run's, and go with it whatever the upgrade did next.
 struct PreBump {
     /// The guard that removes the release folder; its path is inside it.
     _work: Option<create::Scratch>,
@@ -890,15 +890,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
         None => None,
     };
     // What both pushes after the bump will need, read here with the
-    // other pre-bump checks: the Apps the factory's files name, both
-    // their logins asked once, the tokens they mint from, and the
-    // release of the tag the machine will follow, fetched and checked
-    // into a folder of this run's own. A login GitHub does not answer,
-    // a key that is not its App's, and a release whose sum, signature
-    // or installer is refused all stop the upgrade here, with
-    // `factory.toml` as it was and the factory undrained; the pushes
-    // take the answers and the bytes from the bump and ask GitHub or
-    // download no more (tehas-app/tehas-industry#2664 and #2667).
+    // other pre-bump checks: the Apps the factory's files name, read
+    // from the settings and the tokens, the tokens they mint from, and
+    // the release of the tag the machine will follow, fetched and
+    // checked into a folder of this run's own. A factory that copied a
+    // block instead of naming its own pair — a key that is industry's
+    // key, an app that is industry's app — and a release whose sum,
+    // signature or installer is refused all stop the upgrade here, with
+    // `factory.toml` as it was and the factory undrained; whose key a
+    // factory holds beyond that the mint tells, as a wrong token always
+    // did. The pushes take the Apps and the bytes from the
+    // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
     let pre = if !target.no_drain
@@ -960,23 +962,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         None
     };
-    // The login the tokens the gateway mints act as, the fifth line of
-    // the adapter upstream's block, asked here with the other pre-bump
-    // checks: a login industry cannot read stops the upgrade with
-    // factory.toml as it was and the factory not drained. It is due only
-    // when a push is to write it ([`bot_login_of`]), and it is the
-    // industry App's login, which the Apps above asked with the
-    // factory's own: the line takes that answer and asks GitHub for it
-    // no second time (tehas-app/tehas-industry#2667).
-    let bot_login = bot_login_of(
-        runner,
-        settings,
-        f,
-        &target,
-        tag.unwrap_or(&f.tag),
-        running.as_ref().and_then(|from| from.as_deref()),
-        pre.as_ref().and_then(|p| p.apps.millwright.as_deref()),
-    )?;
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -1006,7 +991,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to, bot_login.as_deref(), pre.as_ref()),
+        (running, to, pre.as_ref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -1023,88 +1008,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ));
     }
     done
-}
-
-/// The login the tokens the gateway mints act as, the fifth line of the
-/// adapter upstream's block: Some when a push is to write it, that is,
-/// when the kit's words hold the word that opens the line
-/// ([`create::ADAPTER_UPSTREAM_LOGIN`]) and either the release the
-/// machine will follow (`follow`) or the one it runs (`running`) takes
-/// the four lines ([`create::upstream_push`]) and reads the fifth
-/// ([`create::takes_login`]). None while either fails:
-/// a kit that refuses to load the line gets none, and a factory that
-/// takes no upstream gets no fifth line whatever its words. The login of
-/// industry's app is asked here, before the bump, as every other pre-bump
-/// check is asked: a refusal stops the upgrade with factory.toml as it
-/// was and the factory not drained, and so does a login of a shape a
-/// mint does not answer, checked here with the rule the line itself
-/// carries. Once the bump stands the answer
-/// serves both pushes, the one before `tehas update` and the install
-/// after it: the line's login is not asked of GitHub again. The ask is of
-/// the line alone: on the release route a factory that acts as an App of
-/// its own had its App's login and industry's asked with the line's,
-/// once before the bump, and both pushes take those answers from the
-/// read the caller made ([`create::FactoryApp::of`]). An upgrade from a
-/// checkout carries no such answer: its install reads the Apps and asks
-/// both logins in the install, as it did before the line existed.
-fn bot_login_of<R: Runner>(
-    runner: &R,
-    settings: &settings::Settings,
-    f: &settings::Factory,
-    target: &Upgrade<'_>,
-    follow: &str,
-    running: Option<&str>,
-    // The industry App's login this run asked already, with the factory's
-    // own App's, before the bump: `Some` and the line takes that answer,
-    // and GitHub is asked no second time
-    // (tehas-app/tehas-industry#2667).
-    asked: Option<&str>,
-) -> Result<Option<String>, Stop> {
-    let words = runner.kit_words();
-    if !words.contains(&create::ADAPTER_UPSTREAM_LOGIN) {
-        return Ok(None);
-    }
-    let takes = |release: &str| {
-        create::upstream_push(settings, f, &words, release)
-            .map(|upstream| upstream.is_some() && create::takes_login(release))
-            .map_err(Stop::Settings)
-    };
-    let mut on_path = takes(follow)?;
-    if let Some(running) = running {
-        on_path |= takes(running)?;
-    }
-    if !on_path {
-        return Ok(None);
-    }
-    // The answer the App's own read gave, or the one ask this check makes
-    // when the factory runs no App of its own.
-    let login = match asked {
-        Some(asked) => asked.to_owned(),
-        None => {
-            let all =
-                create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
-            let id = settings::app_id(settings).map_err(Stop::Settings)?;
-            let key = settings::app_key(&all).map_err(Stop::Settings)?;
-            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-            crate::github::login(runner, &app).map_err(Stop::Failed)?
-        }
-    };
-    // The check the line itself carries when it is written
-    // (`settings::view::upstream::bot_login_line`), run on the looked up
-    // login here too: a login of a refused shape stops the upgrade
-    // before the bump, the drain and every push, instead of meeting the
-    // same refusal in the push after the drain.
-    let slug = login.strip_suffix("[bot]").ok_or_else(|| {
-        Stop::Failed(format!(
-            "{login:?} is not a bot login: a login a mint acts as ends [bot]"
-        ))
-    })?;
-    if !queue::login::is_login(slug) {
-        return Err(Stop::Failed(format!(
-            "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
-        )));
-    }
-    Ok(Some(login))
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path
@@ -1165,16 +1068,10 @@ async fn move_at<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    // `bot_login`, the login the gateway's minted tokens act as, comes
-    // with the tags: the caller asked it before the bump, and it joins
-    // the upstream's block alone with the four lines. Both pushes read
-    // it, the one before `tehas update` and the install after it, so
-    // neither asks GitHub for this line's login again. On the release
-    // route the Apps with both their logins come from `pre` too, asked
-    // once before the bump; neither push asks GitHub an App's login
-    // either. A checkout upgrade carries no `pre`: its install reads
-    // the Apps and asks the logins, as it always did.
-    (running, to, bot_login, pre): (Option<Option<String>>, &str, Option<&str>, Option<&PreBump>),
+    // The Apps come from `pre`, read before the bump: both pushes take
+    // them from it and ask GitHub nothing. A checkout upgrade carries no
+    // `pre`: its install reads the Apps itself.
+    (running, to, pre): (Option<Option<String>>, &str, Option<&PreBump>),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1387,9 +1284,8 @@ async fn move_at<R: Runner, B: Backend>(
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
             // The machine's tehas, at the tag it is upgraded from, runs
-            // `tehas update` on the pushed file. The Apps and their
-            // logins came from before the bump, asked once with the
-            // tokens (tehas-app/tehas-industry#2667): this push asks
+            // `tehas update` on the pushed file. The Apps came from
+            // before the bump, read with the tokens: this push asks
             // GitHub nothing.
             let apps = pre
                 .map(|p| &p.apps)
@@ -1419,8 +1315,9 @@ async fn move_at<R: Runner, B: Backend>(
                 &plugins,
                 // The machine is given its lines or its key, never both:
                 // the settings that name the pair owe the four lines, and
-                // the login the caller looked up before the bump comes
-                // with them as one, never alone; the settings that name
+                // the login the gateway's tokens act as was looked up as
+                // an App fact and the lookup is cut, so the four lines
+                // carry no fifth line beside them; the settings that name
                 // neither half owe the key before the update, for a
                 // factory plain again on a release that took the path.
                 // None in every other shape, where the machine keeps
@@ -1429,13 +1326,7 @@ async fn move_at<R: Runner, B: Backend>(
                 // owed: a run that finds otherwise stops, it does not
                 // choose.
                 match (was.as_ref(), key.as_deref()) {
-                    (Some(lines), None) => Some(create::MachineTake::FourLines {
-                        lines,
-                        // For the release that reads this push, the one
-                        // the machine runs.
-                        login: bot_login
-                            .filter(|_| from.as_deref().is_some_and(create::takes_login)),
-                    }),
+                    (Some(lines), None) => Some(create::MachineTake::FourLines { lines }),
                     (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
                     (None, None) => None,
                     (Some(_), Some(_)) => {
@@ -1489,43 +1380,16 @@ async fn move_at<R: Runner, B: Backend>(
             // step, and its install arm runs no root step.
             updated,
             industry_version,
-            // The same login the push before `tehas update` carried: the
-            // upgrade asked it before the bump, so the install asks
-            // GitHub for this line's login no more.
-            Some(bot_login),
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
             // release of its own (tehas-app/tehas-industry#2664).
             pre.and_then(|p| p.dir.as_deref()),
-            // The Apps with their logins, asked once before the bump:
-            // the install asks GitHub theirs no more
-            // (tehas-app/tehas-industry#2667).
+            // The Apps read before the bump: the install takes them
+            // from the run and asks GitHub nothing.
             pre.map(|p| &p.apps),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;
-    }
-    if !no_drain
-        && create::upstream_push(settings, f, &runner.kit_words(), to)
-            .map_err(|e| format!("{e}{stays}"))?
-            .is_some()
-    {
-        // On the adapter upstream's path the factory is given no App key,
-        // so its cycles could not make the labels they read: industry's
-        // App makes or puts them back here, after the install that
-        // follows `tehas update` and before the undrain, so no cycle
-        // reads a label that is not there. `prepare` puts back only what
-        // differs, so a resumed upgrade asks them with nothing to send.
-        // Industry's own App, read as the create's login reads it.
-        let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
-        let app = crate::github::App::from(
-            settings::app_id(settings).map_err(|e| format!("{e}{stays}"))?,
-            &settings::app_key(&all).map_err(|e| format!("{e}{stays}"))?,
-        )
-        .map_err(|e| format!("{e}{stays}"))?;
-        // The repository the settings loaded and checked with every other
-        // value, not a second, lenient read of the file.
-        crate::github::prepare_labels(runner, &app, &f.repo).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {
