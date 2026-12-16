@@ -1,0 +1,218 @@
+//! The test host: each given site behind real sockets in a folder of its
+//! own, beside a rows file that names its repositories, so a test drives
+//! a program over the same sockets a host's adapter answers (DS2, 3.10).
+//! For dev-dependencies alone: no program builds this module, and no
+//! test of a released binary binds a socket.
+
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use sha2::{Digest, Sha256};
+use tehas_adapter_api::serve::Served;
+use tehas_ports::Site;
+
+use crate::sites::Sites;
+
+/// One `Site` per repository, served on the sockets of its row.
+pub struct Hosts {
+    /// The folder: its rows file and each row's sockets. Removed on drop.
+    dir: PathBuf,
+    /// The served hosts; their threads and sockets go with them.
+    _served: Vec<Served>,
+}
+
+impl Hosts {
+    /// Serve each `(&str, site)` pair as the repository names it: a
+    /// folder of its own, one served host per repository, and a rows
+    /// file naming them all.
+    pub fn of(repos: &[(&str, Arc<dyn Site>)]) -> Hosts {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ih-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // No group or other may write the folder: the sockets refuse it
+        // otherwise, whatever the umask.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("the host folder is made");
+        let mut served = Vec::with_capacity(repos.len());
+        let mut rows = Vec::with_capacity(repos.len());
+        for (repo, site) in repos {
+            let id = row_id(repo);
+            let sock = dir.join(&id).join("sock");
+            std::fs::create_dir_all(&sock).expect("the row's folder");
+            std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+                .expect("the row's folder is closed");
+            served.push(Served::start(&sock, Arc::clone(site)).expect("the host binds"));
+            rows.push(format!(
+                r#"{{"id": "{id}", "place": "host", "repository": "{repo}", "spki": []}}"#
+            ));
+        }
+        std::fs::write(
+            dir.join("rows.json"),
+            format!(r#"{{"api": 1, "rows": [{}]}}"#, rows.join(", ")),
+        )
+        .expect("the rows file is written");
+        Hosts {
+            dir,
+            _served: served,
+        }
+    }
+
+    /// The sites of a program aimed at this folder: the rows file here
+    /// and the sockets here.
+    pub fn sites(&self) -> Sites {
+        Sites::at(self.rows_path(), &self.dir).expect("the rows file this host wrote reads")
+    }
+
+    /// What a program under test is started with: `--adapter-rows` and
+    /// this host's rows file.
+    pub fn args(&self) -> Vec<OsString> {
+        vec![
+            OsString::from("--adapter-rows"),
+            self.rows_path().into_os_string(),
+        ]
+    }
+
+    /// Where the rows file stands.
+    pub fn rows_path(&self) -> PathBuf {
+        self.dir.join("rows.json")
+    }
+}
+
+impl Drop for Hosts {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The row id of a repository: eight lower case hex digits, the start of
+/// the sha256 of `host/<owner>/<name>`, lower case. The test host is the
+/// rows' writer here, so it names each row's folder by the same rule the
+/// settings' one gives.
+fn row_id(repo: &str) -> String {
+    let mut sum = Sha256::new();
+    sum.update(format!("host/{}", repo.to_lowercase()).as_bytes());
+    sum.finalize()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{Actor, Scope, Site};
+
+    use super::Hosts;
+    use crate::callers;
+    use crate::pass;
+
+    /// The row id is the eight lower case hex digits the rows rule gives.
+    #[test]
+    fn the_row_id_is_the_rows_rule() {
+        let folder = Hosts::of(&[("acme/web", fake_site())]);
+        let file = std::fs::read_to_string(folder.rows_path()).expect("the file");
+        assert!(file.starts_with(r#"{"api": 1, "rows": [{"id": "#), "{file}");
+        assert!(file.contains(r#""repository": "acme/web""#), "{file}");
+        let id: String = file
+            .chars()
+            .skip(file.find("\"id\": \"").unwrap() + 7)
+            .take_while(|c| *c != '"')
+            .collect();
+        assert_eq!(id.len(), 8, "{id}");
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+    }
+
+    /// A fake site of a world of its own.
+    fn fake_site() -> Arc<dyn Site> {
+        Arc::new(FakeSite::new(&World::new()))
+    }
+
+    /// A program under test is started with the adapter rows file option.
+    #[test]
+    fn the_args_name_the_rows_file() {
+        let folder = Hosts::of(&[("acme/web", fake_site())]);
+        let args = folder.args();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "--adapter-rows");
+        assert_eq!(args[1], folder.rows_path().into_os_string());
+    }
+
+    /// A pass over a served site reaches the fake through real sockets:
+    /// the reads go on the MCP's and the writes on the console's, and a
+    /// write asked as a reading scope is forbidden by the socket's port
+    /// set, not by the fake.
+    #[test]
+    fn a_pass_over_the_host_reaches_the_served_fake() {
+        let folder = Hosts::of(&[("acme/web", fake_site()), ("acme/api", fake_site())]);
+        let sites = folder.sites();
+        assert_eq!(
+            sites.repositories(),
+            vec!["acme/web".to_string(), "acme/api".to_string()]
+        );
+        // Any case finds the row.
+        let site = sites.site("Acme/Web").expect("the row is there");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime");
+        rt.block_on(pass::blocking(&site, callers::MILLWRIGHT, |h| {
+            let ours = Actor::Ours(Scope::Read);
+            assert!(h.tickets(&ours).is_ok(), "the reading socket serves reads");
+            let full = Actor::Ours(Scope::Full);
+            assert!(h.ticket_writes(&full).is_ok(), "the console serves writes");
+            let read = Actor::Ours(Scope::Read);
+            assert!(
+                h.ticket_writes(&read).is_err(),
+                "the reading socket does not serve writes"
+            );
+            Ok(())
+        }))
+        .expect("the pass ran");
+        rt.block_on(pass::blocking(
+            &sites.site("acme/api").expect("the row"),
+            callers::HOST,
+            |h| h.tickets(&Actor::Ours(Scope::Read)).map(|_| ()),
+        ))
+        .expect("the second row is served too");
+    }
+
+    /// The realms the served host names stand, and the first words of the
+    /// host are kept: the same answer comes back from the same sites,
+    /// and the bot id is held for the connections made after it.
+    #[test]
+    fn the_host_words_are_kept_and_the_bot_is_held() {
+        let folder = Hosts::of(&[("acme/web", fake_site())]);
+        let sites = folder.sites();
+        sites.bot(7);
+        let site = sites.site("acme/web").expect("the row is there");
+        assert!(
+            !site.realms().is_empty(),
+            "the served host names its realms"
+        );
+        let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+        let word = site.mark_name(&mark);
+        assert!(!word.is_empty(), "the served host gives the word");
+        assert_eq!(site.mark_name(&mark), word, "the first answer is kept");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime");
+        rt.block_on(pass::blocking(&site, callers::MILLWRIGHT, |h| {
+            h.tickets(&Actor::Ours(Scope::Read)).map(|_| ())
+        }))
+        .expect("the pass ran under the bot id");
+    }
+}

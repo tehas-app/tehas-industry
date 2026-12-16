@@ -1619,6 +1619,11 @@ checksum = "60f6ce597ecdcc9a098e7fddacb1065093a3d66446fa16c675e7e71d1b5c28e6"
 name = "port-site"
 version = "0.1.0"
 dependencies = [
+ "net",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tehas-adapter-api",
  "tehas-ports",
  "tokio",
 ]
@@ -2232,6 +2237,15 @@ checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
 dependencies = [
  "filetime",
  "libc",
+]
+
+[[package]]
+name = "tehas-adapter-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tehas-ports",
 ]
 
 [[package]]
