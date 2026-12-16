@@ -396,11 +396,6 @@ pub trait Runner {
     ) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
         crate::github::site(self, repo, reach)
     }
-    /// The login the App `app` acts under, `<slug>[bot]`: github-client's
-    /// App setup on [`Runner::github_api`]. A fake answers it instead.
-    fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
-        github_client::app::login(&self.github_api(), crate::github::AGENT, app)
-    }
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
     /// The install, the upgrade and their plugin and upstream lines read
@@ -1737,8 +1732,10 @@ pub struct Setup {
     pub app_id: Option<u64>,
 }
 
-/// The app a factory acts as, industry's app, and, when the two differ, the
-/// login of industry's app, which the factory trusts as its millwright.
+/// The app a factory acts as and industry's app. The millwright's login,
+/// which the factory with an app of its own trusts as industry's app, was
+/// looked up as an App fact through the built-in client: the lookup is cut,
+/// so the field is set by no path until the credential port answers it.
 pub struct FactoryApp {
     pub app: crate::github::App,
     pub industry: crate::github::App,
@@ -1747,46 +1744,56 @@ pub struct FactoryApp {
 
 impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
-    /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
-    /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. The ID it acts as is [`settings::view::acting_app_id`]'s, and
-    /// the millwright's login is due exactly when the factory has an app of
-    /// its own ([`settings::view::Pushed::millwright`]).
+    /// [`settings::FACTORY_APP_KEY`], else industry's app. The ID it acts
+    /// as is [`settings::view::acting_app_id`]'s. No App fact is asked of
+    /// GitHub here: the Apps are read from the settings and the tokens
+    /// alone.
     pub fn of<R: Runner>(
-        r: &R,
+        _r: &R,
         s: &settings::Settings,
         f: &settings::Factory,
         tokens: &str,
     ) -> Result<FactoryApp, String> {
         let industry = crate::github::App::from(settings::app_id(s)?, &settings::app_key(tokens)?)?;
-        let Some(g) = &f.app else {
+        if f.app.is_none() {
             return Ok(FactoryApp {
                 app: industry.clone(),
                 industry,
                 millwright: None,
             });
-        };
+        }
         let app = crate::github::App::from(
             settings::view::acting_app_id(s, f)?,
             &settings::factory_app_key(tokens, &f.name)?,
         )?;
-        // The slug in the settings is what the workshop knows the factory's
-        // pull requests by: it must be the key's.
-        let login = crate::github::login(r, &app)?;
-        if login != g.login() {
+        // Whose key a factory's secrets hold was settled by asking GitHub
+        // to answer as it and comparing the login: the ask is cut, and no
+        // offline source records which key belongs to which app. What can
+        // be said without GitHub is said here, before the bump and the
+        // drain, so a factory that copied a block instead of naming its
+        // own pair still stops where the ask stopped it: a key that is
+        // industry's key, or an app that is industry's app, answers no
+        // mint. A key of some other app cannot be told apart here; it
+        // fails at the mint, as a wrong token always has.
+        if app.pem == industry.pem {
             return Err(format!(
-                "{}: the key in its secrets is of the app {login}, and its factory.toml names {} (ID {}): \
-                 put the slug and the key of one app",
-                f.name,
-                g.login(),
-                g.app_id
+                "{}: the key of the factory's app in its secrets is industry's key: put the \
+                 key of the app its settings name, the two of one app",
+                f.name
             ));
         }
-        let millwright = crate::github::login(r, &industry)?;
+        if app.id == industry.id {
+            return Err(format!(
+                "{}: the factory names industry's app (ID {}) beside a key of its own: put \
+                 the slug and the key of one app of its own, or name no app and run as \
+                 industry",
+                f.name, app.id
+            ));
+        }
         Ok(FactoryApp {
             app,
             industry,
-            millwright: Some(millwright),
+            millwright: None,
         })
     }
 }
@@ -2141,19 +2148,14 @@ pub struct UpgradeFiles {
 }
 
 /// What the push before `tehas update` hands to the machine beyond the
-/// shared files: the four lines with their login, or the App key. A
-/// factory gets the four lines or its key back, never both.
+/// shared files: the four lines, or the App key. A factory gets the four
+/// lines or its key back, never both. The login the tokens the gateway
+/// mints act as was looked up as an App fact and the lookup is cut, so
+/// the four lines carry no fifth line beside them.
 pub enum MachineTake<'a> {
-    /// The four lines the machine carries now, byte for byte, with the
-    /// login the tokens the gateway mints act as beside them, when one is
-    /// given ([`settings::view::Pushed::bot_login`]): the caller looked it
-    /// up before the bump, and gives it only when the kit's words open the
-    /// word that loads the line. The four lines with no login push the
-    /// block exactly as it was.
-    FourLines {
-        lines: &'a [String; 4],
-        login: Option<&'a str>,
-    },
+    /// The four lines the machine carries now, byte for byte, pushed
+    /// exactly as they were.
+    FourLines { lines: &'a [String; 4] },
     /// The key of the App its settings name, for the factory whose pushed
     /// copy names no upstream while the release it runs took the adapter
     /// upstream's path: its `tehas update` reads that copy and wants the
@@ -2166,8 +2168,10 @@ pub enum MachineTake<'a> {
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
 /// `machine` names what the machine is given beyond the shared files
-/// ([`MachineTake`]): the four lines with their login, or the App key,
-/// never both; `None` when the run owes neither.
+/// ([`MachineTake`]): the four lines, or the App key, never both; `None`
+/// when the run owes neither. The login the gateway's tokens act as was
+/// looked up as an App fact and the lookup is cut, so the four lines
+/// carry no fifth line beside them.
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,
@@ -2177,10 +2181,10 @@ pub fn upgrade_files(
     plugins: &[(String, String)],
     machine: Option<MachineTake<'_>>,
 ) -> Result<UpgradeFiles, String> {
-    let (upstream, bot_login, app_key) = match machine {
-        Some(MachineTake::FourLines { lines, login }) => (Some(lines), login, None),
-        Some(MachineTake::AppKey(pem)) => (None, None, Some(pem)),
-        None => (None, None, None),
+    let (upstream, app_key) = match machine {
+        Some(MachineTake::FourLines { lines }) => (Some(lines), None),
+        Some(MachineTake::AppKey(pem)) => (None, Some(pem)),
+        None => (None, None),
     };
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
@@ -2201,9 +2205,11 @@ pub fn upgrade_files(
             // upstream's settings first and stops on them (tehas-factory's
             // operator spec, revision 14), and then the lines the machine
             // carries now ([`upstream_on_machine`]), which its units agree
-            // with (decision 1312). The login goes with them, never alone.
+            // with (decision 1312). The fifth line went with the cut of
+            // the App facts: nothing writes it until the credential port
+            // answers the login.
             upstream,
-            bot_login,
+            bot_login: None,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -3774,9 +3780,6 @@ pub fn create<R: Runner>(
         // update, brings the machine to the tag.
         false,
         industry_version,
-        // The create asks GitHub for the login itself, here, before
-        // anything is touched.
-        None,
         // The create fetches and checks the release itself, below, before
         // anything of the machine is touched.
         None,
@@ -3898,15 +3901,6 @@ fn client_cert_on_machine(user: &str) -> String {
 fn client_key_on_machine(user: &str) -> String {
     format!("{}/client.key", client_dir(user))
 }
-
-/// The kit word that says the factory's tehas loads a `TEHAS_BOT_LOGIN`
-/// line in its `instance.env`, so the fifth line of the adapter
-/// upstream's block may be written beside the four. The vendored kit's
-/// release does not know the word and refuses to load a file that holds
-/// the line, so until the factory's release adds it the block stays the
-/// four lines. The settings write their line for it only when
-/// [`upstream_push`] has given the four and the words hold this word.
-pub(crate) const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
 
 /// The first tehas release that reads the login's line: v2.1.0-beta.3 takes
 /// the four lines and stops with 78 on a file that holds the fifth.
@@ -4724,15 +4718,6 @@ pub fn install<R: Runner>(
     // installer, not an update, brings the machine to the tag.
     updated: bool,
     industry_version: &str,
-    // The login the gateway's minted tokens act as, when the upgrade
-    // asked it before its bump: `Some` with the answer GitHub gave, or
-    // `Some(None)` when the upgrade found that no push was to write the
-    // line. `Some(None)` beside an open gate of this install is the two
-    // calls contradicting each other, and the install refuses it before
-    // anything is pushed. `None` is the create's own: it asks GitHub for
-    // the login here, before anything is touched, as the read below
-    // shows.
-    bot_login: Option<Option<&str>>,
     // The folder holding the release this run fetched and checked before
     // its bump: the only bytes an upgrade's root step works from. The
     // create passes `None` and fetches its own, into a folder of this
@@ -4740,11 +4725,9 @@ pub fn install<R: Runner>(
     // it refuses rather than fetching after the drain
     // (tehas-app/tehas-industry#2664).
     checked: Option<&Path>,
-    // The Apps the upgrade read before its bump, their logins asked with
-    // them: the upgrade asks both logins once, before the bump, and both
-    // pushes take the answers from it, so the install asks GitHub their
-    // logins no more (tehas-app/tehas-industry#2667). `None` is the
-    // create's own: it reads the Apps here, before anything is touched.
+    // The Apps the upgrade read before its bump: the pushes take them
+    // from it and ask GitHub nothing. `None` is the create's own: it
+    // reads the Apps here, before anything is touched.
     apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4812,41 +4795,12 @@ pub fn install<R: Runner>(
         }
     };
     let app = apps.app.clone();
-    // The login the tokens the gateway mints act as, the fifth line of
-    // the adapter upstream's block: written only when the four are
-    // written and the kit's words open the word that loads the line. The
-    // value is industry's own App's login either way: a factory with an
-    // app of its own is given that same login as its millwright line
-    // (FactoryApp::of reads it from industry's App alone), so the two
-    // arms below name one login, never two. The create asks GitHub for
-    // it here, before anything is touched, as every other read of the
-    // create is.
-    let bot_login =
-        if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) && takes_login(&f.tag) {
-            match bot_login {
-                // The upgrade's gate and this install's disagree: the upgrade
-                // found that no push was to write the line, and this install
-                // is to write it. Nothing here can say which side is wrong,
-                // so the install refuses instead of writing the four lines
-                // silently with no fifth, and before anything is pushed.
-                Some(None) => {
-                    return Err(format!(
-                        "{name}: this install is to write the adapter upstream's lines with the \
-                     login's word open, and the upgrade passed that no push was to write the \
-                     login's line: the two gates disagree, and nothing was pushed"
-                    ));
-                }
-                Some(Some(asked)) => Some(asked.to_owned()),
-                None => Some(match &apps.millwright {
-                    Some(login) => login.clone(),
-                    None => crate::github::login(runner, &apps.industry)?,
-                }),
-            }
-        } else {
-            None
-        };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
+    // The login the tokens the gateway mints act as, the fifth line of the
+    // adapter upstream's block, was looked up as an App fact through the
+    // built-in client: the lookup is cut, so no path writes the line until
+    // the credential port answers the login.
     let pushed_env = settings::view::instance_env(
         &repo_text,
         &settings::view::Pushed {
@@ -4857,7 +4811,7 @@ pub fn install<R: Runner>(
             slice_containers: f.cycles,
             plugins: &plugin_lines,
             upstream: upstream.as_ref().map(|u| &u.lines),
-            bot_login: bot_login.as_deref(),
+            bot_login: None,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -4941,9 +4895,6 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
-    // The factory's repository, the one `tehas setup` is named: its labels
-    // are the ones the factory's cycles read.
-    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -4970,16 +4921,6 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
-            if !upgrade && client.on() {
-                // On the adapter upstream's path the factory is given no
-                // App key, so its cycles could not make the labels they
-                // read: industry's App makes them here, from a checkout,
-                // before the install pushes any file and runs
-                // `bootstrap.sh root`. From a release they are made
-                // after its installer and before `tehas setup`; both
-                // orders are before any cycle can run.
-                crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
-            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -5215,22 +5156,6 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
-            if !upgrade && client.on() {
-                // The same call as the checkout's arm, whose order it
-                // differs from in its place alone: here, from a release,
-                // after its installer and before `tehas setup` runs; from
-                // a checkout, before the install. Both are before any
-                // cycle can run. The client's files are on the machine
-                // since before the installer, so a failure here puts them
-                // back, as every later failure does.
-                match crate::github::prepare_labels(runner, &apps.industry, &labels_repo) {
-                    Ok(()) => {}
-                    Err(e) if first => {
-                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
-                    }
-                    Err(e) => return Err(after_root(e)),
-                }
-            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,

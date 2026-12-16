@@ -5,20 +5,17 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::common::{self, Fake};
+use crate::common::Fake;
 
 use base64::Engine;
 use provision::layout::Layout;
 use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times};
 use service_containers::toolchain;
 use service_containers::workshop::{self, Stop};
-use tehas_ports::fake::World as CodeWorld;
-use tehas_ports::{Actor, Scope};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
 const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
-const APP_TOKEN: &str = common::MINTED;
 const GATE_PUBLIC: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-workshop-gate";
 /// pi-rukas's extension/package.json at the pinned release, as far as the
@@ -108,16 +105,10 @@ fn rukas_run(f: &Fake, tools: &toolchain::Toolchain) -> (Result<(), Stop>, Vec<S
 const APPLIED: &str = "/var/lib/industry-workshop/applied";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
 
-/// The settings repository the example names.
-const SETTINGS_REPO: &str = "example-org/industry-settings";
-
-/// A host whose code host has the settings repository, private to a
-/// stranger, where the token for the clone is minted (I4 slice 22c).
+/// A host of the example's shape: no container yet, its answers each test
+/// completes.
 fn fake() -> Fake {
-    Fake::new(Some((
-        SETTINGS_REPO,
-        CodeWorld::new().named(SETTINGS_REPO).private(),
-    )))
+    Fake::new(None)
 }
 
 const ON: Service = Service::Workshop;
@@ -253,11 +244,6 @@ fn host_answers(f: &Fake) {
         "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
     );
     f.answer(&["id -nG industry-gate"], 0, "industry-gate\n");
-    f.answer(
-        &["git -C"],
-        0,
-        "git@github.com:example-org/industry-settings.git\n",
-    );
     f.seed(
         ON,
         "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY.pub",
@@ -273,13 +259,6 @@ fn host_answers(f: &Fake) {
 
 fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
-    f.answer(
-        &[&format!(
-            "runuser -u industry -- git -C {r} remote get-url origin"
-        )],
-        0,
-        "git@github.com:example-org/industry-settings.git\n",
-    );
     f.answer(
         &[&format!(
             "runuser -u industry -- git -C {r} rev-parse --show-prefix"
@@ -359,6 +338,7 @@ fn steps_in_order() {
         "launch workshop",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
+        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh",
         "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
         "install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys",
         "apt-get install",
@@ -369,8 +349,6 @@ fn steps_in_order() {
         checkout.as_str(),
         "./install.sh",
         "ssh-keygen",
-        "/var/lib/industry-workshop/pull-gh/hosts.yml",
-        "git clone --quiet --config credential.helper=!gh auth git-credential",
         "/etc/sudoers.d/.industry-gate.new",
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
@@ -518,11 +496,6 @@ fn second_run_changes_nothing() {
     );
     let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
-    assert_eq!(
-        again.code().sent(),
-        0,
-        "no token is minted when the clone is there"
-    );
 }
 
 /// The service does not start beside a sign-in file in the secrets, so the
@@ -872,10 +845,12 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
         ),
         "{push}"
     );
-    assert!(
+    assert_eq!(
         f.input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
             .unwrap()
-            .contains("PRIVATE KEY")
+            .trim_end(),
+        app_key_b64(),
+        "the container is given the industry's key as its secret holds it"
     );
 }
 
@@ -938,7 +913,6 @@ fn secrets_travel_on_stdin() {
     let secret_words = [
         GATEWAY_KEY,
         MCP_KEY,
-        APP_TOKEN,
         "BEGIN RSA PRIVATE KEY",
         &app_key_b64()[..40],
     ];
@@ -963,13 +937,6 @@ fn secrets_travel_on_stdin() {
             assert!(!argv.iter().any(|w| w.contains(secret)), "{argv:?}");
         }
     }
-    let pem = f
-        .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
-        .unwrap();
-    assert!(
-        pem.contains("PRIVATE KEY"),
-        "the app's key arrives as its .pem file, as serve reads it"
-    );
     assert_eq!(
         f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB")
             .unwrap()
@@ -986,13 +953,6 @@ fn secrets_travel_on_stdin() {
             "put workshop:/var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB millwright:millwright 0600"
         ),
         "{push}"
-    );
-    let hosts = f
-        .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")
-        .unwrap();
-    assert!(
-        hosts.contains(APP_TOKEN),
-        "the clone's token reaches gh's file"
     );
     let models = f
         .input_of("/home/millwright/.pi/agent/models.json")
@@ -1334,7 +1294,7 @@ fn each_factory_gets_the_skills_local_settings() {
 }
 
 #[test]
-fn the_settings_clone_is_read_only_and_follows_the_prefix() {
+fn the_settings_directory_follows_the_checkout_prefix() {
     let w = full_world();
     let f = fake();
     fresh(&f);
@@ -1348,15 +1308,6 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
         "industry/\n",
     );
     run(&f, &w).unwrap();
-    let ran = f.ran();
-    let clone = &ran[position(&ran, "industry-settings.git")];
-    assert!(
-        clone.contains(
-            "https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings"
-        ),
-        "{clone}"
-    );
-    assert!(clone.contains("--config remote.origin.pushurl="), "{clone}");
     let env = f
         .input_of("/home/millwright/.config/millwright/acme-web.env")
         .unwrap();
@@ -1375,13 +1326,13 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
     );
 }
 
-/// The two reads of the checkout run as the industry user, on the one
-/// host line the machine port owns for a run as a user
+/// The read of the checkout runs as the industry user, on the one host
+/// line the machine port owns for a run as a user
 /// (`provision::host_as_user`): root asks no git of a checkout the
 /// industry user can change, whose git config root's git would then read,
 /// and no `safe.directory` widens root's git to every checkout (#2357).
 #[test]
-fn the_checkout_reads_run_as_the_industry_user_and_root_asks_no_git() {
+fn the_checkout_read_runs_as_the_industry_user_and_root_asks_no_git() {
     let w = full_world();
     let f = fake();
     fresh(&f);
@@ -1389,12 +1340,6 @@ fn the_checkout_reads_run_as_the_industry_user_and_root_asks_no_git() {
     run(&f, &w).unwrap();
     let r = w.repo.display().to_string();
     let asked = f.asked();
-    assert!(
-        asked
-            .iter()
-            .any(|l| l == &format!("runuser -u industry -- git -C {r} remote get-url origin")),
-        "{asked:#?}"
-    );
     assert!(
         asked
             .iter()
@@ -1453,46 +1398,6 @@ fn a_missing_secret_is_78_before_any_step() {
         }
         assert!(f.ran().is_empty(), "{missing}: {:?}", f.ran());
     }
-}
-
-/// The App's key is checked before any step to be an RSA key, the one
-/// kind the App signs its JSON Web Token with: base64 of anything else is
-/// refused, naming the variable and never its value.
-#[test]
-fn an_app_key_that_cannot_sign_is_78_before_any_step() {
-    let not_a_key = base64::engine::general_purpose::STANDARD
-        .encode("-----BEGIN RSA PRIVATE KEY-----\nbm90IGEga2V5\n-----END RSA PRIVATE KEY-----\n");
-    let mut s = all_secrets();
-    s[0].1 = not_a_key.clone();
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    match run(&f, &w) {
-        Err(Stop::Settings(e)) => {
-            assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
-            assert!(!e.contains(&not_a_key) && !e.contains("bm90"), "{e}");
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(f.ran().is_empty(), "{:?}", f.ran());
-}
-
-/// The key the workshop is handed is one the App signs a JSON Web Token
-/// with, as GitHub decodes it.
-#[test]
-fn the_app_key_handed_to_the_workshop_signs_a_jwt() {
-    let w = full_world();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
-    let pem = f
-        .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
-        .unwrap();
-    let jwt = github_client::app::jwt(5452597, &pem, 1_793_000_000).unwrap();
-    assert_eq!(jwt.split('.').count(), 3, "{jwt}");
 }
 
 /// A `[workshop.senders]` entry for acme-web, added to a world's settings.
@@ -1623,19 +1528,6 @@ fn without_obeya_the_workshop_gets_no_obeya_key() {
 }
 
 #[test]
-fn a_bad_app_key_is_78() {
-    let mut s = all_secrets();
-    s[0].1 = "bm90IGEga2V5".to_owned();
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
-    assert!(f.ran().is_empty());
-}
-
-#[test]
 fn a_missing_program_stops_before_any_step() {
     let w = full_world();
     std::fs::remove_file(w.l.bin().join("industry-mcp")).unwrap();
@@ -1691,203 +1583,6 @@ fn the_chat_gets_every_skill_but_release() {
     assert_eq!(listed, found);
     for s in workshop::skill_names() {
         assert!(dir.join(s).join("SKILL.md").is_file(), "{s}");
-    }
-}
-
-#[test]
-fn settings_not_on_github_are_78() {
-    let w = full_world();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    f.answer(
-        &[&format!(
-            "runuser -u industry -- git -C {} remote get-url origin",
-            w.repo.display()
-        )],
-        0,
-        "/srv/git/settings.git\n",
-    );
-    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
-    assert!(f.ran().is_empty());
-}
-
-#[test]
-fn github_https_takes_the_ssh_github_com_forms() {
-    for remote in [
-        "git@github.com:acme/app.git",
-        "ssh://git@github.com/acme/app.git",
-        "https://github.com/acme/app.git",
-        "ssh://git@ssh.github.com:443/acme/app.git",
-        "ssh://git@ssh.github.com/acme/app.git",
-        "ssh://git@ssh.github.com:443/acme/app",
-        "ssh://git@ssh.github.com/acme/app",
-        "ssh://git@ssh.github.com:443/acme/app/",
-        "ssh://git@ssh.github.com/acme/app/",
-        "ssh://git@ssh.github.com:443/acme/app.git/",
-        "ssh://git@ssh.github.com/acme/app.git/",
-    ] {
-        assert_eq!(
-            workshop::github_https(remote).as_deref(),
-            Some("https://github.com/acme/app.git"),
-            "{remote}"
-        );
-    }
-    for remote in [
-        "https://ssh.github.com.evil.example/acme/app.git",
-        "ssh://git@ssh.github.com:22/acme/app.git",
-        "ssh://git@ssh.github.com:4434/acme/app.git",
-        "ssh://git@ssh.github.com/../app",
-        "ssh://ssh.github.com/acme/app.git",
-        "git@ssh.github.com:acme/app.git",
-        "ssh://git@ssh.github.com:443/acme",
-        "ssh://git@ssh.github.com:443/acme/app/extra",
-        "ssh://git@ssh.github.com:443//acme/app.git",
-    ] {
-        assert_eq!(workshop::github_https(remote), None, "{remote}");
-    }
-}
-
-#[test]
-fn github_https_names_the_clone_url_of_every_github_remote_form() {
-    for remote in [
-        "https://github.com/acme/app",
-        "https://github.com/acme/app/",
-        "https://github.com/acme/app.git/",
-        "https://github.com/acme/app//",
-        "git@github.com:acme/app",
-        "git@github.com:acme/app.git/",
-        "ssh://git@github.com/acme/app",
-        "ssh://git@github.com/acme/app/",
-    ] {
-        assert_eq!(
-            workshop::github_https(remote).as_deref(),
-            Some("https://github.com/acme/app.git"),
-            "{remote}"
-        );
-    }
-    // The case is kept as written, and one `.git` is stripped, not two.
-    assert_eq!(
-        workshop::github_https("https://github.com/Acme/App").as_deref(),
-        Some("https://github.com/Acme/App.git")
-    );
-    assert_eq!(
-        workshop::github_https("https://github.com/acme/app.git.git").as_deref(),
-        Some("https://github.com/acme/app.git.git")
-    );
-    for remote in [
-        "",
-        "http://github.com/acme/app.git",
-        "https://user:token@github.com/acme/app.git",
-        "https://GitHub.com/acme/app.git",
-        "https://github.com:443/acme/app.git",
-        "ssh://git@github.com:22/acme/app.git",
-        "https://gitlab.com/acme/app.git",
-        "https://ghe.example.com/acme/app.git",
-        "https://github.com.evil.example/acme/app.git",
-        "https://github.com/acme/app/tree/main",
-        "https://github.com/../app",
-        "https://github.com//acme/app.git",
-        "/srv/git/settings.git",
-    ] {
-        assert_eq!(workshop::github_https(remote), None, "{remote}");
-    }
-}
-
-/// `github_https` trims the whitespace around the remote itself, where
-/// `repo_of_url` and the settings remote of `industry github` do not.
-#[test]
-fn github_https_trims_a_padded_remote_today() {
-    for remote in [
-        " https://github.com/acme/app.git",
-        "https://github.com/acme/app.git\n",
-        "\tgit@github.com:acme/app.git \n",
-    ] {
-        assert_eq!(
-            workshop::github_https(remote).as_deref(),
-            Some("https://github.com/acme/app.git"),
-            "{remote:?}"
-        );
-    }
-}
-
-#[test]
-fn the_settings_origin_on_ssh_github_com_clones_over_https() {
-    let w = full_world();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    f.answer(
-        &[&format!(
-            "runuser -u industry -- git -C {} remote get-url origin",
-            w.repo.display()
-        )],
-        0,
-        "ssh://git@ssh.github.com:443/example-org/industry-settings.git\n",
-    );
-    run(&f, &w).unwrap();
-    let ran = f.ran();
-    let clone = &ran[position(&ran, "industry-settings.git")];
-    assert!(
-        clone.contains(
-            "https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings"
-        ),
-        "{clone}"
-    );
-}
-
-#[test]
-fn a_settings_origin_that_mimics_ssh_github_com_is_78() {
-    let w = full_world();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    f.answer(
-        &[&format!(
-            "runuser -u industry -- git -C {} remote get-url origin",
-            w.repo.display()
-        )],
-        0,
-        "https://ssh.github.com.evil.example/example-org/industry-settings.git\n",
-    );
-    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
-    assert!(f.ran().is_empty());
-}
-
-/// The clone's token is minted for the repository the setup reads back out
-/// of the clone URL it made, whatever form the settings origin was in: the
-/// code host here knows the settings repository alone.
-#[test]
-fn the_settings_token_is_minted_for_the_repository_of_each_origin_form() {
-    for origin in [
-        "https://github.com/example-org/industry-settings\n",
-        "https://github.com/example-org/industry-settings/\n",
-        "https://github.com/example-org/industry-settings.git/\n",
-        "ssh://git@github.com/example-org/industry-settings\n",
-        "ssh://git@ssh.github.com/example-org/industry-settings.git\n",
-    ] {
-        let w = full_world();
-        let f = fake();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        f.answer(
-            &[&format!(
-                "runuser -u industry -- git -C {} remote get-url origin",
-                w.repo.display()
-            )],
-            0,
-            origin,
-        );
-        run(&f, &w).unwrap_or_else(|e| panic!("{origin:?}: {e:?}"));
-        assert_eq!(f.code().sent(), 1, "{origin:?}: one mint for the clone");
-        let ran = f.ran();
-        let clone = &ran[position(&ran, "industry-settings.git")];
-        assert!(
-            clone.contains(
-                "https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings"
-            ),
-            "{origin:?}: {clone}"
-        );
     }
 }
 
@@ -2769,10 +2464,10 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    let pem = f
+    let key = f
         .input_of("/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY")
         .expect("the container's copy is handed the industry's name");
-    assert_eq!(pem.trim_end(), APP_KEY.trim_end());
+    assert_eq!(key.trim_end(), app_key_b64());
 }
 
 /// The names from before the workshop rename, and the per-role apps'
@@ -2838,73 +2533,6 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
     assert!(
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_SECRET"))
             .is_some()
-    );
-}
-
-#[test]
-fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
-    let w = full_world();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
-    // The token is minted as the App for the settings repository alone,
-    // to read its code only.
-    assert_eq!(*f.reaches.borrow(), ["app"]);
-    assert_eq!(f.code().sent(), 1, "one mint for the clone");
-    assert_eq!(f.code().sent_by(&Actor::Ours(Scope::Files)), 1);
-    // It goes to the pull's gh directory, which the clone runs with.
-    let hosts = f
-        .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")
-        .unwrap();
-    assert!(hosts.contains(APP_TOKEN));
-    let clone = f
-        .ran()
-        .into_iter()
-        .find(|l| l.contains("git clone --quiet --config credential.helper"))
-        .unwrap();
-    assert!(
-        clone.contains("with GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh:"),
-        "{clone}"
-    );
-    // pi's gh directory gets nothing from create: serve writes it with the
-    // agents' scoped token.
-    assert!(
-        f.input_of("/var/lib/industry-workshop/gh/hosts.yml")
-            .is_none(),
-        "the clone's token must not reach pi's gh"
-    );
-    assert!(
-        f.ran().iter().any(|l| l.contains(
-            "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh"
-        )),
-        "the pull's directory is made"
-    );
-}
-
-/// The app's ID is `[github] app_id` alone: without it the workshop is not
-/// made, whatever 1.0's secret holds, and no copy of the secret is handed
-/// to it.
-#[test]
-fn without_github_the_old_app_id_secret_makes_no_workshop() {
-    let mut s = all_secrets();
-    s.push(("INDUSTRY_GITHUB_APP_ID", "123456".to_owned()));
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let toml = w.repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml)
-        .unwrap()
-        .replace("[github]\napp_id = 123456\n", "");
-    assert!(!text.contains("[github]"));
-    std::fs::write(&toml, text).unwrap();
-    let f = fake();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let e = format!("{:?}", run(&f, &w).unwrap_err());
-    assert!(e.contains("industry github setup"), "{e}");
-    assert!(
-        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
-            .is_none()
     );
 }
 

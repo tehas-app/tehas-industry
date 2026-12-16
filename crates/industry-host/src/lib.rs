@@ -14,7 +14,6 @@
 //! `skill_repos_install_steps`.
 
 pub mod creds;
-pub mod github_setup;
 pub mod init;
 pub mod preflight;
 pub mod upgrade;

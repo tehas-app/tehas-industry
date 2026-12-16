@@ -47,7 +47,7 @@ impl Checkout {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
                  [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
@@ -75,9 +75,6 @@ impl Checkout {
         )
         .unwrap();
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
-        let env = secrets.join("a.env");
-        std::fs::write(&env, key_line()).unwrap();
-        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Checkout {
             root,
             repo,
@@ -127,15 +124,6 @@ impl Checkout {
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
     }
-}
-
-fn key_line() -> String {
-    use base64::Engine;
-    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-    format!(
-        "INDUSTRY_GITHUB_APP_KEY={}\n",
-        base64::engine::general_purpose::STANDARD.encode(pem)
-    )
 }
 
 /// The sha256 of the client certificate's subject public key, as the

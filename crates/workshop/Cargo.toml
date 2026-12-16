@@ -27,6 +27,9 @@ factory-api = { path = "../factory-api" }
 # shed it. Only the features those live behind.
 nix.workspace = true
 net = { path = "../net" }
+# The seam: the pages' and presses' passes over tehas's ports, with no
+# adapter behind it.
+port-site = { path = "../port-site" }
 redact = { path = "../redact" }
 wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }

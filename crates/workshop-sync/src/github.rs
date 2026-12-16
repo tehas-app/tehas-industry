@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::app::epoch_of;
-use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of, mark_of};
-pub use github_client::{agent_scope, split_repo};
+use github_client::ports::label_of;
+use port_site::{callers::WORKSHOP_SYNC, pass::blocking, targets::milestone_of};
 use queue::Mark as PullMark;
+use queue::epoch_of;
+pub use queue::split_repo;
 use queue::ticket::{self, Hold, Said};
 use queue::{BlockedLink, Held, Linked, Note, Says, held_by, last_marker, links};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
@@ -35,7 +36,7 @@ use tehas_ports::{
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
 
-use queue::ticket::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
+use queue::ticket::{EPIC, READY, RUNNING};
 
 /// How many of a ticket's newest notes the queue reads: the dispatcher
 /// reads the newest marker among an issue's last 100 comments, so the same
@@ -77,10 +78,10 @@ pub const FIELDS_HISTORY: [(HappenedKind, Window); 2] = [
 /// read. Past it the read fails, never a short queue.
 pub const OPEN_MAX: u32 = 2000;
 
-/// How old a kept read of the open tickets may be for a sync, or the
-/// milestones' pass, to take it rather than ask GitHub again (the lead's
-/// ruling 6 of slice 18): the floor between syncs and a minute more. Every
-/// write through a site of the program drops what was kept of the project.
+/// The age callers hand to [`open_work`]: the floor between syncs and a
+/// minute more, as the lead's ruling 6 of slice 18 gave the kept reads.
+/// The seam keeps nothing, so it asks nothing of a read; it stands until
+/// those callers hold sites of their own.
 pub const OPEN_REUSE: i64 = 180;
 
 /// Who the queue reads and writes as: the factory's account, whole, as the
@@ -107,22 +108,20 @@ pub fn open_bound() -> Bound {
 }
 
 /// A factory's queue on tehas's ports: the site its tickets are read
-/// through, on GitHub its kept reads of them, and whether the site knows
-/// the App's bot account (`me`).
+/// and written through, and whether the site knows the App's bot
+/// account (`me`). The seam keeps no reads: every ask is a read.
 #[derive(Clone)]
 pub struct QueueSite {
     pub site: Arc<dyn Site>,
-    pub kept: Option<KeptReads>,
     pub me: Me,
 }
 
 impl QueueSite {
     /// The queue of `site`, which knows the App's bot account already (it
     /// was given its id, or tells the factory's account its own way).
-    pub fn new(site: Arc<dyn Site>, kept: Option<KeptReads>) -> QueueSite {
+    pub fn new(site: Arc<dyn Site>) -> QueueSite {
         QueueSite {
             site,
-            kept,
             me: Me::known(),
         }
     }
@@ -172,7 +171,7 @@ pub async fn ask_me(q: &QueueSite) -> Option<String> {
     if q.me.is_known() {
         return None;
     }
-    let me = ports::blocking(&q.site, WORKSHOP_SYNC, |h| {
+    let me = blocking(&q.site, WORKSHOP_SYNC, |h| {
         h.identity(&Actor::Ours(tehas_ports::Scope::Read))?.me()
     })
     .await;
@@ -196,39 +195,28 @@ impl fmt::Debug for QueueSite {
     }
 }
 
-/// The open work of `q`'s project as the queue asks it: kept while younger
-/// than `max_age` seconds when the site keeps reads, else read now. One pass
-/// of `ports::blocking` under `WORKSHOP_SYNC`. With it, when its read began,
-/// in Unix seconds: a kept read's own time, never the time it was taken
-/// again, so what is shown from it is dated by the read.
-pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
-    let kept = q.kept.clone();
+/// The open work of `q`'s project as the queue asks it: one pass of
+/// `blocking` under `WORKSHOP_SYNC`. Nothing is kept, so every ask is a
+/// read of its own, paid for whole. With it, when its read began, in Unix
+/// seconds, so what is shown from it is dated by the read. `_max_age`
+/// stands for the callers of the kept read: it asks nothing of this one.
+pub async fn open_work(q: &QueueSite, _max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
     let asked = net::now();
-    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| match kept {
-        Some(k) => {
-            let (work, at) = k.open_work(
-                &QUEUE_ACTOR,
-                h.caller(),
-                &queue_ask(),
-                open_bound(),
-                max_age,
-            )?;
-            Ok((work, at.unwrap_or(asked)))
-        }
-        None => Ok((
+    blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        Ok((
             Arc::new(
                 h.board(&QUEUE_ACTOR)?
                     .open_work(&queue_ask(), open_bound())?,
             ),
             asked,
-        )),
+        ))
     })
     .await
 }
 
-/// A failed read in a plain clause for the log and the tab: never GitHub's
-/// words. A spent budget and an outage read as `github_client::limit`'s, so
-/// a loop's `Notice` says each once.
+/// A failed read in a plain clause for the log and the tab: never the
+/// product's words. A spent budget and an outage read as `queue`'s words,
+/// so a loop's `queue::Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
     format!("{what}: {}", outcome_clause(o, Speaker::Operator))
 }
@@ -266,10 +254,8 @@ impl Speaker {
 pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
     let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => {
-            github_client::limit::spent_named(speaker.host_s(), until.secs())
-        }
-        Outcome::Unavailable { .. } => github_client::limit::unreachable_named(host),
+        Outcome::Spent { until, .. } => queue::spent_named(speaker.host_s(), until.secs()),
+        Outcome::Unavailable { .. } => queue::unreachable_named(host),
         Outcome::SignedOut => format!("{host} no longer takes the App's token"),
         Outcome::Forbidden => format!("{host} does not allow it"),
         Outcome::NotFound => format!("{host} has no such project"),
@@ -296,23 +282,15 @@ fn is_open(item: &WorkItem) -> bool {
     item.ticket.digest.state == TicketState::Open
 }
 
-/// The labels of a set of marks, by name, as the adapter's words spell
-/// them; a mark with no word is left out.
-fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
-    marks
+/// The labels of a ticket, by name.
+pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
+    item.ticket
+        .digest
+        .marks
         .iter()
         .map(label_of)
         .filter(|l| !l.is_empty())
         .collect()
-}
-
-/// The labels of a ticket, by name.
-pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
-    labels_of_marks(&item.ticket.digest.marks)
-}
-
-fn carries(item: &WorkItem, label: &str) -> bool {
-    item.ticket.digest.marks.contains(&mark_of(label))
 }
 
 /// How many events of `kind` a ticket's history holds.
@@ -431,17 +409,11 @@ pub fn parts(epic: &WorkItem) -> Vec<u64> {
 /// poll has written it.
 fn stuck_pull(item: &WorkItem) -> Option<u64> {
     let n = number(item)?;
-    let labels = labels_of(item);
-    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
     item.changes
         .items
         .iter()
         .filter(|c| queue::issue_of(c.head.as_str()) == Some(n))
-        .find(|c| {
-            let theirs = labels_of_marks(&c.marks);
-            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            queue::mark(&issue, &pull) == PullMark::Halt
-        })
+        .find(|c| queue::mark_of(&item.ticket.digest.marks, &c.marks) == PullMark::Halt)
         .map(|c| c.no.get())
 }
 
@@ -595,10 +567,12 @@ pub fn state_live(
     if in_review {
         return State::InReview;
     }
-    if carries(item, RUNNING) && live.is_none_or(|l| l.runs(item, number)) {
+    if marks.contains(&Mark::State(tehas_ports::State::Running))
+        && live.is_none_or(|l| l.runs(item, number))
+    {
         return State::Running;
     }
-    if carries(item, PLANNING) {
+    if marks.contains(&Mark::State(tehas_ports::State::Planning)) {
         return State::Planning;
     }
     // As the dispatcher reads it, links before the mark: a link to an open
@@ -608,7 +582,7 @@ pub fn state_live(
     // The mark holds, and only a marker tehas counts says on what. Without
     // one, tehas holds the ticket all the same.
     let mut marker_says = None;
-    if carries(item, BLOCKED) {
+    if marks.contains(&Mark::Act(tehas_ports::Act::Block)) {
         match held_by(&notes(item), &item.ticket.markers, markers) {
             Held::Unnamed(why) => marker_says = Some(State::Unnamed(why)),
             // tehas holds it, and it waits on a person to mend the marker,
@@ -650,7 +624,7 @@ pub fn has_sub_issues(item: &WorkItem) -> bool {
 /// [`queue::to_label`]. A history either of whose windows may be cut
 /// is not whole.
 pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
-    let epic = mark_of(EPIC);
+    let epic = Mark::Epic;
     let events = item
         .ticket
         .history
@@ -660,7 +634,7 @@ pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
         .count();
     queue::Read {
         title: &item.ticket.digest.title,
-        labelled: carries(item, EPIC),
+        labelled: item.ticket.digest.marks.contains(&epic),
         events,
         whole: !history_cut(item),
     }
@@ -678,7 +652,7 @@ pub fn epic_to_label(item: &WorkItem) -> bool {
 /// other. A ticket being marked is an epic already, so none of its parts
 /// starts on its own in the sync that writes the mark.
 pub fn is_epic(item: &WorkItem) -> bool {
-    has_sub_issues(item) || carries(item, EPIC) || epic_to_label(item)
+    has_sub_issues(item) || item.ticket.digest.marks.contains(&Mark::Epic) || epic_to_label(item)
 }
 
 /// The queue's view of a factory's open tickets. An epic is an open ticket
@@ -760,7 +734,7 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let refreshing = mark_of(REFRESHING);
+            let refreshing = Mark::State(tehas_ports::State::Refreshing);
             let pr = i
                 .changes
                 .items
@@ -803,14 +777,13 @@ pub fn refreshes_asked(view: &mut View, items: &[WorkItem], asked: &BTreeSet<u64
 /// changes' say ([`PullMark::Wip`]): for the overlap hold, which `state`
 /// alone misses on a ticket in review.
 fn cycle_works(item: &WorkItem) -> bool {
-    let labels = labels_of(item);
-    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    carries(item, RUNNING)
-        || item.changes.items.iter().any(|c| {
-            let theirs = labels_of_marks(&c.marks);
-            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            queue::mark(&issue, &pull) == PullMark::Wip
-        })
+    let marks = &item.ticket.digest.marks;
+    marks.contains(&Mark::State(tehas_ports::State::Running))
+        || item
+            .changes
+            .items
+            .iter()
+            .any(|c| queue::mark_of(marks, &c.marks) == PullMark::Wip)
 }
 
 /// The open target a ticket is in: its title, due time and the milestone
@@ -863,7 +836,7 @@ fn hand_release(item: &WorkItem) -> Option<queue::milestone::Version> {
     Some(queue::milestone::hand_rank(
         &t.title,
         t.due.map(|d| d.secs()),
-        ports::milestone_of(&t.id)?,
+        milestone_of(&t.id)?,
     ))
 }
 
@@ -1023,9 +996,9 @@ pub struct SyncReport {
     pub unread: BTreeMap<u64, Outcome>,
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
-    /// When the read of `work` began, in Unix seconds: a kept read's own
-    /// time when the sync took one, so the queue's `generatedAt` and `age`
-    /// are the read's, not the sync's.
+    /// When the read of `work` began, in Unix seconds: the time of the
+    /// read, so the queue's `generatedAt` and `age` are the read's, not
+    /// the sync's.
     pub read_at: i64,
 }
 
@@ -1250,7 +1223,7 @@ pub(crate) fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, 
                 .digest
                 .target
                 .as_ref()
-                .and_then(|t| ports::milestone_of(&t.id)),
+                .and_then(|t| milestone_of(&t.id)),
             parts: parts(item),
         });
     }
@@ -1313,7 +1286,7 @@ pub async fn pull_files(
         return Ok(BTreeMap::new());
     }
     let bound = Bound::new(FILES_MAX).unwrap_or(tehas_ports::ALL_MAX);
-    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+    blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let paths = |files: Vec<tehas_ports::ChangedFile>| -> Vec<String> {
             files
                 .into_iter()
@@ -1444,9 +1417,9 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
         return Vec::new();
     }
     let all = numbers.clone();
-    let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+    let got = blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
-        let epic = mark_of(EPIC);
+        let epic = Mark::Epic;
         // The one mark this pass writes is made sure of first (Decided
         // 127), never the project's whole set; a mark that cannot be made
         // sure of is still put on, and its own answer says what failed.
@@ -1480,7 +1453,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 /// `epic` on each open ticket whose title marks it an epic (`queue::epic`).
 /// `factory_status` is read first: when it cannot be read, nothing changes.
 /// The open tickets are read through the board as the factory's account,
-/// taking a read kept at most [`OPEN_REUSE`] seconds; a ticket that did not
+/// on the seam's pass, which keeps nothing; a ticket that did not
 /// read is left out of the view alone, never read as closed, and a marker
 /// naming it still holds; while one does not read, every ticket that names
 /// a path is held ([`unread_holds`]) and the order is never cleared. The

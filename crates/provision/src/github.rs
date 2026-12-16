@@ -10,9 +10,6 @@
 //! `gh` is signed in with, or as a stranger when it has none. Every token
 //! goes in a request's header alone, never on a command line (AGENTS.md
 //! rule 5).
-//!
-//! The App's own setup (its installation on an owner, its login) is
-//! github-client's App setup (`github_client::app`), not a port.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,11 +18,11 @@ use std::time::Duration;
 
 use github_client::ports::{self, Handles};
 use tehas_ports::{
-    Actor, Caller, CodeHost, CommitId, Facts, FileName, Got, Outcome, ProjectName, Release,
-    Scope as PortScope, Secret, Site, TagName, Unread,
+    Actor, Caller, CodeHost, CommitId, Facts, FileName, Got, Outcome, Release, Scope as PortScope,
+    Secret, Site, TagName, Unread,
 };
 
-pub use github_client::app::{App, Scope};
+pub use github_client::app::App;
 pub use github_client::ports::Reach;
 
 use crate::create::Runner;
@@ -120,116 +117,6 @@ pub fn stranger_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Got<Facts
 /// Any other answer, or none, counts as private.
 pub fn is_public<R: Runner + ?Sized>(r: &R, repo: &str) -> bool {
     stranger_facts(r, repo).is_ok_and(|got| got.is_ok_and(|f| f.public))
-}
-
-/// The installation of the App on `repo`'s owner (`owner/name`), or
-/// that it has none. Asked every time: a host command makes one token and
-/// exits, so nothing is kept to go stale.
-pub fn installation<R: Runner + ?Sized>(
-    r: &R,
-    a: &App,
-    repo: &str,
-) -> Result<github_client::app::Installation, String> {
-    github_client::app::installation(&r.github_api(), AGENT, a, repo)
-}
-
-/// The login the App acts under, `<slug>[bot]`: the App's setup, asked
-/// through the runner (`Runner::app_login`), so a test answers it.
-pub fn login<R: Runner + ?Sized>(r: &R, a: &App) -> Result<String, String> {
-    r.app_login(a)
-}
-
-/// The ports' scope of a 1.x scope's permissions: code read is `Files`,
-/// an agent's is `Agent`, none is `Full`. Any other is no scope this
-/// program mints: refused before any request (rule 2).
-fn port_scope(scope: Option<&Scope>) -> Result<PortScope, String> {
-    let Some(scope) = scope else {
-        return Ok(PortScope::Full);
-    };
-    if scope.permissions == Scope::read(&[]).permissions {
-        Ok(PortScope::Files)
-    } else if scope.permissions == Scope::agents(&[]).permissions {
-        Ok(PortScope::Agent)
-    } else {
-        Err("a token of permissions industry does not mint".to_owned())
-    }
-}
-
-/// A token of the App's installation on `repo` (`owner/name`): to clone the
-/// settings with, or for a host agent. Over `repo` alone, or over the
-/// repositories `scope` names (of `repo`'s owner, `repo` among them), with
-/// `scope`'s permissions, every permission of the installation when none.
-/// The mint is counted under `caller`, the program that spends it.
-/// GitHub decodes the App's JSON Web Token only under `Bearer`, so this
-/// asks through github-client, never `gh`.
-pub fn mint<R: Runner + ?Sized>(
-    r: &R,
-    a: &App,
-    repo: &str,
-    scope: Option<&Scope>,
-    caller: Caller,
-) -> Result<String, String> {
-    let what = format!("a token of the app's installation on {repo}");
-    let ports_scope = port_scope(scope).map_err(|e| format!("{what}: {e}"))?;
-    let owner = repo.split_once('/').map(|(o, _)| o).unwrap_or_default();
-    let over: Vec<ProjectName> = scope
-        .map(|s| s.repositories.as_slice())
-        .unwrap_or_default()
-        .iter()
-        .map(|n| ProjectName::new(format!("{owner}/{n}")))
-        .collect();
-    // A set of the one repository is the site's own: its token covers it.
-    let alone = over.is_empty() || over.iter().all(|p| p.as_str() == repo);
-    let token = pass_of(r, repo, Reach::App(a.clone()), caller, &what, move |h| {
-        let mut id = h.identity(&Actor::Ours(ports_scope))?;
-        if alone {
-            id.token(ports_scope)
-        } else {
-            id.token_over(ports_scope, &over)
-        }
-    })?;
-    Ok(token.secret.expose().to_owned())
-}
-
-/// A token of the App's installation on `repo` (`owner/name`) that reads
-/// its code and nothing else, over that repository alone, for a host
-/// command.
-pub fn mint_read<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<String, String> {
-    let name = repo.split_once('/').map(|(_, n)| n).unwrap_or_default();
-    mint(
-        r,
-        a,
-        repo,
-        Some(&Scope::read(&[name.to_owned()])),
-        ports::HOST,
-    )
-}
-
-/// Make every label of tehas's table on the factory's repository `repo`
-/// as the App `a`, and read the repository's marks back through the same
-/// port: Ok when the read holds every row of the table. The read back
-/// checks the names of the rows, a name compared ignoring ASCII case as
-/// the site compares them: a repository that spells a row differently
-/// passes `prepare`, which keeps the case the project's label has, and
-/// `prepare` puts right its colour and text where they differ, which the
-/// read does not look at. The table is the vendored
-/// tehas copy, and the check is the port's own read. Err: a named cause
-/// that says labels, names the repository and gives the why, the port's
-/// own when the write failed and the labels it lacks when the read does
-/// not hold a row. `prepare` makes or puts back only what differs, so a
-/// second run on a repository that has them sends nothing. Called only
-/// inside provision, on the create and the upgrade of an upstream
-/// factory.
-pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<(), String> {
-    let what = format!("the labels of {repo}");
-    let missing = pass(r, repo, Reach::App(a.clone()), &what, ports::prepare_labels)?;
-    if missing.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "{what}: the read of the repository's labels holds no {}",
-        missing.join(", ")
-    ))
 }
 
 /// How long `gh auth token` may take to say this machine's token.

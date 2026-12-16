@@ -432,7 +432,7 @@ pub fn queue_item(
     let mut board = site
         .board(
             &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_SYNC,
+            port_site::callers::WORKSHOP_SYNC,
         )
         .unwrap();
     board.work_item(&world.key(n), &workshop_sync::github::queue_ask())
@@ -478,7 +478,7 @@ pub fn issues_of_pages(pages: &[serde_json::Value]) -> Vec<serde_json::Value> {
 }
 
 /// A World holding `issues`, 1.x reads, and the queue site over it, as the
-/// sync reads a factory: tehas's fake site, with no kept reads.
+/// sync reads a factory: tehas's fake site, which keeps nothing.
 pub fn queue_of(
     issues: &[serde_json::Value],
 ) -> (workshop_sync::github::QueueSite, tehas_ports::fake::World) {
@@ -488,7 +488,7 @@ pub fn queue_of(
     }
     let site: std::sync::Arc<dyn tehas_ports::Site> =
         std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world));
-    (workshop_sync::github::QueueSite::new(site, None), world)
+    (workshop_sync::github::QueueSite::new(site), world)
 }
 
 /// The nodes of a 1.x closed-issues read, as the achievements read gives

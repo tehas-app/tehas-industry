@@ -1,0 +1,29 @@
+# RipHub allowlist, tehas-industry: what may still say GitHub at the final.
+# A gate file held by the PM (plan section 1); a change is an ask, never part
+# of a unit. One glob per line; `*` crosses `/`; a glob ending in `/` is the
+# folder. The comment after ` # ` names the plan's category, 1 to 6.
+# Built 2026-12-14 from the tree at the clone's head. Paths left out on
+# purpose are in QUESTIONS.md. Categories 3 and 4 have no file of their own
+# here: the default plugin entry and the vetted list come with vendor/tehas.
+
+# 1. The .github folder
+.github/ # 1
+
+# 2. Release tooling
+scripts/pack-release.sh # 2
+scripts/pack-release_test.sh # 2
+
+# 5. The loaders' tables of old names
+crates/settings/src/rewrite.rs # 5
+
+# 6. History
+CHANGELOG.md # 6 changelog
+docs/plans/ # 6 dated plans and their log
+docs/specs/2* # 6 dated specs
+docs/handover/ # 6 dated
+docs/drafts/ # 6 dated
+Cargo.lock # 6 lock file
+api/versions.lock # 6 lock file
+vendor/ # 6 the vendored tehas tree as pulled
+api/surface-2.0.txt # 6 earlier surface
+api/surface-2.1.txt # 6 earlier surface

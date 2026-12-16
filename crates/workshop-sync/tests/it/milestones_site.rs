@@ -541,7 +541,7 @@ impl Repo {
     /// queue and a person's press alike over this World.
     pub fn sites(&self) -> Sites {
         Sites {
-            queue: QueueSite::new(Arc::clone(&self.site), None),
+            queue: QueueSite::new(Arc::clone(&self.site)),
             person: Some(Arc::clone(&self.site)),
         }
     }
@@ -665,7 +665,7 @@ impl Repo {
         }
         let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
         self.ticket_with(n, title, m, None, |mut t| {
-            t = t.mark(github_client::ports::mark_of(queue::ticket::EPIC));
+            t = t.mark(Mark::Epic);
             for p in parts {
                 t = t.part(key(*p));
             }

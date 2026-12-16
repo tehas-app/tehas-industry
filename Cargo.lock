@@ -1616,6 +1616,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60f6ce597ecdcc9a098e7fddacb1065093a3d66446fa16c675e7e71d1b5c28e6"
 
 [[package]]
+name = "port-site"
+version = "0.1.0"
+dependencies = [
+ "tehas-ports",
+ "tokio",
+]
+
+[[package]]
 name = "postscript"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2814,6 +2822,7 @@ dependencies = [
  "net",
  "nix",
  "pdf-extract",
+ "port-site",
  "queue",
  "quick-xml",
  "redact",
@@ -2877,6 +2886,7 @@ dependencies = [
  "mcp",
  "model-client",
  "net",
+ "port-site",
  "queue",
  "redact",
  "rusqlite",
