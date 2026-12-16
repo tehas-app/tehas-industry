@@ -405,9 +405,9 @@ enum Args {
     Loop {
         repo: PathBuf,
         state: PathBuf,
-        /// Industry's secrets, for the App that reads the factories' pull
-        /// requests awaiting review. None: a factory with a `wip` starts
-        /// nothing new.
+        /// Industry's secrets. The reader of the factories' pull requests
+        /// awaiting review is made only when these are present. None: a
+        /// factory with a `wip` starts nothing new.
         secrets: Option<PathBuf>,
         once: bool,
     },
@@ -2595,31 +2595,17 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
-/// The reader of the factories' pull requests, as the App, from industry's
-/// shared secrets in `secrets`, and `settings`. Each factory's site is the
-/// adapter's GitHub site of its repository, built on `program`: the host
-/// programs' ledger in industry's shared state root, the program's notices
-/// and its one store of the factory's tokens. The settings hold no id of
-/// the App's bot account, and the read decides by the author's login, so
-/// none is given.
-fn reviews_reader(
-    settings: &Settings,
-    secrets: &Path,
-    repo: &Path,
-    program: &Arc<github_client::ports::Program>,
-) -> Result<industry_loop::Reader, String> {
-    let shared = provision::create::shared_tokens(secrets, repo)?;
-    let id = settings::app_id(settings)?;
-    let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
-    let sites = Arc::clone(program);
+/// The reader of the factories' pull requests awaiting review. Each
+/// factory's site is the seam's site of its repository, from the rows file
+/// that names the repositories with a host. The settings hold no id of the
+/// App's bot account, and the read decides by the author's login, so none
+/// is given.
+fn reviews_reader() -> Result<industry_loop::Reader, String> {
+    let sites = port_site::sites::Sites::open()?;
     Ok(industry_loop::Reader::new(industry_loop::Wiring {
-        site_of: Box::new(move |repo: &str| {
-            sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
-        }),
-        tokens: program.tokens(),
-        caller: github_client::ports::LOOP,
-        bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
-        overrun: github_client::ports::LEDGER_WAIT,
+        site_of: Box::new(move |repo: &str| sites.site(repo)),
+        caller: port_site::callers::LOOP,
+        bridge: Arc::new(|pass| Box::pin(port_site::pass::off_runtime(pass))),
     }))
 }
 
@@ -2688,18 +2674,13 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         industry_loop::State::default()
     });
 
-    // The App that reads the factories' pull requests awaiting review, for
+    // The reader of the factories' pull requests awaiting review, for
     // their `wip`. Made once, and kept with what it holds across failed
-    // reads. systemd gives the unit its credentials once, at start, so a
-    // changed secret is taken by the restart `industry secrets set` does
-    // (`host::creds::readers`); until the App can be made, it is tried
-    // again each turn from the same files, with no network.
+    // reads. The seam reads the rows file again on every attempt, so a
+    // factory added later is found; until the reader can be made, it is
+    // tried again each turn, with no network.
     let mut reader: Result<industry_loop::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
-    // What every GitHub site of this program shares: the host programs'
-    // ledger in industry's shared state root, its notices, and the
-    // factory's tokens, kept across readers.
-    let program = Arc::new(github_client::ports::Program::new(state_root(state)));
 
     // The settings of the last turn that set limits, for the factories a
     // later turn refuses, and the refusals said, so each is said once.
@@ -2770,11 +2751,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             memory.cpus = cpus;
         }
         if reader.is_err()
-            && let Some(dir) = secrets
+            && secrets.is_some()
             && (current.factories.values().any(|f| f.wip.is_some())
                 || !memory.managed_names().is_empty())
         {
-            reader = reviews_reader(current, dir, repo, &program);
+            reader = reviews_reader();
         }
         let refresh = memory.managed_names();
         let busy = memory.busy_issues();
