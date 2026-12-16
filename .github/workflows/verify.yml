@@ -4,12 +4,12 @@
 # scripts/verify.sh --changed: the tests of the packages its change touches
 # and of what depends on them, stopping at the first failure. A batch's pull
 # request (a head branch under train/) and every push get the whole gate,
-# and release.yml runs it again before it builds a release. The one secret it may use is
-# GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
-# a run without it checks addresses only and says so. The tests open the
-# *.test.html pages in a headless Chrome, run the pages' scripts' tests in
-# Node, and check those scripts with TypeScript's native tsc; a step here
-# installs each.
+# and release.yml runs it again before it builds a release. The one secret
+# it may use is GENERIC_NAMES, the private list of names for
+# scripts/check-generic.sh; a run without it checks addresses only and says
+# so. The tests open the *.test.html pages in a headless Chrome, run the
+# pages' scripts' tests in Node, and check those scripts with TypeScript's
+# native tsc; a step here installs each.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
