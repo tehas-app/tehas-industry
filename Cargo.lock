@@ -2934,6 +2934,7 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "bytes",
+ "factory-api",
  "flate2",
  "github-client",
  "http-body-util",

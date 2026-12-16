@@ -559,6 +559,10 @@ const REQUIRED: [&str; 2] = ["factory.toml", "instance.env"];
 /// factory gets unless it has its own.
 pub const MODELS: &str = "models.json";
 
+/// `industry.toml` itself, named by the settings repository alone (R1,
+/// settings-files): everyone else takes the file's name from here.
+pub const INDUSTRY_FILE: &str = "industry.toml";
+
 /// `factories/<name>/factory.toml`, as the settings repository names it.
 pub fn factory_file(name: &str) -> String {
     format!("factories/{name}/factory.toml")
