@@ -263,26 +263,21 @@ fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Previ
 }
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, the
-/// site of each factory's tickets (tehas's ports), the people signed in to
-/// those sites, the tickets read lately, and the reads on their way, one
-/// lock per ticket so two callers never read it at once.
+/// site of each factory's tickets (tehas's ports), the tickets read lately,
+/// and the reads on their way, one lock per ticket so two callers never
+/// read it at once.
 struct Tickets {
     sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-    /// Where a person's user token is held for their presses; None where
-    /// the sites hold their people themselves (a test's fake).
-    people: Option<github_client::ports::People>,
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
 
-/// The sites people sign in through, by the web origin that starts the
-/// sign-in, and the people they hold, whose user tokens the ticket pages
-/// press with.
-struct SignInSites {
-    sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-    people: github_client::ports::People,
-}
+/// What both sign-in routes answer while the sign-in is cut (I-P15a): the
+/// link and the code exchange come back with a host that can take a
+/// person's token (I-P15b).
+pub const SIGN_IN_NOT_SERVED: &str =
+    "the workshop does not serve the sign-in yet, so no one can sign in.";
 
 /// How old an issue read may be for what it is read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -423,10 +418,6 @@ pub struct App {
     view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
-    /// The site a person signs in through on each web origin that starts a
-    /// GitHub sign-in (the landing site's and the chat's), each with its
-    /// own callback (I4 slice 20a), and where their user token is held.
-    sign_in_sites: OnceLock<SignInSites>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
@@ -2196,7 +2187,6 @@ impl App {
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
             tickets: OnceLock::new(),
-            sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             images: OnceLock::new(),
@@ -2209,17 +2199,14 @@ impl App {
     }
 
     /// The factories whose ticket pages this serves, each one's site to read
-    /// and write its tickets through (factories without one serve no ticket
-    /// page), and where people's tokens are held for those sites.
+    /// its tickets through (factories without one serve no ticket page).
     pub fn keep_tickets(
         &self,
         setups: Vec<TicketSetup>,
         sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-        people: Option<github_client::ports::People>,
     ) {
         let _ = self.tickets.set(Tickets {
             sites,
-            people,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
             reading: Mutex::new(BTreeMap::new()),
@@ -2544,15 +2531,11 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// The key `person`'s user token is held under for a press through
-    /// the ticket pages' sites, held there now, as a ticket's press holds
-    /// it (`send_press`).
+    /// The key `person`'s presses would be held under. The holder is cut
+    /// with the sign-in (I-P15a): a press says it is not served before
+    /// this key reaches a site.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
-        let key = ticket_port::person_key(&person.login);
-        if let Some(people) = self.tickets.get().and_then(|t| t.people.as_ref()) {
-            people.hold(&key, &person.login, person.token());
-        }
-        key
+        ticket_port::person_key(&person.login)
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -2610,8 +2593,8 @@ impl App {
     }
 
     /// From now on a person files Obeya's debug output in `report::REPO`
-    /// through `site`, as themselves, with the people of the ticket pages'
-    /// sites (`keep_tickets`).
+    /// through `site`. The filing waits on a person's credential
+    /// (`ticket_acts`), as every press does.
     pub fn keep_report_site(&self, site: Arc<dyn tehas_ports::Site>) {
         let _ = self.report_site.set(site);
     }
@@ -2619,17 +2602,6 @@ impl App {
     /// From now on nothing is served without a GitHub sign-in.
     pub fn sign_in_with(&self, auth: Arc<Auth>) {
         let _ = self.auth.set(SignedIn { auth });
-    }
-
-    /// From now on a person signs in on each web origin of `sites` through
-    /// its site, and their user token is held in `people` (I4 slice 20a). An
-    /// origin with none answers its sign-in with 503.
-    pub fn sign_in_sites(
-        &self,
-        sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-        people: github_client::ports::People,
-    ) {
-        let _ = self.sign_in_sites.set(SignInSites { sites, people });
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -2736,86 +2708,31 @@ impl App {
         annex_view::answer(views, annex, &annex_view::Ask::of(req), &ancestors)
     }
 
-    /// The site a person signs in through on `origin`, and the people it
-    /// holds.
-    fn sign_in_site(
-        &self,
-        origin: &str,
-    ) -> Result<(Arc<dyn tehas_ports::Site>, &github_client::ports::People), String> {
-        let s = self
-            .sign_in_sites
-            .get()
-            .ok_or_else(|| "no one signs in here".to_owned())?;
-        let site = s
-            .sites
-            .get(origin)
-            .cloned()
-            .ok_or_else(|| format!("no one signs in on {origin}"))?;
-        Ok((site, &s.people))
-    }
-
-    /// GitHub's sign-in for someone on `here`, back to `back`: the link is
-    /// the identity port's, for `here`'s callback, made in a pass of its
-    /// sign-in site (no request).
+    /// GitHub's sign-in for someone on `here`, back to `back`: the sign-in
+    /// is cut (I-P15a), so nothing starts and no one is sent to GitHub.
+    /// The link comes back with a host that can take a person's token
+    /// (`SIGN_IN_NOT_SERVED`).
     async fn start_sign_in(
         &self,
-        auth: &Arc<Auth>,
-        here: &str,
-        back: &str,
+        _auth: &Arc<Auth>,
+        _here: &str,
+        _back: &str,
     ) -> Result<auth::Started, String> {
-        let (site, _) = self.sign_in_site(here)?;
-        let (auth, here, back, at) = (Arc::clone(auth), here.to_owned(), back.to_owned(), now());
-        let started = github_client::ports::blocking(
-            &site,
-            github_client::ports::WORKSHOP_SIGN_IN,
-            move |h| {
-                let id = h.identity(&tehas_ports::Actor::Anonymous)?;
-                Ok(auth.start(&here, &back, at, |state| {
-                    id.sign_in_link(&tehas_ports::SignInState::new(state))
-                        .map(|l| l.as_str().to_owned())
-                        .map_err(|o| {
-                            format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o))
-                        })
-                }))
-            },
-        )
-        .await;
-        started.map_err(|o| format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o)))?
+        Err(SIGN_IN_NOT_SERVED.to_owned())
     }
 
-    /// GitHub's answer on `here`: the state checked by the sign-in, then
-    /// the code traded for the person through the identity port, their
-    /// session opened, and their user token held under their key for the
-    /// ticket pages' presses. Returns the session id and the path back.
+    /// GitHub's answer on `here`: the sign-in is cut (I-P15a), so no code
+    /// is traded and no session opens. The exchange comes back with a host
+    /// that can take a person's token (`SIGN_IN_NOT_SERVED`).
     async fn finish_sign_in(
         &self,
-        auth: &Arc<Auth>,
-        here: &str,
-        code: &str,
-        state: &str,
-        cookie: Option<&str>,
+        _auth: &Arc<Auth>,
+        _here: &str,
+        _code: &str,
+        _state: &str,
+        _cookie: Option<&str>,
     ) -> Result<(String, String), String> {
-        let finished = auth.finish(here, code, state, cookie, now())?;
-        let (site, people) = self.sign_in_site(here)?;
-        let code = tehas_ports::SignInCode::new(finished.code);
-        let got = github_client::ports::blocking(
-            &site,
-            github_client::ports::WORKSHOP_SIGN_IN,
-            move |h| h.identity(&tehas_ports::Actor::Anonymous)?.signed_in(&code),
-        )
-        .await;
-        let (account, secret) = got.map_err(|o| match o {
-            tehas_ports::Outcome::Refused(_) => "GitHub refused the sign-in".to_owned(),
-            other => format!("GitHub's sign-in did not finish: {}", sign_in_said(&other)),
-        })?;
-        let login = account.login.as_str().to_owned();
-        if !queue::login::is_login(&login) {
-            return Err("GitHub's answer of who signed in has no login".to_owned());
-        }
-        people.hold(&ticket_port::person_key(&login), &login, secret.expose());
-        let person = auth::Person::new(login, secret.expose().to_owned());
-        let id = auth.open_session(person, now())?;
-        Ok((id, finished.path))
+        Err(SIGN_IN_NOT_SERVED.to_owned())
     }
 
     /// The program whose origin `origin` is, of those this run serves.
@@ -5324,9 +5241,6 @@ impl App {
         let login = person.login.as_str();
         let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
         let key = ticket_port::person_key(login);
-        if let Some(people) = &t.people {
-            people.hold(&key, login, person.token());
-        }
         let _ = ticket_port::press(&site, key, n, step).await;
         Err(refuse(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -6562,22 +6476,6 @@ pub fn plain_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
         && !path.split('/').any(|seg| seg == "." || seg == "..")
-}
-
-/// What a sign-in says of an outcome of tehas's identity port, in our
-/// words: a page or a log line never shows the port's own value.
-fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_ports::Outcome;
-    match o {
-        Outcome::Refused(_) => "GitHub refused it",
-        Outcome::Forbidden => "GitHub does not allow it",
-        Outcome::NotFound => "GitHub does not know this sign-in",
-        Outcome::SignedOut => "GitHub no longer takes the credential",
-        Outcome::Spent { .. } => "GitHub's budget for it is spent for now; try again later",
-        Outcome::Unavailable { .. } => "GitHub could not be reached; try again in a minute",
-        Outcome::Conflict(_) => "it changed meanwhile; try again",
-        Outcome::Unread(_) => "GitHub's answer could not be read",
-    }
 }
 
 #[cfg(test)]
