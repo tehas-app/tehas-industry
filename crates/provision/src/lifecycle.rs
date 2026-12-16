@@ -698,7 +698,8 @@ pub fn create_factory<R: Runner>(
 /// checked into a folder of the run's own. The pushes after the bump take
 /// the Apps and the bytes and download no more
 /// (tehas-app/tehas-industry#2664). The folder and the guard that removes
-/// it are the run's, and go with it whatever the upgrade did next.
+/// it are the run's, and go with it whatever the upgrade did next. The
+/// release fetch is cut with the reader: the folder stands empty.
 struct PreBump {
     /// The guard that removes the release folder; its path is inside it.
     _work: Option<create::Scratch>,
@@ -706,7 +707,7 @@ struct PreBump {
     /// it; `None` when nothing of the release runs.
     dir: Option<std::path::PathBuf>,
     apps: create::FactoryApp,
-    /// The tokens the pushes and the fetch read.
+    /// The tokens the pushes read.
     tokens: String,
 }
 
@@ -902,7 +903,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // did. The pushes take the Apps and the bytes from the
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
-    // nothing to read or fetch.
+    // nothing to read or fetch. The release fetch is cut with the
+    // reader: a run whose root step needs a release refuses below.
     let pre = if !target.no_drain
         && matches!(
             &settings.backend,
@@ -916,40 +918,18 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
         // words open the adapter upstream.
+        // The reader that fetched this step's release before the bump
+        // is cut, so a run whose root step is due refuses here.
         let (work, dir) = if runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
             || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
         {
-            let release_repo = match &settings.backend {
-                settings::Backend::Incus {
-                    source: settings::Source::Release { repo },
-                    ..
-                } => repo,
-                _ => unreachable!("the match above names the release source"),
-            };
-            let guard = create::Scratch::new(name)
-                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
-            let made = guard.0.join(create::RELEASE_FOLDER);
-            std::fs::create_dir(&made)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
-            // Read-only, and with no credential for a public repository:
-            // the release is only downloaded, by industry's own App, and
-            // its login is not asked: the fetch reads, it does not mint.
-            let id = settings::app_id(settings).map_err(Stop::Settings)?;
-            let key = settings::app_key(&all).map_err(Stop::Settings)?;
-            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-            let reach = crate::github::Reach::App(app);
-            create::fetch_release(
-                runner,
-                release_repo,
-                tag.unwrap_or(&f.tag),
-                &made,
-                &reach,
-                say,
-            )
-            .map_err(Stop::Failed)?;
-            (Some(guard), Some(made))
+            return Err(Stop::Failed(format!(
+                "the release {} is not on this host, and the reader that fetches a \
+                 release is not served yet",
+                tag.unwrap_or(&f.tag)
+            )));
         } else {
             (None, None)
         };

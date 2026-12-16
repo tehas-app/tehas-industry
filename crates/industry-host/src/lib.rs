@@ -10,8 +10,7 @@
 //! (`run`, `Stop`, `Report`, `check`, `read`): the secrets, the GitHub
 //! setup, init, the preflight and the upgrade. Where two private modules
 //! share a word, the root spelling carries the module's word:
-//! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and
-//! `skill_repos_install_steps`.
+//! `check_run`, `settings_phase_run` and `bootstrap_install_steps`.
 
 pub mod creds;
 pub mod init;
@@ -20,7 +19,6 @@ pub mod upgrade;
 
 mod bootstrap;
 mod check;
-mod front;
 mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
@@ -35,16 +33,12 @@ pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
-pub use front::{Pin, dir, install, parse, pinned};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
 pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
-pub use skill_repos::{
-    Fetched, clashes, fetch, install_steps as skill_repos_install_steps, installed, pending,
-    resolve, skills_dir, skills_in,
-};
+pub use skill_repos::{installed, pending};
 
 use std::io;
 use std::path::Path;
