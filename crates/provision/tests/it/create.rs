@@ -3329,7 +3329,9 @@ fn an_industry_without_github_creates_nothing() {
     s.github = None;
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    // The refusal names the settings repository, the one place the app's
+    // ID is added now that no command writes it.
+    assert!(e.contains("settings repository"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
@@ -3346,7 +3348,9 @@ fn without_github_the_old_app_id_secret_creates_nothing() {
     s.github = None;
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    // The refusal names the settings repository, the one place the app's
+    // ID is added now that no command writes it.
+    assert!(e.contains("settings repository"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 

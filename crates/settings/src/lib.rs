@@ -1274,10 +1274,10 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 }
 
 /// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; add it in the settings repository and let the merge reach this host";
 
 /// The ID of the app industry acts as: `[github] app_id`, else
 /// [`NO_GITHUB`]. The one place every command and part gets the ID.
@@ -4308,7 +4308,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
-        // made with `industry github setup` waits for the pull request that
+        // without an app waits for the pull request that
         // adds `[github]`, and each command that acts as the app asks for
         // it by [`app_id`].
         notes.push(NO_GITHUB_NOTE.to_owned());
