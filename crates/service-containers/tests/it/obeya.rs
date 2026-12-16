@@ -45,8 +45,9 @@ const ADDRESS: &str = "192.0.2.252";
 /// industry names no Obeya release, so any tag whose declaration fits runs,
 /// and the fixtures' key has no secret half left to sign another tag with.
 const TAG: &str = "v1.1.0-beta.1";
-/// The APIs industry serves, as `api/versions.toml` holds them today; main.rs
-/// passes in `industry::SERVED_APIS`.
+/// The APIs industry v2.1.0 served, as `api/versions.toml` held them at that
+/// tag, which the fixtures' misfit is made against; main.rs passes in
+/// `industry::SERVED_APIS`.
 const SERVED: &[(&str, &str)] = &[
     ("obeya", "2.0"),
     ("view-list", "2.0"),
