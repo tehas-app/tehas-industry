@@ -19,8 +19,7 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
 use crate::support::{
-    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, made_up_sign_ins, padded,
-    seconds_now,
+    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, padded, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -1303,15 +1302,15 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
     (s, auth, format!("industry_session={id}"))
 }
 
-/// With no watched factory there is no sign-in site: a GitHub sign-in on the
-/// landing site answers 503, naming why, and sends no one to GitHub (I4
-/// slice 20a; 1.x signed in with no factory).
+/// A GitHub sign-in is not served here (I-P15a): the landing site answers
+/// its sign-in with 503, in our words, and sends no one to GitHub. The
+/// sign-in's own laws leave with the feature and come back with it.
 #[tokio::test]
 async fn with_no_sign_in_site_a_sign_in_answers_503() {
     let (s, _auth, _) = signed_server().await;
     let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
     assert_eq!(status, 503, "{body}");
-    assert!(body.contains("no one signs in here"), "{body}");
+    assert!(body.contains("does not serve the sign-in"), "{body}");
     assert!(headers.get("location").is_none());
 }
 
@@ -2149,74 +2148,9 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
 
-/// The landing site's `/auth/signin`: the state GitHub is sent, and the
-/// nonce cookie as the browser sends it back.
-async fn sign_in_started(s: &Server) -> (String, String) {
-    let (status, headers, body) = raw(s, "GET", "/auth/signin?back=%2F", &[], None).await;
-    assert_eq!(status, 303, "{body}");
-    let to = headers["location"].to_str().unwrap();
-    let state = to
-        .split("state=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap();
-    let nonce = headers["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
-    (state.to_owned(), nonce.to_owned())
-}
-
-/// As serve hands the sign-in sites over with no factory: none for any
-/// origin. The workshop still serves, and the sign-in answers 503 in our
-/// words, never a redirect to GitHub.
-#[tokio::test]
-async fn with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin() {
-    let (s, _, _) = signed_server().await;
-    s.app
-        .sign_in_sites(BTreeMap::new(), github_client::ports::People::new());
-    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
-    assert_eq!(status, 503, "{body}");
-    assert!(
-        body.contains(&format!("no one signs in on http://{LANDING}")),
-        "{body}"
-    );
-    assert!(headers.get("location").is_none());
-}
-
-/// A sign-in GitHub could not finish says why in our words: the 400's body
-/// never shows the port's own value.
-#[tokio::test]
-async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
-    let (s, _, _) = signed_server().await;
-    // The made-up sign-in site, its token exchange pointed at a closed
-    // port: the code's trade reaches no one and the callback cannot
-    // finish. The dirs must outlive the test.
-    let origin = format!("http://{LANDING}");
-    let (sites, people, _dirs) = made_up_sign_ins(&[&origin]);
-    s.app.sign_in_sites(sites, people);
-    let (state, nonce) = sign_in_started(&s).await;
-    let (status, _, body) = raw(
-        &s,
-        "GET",
-        &format!("/auth/callback?code=good&state={state}"),
-        &[("cookie", nonce.as_str())],
-        None,
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(
-        body.contains("did not finish: GitHub could not be reached"),
-        "{body}"
-    );
-    for debug in ["Unavailable", "Passing", "Unreachable", "Sent::", "sent:"] {
-        assert!(!body.contains(debug), "{debug} in {body}");
-    }
-}
+// The sign-in's own tests left with the feature (I-P15a): the link, the
+// code's trade and the held token come back with the credential host, and
+// their laws come back with them.
 
 // --- The shell's routes (#2098) ----------------------------------------------
 

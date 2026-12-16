@@ -492,7 +492,6 @@ async fn server_read(
             (MANAGED.to_owned(), fake.site.site()),
             (LABELS.to_owned(), fake.site.site()),
         ]),
-        None,
     );
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());

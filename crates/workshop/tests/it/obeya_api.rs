@@ -82,7 +82,6 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
                     .person(workshop::web::person_key("jules").as_str(), "jules"),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
-        None,
     );
     let id = auth
         .session_for(Person::new("jules".into(), PERSON_TOKEN.into()), now())

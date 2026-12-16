@@ -84,7 +84,6 @@ async fn rig() -> Rig {
                 &tehas_ports::fake::World::new(),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
-        None,
     );
     let cookie = |login: &str| {
         let id = auth

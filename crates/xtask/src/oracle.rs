@@ -439,7 +439,6 @@ async fn build(
             ),
             (ACME_API.to_owned(), Arc::clone(&site)),
         ]),
-        None,
     );
 
     let setup = milestone_setup();
