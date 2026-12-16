@@ -1735,6 +1735,9 @@ fn auth_router() -> Router<Arc<App>> {
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req) {
         Some(r) => r,
+        // The millwright's own queue read keeps its door: a program with
+        // no session, which the gate's table already exempted (#2943).
+        None if app.millwright_queue(&req) => next.run(req).await,
         None => {
             // The read gate is asked before the tables: the gate's future
             // waits on GitHub, so the parts it reads are handed over
@@ -3007,6 +3010,35 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
+    /// Whether this request is the millwright's own queue read from the
+    /// loopback: the door exempts it from the sign-in, a program with a
+    /// mover's word and no GitHub sign-in, and the door's layer exempts
+    /// it from the read gate too, as the mover holds no session (#2943).
+    fn millwright_queue(&self, req: &AxumRequest) -> bool {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if self.site_of(host) != Some(Site::Chat)
+            || !matches!(
+                site::segments(req.uri().path()).as_slice(),
+                ["api", _, "queue"]
+            )
+        {
+            return false;
+        }
+        req.extensions()
+            .get::<Peer>()
+            .copied()
+            .is_some_and(|Peer(peer)| {
+                matches!(
+                    mover_of(req.headers().get("x-viewer"), peer.ip()),
+                    Ok(Who::Millwright)
+                )
+            })
+    }
+
     /// The gate as the door's layer: the response when the request has no
     /// live session and nothing exempts it, None when it may reach the
     /// tables. The sign-in's own arms ride `auth_router`, whose fallback
@@ -3054,17 +3086,10 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request.
-        if site == Site::Chat && matches!(parts.as_slice(), ["api", _, "queue"]) {
-            let peer = req.extensions().get::<Peer>().copied();
-            if peer.is_some_and(|Peer(peer)| {
-                matches!(
-                    mover_of(req.headers().get("x-viewer"), peer.ip()),
-                    Ok(Who::Millwright)
-                )
-            }) {
-                return None;
-            }
+        // accept loop puts the door's own address on the request. The
+        // door's layer keeps the same word for the read gate (#2943).
+        if self.millwright_queue(req) {
+            return None;
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
@@ -3078,14 +3103,15 @@ impl App {
         {
             return None;
         }
-        // A page or a file of a factory follows its repository (#2943):
-        // the door's layer asks the read gate for every GET the rule
-        // answers, signed-in or not, in place of the tail. A private
-        // factory's page still gets the tail's answer for the person it
-        // has no session of. The releases view and its JSON follow their
-        // repository too, by the owner's ruling on the ticket's open
-        // question: they no longer stand outside the sign-in.
-        if *method == Method::GET && reader::page_factory(&site, &parts).is_some() {
+        // A page or a file of a factory whose repository this workshop
+        // knows follows that repository (#2943): the door's layer asks the
+        // read gate for it, signed-in or not, in place of the tail. The
+        // releases view and its JSON follow their repository too, by the
+        // owner's ruling on the ticket's open question: they no longer
+        // stand outside the sign-in. A factory the workshop does not know
+        // keeps the tail below, as it always did: the rule never opens a
+        // door the sign-in kept shut.
+        if reader::answers_get(self, &site, &parts, method) {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,

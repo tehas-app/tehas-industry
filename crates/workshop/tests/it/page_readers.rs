@@ -292,9 +292,9 @@ async fn private_repo_signed_out_stays_behind_the_sign_in() {
 #[tokio::test]
 async fn no_answer_from_github_answers_no_page() {
     // The check fails closed, as the Obeya gate does: what GitHub cannot
-    // tells refuses. A signed-in person whose standing GitHub cannot tell
-    // gets no page, and an anonymous visitor GitHub cannot tell is
-    // public gets none either.
+    // tells answers no page. A signed-in person whose standing GitHub
+    // cannot tells gets no page at all, and a visitor with no session
+    // meets the gate's own answer, the sign-in's, never the page.
     let unreachable = Outcome::Unavailable {
         why: Passing::Unreachable,
         sent: Sent::No,
@@ -307,13 +307,17 @@ async fn no_answer_from_github_answers_no_page() {
     }
     let r = rig(true).await;
     r.gate.fail_facts(Some(unreachable));
-    for path in [
-        "/factory/acme-web/releases",
-        "/factory/acme-web/milestones.json",
-    ] {
-        let (status, body) = r.send(path, None).await;
-        assert_eq!(status, 502, "{path}: {body}");
-    }
+    // With no word from GitHub no page of the repository answers: the
+    // visitor meets the gate's own answer, as before the rule.
+    let (status, body) = r.send("/factory/acme-web/releases", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        is_sign_in(&body),
+        "the releases page answered on a guess: {body}"
+    );
+    let (status, body) = r.send("/factory/acme-web/milestones.json", None).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["title"], "sign in first", "{body}");
 }
 
 #[tokio::test]

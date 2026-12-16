@@ -68,15 +68,28 @@ pub(super) fn page_factory(site: &Site, parts: &[&str]) -> Option<String> {
     }
 }
 
+/// Whether the door's gate may stand aside for this request because the
+/// read gate answers it: a GET of a factory's page whose repository this
+/// workshop knows (#2943). The gate's table steps aside for what the gate
+/// truly answers, and for nothing else: a factory the workshop does not
+/// know keeps the tail's sign-in gate, as it always did, so the rule can
+/// never open a door the sign-in kept shut.
+pub(super) fn answers_get(app: &App, site: &Site, parts: &[&str], method: &Method) -> bool {
+    *method == Method::GET
+        && page_factory(site, parts)
+            .is_some_and(|f| lock(&app.board.known).repos.contains_key(f.as_str()))
+}
+
 impl App {
     /// The door's read gate (#2943), asked by the gate's layer once the
     /// gate's own table passed the request: the response when the page of
     /// the factory the path names must not answer, None when it may. A
     /// public repository answers anyone, with no sign-in; a private one
-    /// answers a signed-in reader only, refused as Obeya's gate refuses,
-    /// with the gate's own answer for a person who is not signed in at
-    /// all. What GitHub cannot tell refuses too: the check fails closed,
-    /// and the page stays shut.
+    /// answers a signed-in reader only, refused as Obeya's gate refuses.
+    /// A person the door holds no session of keeps the gate's own answer:
+    /// the sign-in's page, or the sign-in's answer of a call. The page of
+    /// the repository never answers on a guess: with no word from GitHub
+    /// the check fails closed, and the page stays shut.
     /// The parts it reads are those the door's layer holds before the
     /// first wait, given over as owned values: the gate's future carries
     /// the method, the path and the headers across the call to GitHub,
@@ -133,21 +146,30 @@ impl App {
             access: &on,
             now: now(),
         };
-        // Public stays public, and only GitHub's own word opens a page
-        // without a sign-in: no answer is no page.
-        match ticket_acts::repo_public(&env, f).await {
-            Ok(true) => return None,
-            Ok(false) => {}
-            Err(r) => return Some(replied(r.status, StatusCode::BAD_GATEWAY, &r.body)),
-        }
-        // Private: the sign-in gate stays, and the reader's word above it.
-        let here = self.tail_here(auth, &site)?;
+        let here = self.tail_here(auth, &site);
         let cookie = headers.get(header::COOKIE).and_then(|c| c.to_str().ok());
-        let Some(person) = auth.person_at(&here, cookie, now()) else {
-            // The gate's own answer for the person it has no session of:
-            // the sign-in page, or the sign-in's answer of a call.
-            return self.gate_tail(auth, &site, path, &headers);
+        let Some(person) = here
+            .as_deref()
+            .and_then(|h| auth.person_at(h, cookie, now()))
+        else {
+            // Nobody is signed in: public stays public, and only GitHub's
+            // own word of a public repository opens a page. With the word
+            // of a private one, and with no word at all, the gate's own
+            // answer stands as it did before the rule: the sign-in's page,
+            // or the sign-in's answer of a call. No page of the repository
+            // answers on a guess.
+            return match ticket_acts::repo_public(&env, f).await {
+                Ok(true) => None,
+                Ok(false) | Err(_) => Some(
+                    self.gate_tail(auth, &site, path, &headers)
+                        .unwrap_or_else(not_found),
+                ),
+            };
         };
+        // Signed in: the page answers the person who may read the
+        // repository, and refuses one who may not as Obeya's gate refuses.
+        // What GitHub cannot tell of the person is no page either: the
+        // check fails closed, as the Obeya gate's does.
         match ticket_acts::can_read(&env, &person, f).await {
             Ok(true) => None,
             Ok(false) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),

@@ -1321,7 +1321,8 @@ fn cases() -> Vec<Case> {
         ),
         // The gate's own answers for the landing routes, signed out
         // (#2090, the middleware step): what the gate returns before the
-        // arm, and the releases routes it exempts.
+        // arm, and the releases routes, which the read gate of #2943 hands
+        // to the sign-in's gate when the repository is private.
         case("landing page gate", "GET", INDUSTRY, "/", &[], None),
         case(
             "landing usage.json gate",
