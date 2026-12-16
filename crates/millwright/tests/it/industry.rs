@@ -591,9 +591,10 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     assert_eq!(swept(&dir, "w1"), "1");
 }
 
-/// A hold comment as the workshop posts it: queue's hold, written in by
-/// the adapter's words, as a 1.0.x install wrote it too.
+/// A hold comment as the workshop posts it: queue's words. Its marker is
+/// the object `queue::ticket::hold` answers beside them; the rig gives it
+/// to the child as a typed marker when unit I-P4 brings this suite onto
+/// the seam's test host.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
-    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
+    queue::ticket::hold(by, reason, waited_on).0
 }
