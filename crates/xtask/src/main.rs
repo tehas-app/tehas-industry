@@ -2,13 +2,13 @@
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
 //! `cargo xtask tehas pull --commit <sha> [--key <file>]` takes them,
-//! unsigned, from a commit on tehas's refactor/coding-standard-v2, for
-//! industry's branch of that name until the trio is tagged. A plain check
+//! unsigned, from a commit on tehas's v22_riphub, for industry's branch
+//! of the same name until the trio is tagged. A plain check
 //! refuses that folder; `cargo xtask tehas check --branch` holds the files
 //! to its manifest, and with `--again` pulls the commit again and compares.
 //! `cargo xtask tehas check --base <branch>` is the vendored job's: it runs
 //! `check --branch --again` for a commit pull on a pull request into
-//! industry's refactor/coding-standard-v2, refuses one anywhere else, and
+//! industry's v22_riphub, refuses one anywhere else, and
 //! runs the plain check for a tag.
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
