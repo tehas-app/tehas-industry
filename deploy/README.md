@@ -2070,11 +2070,11 @@ is no command.
 
 ## Obeya
 
-In industry 2.1 Obeya's room opens without data: no chat, no tickets and no
-releases (tehas-app/tehas-industry#2586). So a host whose people use Obeya
-stays on industry 2.0 for now, and the chats are kept. Obeya v2.0.0-rc.4 is
-a pre-release for a test host. A later release brings the room to life, and
-then the steps below are the way.
+From industry 2.1.1 Obeya's room works on 2.1: the shell relays the calls
+of the room's framed view to Obeya (tehas-app/tehas-industry#3016). Run
+Obeya v2.0.0 or later, the release that pairs with industry 2.1.1. A host
+whose people use Obeya on 2.0 takes the steps of "Obeya from 2.0" below,
+and the chats are kept.
 
 Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
 entry's plant table. With the entry and `annexes = ["obeya"]` under
@@ -2166,7 +2166,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0-rc.4"           # the release of tehas-obeya to run: one whose
+   tag = "v2.0.0"                # the release of tehas-obeya to run: one whose
                                  # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
@@ -2302,11 +2302,9 @@ it out.
 
 ### Obeya from 2.0
 
-In industry 2.1 Obeya's room opens without data (tehas-app/tehas-industry#2586),
-so a host whose people use Obeya stays on industry 2.0 for now. The chats
-are kept. A later release brings the room to life, and then the steps below
-are the way; until then they are for a test host, with the pre-release
-v2.0.0-rc.4 of Obeya.
+From industry 2.1.1 Obeya's room works on 2.1 (tehas-app/tehas-industry#3016),
+so a host whose people use Obeya takes the steps below to industry 2.1.1
+or later, with Obeya v2.0.0 or later. The chats are kept.
 
 A host that upgrades without reading this is safe: while its settings hold
 `[obeya]` or an `obeya` line under `[workshop]`, the upgrade is refused
@@ -2336,9 +2334,8 @@ Which steps a host takes:
   to 5 are for the day the host is to run Obeya on 2.1, and follow in
   their order then. Obeya's container `obeya` and its state stay where
   they are: nothing in these steps removes them.
-- People use Obeya on the host: stay on 2.0 for now, as above. On a test
-  host, or once a release brings the room to life, take every step, 1 to
-  6, with steps 1 to 5 in one go.
+- People use Obeya on the host: take steps 1 to 6 in one go, pinning
+  Obeya v2.0.0 or later in step 2.
 
 Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
 in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,
@@ -2379,10 +2376,10 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    upgrade:
 
    ```
-   sudo industry upgrade --version v2.1.0
+   sudo industry upgrade --version v2.1.1
    ```
 
-   If it says that v2.1.0 refuses the settings, nothing was changed, and
+   If it says that v2.1.1 refuses the settings, nothing was changed, and
    each refusal names its file. Take out what it names, merge, pull and
    upgrade again. The refusal also gives 2.1's form of the name: that is
    for step 2, not for now. If 2.1 fails its check after the swap, 2.0 is
