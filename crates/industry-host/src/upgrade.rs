@@ -162,16 +162,6 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// What industry reads its own releases and its skills repositories as:
-/// its App, whose key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`),
-/// `app_id` being `[github] app_id`. Each read is by the reader's rule
-/// (`provision::github`): with no credential for a public repository,
-/// else a token that reads code over that one repository alone.
-pub fn github_reach(tokens: &str, app_id: u64) -> Result<provision::github::Reach, String> {
-    let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
-    Ok(provision::github::Reach::App(app))
-}
-
 /// A folder removed when the upgrade returns, whichever way.
 struct Scratch(std::path::PathBuf);
 
@@ -196,9 +186,6 @@ struct Pending {
     /// The settings rewritten and carried, on a copy: what this release
     /// loads and the new release's check judges.
     copy: Scratch,
-    /// `[github] app_id` as the rewritten industry.toml writes it: the ID
-    /// the release is read with when this release cannot load the settings.
-    app_id: Option<u64>,
 }
 
 /// Work out the rewrite of the settings in `dir` and of the secrets'
@@ -242,7 +229,7 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
         .iter()
         .map(|(_, layer, text)| (layer.clone(), text.clone()))
         .collect();
-    let (app_id, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
+    let (_, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
     let mut unset = Vec::new();
     for (i, (layer_of, _, text)) in layers.into_iter().enumerate() {
         let mut names = settings::unused_secrets(&text);
@@ -261,7 +248,6 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
         rewrite,
         unset,
         copy,
-        app_id,
     })
 }
 
@@ -339,29 +325,21 @@ pub fn run<R: HostRunner>(
     let tokens = creds::read(r, l, &creds::layer(None))?;
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
-    // `settings check` has judged them: the release is read with the ID
-    // written in `[github] app_id` meanwhile.
+    // `settings check` has judged them; the line is said and the upgrade
+    // goes on.
     // This release reads the settings as the rewrite leaves them, the app's
     // ID moved into `[github]`.
     let loaded = settings_phase::load(l, &pending.copy.0);
-    let app_id = match &loaded {
-        Ok(loaded) => settings::app_id(&loaded.settings)?,
-        Err(e) => {
-            say(&format!(
-                "this release cannot read the settings; the new release's check judges them: {}",
-                e.lines().next().unwrap_or_default()
-            ));
-            pending.app_id.ok_or(
-                "this release cannot read the settings, and industry.toml has no [github] \
-                 app_id to read the skills repositories with",
-            )?
-        }
-    };
+    if let Err(e) = &loaded {
+        say(&format!(
+            "this release cannot read the settings; the new release's check judges them: {}",
+            e.lines().next().unwrap_or_default()
+        ));
+    }
     let refused = settings::refused_secrets(&tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let reach = github_reach(&tokens, app_id)?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded.as_ref().is_ok_and(|s| {
         skill_repos::pending(&s.settings.skills, &skill_repos::installed(&l.skills()))
@@ -499,7 +477,6 @@ pub fn run<R: HostRunner>(
         &dir,
         &pending,
         &loaded.settings,
-        &reach,
         &tag,
         current,
         Rollback::Here,
@@ -655,14 +632,12 @@ pub fn carry_on<R: HostRunner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let reach = github_reach(&tokens, settings::app_id(s)?)?;
     finish(
         r,
         l,
         &dir,
         &pending,
         s,
-        &reach,
         tag,
         current,
         Rollback::CannotRead,
@@ -680,8 +655,10 @@ enum Rollback {
 }
 
 /// The upgrade from the release unpacked in the work folder, once every
-/// check before the download has passed: the skills repositories, the
-/// rewrite, the swap, the units and the workshop, with the rollback.
+/// check before the download has passed: the rewrite, the swap, the units
+/// and the workshop, with the rollback. The fetch of the skills
+/// repositories is cut with the reader; the settings that name them keep
+/// saying so until the child host serves the reads again.
 #[allow(clippy::too_many_arguments)]
 fn finish<R: HostRunner>(
     r: &R,
@@ -689,7 +666,6 @@ fn finish<R: HostRunner>(
     dir: &Path,
     pending: &Pending,
     s: &settings::Settings,
-    reach: &provision::github::Reach,
     tag: &str,
     current: &str,
     back: Rollback,
@@ -698,25 +674,6 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
-    let fetched = if s.skills.is_empty() {
-        Vec::new()
-    } else {
-        // Each repository is read as the App, by the reader's rule.
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), reach, say)
-            .map_err(|e| format!("{e}\nnothing was changed"))?;
-        let release = skill_repos::release_skills(&new.join("skills"))
-            .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
-        let clashes = skill_repos::clashes(&release, &fetched);
-        if !clashes.is_empty() {
-            return Err(format!("{}\nnothing was changed", clashes.join("\n")));
-        }
-        let installed: Vec<_> = fetched.iter().map(|f| f.installed.clone()).collect();
-        let record = work.join(settings::SKILL_REPOS_FILE);
-        std::fs::write(&record, settings::skill_repos_text(&installed))
-            .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
-        fetched
-    };
-
     let older = version(tag)? < version(current)?;
     let added = added_programs(&new, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
@@ -736,15 +693,7 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
-    // In the same list as the release's skills, after them: the release's
-    // copy clears the directory, and a failure here puts the old skills,
-    // these among them, back from skills.prev.
-    put.extend(skill_repos::install_steps(
-        &fetched,
-        &l.skills(),
-        &work.join(settings::SKILL_REPOS_FILE),
-    ));
+    let (keep, put) = swap(l, &new, tag, &kept, &added);
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
@@ -758,14 +707,10 @@ fn finish<R: HostRunner>(
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
-            if fetched.is_empty() {
-                if !skill_repos::installed(&l.skills()).is_empty() {
-                    say(
-                        "no skills repositories in the settings: only the release's skills are in place",
-                    );
-                }
-            } else {
-                skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
+            if s.skills.is_empty() && !skill_repos::installed(&l.skills()).is_empty() {
+                say(
+                    "no skills repositories in the settings: only the release's skills are in place",
+                );
             }
             // A failure that ran out its bound says the bring-up may still
             // be running or done, and names its unit to wait for or stop,
