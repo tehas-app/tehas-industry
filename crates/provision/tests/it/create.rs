@@ -8923,10 +8923,11 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     // line, so the folder, the PIN and this law's machine name one
     // world in every form the pull step takes.
     let pin = include_str!("../../../../vendor/tehas/PIN").trim();
+    let tag_line = format!("tag {pin}");
     assert!(
-        manifest.lines().any(|l| l == pin),
+        manifest.lines().any(|l| l == pin || l == tag_line),
         "the vendored bootstrap.sh is the pinned world's: the PIN says \
-         {pin:?} and the MANIFEST carries no such line"
+         {pin:?} and the MANIFEST carries neither that line nor its tag line"
     );
     let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
     // Every function the root part runs that changes the host, pinned
