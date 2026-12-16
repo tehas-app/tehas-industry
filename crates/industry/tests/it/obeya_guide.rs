@@ -1188,8 +1188,8 @@ fn a_changed_name_in_the_guide_is_caught() {
         ),
         (
             "the version flag with =",
-            "sudo industry upgrade --version v2.1.0".to_owned(),
-            "sudo industry upgrade --version=v2.1.0".to_owned(),
+            "sudo industry upgrade --version v2.1.1".to_owned(),
+            "sudo industry upgrade --version=v2.1.1".to_owned(),
         ),
         (
             "the hand path's obeya line, one place",
@@ -1298,13 +1298,13 @@ fn the_hostile_edits_of_the_guide_are_caught() {
         ),
         (
             "a tilde fence hides a longer version flag",
-            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
-            "   ~~~\n   sudo industry upgrade --versions v2.1.0\n   ~~~".into(),
+            "   ```\n   sudo industry upgrade --version v2.1.1\n   ```".into(),
+            "   ~~~\n   sudo industry upgrade --versions v2.1.1\n   ~~~".into(),
         ),
         (
             "a fence with an info string hides a longer version flag",
-            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
-            "   ```sh\n   sudo industry upgrade --versions v2.1.0\n   ```".into(),
+            "   ```\n   sudo industry upgrade --version v2.1.1\n   ```".into(),
+            "   ```sh\n   sudo industry upgrade --versions v2.1.1\n   ```".into(),
         ),
         (
             "an inline span writes a command the CLI has not",
@@ -1451,7 +1451,7 @@ fn the_matcher_refuses_dropped_flag_values_and_takes_the_forms_the_cli_takes() {
         ),
         (
             "the version flag kept with its tag dropped, in step 1's fence",
-            "   sudo industry upgrade --version v2.1.0\n".into(),
+            "   sudo industry upgrade --version v2.1.1\n".into(),
             "   sudo industry upgrade --version\n".into(),
         ),
         (

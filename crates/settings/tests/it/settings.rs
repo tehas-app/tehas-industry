@@ -5442,8 +5442,8 @@ model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 /// The sentence that refuses 2.0's section, naming the guide a host on
 /// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya]; while people use Obeya stay on 2.0, its room shows no data in 2.1; \
-otherwise a host on 2.0 takes Obeya out before the upgrade \
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade, and where people use \
+Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
 (deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in industry.toml. It names its own
