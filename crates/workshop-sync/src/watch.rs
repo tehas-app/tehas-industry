@@ -8,9 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::mcp::Event;
-use github_client::limit::Notice;
 use mcp::{FactoryTool, McpError};
-use queue::View;
+use queue::{Notice, View};
 use serde_json::Value;
 use tehas_ports::Site;
 use tokio::sync::Notify;
@@ -624,10 +623,10 @@ pub fn pi_want(repos: &[String]) -> Result<Want, String> {
         .first()
         .cloned()
         .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
-    let (owner, _) = github::split_repo(&home)?;
+    let (owner, _) = queue::split_repo(&home)?;
     let mut projects = vec![home.clone()];
     for r in repos {
-        if github::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
+        if queue::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
             projects.push(r.clone());
         }
     }
@@ -636,7 +635,7 @@ pub fn pi_want(repos: &[String]) -> Result<Want, String> {
 
 /// The settings pull's: code read over `settings_repo` alone.
 pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
-    github::split_repo(settings_repo)?;
+    queue::split_repo(settings_repo)?;
     Ok(Want::Pull {
         repo: settings_repo.to_owned(),
     })

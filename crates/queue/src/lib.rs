@@ -119,3 +119,147 @@ pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
+
+/// `repo` as its owner and name, each only letters, digits and `-_.`, so
+/// either can go into a URL path as it is.
+pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
+    match repo.split_once('/') {
+        Some((owner, name)) if repo_part(owner) && repo_part(name) => Ok((owner, name)),
+        _ => Err(format!("{repo:?} is not owner/name")),
+    }
+}
+
+/// Whether `s` can be one half of `owner/name`, or an app's slug.
+fn repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn epoch_of(t: &str) -> Option<u64> {
+    let b = t.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Days from the civil date, by Howard Hinnant's algorithm.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
+}
+
+// The rate limit's words, and the loop that says a hold or an outage once:
+// kept here so a reader of a held budget names it without reaching the
+// adapter. The adapter's own copy goes when the crate does.
+
+/// What a spent budget's words say after the code host's name.
+macro_rules! spent_words {
+    () => {
+        "rate limit for this app is spent"
+    };
+}
+/// What an outage's words say after the code host's name.
+macro_rules! unreachable_words {
+    () => {
+        "could not be reached"
+    };
+}
+
+/// The words every reason of a held request starts with.
+const SPENT: &str = concat!("GitHub's ", spent_words!());
+/// The line a loop logs once a hold it said has ended.
+pub const RENEWED: &str = "GitHub's rate limit for this app is renewed; reads go out again";
+/// The words a reason holds when GitHub could not be reached in time
+/// (`Outcome::Unavailable`: an outage, a timeout), which a caller writes
+/// and a [`Notice`] reads as a passing failure.
+pub const UNREACHABLE: &str = concat!("GitHub ", unreachable_words!());
+
+/// What a [`Notice`] says when a pass works after an outage it said.
+pub const WORKS_AGAIN: &str = "it works again";
+
+/// The reason of a request held until `until`, seconds since the epoch,
+/// with the code host named by `host_s`, its possessive ("GitHub's", or
+/// "the code host's" for a reader whose words never name the product).
+pub fn spent_named(host_s: &str, until: i64) -> String {
+    let day = until.rem_euclid(86_400);
+    format!(
+        "{host_s} {} until {:02}:{:02} UTC",
+        spent_words!(),
+        day / 3600,
+        (day % 3600) / 60
+    )
+}
+
+/// `UNREACHABLE`'s words with the code host named by `host` ("GitHub", or
+/// "the code host" for a reader whose words never name the product).
+pub fn unreachable_named(host: &str) -> String {
+    format!("{host} {}", unreachable_words!())
+}
+
+/// Whether `reason` is, or holds, the reason of a held request.
+pub fn is_spent(reason: &str) -> bool {
+    reason.contains(SPENT)
+}
+
+/// What a loop that reads GitHub over and over logs of a hold or an
+/// outage: each once when it starts and once when it ends, not on every
+/// pass, so a code host that times out or holds the App's requests for an
+/// hour makes one line, and one more when it answers again. An outage is
+/// said again when its words change. Any other failure (a credential
+/// GitHub no longer takes, a refusal, a project not found) is one an
+/// operator must act on, so it is said on every pass, as in 1.x.
+#[derive(Debug, Default)]
+pub struct Notice {
+    said: Option<Spoke>,
+}
+
+/// What a [`Notice`] last said and swallows a repeat of.
+#[derive(Debug, PartialEq, Eq)]
+enum Spoke {
+    /// A hold of the App's requests (a spent budget), whatever its time.
+    Hold,
+    /// An outage or a timeout, by its reason.
+    Outage(String),
+}
+
+impl Notice {
+    /// The line to log for a pass that failed with `why`, if any: none when
+    /// the last line said a hold, for any time, or the same outage.
+    pub fn failed(&mut self, why: &str) -> Option<String> {
+        let now = if is_spent(why) {
+            Spoke::Hold
+        } else if why.contains(UNREACHABLE) {
+            Spoke::Outage(why.to_owned())
+        } else {
+            self.said = None;
+            return Some(why.to_owned());
+        };
+        if self.said.as_ref() == Some(&now) {
+            return None;
+        }
+        self.said = Some(now);
+        Some(why.to_owned())
+    }
+
+    /// The line to log for a pass that worked: [`RENEWED`] after a hold
+    /// this notice said, [`WORKS_AGAIN`] after an outage.
+    pub fn worked(&mut self) -> Option<&'static str> {
+        match self.said.take()? {
+            Spoke::Hold => Some(RENEWED),
+            Spoke::Outage(_) => Some(WORKS_AGAIN),
+        }
+    }
+}

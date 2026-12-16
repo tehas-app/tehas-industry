@@ -119,7 +119,7 @@ fn store() -> (testing::TestDir, Store) {
 }
 
 fn ready() -> Mark {
-    github_client::ports::mark_of(queue::ticket::READY)
+    Mark::Act(tehas_ports::Act::Approve)
 }
 
 /// Ticket #7, approved long ago, then marked and unmarked 101 times each
@@ -507,7 +507,7 @@ async fn a_spent_budget_is_one_failed_sync() {
     ));
     let site: Arc<dyn Site> = faulty.clone();
     let err = sync_over(site, &BTreeSet::new()).await.unwrap_err();
-    assert!(github_client::limit::is_spent(&err), "{err}");
+    assert!(queue::is_spent(&err), "{err}");
 }
 
 /// Two Worlds as one site, the way a split setup is one (`Setup::Split`):
