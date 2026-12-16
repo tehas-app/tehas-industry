@@ -130,8 +130,9 @@ impl Sites {
     }
 
     /// The sites of a program whose rows file and state folder stand
-    /// elsewhere: the test host's folder, and nothing else.
-    pub(crate) fn at(
+    /// elsewhere: the test host's folder, which a program under test is
+    /// pointed at by the hidden `--adapter-rows` argument.
+    pub fn at(
         rows_path: impl Into<PathBuf>,
         state_root: impl Into<PathBuf>,
     ) -> Result<Sites, String> {

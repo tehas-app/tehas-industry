@@ -1,6 +1,19 @@
-//! The tickets index: what it keeps, and the precedent it finds.
+//! The tickets index: what it keeps, and the precedent it finds. Comments
+//! come in as a site's read gives them, typed, and go through the
+//! production [`TicketComment::of`].
+
+use std::process::Command;
+use std::sync::Arc;
 
 use millwright::tickets::{Index, Machine, Ticket, TicketComment};
+use port_site::testing::Hosts;
+use tehas_ports::{
+    Account, AccountKind, BlueprintNo, Comment as PortComment, CommentId, Login, Marker,
+    MillwrightAction, MillwrightMarker, ParkMarker, Realm, Revision, Sha256, Standing, WebLink,
+    fake::{FakeSite, World},
+};
+
+use super::item;
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -20,31 +33,39 @@ fn ticket(number: u64, title: &str, state: &str, labels: &[&str], updated: &str)
     }
 }
 
-/// A comment as the sync writes it: its markers read out of `body` by the
-/// adapter's reader, its park and decision kept beside the text.
-fn comment(number: u64, id: u64, author: &str, at: &str, body: &str) -> TicketComment {
-    let (markers, text) = github_client::ports::markers_of(body, number);
-    TicketComment {
-        number,
-        id: id.to_string(),
-        author: queue::login::login_fold(author),
-        created_at: at.into(),
-        updated_at: at.into(),
-        body: text,
-        park_sig: millwright::marker::park_sig(&markers, number),
-        decision: millwright::marker::decision(&markers, number).map(|a| a.word().to_owned()),
-        author_kind: kind_of(author).to_owned(),
-        author_id: Some(format!("id-{}", queue::login::login_fold(author))),
-    }
+/// A comment as a site's read gives it: the markers typed beside the
+/// words, the author typed too; the row the index keeps is then the
+/// production [`TicketComment::of`] of that read.
+fn comment(
+    number: u64,
+    id: u64,
+    author: &str,
+    at: &str,
+    body: &str,
+    markers: &[Marker],
+) -> TicketComment {
+    let folded = queue::login::login_fold(author);
+    let mut who = Account::new(Realm::CodeHost, Login::new(folded.clone()), kind_of(author));
+    who.id = Some(tehas_ports::AccountId::new(format!("id-{folded}")));
+    let mut c = PortComment::new(
+        CommentId::new(id.to_string()),
+        item::at(at),
+        Revision::new("c"),
+        WebLink::new(format!("https://github.com/acme/web/issues/{number}")).expect("a link"),
+    );
+    c.author = Some(who);
+    c.body = body.to_owned();
+    c.markers = markers.to_vec();
+    TicketComment::of(number, &c)
 }
 
 /// The kind the site gives each author of these tests: millwright's App
 /// is ours, the factory's own App a bot, anyone else a person.
-fn kind_of(author: &str) -> &'static str {
+fn kind_of(author: &str) -> AccountKind {
     match queue::login::login_fold(author).as_str() {
-        "acme-millwright" => "ours",
-        "acme-bot" => "bot",
-        _ => "person",
+        "acme-millwright" => AccountKind::Ours,
+        "acme-bot" => AccountKind::Bot,
+        _ => AccountKind::Person,
     }
 }
 
@@ -58,8 +79,24 @@ fn machine() -> Machine {
     }
 }
 
-fn park(n: u64) -> String {
-    format!("Parked.\n<!-- tehas:park issue={n} step=gate kind=test provider=0 sig={SIG} -->")
+/// The park's typed marker, the signature of these tests: what a site's
+/// read gives the comment that carries it.
+fn park_marker(issue: u64) -> Marker {
+    let mut p = ParkMarker::new(
+        BlueprintNo::new(issue).expect("a blueprint number"),
+        Sha256::new(SIG).expect("a park signature"),
+    );
+    p.step = tehas_ports::MarkerWord::new("gate").expect("a word");
+    p.kind = tehas_ports::MarkerWord::new("test").expect("a word");
+    Marker::Park(p)
+}
+
+/// Millwright's decision on issue `issue`, typed.
+fn decide(issue: u64, action: MillwrightAction) -> Marker {
+    Marker::Millwright(MillwrightMarker::new(
+        BlueprintNo::new(issue).expect("a blueprint number"),
+        action,
+    ))
 }
 
 fn index() -> Index {
@@ -119,16 +156,38 @@ fn index() -> Index {
     i.put_comments(
         "acme-web",
         &[
-            comment(3, 30, "acme-bot", "2026-10-02T00:00:00Z", &park(3)),
+            comment(
+                3,
+                30,
+                "acme-bot",
+                "2026-10-02T00:00:00Z",
+                "Parked.",
+                &[park_marker(3)],
+            ),
             comment(
                 3,
                 31,
                 "alice",
                 "2026-10-02T01:00:00Z",
                 "Retry it; the gate was flaky.",
+                &[],
             ),
-            comment(5, 50, "mallory", "2026-10-05T00:00:00Z", &park(5)),
-            comment(7, 70, "acme-bot", "2026-10-07T00:00:00Z", &park(7)),
+            comment(
+                5,
+                50,
+                "mallory",
+                "2026-10-05T00:00:00Z",
+                "Parked.",
+                &[park_marker(5)],
+            ),
+            comment(
+                7,
+                70,
+                "acme-bot",
+                "2026-10-07T00:00:00Z",
+                "Parked.",
+                &[park_marker(7)],
+            ),
         ],
     )
     .unwrap();
@@ -231,28 +290,32 @@ fn past_decisions_say_what_came_of_them() {
                 32,
                 "acme-millwright",
                 "2026-10-02T02:00:00Z",
-                "<!-- tehas:millwright issue=3 action=retry -->\nx",
+                "x",
+                &[decide(3, MillwrightAction::Retry)],
             ),
             comment(
                 7,
                 71,
                 "acme-millwright",
                 "2026-10-06T00:00:00Z",
-                "<!-- tehas:millwright issue=7 action=change -->\nx",
+                "x",
+                &[decide(7, MillwrightAction::Change)],
             ),
             comment(
                 4,
                 41,
                 "acme-millwright",
                 "2026-10-04T00:00:00Z",
-                "<!-- tehas:millwright issue=4 action=person -->\nx",
+                "x",
+                &[decide(4, MillwrightAction::Person)],
             ),
             comment(
                 4,
                 42,
                 "mallory",
                 "2026-10-04T01:00:00Z",
-                "<!-- tehas:millwright issue=4 action=retry -->\nx",
+                "x",
+                &[decide(4, MillwrightAction::Retry)],
             ),
         ],
     )
@@ -295,7 +358,8 @@ fn the_bot_and_millwright_are_found_by_kind_and_id() {
             71,
             "Acme-Millwright",
             "2026-10-06T00:00:00Z",
-            "<!-- tehas:millwright issue=7 action=change -->\nx",
+            "x",
+            &[decide(7, MillwrightAction::Change)],
         )],
     )
     .unwrap();
@@ -304,7 +368,14 @@ fn the_bot_and_millwright_are_found_by_kind_and_id() {
     assert_eq!(got, [(7, "parked again")]);
     // The same park by a person whose login is the bot's is not the bot's.
     let mut k = Index::memory();
-    let mut fake = comment(3, 30, "acme-bot", "2026-10-02T00:00:00Z", &park(3));
+    let mut fake = comment(
+        3,
+        30,
+        "acme-bot",
+        "2026-10-02T00:00:00Z",
+        "Parked.",
+        &[park_marker(3)],
+    );
     fake.author_kind = "person".into();
     fake.author_id = Some("id-someone".into());
     k.put_tickets(
@@ -387,6 +458,7 @@ fn a_number_below_zero_in_the_index_refuses_its_row() {
             "alice",
             "2026-10-02T00:00:00Z",
             "Looked at it.",
+            &[],
         )],
     )
     .unwrap();
@@ -415,7 +487,7 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
     let path = dir.join("tickets.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(&format!(
+        db.execute_batch(
             "CREATE TABLE tickets (project TEXT NOT NULL, number INTEGER NOT NULL,
                pull INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
                state TEXT NOT NULL, state_reason TEXT, merged INTEGER NOT NULL,
@@ -430,11 +502,10 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
              INSERT INTO tickets VALUES ('acme-web', 3, 0, 'Export the report', 'b', 'closed',
                NULL, 0, '[]', '2026-10-01T00:00:00Z', '2026-10-03T00:00:00Z', NULL);
              INSERT INTO comments VALUES ('acme-web', 3, 30, 'acme-bot',
-               '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', '{park}', NULL, NULL);
+               '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', 'Parked.', NULL, NULL);
              INSERT INTO cursors VALUES ('acme-web', 'tickets', '2026-10-07T00:00:00Z');
              INSERT INTO cursors VALUES ('acme-web', 'comments', '2026-10-07T00:00:00Z');",
-            park = park(3),
-        ))
+        )
         .unwrap();
         db.execute_batch(
             "INSERT INTO cursors VALUES ('acme-web', 'bot-id', '42');
@@ -464,7 +535,14 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
     .unwrap();
     i.put_comments(
         "acme-web",
-        &[comment(3, 30, "acme-bot", "2026-10-02T00:00:00Z", &park(3))],
+        &[comment(
+            3,
+            30,
+            "acme-bot",
+            "2026-10-02T00:00:00Z",
+            "Parked.",
+            &[park_marker(3)],
+        )],
     )
     .unwrap();
     drop(i);
@@ -475,4 +553,40 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 3, "the index carries the current version");
+}
+
+/// The millwright starts on the rows file the seam names: a test host's
+/// argument names its file, the child opens its sites there, and `held`
+/// reads the hold its served fake holds for the issue.
+#[test]
+fn a_child_run_starts_on_the_rows_file_the_seam_names() {
+    let (text, marker) = queue::ticket::hold("alice", "wait for the design", &[]);
+    let w =
+        World::new()
+            .named("acme/web")
+            .with_account("alice", AccountKind::Person, Standing::Read);
+    let w = w.ticket(7, |t| {
+        t.title("Add the export button")
+            .text("Add an export.")
+            .comment_marked("alice", &text, vec![marker])
+    });
+    let hosts = Hosts::of(&[("acme/web", Arc::new(FakeSite::new(&w)))]);
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
+        .arg("held")
+        .arg("--repo")
+        .arg("acme/web")
+        .arg("7")
+        .args(hosts.args())
+        .output()
+        .expect("the millwright starts");
+    assert!(
+        out.status.success(),
+        "exit {:?}, stderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "held #7 by=alice wait for the design\n"
+    );
 }
