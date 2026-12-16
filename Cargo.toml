@@ -39,7 +39,7 @@ members = [
     "crates/xtask",
 ]
 # A path dependency under the root would join the members on its own.
-exclude = ["vendor/tehas/console/ports"]
+exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
@@ -88,6 +88,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = "1.12"
 rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "ring"] }
 serde = { version = "1", features = ["derive"] }
+# tehas's adapter api, vendored whole by the same pull: the caller links the
+# caller's half, so the component feature and the wasmtime and URL reader it
+# holds stay out of this build and lock.
+tehas-adapter-api = { path = "vendor/tehas/console/adapter-api", default-features = false }
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
 tehas-ports = { path = "vendor/tehas/console/ports" }
