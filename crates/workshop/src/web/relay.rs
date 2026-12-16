@@ -50,8 +50,10 @@ pub(crate) const ANSWER_MAX: usize = 1024 * 1024;
 /// How long an annex has to answer a call whole.
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an annex has to answer the head of its stream; past the head
-/// a stream has no time limit, and it ends when the page stops it.
-pub(crate) const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// a stream has no time limit, and it ends when the page stops it. The
+/// head waits on the same checks of the person as a call, the annex's own
+/// asks of industry's door among them, so it has no less time than a call.
+pub(crate) const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// The annex's API root on its site, under which every relayed path goes:
 /// the annex serves its own API there, so a relayed call never reaches
 /// another path of the annex's site, the bridge fragment or the view list
@@ -1330,6 +1332,15 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    /// A stream's head waits on the annex's checks of the person, as a
+    /// call does, and those may ask industry's door with a cold cache, so
+    /// the relay gives it no less time than a call and never ends a stream
+    /// `down` while the annex is still asking.
+    #[test]
+    fn a_streams_head_has_no_less_time_than_a_call() {
+        assert!(STREAM_TIMEOUT >= CALL_TIMEOUT);
     }
 
     #[test]
