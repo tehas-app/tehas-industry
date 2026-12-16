@@ -29,11 +29,6 @@ use tehas_ports::fake::{FakeSite, World};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
-/// The ID of factory `a`'s own App when a test gives it one, and the
-/// login GitHub answers of it: only the ID tells the two Apps apart here.
-const OWN_APP_ID: u64 = 77;
-const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
-
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     Output {
         status: Some(status),
@@ -56,21 +51,6 @@ struct Fake {
     port: Port,
     /// How many calls the port had been asked at each of `calls`.
     seen: Mutex<Vec<usize>>,
-    /// The App each login was asked of, by its ID (the App's setup).
-    logins: Mutex<Vec<u64>>,
-    /// Whether the answer of a login ask is GitHub's refusal: a law of
-    /// the login's line sets it to see the upgrade stop before the bump.
-    login_fails: Mutex<bool>,
-    /// After how many answered asks a login ask is GitHub's refusal,
-    /// whatever `login_fails` says: a law of the single ask sets it to
-    /// one to see that the upgrade never makes a second ask. `None`
-    /// leaves the asks to `login_fails` alone.
-    login_refused_after: Mutex<Option<usize>>,
-    /// The login GitHub answers whatever the App: a law of the login's
-    /// shape sets it to one of a shape a mint does not answer, to see
-    /// that the ask refuses it before the bump. `None` lets the Apps
-    /// answer their own logins.
-    login_answer: Mutex<Option<String>>,
     /// The kit's feature words the push is held to: the kit's own with the
     /// upstream's word closed when a test names no list of its own, the
     /// kit's own alone when it names None, and its own list when a law of
@@ -86,9 +66,6 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: Mutex<bool>,
-    /// The scripted answers of the labels pass on the factory's own
-    /// repository, and the log of what it asked there.
-    labels: common::Labels,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site.
@@ -108,10 +85,6 @@ impl Default for Fake {
             clear_keeps: false,
             port: Port::default(),
             seen: Mutex::new(Vec::new()),
-            logins: Mutex::new(Vec::new()),
-            login_fails: Mutex::new(false),
-            login_refused_after: Mutex::new(None),
-            login_answer: Mutex::new(None),
             // The everyday run: the push is held to the kit's words with
             // the upstream's closed, as on a kit that does not list it.
             // The laws of the upstream path name their own words.
@@ -119,7 +92,6 @@ impl Default for Fake {
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
             mark_check: Mutex::new(false),
-            labels: common::Labels::default(),
         }
     }
 }
@@ -248,28 +220,6 @@ impl Runner for Fake {
         "http://127.0.0.1:9".to_owned()
     }
 
-    fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
-        let asks = self.logins.lock().unwrap().len();
-        self.logins.lock().unwrap().push(app.id);
-        if *self.login_fails.lock().unwrap()
-            || self
-                .login_refused_after
-                .lock()
-                .unwrap()
-                .is_some_and(|k| asks >= k)
-        {
-            return Err("GitHub does not answer for the app".to_owned());
-        }
-        if let Some(answer) = self.login_answer.lock().unwrap().as_ref() {
-            return Ok(answer.clone());
-        }
-        Ok(if app.id == OWN_APP_ID {
-            OWN_APP_LOGIN.to_owned()
-        } else {
-            "acme-industry[bot]".to_owned()
-        })
-    }
-
     fn kit_words(&self) -> Vec<&'static str> {
         self.words
             .lock()
@@ -281,20 +231,8 @@ impl Runner for Fake {
     fn code_host_site(
         &self,
         repo: &str,
-        reach: provision::github::Reach,
+        _reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
-        if repo == "acme/a" {
-            // The factory's own repository, which only the labels pass
-            // opens: the ask is kept among the host's lines, so a law can
-            // pin it between the install and the undrain.
-            let reach = match &reach {
-                provision::github::Reach::App(a) => format!("app {}", a.id),
-                provision::github::Reach::Operator(_) => "operator".to_owned(),
-                provision::github::Reach::Anonymous => "anonymous".to_owned(),
-            };
-            self.keep(format!("github site {repo} as {reach}"));
-            return Ok(self.labels.site(repo, &reach));
-        }
         assert_eq!(repo, "tehas-app/tehas-factory");
         Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
@@ -2169,10 +2107,8 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
         &calls,
         &["tehas@a drain --wait", "instance/instance.env", up.as_str()],
     );
-    // The machine runs v2.30.0, which ignores the installation and the
-    // login: neither is looked up, and no pushed copy names them.
-    let logins = f.logins.lock().unwrap().clone();
-    assert!(logins.is_empty(), "{logins:?}");
+    // The machine runs v2.30.0: no pushed copy names the installation or
+    // a login.
     for (_, to, text) in f.port().pushed() {
         let text = String::from_utf8(text).unwrap();
         if to.as_str().ends_with("/instance.env") {
@@ -3724,32 +3660,6 @@ fn upstream_block() -> String {
     )
 }
 
-/// The vendored kit's words with the adapter upstream's word opened and
-/// the word that loads the login's line opened with it: at the kit's pin
-/// the kit lists both words, so these are the kit's own words.
-fn login_open() -> Vec<&'static str> {
-    let mut words = upstream_open();
-    words.push(ADAPTER_UPSTREAM_LOGIN);
-    words
-}
-
-/// The block the push writes when the login's word stands open too: the
-/// five lines under the comment that names the login, and the size's
-/// line after it.
-fn login_block() -> String {
-    format!(
-        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
-         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
-         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
-         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
-         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
-         TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
-         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
-        "11".repeat(32),
-        "22".repeat(32)
-    )
-}
-
 /// An upgrade from `from` to `to` with the word open beside a named
 /// listener: the instance.env it pushed before and after `tehas update`,
 /// and every call.
@@ -3832,25 +3742,12 @@ async fn from_a_release_that_takes_the_upstream_both_pushes_carry_the_pair() {
     assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
 }
 
-/// With the login's word open beside the upstream's, both pushes carry
-/// the five lines: the login the gateway's minted tokens act as joins the
-/// four, quoted, under the comment that names it, the push before `tehas
-/// update` as the push after it. The App key stays off the machine.
-#[tokio::test]
-async fn with_the_login_word_open_both_pushes_carry_the_five_lines() {
-    let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(login_open())).await;
-    for env in &envs {
-        assert!(env.ends_with(&login_block()), "{env}");
-    }
-    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
-}
-
 /// Without the login's word the block is the four lines, byte for byte,
-/// on both pushes, no line names the login, and no login is asked of
-/// GitHub: the word of the line is the kit's to give, and this fixture
-/// holds it closed, the kit's words with the word taken out.
+/// on both pushes, and no line names the login: the word of the line is
+/// the kit's to give, and this fixture holds it closed, the kit's words
+/// with the word taken out.
 #[tokio::test]
-async fn without_the_login_word_both_pushes_carry_the_four_lines_and_none_is_asked() {
+async fn without_the_login_word_both_pushes_carry_the_four_lines() {
     let mut d = Dirs::release("v2.31.0");
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable("v2.30.0", "v2.31.0");
@@ -3859,290 +3756,6 @@ async fn without_the_login_word_both_pushes_carry_the_four_lines_and_none_is_ask
     runs_on(&f, &upstream_block());
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
-    let envs = pushed_envs(&f);
-    assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
-    for env in &envs {
-        assert!(env.ends_with(&upstream_block()), "{env}");
-        assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
-    }
-    assert!(
-        f.logins.lock().unwrap().is_empty(),
-        "the fake saw no login lookup: {:?}",
-        f.logins.lock().unwrap()
-    );
-}
-
-/// With the login's word open, a login GitHub will not answer stops the
-/// upgrade before the bump: the asked login joins the pre-bump checks, so
-/// `factory.toml` is left byte for byte as it was, the command says no
-/// bump, and nothing is drained, updated or pushed.
-#[tokio::test]
-async fn an_upgrade_that_cannot_read_the_login_stops_before_the_bump_and_the_drain() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let file = d.repo.join("factories/a/factory.toml");
-    let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(login_open());
-    *f.login_fails.lock().unwrap() = true;
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
-    let (code, e) = outcome(r);
-    let calls = f.calls();
-    assert_eq!(
-        code, 1,
-        "the login ask fails, and stops it: {e}\nsaid: {said:#?}\ncalls: {calls:#?}"
-    );
-    assert!(e.contains("does not answer for the app"), "{e}");
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a drain")),
-        "never drained: {calls:#?}"
-    );
-    assert!(
-        !calls.iter().any(|c| c.contains(&update_head_to())),
-        "never updated: {calls:#?}"
-    );
-    assert!(f.port().pushed().is_empty(), "nothing pushed");
-    assert_eq!(
-        std::fs::read(&file).unwrap(),
-        before,
-        "factory.toml is left byte for byte as it was"
-    );
-    assert!(
-        !said.iter().any(|l| l.contains("now says")),
-        "the refusal comes before the bump, so no bump is said: {said:?}"
-    );
-}
-
-/// A login of a shape a mint does not answer, a slug holding `_` or `.`,
-/// is refused by the pre-bump ask itself, with the same check the line
-/// carries when it is written: the upgrade stops before the bump, the
-/// drain, every push and `tehas update`, `factory.toml` byte for byte as
-/// it was and no bump said. Without the check in the ask the same
-/// refusal is only met in the push after the drain, with the factory
-/// drained and the file bumped.
-#[tokio::test]
-async fn an_upgrade_refuses_a_login_of_a_shape_a_mint_does_not_answer_before_the_bump() {
-    for slug in ["acme_industry", "acme.industry"] {
-        let mut d = Dirs::release("v2.31.0");
-        beside_a_listener(&mut d, Some("gw.example.org"));
-        let file = d.repo.join("factories/a/factory.toml");
-        let before = std::fs::read(&file).unwrap();
-        let f = upgradable("v2.30.0", "v2.31.0");
-        *f.words.lock().unwrap() = Some(login_open());
-        *f.login_answer.lock().unwrap() = Some(format!("{slug}[bot]"));
-        publish(&f, "v2.31.0");
-        runs_on(&f, &upstream_block());
-        let (r, said) = run_tag(&f, &d, "v2.31.0").await;
-        let (code, e) = outcome(r);
-        let calls = f.calls();
-        assert_eq!(
-            code, 1,
-            "a refused shape stops it: {e}\nsaid: {said:#?}\ncalls: {calls:#?}"
-        );
-        assert!(e.contains("its slug is not one the queue takes"), "{e}");
-        assert!(
-            !calls.iter().any(|c| c.contains("tehas@a drain")),
-            "never drained: {calls:#?}"
-        );
-        assert!(
-            !calls.iter().any(|c| c.contains(&update_head_to())),
-            "never updated: {calls:#?}"
-        );
-        assert!(f.port().pushed().is_empty(), "nothing pushed");
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            before,
-            "factory.toml is left byte for byte as it was"
-        );
-        assert!(
-            !said.iter().any(|l| l.contains("now says")),
-            "the refusal comes before the bump, so no bump is said: {said:?}"
-        );
-    }
-}
-
-/// A happy upgrade with the login's word open asks GitHub for the login
-/// exactly once, before the bump: the fake counts the asks, and the
-/// pushed `instance.env` after the update carries that one answered
-/// login. The install after the update asks nothing more of GitHub for
-/// it: the upgrade carries the looked up login all the way to its push.
-#[tokio::test]
-async fn a_happy_upgrade_asks_github_for_the_login_exactly_once() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(login_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
-    let logins = f.logins.lock().unwrap().clone();
-    assert_eq!(
-        logins,
-        [1],
-        "the upgrade asks the App's login once: {logins:?}"
-    );
-    let envs = pushed_envs(&f);
-    assert_eq!(envs.len(), 2, "{envs:#?}");
-    assert!(
-        envs[1].contains("TEHAS_BOT_LOGIN=\"acme-industry[bot]\""),
-        "the push after the update carries that login: {}",
-        envs[1]
-    );
-}
-
-/// An upgrade of a factory that acts as an App of its own asks both
-/// logins exactly once, before the bump: its own App's login and
-/// industry's App's, the fake counting two asks and no more. Both
-/// pushes take the answers from the bump: neither the push before
-/// `tehas update` nor the install after it asks GitHub again, and the
-/// fifth line carries industry's App's login, never the factory's own
-/// App's (`create::FactoryApp::of` answers, and the upgrade carries
-/// them).
-#[tokio::test]
-async fn an_upgrade_of_a_factory_with_an_app_of_its_own_writes_the_line_from_the_pre_bump_answer() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    // Factory `a` acts as an App of its own: the slug joins its settings
-    // and its own key joins its secrets layer beside industry's.
-    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
-        app_id: OWN_APP_ID,
-        slug: "acme-a-app".to_owned(),
-    });
-    let own = d.secrets.join("a.env");
-    let mut text = std::fs::read_to_string(&own).unwrap();
-    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", key_b64()));
-    std::fs::write(&own, text).unwrap();
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(login_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
-    let envs = pushed_envs(&f);
-    assert_eq!(envs.len(), 2, "{envs:#?}");
-    for env in &envs {
-        assert!(env.ends_with(&login_block()), "{env}");
-        assert!(
-            !env.contains(OWN_APP_LOGIN),
-            "the line carries the pre-bump answer, never the factory's own App: {env}"
-        );
-    }
-    let logins = f.logins.lock().unwrap().clone();
-    assert_eq!(
-        logins,
-        [OWN_APP_ID, 1],
-        "both App logins asked once, before the bump, and carried to both pushes: {logins:?}"
-    );
-}
-
-/// A login of a factory's own App that GitHub will not answer stops a
-/// `--tag` upgrade before the bump: the App's asks join the pre-bump
-/// checks, so the bump the flag asks for is never written and
-/// `factory.toml` is left byte for byte as it was, and nothing is
-/// drained, updated or pushed. Meeting the same refusal in the install,
-/// after the drain, would leave the factory drained with its files
-/// half-changed.
-#[tokio::test]
-async fn a_refused_app_login_stops_the_upgrade_before_the_bump_and_the_drain() {
-    let mut d = Dirs::release("v2.30.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    on_disk_upstream(&mut d);
-    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
-        app_id: OWN_APP_ID,
-        slug: "acme-a-app".to_owned(),
-    });
-    let own = d.secrets.join("a.env");
-    let mut text = std::fs::read_to_string(&own).unwrap();
-    text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", key_b64()));
-    std::fs::write(&own, text).unwrap();
-    let file = d.repo.join("factories/a/factory.toml");
-    let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    *f.login_fails.lock().unwrap() = true;
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
-    let (code, e) = outcome(r);
-    let calls = f.calls();
-    assert_eq!(
-        code, 1,
-        "the login ask fails, and stops it: {e}\nsaid: {said:#?}\ncalls: {calls:#?}"
-    );
-    assert!(e.contains("does not answer for the app"), "{e}");
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a drain")),
-        "never drained: {calls:#?}"
-    );
-    assert!(
-        !calls.iter().any(|c| c.contains(&update_head_to())),
-        "never updated: {calls:#?}"
-    );
-    assert!(f.port().pushed().is_empty(), "nothing pushed");
-    assert_eq!(
-        std::fs::read(&file).unwrap(),
-        before,
-        "factory.toml is left byte for byte as it was"
-    );
-    assert!(
-        !said.iter().any(|l| l.contains("now says")),
-        "the refusal comes before the bump, so no bump is said: {said:?}"
-    );
-}
-
-/// A login GitHub answers once and refuses from the second ask on: the
-/// upgrade asks its login once, before the bump, so the refusal is
-/// never met. The upgrade succeeds, no second ask was made, and nothing
-/// is left drained. A second ask would stop the upgrade with the
-/// factory drained and updated, between the bump and the undrain.
-#[tokio::test]
-async fn an_upgrade_never_makes_a_second_login_ask() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(login_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    *f.login_refused_after.lock().unwrap() = Some(1);
-    let (r, said) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(
-        code, 0,
-        "the single ask is answered, so the refusal is never met: {e}\nsaid: {said:#?}"
-    );
-    let logins = f.logins.lock().unwrap().clone();
-    assert_eq!(logins.len(), 1, "one ask, before the bump: {logins:?}");
-    assert_eq!(f.held("a"), None, "nothing is left drained");
-}
-
-/// With the login's word closed no login is asked of GitHub at all, not
-/// even one that would be refused the moment it is asked: the block
-/// stays the four lines, byte for byte, on both pushes, and the upgrade
-/// stands whatever a login would have answered.
-#[tokio::test]
-async fn with_the_login_word_closed_no_login_is_asked_even_one_that_would_refuse() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    // Any ask at all would stop the upgrade on the spot: its success is
-    // the proof that none was made.
-    *f.login_fails.lock().unwrap() = true;
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(
-        code, 0,
-        "the word is closed, so no ask happens: {e}\nsaid: {said:#?}"
-    );
-    assert!(
-        f.logins.lock().unwrap().is_empty(),
-        "no login asked of GitHub"
-    );
     let envs = pushed_envs(&f);
     assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
     for env in &envs {
@@ -4328,20 +3941,20 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
     }
 }
 
-/// The vendored kit's own words open the upstream and the login, so an
-/// upgrade held to no list of its own writes all five lines in both
-/// pushes between two releases that take it (the login's line only after
-/// its ask answers, a law of its own), pushes the client's certificate
-/// and key after `tehas update`, runs the root step from the checked
-/// release with the four options, and gives setup no App key.
+/// The vendored kit's own words open the upstream, so an upgrade held to
+/// no list of its own writes the four lines in both pushes between two
+/// releases that take it, pushes the client's certificate and key after
+/// `tehas update`, runs the root step from the checked release with the
+/// four options, and gives setup no App key. The login's line is written
+/// by no path while the login is read by no caller.
 #[tokio::test]
-async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_the_root_step_runs()
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs()
 {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {
-        assert!(env.ends_with(&login_block()), "{env}");
+        assert!(env.ends_with(&upstream_block()), "{env}");
         assert_eq!(
             env.lines()
                 .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
@@ -4409,21 +4022,6 @@ fn kit_block(pin_hex: &str) -> String {
          TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
-         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
-    )
-}
-
-/// [`kit_block`] with the login's word open too, as the vendored kit's
-/// own words hold it at the pin: the five lines, the login the fake
-/// answers for the ask, under the comment that names it.
-fn kit_login_block(pin_hex: &str) -> String {
-    format!(
-        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
-         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
-         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
-         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
-         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
-         TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
     )
 }
@@ -4533,10 +4131,10 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
 
 /// The same upgrade with the client files present: it proceeds, drains,
 /// updates and undrains, and the push after `tehas update` writes the
-/// five lines of the kit's own words (the push before it carries none, as
+/// four lines of the kit's own words (the push before it carries none, as
 /// the release the factory ran before the move does not take them).
 #[tokio::test]
-async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_lines_after_the_update()
+async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update()
  {
     let (d, _pin) = tagged_onto_the_path(true);
     // the release on the path is the vendored kit's tag, so the law keeps
@@ -4572,7 +4170,7 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_l
     )
     .unwrap();
     let pins = pins.trim();
-    assert!(envs[1].ends_with(&kit_login_block(pins)), "{}", envs[1]);
+    assert!(envs[1].ends_with(&kit_block(pins)), "{}", envs[1]);
     assert_eq!(
         envs[1]
             .lines()
@@ -6420,226 +6018,6 @@ async fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_
             .any(|c| c.contains("/bootstrap.sh plugins tehas")),
         "{:#?}",
         u.calls
-    );
-}
-
-// --- The labels of an upstream factory, made through industry's App (#2685) ----
-
-/// An upgrade on the adapter upstream's path makes the factory's labels
-/// on its own repository through industry's own App: once, after the
-/// install that follows `tehas update` and before the undrain, so a cycle
-/// that starts after the undrain never reads a label that is not there.
-#[tokio::test]
-async fn an_upstream_upgrade_makes_the_labels_after_the_install_and_before_the_undrain() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
-    let asks = f.labels.asks();
-    assert_eq!(f.labels.prepares(), 1, "the write is asked once: {asks:#?}");
-    assert!(
-        asks.iter().any(|a| a == "writes Ours(Agent)"),
-        "the handle is the App's own agent, not the factory's: {asks:#?}"
-    );
-    let calls = f.calls();
-    in_order(
-        &calls,
-        &[
-            update_cmd("v2.31.0").as_str(),
-            "/bin/tehas setup ",
-            "github site acme/a as app 1",
-            "tehas@a limit clear",
-        ],
-    );
-}
-
-/// When the port's write refuses, the upgrade stops with the named cause
-/// (the labels, the repository and the port's own why), the factory
-/// drained: as the other failures after the drain do, it names the
-/// undrain that clears it once an upgrade succeeds.
-#[tokio::test]
-async fn a_refused_prepare_leaves_the_upgraded_factory_drained_and_names_the_undrain() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "{e}");
-    assert!(e.contains("labels"), "{e}");
-    assert!(e.contains("acme/a"), "{e}");
-    assert!(e.contains("may not"), "the port's own why: {e}");
-    assert!(
-        e.contains("industry factory undrain a"),
-        "the undrain is named: {e}"
-    );
-    let calls = f.calls();
-    assert!(
-        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
-        "the drain was taken: {calls:#?}"
-    );
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
-        "never undrained: {calls:#?}"
-    );
-    assert_eq!(
-        f.labels.prepares(),
-        1,
-        "the write was asked once before it refused"
-    );
-}
-
-/// When the write answers Ok but the read of the repository's labels
-/// holds no row of the table, the upgrade stops naming that label, the
-/// factory drained: as the other failures after the drain do, it names
-/// the undrain that clears it once an upgrade succeeds.
-#[tokio::test]
-async fn an_upgrade_stops_naming_a_label_the_read_does_not_hold() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
-        .into_iter()
-        .filter(|m| *m != tehas_ports::Mark::Epic)
-        .collect();
-    f.labels.hold(held);
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "{e}");
-    assert!(e.contains("epic"), "the missing label is named: {e}");
-    assert!(e.contains("labels"), "{e}");
-    assert!(e.contains("acme/a"), "{e}");
-    assert!(
-        e.contains("industry factory undrain a"),
-        "the undrain is named: {e}"
-    );
-    let calls = f.calls();
-    assert!(
-        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
-        "the drain was taken: {calls:#?}"
-    );
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
-        "never undrained: {calls:#?}"
-    );
-    assert_eq!(
-        f.labels.prepares(),
-        1,
-        "the write was asked once before the read lacked the row"
-    );
-}
-
-/// A repository that spells one of tehas's labels differently from the
-/// table, `Epic` where the table says `epic`, holds the row all the same:
-/// the site compares a label name ignoring ASCII case, and `prepare`
-/// keeps the case the project's label has. The scripted read here names
-/// that row as a project's own mark, which the real read gives no more
-/// for a row name, knowing such a name for tehas's own: what the law
-/// holds is the read back's own agreement with `prepare` on case,
-/// whatever case the read hands it. The upgrade the port's own check
-/// allowed stands: the factory is undrained at its end.
-#[tokio::test]
-async fn an_upstream_upgrade_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone()
-{
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
-        .into_iter()
-        .filter(|m| *m != tehas_ports::Mark::Epic)
-        .collect();
-    held.push(tehas_ports::Mark::Project(
-        tehas_ports::MarkName::new("Epic").expect("Epic is a mark name"),
-    ));
-    f.labels.hold(held);
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
-    let calls = f.calls();
-    assert!(
-        calls.iter().any(|c| c.contains("tehas@a limit clear")),
-        "the factory was undrained: {calls:#?}"
-    );
-    assert_eq!(
-        f.labels.prepares(),
-        1,
-        "the write was asked once: {:#?}",
-        f.labels.asks()
-    );
-}
-
-/// A label that differs in more than case is no row of the table: where
-/// the read holds `Epick` and no `epic`, the upgrade still stops naming
-/// `epic`, as it does for a row that is absent outright, the factory left
-/// drained and the undrain named.
-#[tokio::test]
-async fn an_upgrade_stops_naming_a_label_that_differs_in_more_than_case() {
-    let mut d = Dirs::release("v2.31.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    publish(&f, "v2.31.0");
-    runs_on(&f, &upstream_block());
-    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
-        .into_iter()
-        .filter(|m| *m != tehas_ports::Mark::Epic)
-        .collect();
-    held.push(tehas_ports::Mark::Project(
-        tehas_ports::MarkName::new("Epick").expect("Epick is a mark name"),
-    ));
-    f.labels.hold(held);
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "{e}");
-    assert!(e.contains("epic"), "the lacking row is named: {e}");
-    assert!(e.contains("labels"), "{e}");
-    assert!(e.contains("acme/a"), "{e}");
-    assert!(
-        e.contains("industry factory undrain a"),
-        "the undrain is named: {e}"
-    );
-    let calls = f.calls();
-    assert!(
-        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
-        "the drain was taken: {calls:#?}"
-    );
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
-        "never undrained: {calls:#?}"
-    );
-    assert_eq!(
-        f.labels.prepares(),
-        1,
-        "the write was asked once before the read lacked the row"
-    );
-}
-
-/// On the direct path, with no upstream named, an upgrade asks nothing of
-/// the labels: neither the write nor the read, not even a site on the
-/// factory's repository.
-#[tokio::test]
-async fn a_direct_upgrade_asks_nothing_of_the_labels() {
-    let d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap_or_else(|e| panic!("a direct upgrade stands: {e:?}\nsaid: {said:#?}"));
-    assert!(f.labels.asks().is_empty(), "{:#?}", f.labels.asks());
-    assert!(
-        !f.calls().iter().any(|c| c.contains("github site acme/a")),
-        "{:#?}",
-        f.calls()
     );
 }
 
