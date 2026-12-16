@@ -2,6 +2,10 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+- `industry factory create` writes `TEHAS_HOST_ADDR=0.0.0.0` into the factory's machine when the factory's `instance.env` sets none, so a new factory answers behind the host's Caddy without a hand edit. Before, its dashboard listened only inside its machine and the workshop got 502 from it. `industry factory upgrade` adds the same line to a factory that lacks it. A value set by hand in `instance.env` goes in as it is, and industry adds nothing beside it. The line goes into the copy pushed into the machine; the settings file is not changed. Adopter action: none. The manual step of v2.1.0 is no longer needed: a factory without the line gets it at its next `sudo industry factory upgrade <project>` (tehas-app/tehas-industry#2941).
+
 ## v2.1.1 (2026-12-16)
 
 Industry 2.1.1 brings Obeya's room to 2.1: the shell relays the calls of an annex's framed view to the annex, so a host whose people use Obeya now moves from 2.0, with Obeya v2.0.0 or later, by the deploy guide's "[Obeya from 2.0](https://github.com/tehas-app/tehas-industry/blob/v2.1.1/deploy/README.md#obeya-from-20)" in one go.

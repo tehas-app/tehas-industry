@@ -950,7 +950,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         sized,
         format!(
             "{ENV}# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
-             {ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+             {HOST_LINES}{ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
         ),
         "the factory's file with industry's lines, the size's last"
     );
@@ -3224,6 +3224,95 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
 /// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
+
+/// The line industry writes for a factory whose own `instance.env` sets no
+/// TEHAS_HOST_ADDR, so the host's front proxy reaches its dashboard (#2941).
+const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
+                          TEHAS_HOST_ADDR=0.0.0.0\n";
+
+#[test]
+fn create_writes_the_host_address_a_factory_does_not_set() {
+    let d = Dirs::new();
+    let own = std::fs::read_to_string(d.repo.join("factories/acme-web/instance.env")).unwrap();
+    assert!(!own.contains("TEHAS_HOST_ADDR"), "{own}");
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.contains(HOST_LINES), "{env}");
+    let set: Vec<&str> = env
+        .lines()
+        .filter(|l| l.starts_with("TEHAS_HOST_ADDR="))
+        .collect();
+    assert_eq!(set, ["TEHAS_HOST_ADDR=0.0.0.0"], "{env}");
+    // The settings repository's file stays as the person wrote it.
+    assert_eq!(
+        std::fs::read_to_string(d.repo.join("factories/acme-web/instance.env")).unwrap(),
+        own
+    );
+}
+
+/// The copy `upgrade_files` would push for the factory acme-web of `d`
+/// whose own `instance.env` is `own`.
+fn upgrade_copy(d: &Dirs, own: &str) -> String {
+    let path = d.repo.join("factories/acme-web/instance.env");
+    std::fs::write(&path, own).unwrap();
+    let f = d.release().factories["acme-web"].clone();
+    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).unwrap();
+    let steps = src
+        .push_steps(
+            &machine(),
+            Ids {
+                uid: 1001,
+                gid: 1002,
+            },
+        )
+        .unwrap();
+    let copy = std::fs::read_to_string(push_of(&steps[0]).0).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        own,
+        "the upgrade never writes the settings repository's file"
+    );
+    copy
+}
+
+#[test]
+fn an_upgrade_adds_the_host_address_when_it_is_missing() {
+    let d = Dirs::new();
+    let copy = upgrade_copy(&d, ENV);
+    assert!(copy.starts_with(&format!("{ENV}{HOST_LINES}")), "{copy}");
+    assert_eq!(copy.matches("TEHAS_HOST_ADDR").count(), 1, "{copy}");
+}
+
+#[test]
+fn an_upgrade_keeps_a_host_address_set_by_hand_byte_for_byte() {
+    let d = Dirs::new();
+    for line in [
+        "TEHAS_HOST_ADDR=198.51.100.40\n",
+        "export TEHAS_HOST_ADDR=\"192.0.2.7\"   # the host's own bridge\n",
+        "TEHAS_HOST_ADDR=\n",
+    ] {
+        let own = format!("{ENV}{line}");
+        let copy = upgrade_copy(&d, &own);
+        assert!(
+            copy.starts_with(&format!("{own}# Set by industry: the app it acts as.\n")),
+            "the hand line as it was, and no line of industry's beside it: {copy}"
+        );
+        assert_eq!(copy.matches("TEHAS_HOST_ADDR").count(), 1, "{copy}");
+    }
+}
+
+#[test]
+fn an_upgrade_writes_nothing_for_a_host_address_already_there() {
+    let d = Dirs::new();
+    let own = format!("{ENV}TEHAS_HOST_ADDR=0.0.0.0\n");
+    let copy = upgrade_copy(&d, &own);
+    assert_eq!(
+        copy,
+        format!("{own}{ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"),
+    );
+    assert!(!copy.contains(HOST_LINES), "{copy}");
+}
 
 #[test]
 fn create_writes_only_the_app_id() {
@@ -5559,7 +5648,7 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
              # Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
              PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
              PI_ENSEMBLE_PROVIDER_OPS=local\n\
-             {ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
+             {HOST_LINES}{ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
         ),
         "the size's line stays last"
     );
