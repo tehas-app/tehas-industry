@@ -194,6 +194,21 @@ pub(crate) fn own_call(headers: &HeaderMap, landing: &str) -> bool {
         && origin.is_none_or(|v| auth::same_origin(v, landing))
 }
 
+/// The relay's own headers, each of which a call names at most once.
+const ONCE: [&str; 3] = [
+    RELAY_HEADER,
+    METHOD_HEADER,
+    settings::view::annex::FRAMED_HEADER,
+];
+
+/// Whether a call names each of the relay's own headers ([`ONCE`]) at most
+/// once. The page's relay sends each once; a call with two is no call of
+/// it, and the route refuses it as the annex refuses two framed versions,
+/// rather than read the first and drop the rest.
+fn one_each(headers: &HeaderMap) -> bool {
+    ONCE.iter().all(|h| headers.get_all(*h).iter().count() <= 1)
+}
+
 /// The media type an annex's answer is passed on with, from its
 /// `Content-Type`: one type, JSON, a problem in JSON or plain text, with
 /// parameters or none, and never a list. Sent in the relay's own spelling,
@@ -308,6 +323,9 @@ impl App {
         };
         if !own_call(req.headers(), &auth.sites.site(false)) {
             return refused(StatusCode::FORBIDDEN, "call from the site itself");
+        }
+        if !one_each(req.headers()) {
+            return refused(StatusCode::BAD_REQUEST, "a relay header named twice");
         }
         let cookie = req
             .headers()
@@ -1172,6 +1190,61 @@ mod tests {
         )
         .await;
         assert_eq!(a.status(), StatusCode::OK);
+    }
+
+    /// A call that names one of the relay's own headers twice is refused
+    /// and reaches no door, as the annex refuses two framed versions: the
+    /// route never reads the first and drops the rest.
+    #[tokio::test]
+    async fn a_call_that_names_a_relay_header_twice_is_refused() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        let path = "/relay/obeya/f/1/drafts";
+        let framed = settings::view::annex::FRAMED_HEADER;
+        refused(
+            &r,
+            call(&r, Method::GET, path)
+                .header(framed, FRAMED)
+                .header(framed, FRAMED),
+            Vec::new(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::GET, path)
+                .header(framed, FRAMED)
+                .header(framed, "fedcba9876543210"),
+            Vec::new(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::POST, path)
+                .header(METHOD_HEADER, "POST")
+                .header(METHOD_HEADER, "DELETE"),
+            b"{}".to_vec(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::GET, path).header(RELAY_HEADER, "call"),
+            Vec::new(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        // One of each goes.
+        let a = ask(
+            &r,
+            call(&r, Method::POST, path)
+                .header(METHOD_HEADER, "POST")
+                .header(framed, FRAMED),
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(word(&a), None);
     }
 
     #[tokio::test]
