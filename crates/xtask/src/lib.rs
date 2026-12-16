@@ -64,12 +64,14 @@ pub const PIN: &str = "PIN";
 /// The release key, as the release carries it.
 pub const KEY: &str = "host/release/minisign.pub";
 
-/// The one tehas branch a commit pull takes from: tehas 2.0's, on which
-/// nothing is tagged until the trio.
-pub const TEHAS_BRANCH: &str = "refactor/coding-standard-v2";
+/// The one tehas branch a commit pull takes from: the named branch of this
+/// line, tehas-app/tehas-factory's v22 line, on which nothing is tagged
+/// until the trio.
+pub const TEHAS_BRANCH: &str = "v22_riphub";
 
-/// The one industry branch whose vendored folder may be a commit pull.
-pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
+/// The one industry branch whose vendored folder may be a commit pull: this
+/// repository's branch of the same name.
+pub const INDUSTRY_BRANCH: &str = "v22_riphub";
 
 /// The files taken from the release tarball by exact path. The fonts are
 /// taken by pattern, see [`from_release`]. `pages.css` is the factory

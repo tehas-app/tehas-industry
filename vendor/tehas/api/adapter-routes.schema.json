@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/adapter-routes.schema.json",
-  "title": "The GitHub adapter's port mapping",
-  "description": "The route table of the GitHub adapter (#3326): mapping 1 of the adapter's port. The plugin renders it, and its release carries it as dist/routes.json. The factory reads it only from the released package, by its vetted hash (#3345), never a hand-written copy. Every object is closed. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it, so a field the plugin adds is added here first. Its enums are closed and fail closed, with no room for a value they do not name: a table with a new value needs a newer factory. tehas plugin check accepts it at dist/routes.json and nowhere else (console/core/src/plugin/dist.rs). A graphql route names a persisted operation: its document is in dist/operations.json under api/adapter-operations.schema.json, with the same name.",
+  "title": "The adapter's port mapping",
+  "description": "The route table of an adapter: mapping 1 of the adapter's ports. The plugin renders it, and its release carries it as dist/routes.json. The factory reads it only from the released package, by its vetted hash (#3345), never a hand-written copy. Every object is closed. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it, so a field the plugin adds is added here first. Its enums are closed and fail closed, with no room for a value they do not name: a table with a new value needs a newer factory. tehas plugin check accepts it at dist/routes.json and nowhere else (console/core/src/plugin/dist.rs). A route that persists names a persisted operation: its document is in dist/operations.json under api/adapter-operations.schema.json, with the same name.",
   "type": "object",
   "required": ["mapping", "origins", "routes"],
   "additionalProperties": false,
