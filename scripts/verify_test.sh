@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # The gate's own cases: scripts/verify.sh run in a scratch copy whose steps
 # and cargo are stubs. It checks the order, the stop of --changed at the
-# first failure, the selection the tests run, and what stands in for a
-# missing nextest. Run by scripts/verify.sh; needs bash, git and python3.
+# first failure, the selection the tests run, what stands in for a
+# missing nextest, and the scratch of a run: its folder of its own, gone
+# when it ends, fails or is stopped, the folder of a hard-killed run
+# taken by the next run, the folder of a run at work left alone, and the
+# log a failed run keeps. Run by scripts/verify.sh; needs bash, git and
+# python3.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d) || exit 1
@@ -11,7 +15,7 @@ export T
 failures=0 cases=0
 
 tree=$T/tree
-mkdir -p "$tree/scripts" "$tree/skills/millwright/scripts" "$T/bin"
+mkdir -p "$tree/scripts" "$tree/skills/millwright/scripts" "$T/bin" "$T/scratch"
 cp "$root/scripts/verify.sh" "$tree/scripts/"
 for s in scripts/check-generic.sh scripts/verify_test.sh skills/millwright/scripts/test.sh; do
   printf '%s\n' '#!/usr/bin/env bash' "echo ran $s >>\"\$T/calls\"" >"$tree/$s"
@@ -28,6 +32,8 @@ case "$*" in
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
   "nextest run"*)
     echo "$*" >>"$T/calls"
+    [ ! -e "$T/on.hang" ] || { touch "$T/hung"; sleep 30; }
+    [ ! -e "$T/on.left" ] || mkdir -p "$TMPDIR/loop-example-4711-3"
     [ -e "$T/on.no-summary" ] || echo "     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped"
     [ ! -e "$T/on.tests" ] || { echo "        FAIL [   0.1s] crate tests::bad"; exit 100; }
     ;;
@@ -39,10 +45,30 @@ chmod +x "$T/bin/cargo"
 run() { # args...: runs the gate in the scratch copy, sets out and rc
   rm -f "$T/calls"
   rc=0
-  out=$(cd "$tree" && PATH="$T/bin:$PATH" scripts/verify.sh "$@" 2>&1) || rc=$?
+  out=$(cd "$tree" && PATH="$T/bin:$PATH" TMPDIR="$T/scratch" scripts/verify.sh "$@" 2>&1) || rc=$?
   calls=$(cat "$T/calls" 2>/dev/null)
 }
-fresh() { rm -f "$T"/on.* "$T/deps"; echo all >"$T/selection"; unset CI; }
+# A run's scratch folders standing in the scratch base: the run's own,
+# named after its process. The log folder is not one of them.
+scratch_runs() { find "$T/scratch" -maxdepth 1 -name 'tehas-verify.[0-9]*' 2>/dev/null; }
+# Starts a run whose test stub hangs, and waits until it hangs: the stub
+# touches $T/hung when it enters the sleep, and the run's folder carries
+# the process id. The exec makes the run's process the one started, so
+# the caller's kill reaches the gate itself.
+start_hung_run() { # sets hung and d
+  touch "$T/on.hang"
+  (cd "$tree" || exit; exec env PATH="$T/bin:$PATH" TMPDIR="$T/scratch" scripts/verify.sh \
+    >/dev/null 2>&1) &
+  hung=$!
+  d=$T/scratch/tehas-verify.$hung
+  local _
+  for _ in {1..600}; do
+    [ -e "$T/hung" ] && [ -d "$d" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+fresh() { rm -f "$T"/on.* "$T/hung" "$T/deps"; echo all >"$T/selection"; unset CI; }
 check() { # what condition...
   local what=$1
   shift
@@ -140,6 +166,56 @@ check "with exit 1" [ "$rc" = 1 ]
 fresh
 run --all
 check "an unknown word is a usage error" [ "$rc" = 2 ]
+
+# The run's own scratch folder: what a run makes, it takes away; what a
+# hard kill leaves, the next run takes, save while a run still works.
+fresh
+run
+check "a passing run leaves no scratch folder of its own" [ -z "$(scratch_runs)" ]
+
+fresh
+touch "$T/on.left"
+run
+check "a test that leaves something behind is named" has "$out" \
+  "note  the tests left, by name: loop-example-4711-3"
+check "naming the leaver passes the gate" [ "$rc" = 0 ]
+check "and the leaving folder goes with the run" [ -z "$(scratch_runs)" ]
+
+fresh
+touch "$T/on.tests"
+run
+log=$(sed -n 's/^log: //p' <<<"$out")
+check "a failed run keeps a log of its own" [ -n "$log" ]
+check "and names it on its last line" has "${out##*$'\n'}" "log: $log"
+check "the log holds the failed step whole" grep -q "== tests (cargo nextest): exit 100" "$log"
+check "a failed run takes away its scratch folder too" [ -z "$(scratch_runs)" ]
+
+fresh
+start_hung_run
+check "a run at work holds a scratch folder of its own" [ -d "$d" ]
+kill -9 "$hung" 2>/dev/null
+wait "$hung" 2>/dev/null
+check "a run killed hard leaves its folder behind" [ -d "$d" ]
+fresh
+run
+check "the next run takes the folder of the run killed hard" [ ! -d "$d" ]
+
+fresh
+start_hung_run
+check "a run at work holds a scratch folder again" [ -d "$d" ]
+fresh
+run
+check "no run takes the folder of a run that still works" [ -d "$d" ]
+kill -TERM "$hung" 2>/dev/null
+wait "$hung" 2>/dev/null
+check "a run stopped with a normal kill takes its folder away" [ ! -d "$d" ]
+
+fresh
+start_hung_run
+check "a run at work holds a scratch folder once more" [ -d "$d" ]
+kill -INT "$hung" 2>/dev/null
+wait "$hung" 2>/dev/null
+check "a run stopped with an interrupt takes its folder away" [ ! -d "$d" ]
 
 echo "verify_test.sh: $cases cases, $failures failed"
 [ "$failures" = 0 ]
