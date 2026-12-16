@@ -1730,8 +1730,7 @@ service_containers::wizard	#2745
 
 # tehas-app/tehas-interface#23 The tools of the pages' files go after them:
 # the step that named the files by hash and typed the scripts, and the
-# runner of the pages in a browser. Their environment names, INDUSTRY_TSC
-# and INDUSTRY_TEST_BROWSER, join when verify.yml stops setting them.
+# runner of the pages in a browser.
 \bcheck_targets\b	tehas-app/tehas-interface#23
 \bfind_tsc\b	tehas-app/tehas-interface#23
 \bheld_errors\b	tehas-app/tehas-interface#23
@@ -1741,3 +1740,5 @@ service_containers::wizard	#2745
 \brun_page\b	tehas-app/tehas-interface#23
 \bopen_page\b	tehas-app/tehas-interface#23
 \bfind_browser\b	tehas-app/tehas-interface#23
+\bINDUSTRY_TSC\b	tehas-app/tehas-interface#23
+\bINDUSTRY_TEST_BROWSER\b	tehas-app/tehas-interface#23
