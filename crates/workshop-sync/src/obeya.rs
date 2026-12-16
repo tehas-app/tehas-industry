@@ -17,7 +17,6 @@ use github_client::ports::mark_of;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
-use queue::ticket::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;
@@ -65,10 +64,16 @@ pub fn kind(t: &Ticket) -> &'static str {
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
 
-/// The labels of a ticket a cycle or a planning session owns, or whose
+/// The marks of a ticket a cycle or a planning session owns, or whose
 /// start is asked for: the millwright reads no answer on it then
 /// (millwright's `facts::BUSY`).
-const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
+const BUSY: [tehas_ports::Mark; 5] = [
+    tehas_ports::Mark::State(tehas_ports::State::Running),
+    tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+    tehas_ports::Mark::Act(tehas_ports::Act::Plan),
+    tehas_ports::Mark::State(tehas_ports::State::Planning),
+    tehas_ports::Mark::Act(tehas_ports::Act::Refine),
+];
 
 /// The accounts whose marked comments are the machine's, as the millwright
 /// tells them (millwright's `facts::Factory`): its own login, which writes

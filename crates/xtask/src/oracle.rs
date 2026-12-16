@@ -114,10 +114,15 @@ fn put_issue(world: &World) {
         .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-oracle"))
         .expect("the fixture may write its own sample");
     let key = world.key(1);
-    for label in [queue::ticket::READY, queue::ticket::PRODUCTION] {
-        writes
-            .mark(&key, &github_client::ports::mark_of(label))
-            .expect("the sample's marks stand");
+    // The two marks the sample stands on the ticket: tehas's ready act,
+    // and the production phase carried by its own name.
+    let marks = [
+        tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+        tehas_ports::MarkName::new(queue::ticket::PRODUCTION)
+            .map_or(tehas_ports::Mark::Unknown, tehas_ports::Mark::Project),
+    ];
+    for mark in &marks {
+        writes.mark(&key, mark).expect("the sample's marks stand");
     }
 }
 
