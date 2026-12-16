@@ -22,11 +22,15 @@ const GATE_PUBLIC: &str =
 /// engines go.
 const RUKAS_PACKAGE: &str =
     r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;
-/// The commit of the newest pi-rukas release in [`RUKAS_TAGS`].
+/// The commit of the newest pi-rukas release of line 0 in [`RUKAS_TAGS`].
 const RUKAS_COMMIT: &str = "1111111111111111111111111111111111111111";
+/// The commit of the newest pi-rukas release of line 1.0 in
+/// [`RUKAS_TAGS`], the line the vendored pin follows at this writing.
+const RUKAS_COMMIT_1_0: &str = "5555555555555555555555555555555555555555";
 /// pi-rukas's `git ls-remote --tags`: the newest of line 0, and of line
-/// 0.15 that tehas's branch follows, is v0.15.50, an annotated tag. Line
-/// 0.14 stops at v0.14.9, and neither the release candidate nor v1 is taken.
+/// 0.15, is v0.15.50, an annotated tag. Line 1.0, which the vendored pin
+/// follows, ends at v1.0.0. Line 0.14 stops at v0.14.9, and no release
+/// candidate of line 0.16 is taken.
 const RUKAS_TAGS: &str = "\
 2222222222222222222222222222222222222222\trefs/tags/v0.14.9
 3333333333333333333333333333333333333333\trefs/tags/v0.15.50
@@ -44,7 +48,7 @@ fn as_millwright(command: &str) -> String {
 
 /// The vendored versions.env with `follow` as its one `PI_RUKAS_FOLLOW`
 /// line. A vendored 1.0.x release carries `release:0`, a commit of tehas's
-/// v2 branch `release:0.15`.
+/// v2 branch `release:1.0`.
 fn versions_following(follow: &str) -> String {
     let mut text: String = toolchain::VENDORED
         .lines()
@@ -1845,7 +1849,7 @@ fn the_release_pins_pi_rukas_by_commit() {
             "the pin is the last line"
         );
     } else {
-        // The branch names a minor line (0.15 at this writing), and
+        // The branch names a minor line (1.0 at this writing), and
         // RUKAS_TAGS holds a release of it, so the runs below take one.
         let toolchain::Follow::Release(Some(line)) = vendored().rukas_follow else {
             panic!("a commit of tehas's branch follows a line");
@@ -1856,7 +1860,7 @@ fn the_release_pins_pi_rukas_by_commit() {
         );
         assert_eq!(
             vendored().rukas_target(RUKAS_TAGS),
-            Some((RUKAS_COMMIT.to_owned(), "release v0.15.50".to_owned())),
+            Some((RUKAS_COMMIT_1_0.to_owned(), "release v1.0.0".to_owned())),
             "RUKAS_TAGS has a release of line {line}"
         );
     }

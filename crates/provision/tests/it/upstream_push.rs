@@ -75,12 +75,22 @@ fn closed() -> Vec<&'static str> {
         .collect()
 }
 
-/// The tag of the vendored kit, read from its PIN, so the laws here name
-/// the release on the path by the kit itself and keep their meaning when
-/// the kit moves.
+/// The release of the vendored world, read from its PIN, so the laws here
+/// name the release on the path by the kit itself and keep their meaning
+/// when the kit moves: a release pull pins a tag, bare or behind a `tag `
+/// word, and a commit pull of this line pins the factory commit, whose
+/// machine stands at the newest published release of the line.
 fn kit_tag() -> &'static str {
-    include_str!("../../../../vendor/tehas/PIN").trim()
+    let pin = include_str!("../../../../vendor/tehas/PIN").trim();
+    match pin.strip_prefix("commit ") {
+        Some(_) => LINE_RELEASE,
+        None => pin.strip_prefix("tag ").unwrap_or(pin),
+    }
 }
+
+/// The newest published tehas release of this line: what a machine runs
+/// while the pinned commit of the line works toward its next final.
+const LINE_RELEASE: &str = "v2.1.0";
 
 /// A release past the vendored kit's tag.
 const PAST_THE_KIT: &str = "v2.31.0";
