@@ -16,17 +16,18 @@
 //! against deploy/minisign.pub, the trusted comment naming that file of that
 //! tag, and its SHA-256 the one written here. The three files are kept in
 //! `~/.cache/tehas-industry-hop/<tag>`, as the gate keeps its node, and
-//! checked again on every run; only files that do not pass are downloaded
-//! again. Each run downloads and unpacks into directories of its own beside
-//! them, made new, never into a shared name. Without the network and with
-//! nothing kept, it fails and says why: the step never passes unrun.
+//! checked again on every run; when any check fails, all three are
+//! downloaded again. Each run downloads and unpacks into directories of its
+//! own beside them, made new, never into a shared name. Without the network
+//! and with nothing kept, it fails and says why: the step never passes
+//! unrun, and the no-network path has a test of its own.
 
 mod from_2_1;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use provision::create::System;
+use provision::create::{Runner, System};
 use provision::layout::{arch, download, files, sum_matches, verify_industry};
 
 /// A signed release a hop starts from: its tag, and the SHA-256 of its
@@ -121,22 +122,34 @@ type Hop = fn(&Path, &str, &[u8], &Path) -> Result<(), String>;
 
 /// The release's checked tarball for this machine, kept or downloaded.
 fn kept(root: &Path, release: &Release) -> Result<Vec<u8>, String> {
+    kept_at(root, release, &cache()?.join(release.tag), &System)
+}
+
+/// `kept`, with the keeping directory and the runner of the call: the
+/// tests stand a no-network runner at a directory of their own, so the
+/// claim "without the network and with nothing kept, it fails and says
+/// why" is a checked fact and not a reading of the code.
+fn kept_at(
+    root: &Path,
+    release: &Release,
+    keep: &Path,
+    runner: &dyn Runner,
+) -> Result<Vec<u8>, String> {
     let tag = release.tag;
     // The file whole, as the upgrade gives it (industry_host::release).
     let key = read(&root.join("deploy/minisign.pub"))?;
     let arch = arch(std::env::consts::ARCH)?;
-    let cache = cache()?.join(tag);
     let names = files(tag, arch);
-    match checked(&cache, &names, &key, release, arch) {
+    match checked(keep, &names, &key, release, arch) {
         Ok(t) => {
-            println!("{tag}: kept in {}, checked", cache.display());
+            println!("{tag}: kept in {}, checked", keep.display());
             Ok(t)
         }
         Err(why) => {
             println!("{tag}: {why}; downloading");
-            fetch(tag, &cache, &names)?;
-            let t = checked(&cache, &names, &key, release, arch)?;
-            println!("{tag}: downloaded into {}, checked", cache.display());
+            fetch(runner, tag, keep, &names)?;
+            let t = checked(keep, &names, &key, release, arch)?;
+            println!("{tag}: downloaded into {}, checked", keep.display());
             Ok(t)
         }
     }
@@ -147,10 +160,10 @@ fn kept(root: &Path, release: &Release) -> Result<Vec<u8>, String> {
 /// each as a `.part` renamed once whole, and each is then renamed into
 /// `kept`. Two runs downloading at once each rename whole files, so
 /// neither reads the other's part.
-fn fetch(tag: &str, kept: &Path, names: &[String; 3]) -> Result<(), String> {
+fn fetch(runner: &dyn Runner, tag: &str, kept: &Path, names: &[String; 3]) -> Result<(), String> {
     std::fs::create_dir_all(kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let into = fresh(kept.parent().unwrap_or(kept), "download")?;
-    let done = download(&System, tag, names, &into)
+    let done = download(runner, tag, names, &into)
         .map_err(|e| format!("{tag}: cannot download it: {e}"))
         .and_then(|()| {
             names.iter().try_for_each(|n| {
@@ -299,7 +312,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FROM_2_1, Release, checked, files, fresh, make, read};
+    use super::{FROM_2_1, Release, checked, files, fresh, kept_at, make, read};
     use std::path::PathBuf;
 
     /// A parent of the test's own, made new by the code under test.
@@ -368,6 +381,96 @@ mod tests {
             sums: [("x86_64", abc), ("aarch64", abc)],
         });
         assert!(!why.contains("SHA-256"), "{why}");
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// A runner with no network: asking runs nothing and fetching
+    /// reaches nothing, as curl from a closed port does.
+    struct NoNet;
+
+    impl provision::create::Runner for NoNet {
+        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<std::process::Output> {
+            Err(std::io::Error::other(format!(
+                "no network to run {program}"
+            )))
+        }
+
+        fn run(&self, program: &str, _args: &[String]) -> std::io::Result<std::process::Output> {
+            self.ask(program, &[])
+        }
+
+        fn fetch(
+            &self,
+            url: &str,
+            _limit: u64,
+            _within: std::time::Duration,
+        ) -> Result<Option<Vec<u8>>, String> {
+            Err(format!("{url}: cannot reach it"))
+        }
+    }
+
+    /// The no-network path of the download is a tested one: with nothing
+    /// kept and a runner that reaches nothing, the kept call fails and
+    /// says why, and keeps nothing. "The step never passes unrun" is a
+    /// checked fact, not a reading of the code.
+    #[test]
+    fn without_the_network_and_nothing_kept_it_fails_and_says_why() {
+        let p = parent("no-network");
+        let keep = p.join(FROM_2_1.tag);
+        let why = kept_at(&xtask::root(), &FROM_2_1, &keep, &NoNet)
+            .expect_err("a hop with no network and nothing kept was taken");
+        assert!(why.contains("cannot download it"), "{why}");
+        assert!(why.contains("cannot reach it"), "{why}");
+        // The attempt kept nothing: the keeping directory is empty and
+        // the download's own directory is gone from beside it.
+        assert_eq!(std::fs::read_dir(&keep).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1);
+        std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// The pinned sum refuses by itself: bytes that the `.sha256` names
+    /// and a fixture key signs as this tag's release are still refused
+    /// when their SHA-256 is not the one written in hop.rs. The branch
+    /// once stood only on its pass path.
+    #[test]
+    fn a_signed_release_under_another_sum_is_refused_as_the_pinned_one() {
+        use sha2::{Digest, Sha256};
+        let p = parent("pinned");
+        let names = files(FROM_2_1.tag, "x86_64");
+        let (made, key) = provision::layout::signed_tehas_release_under_comment(
+            &format!("industry {} {}", FROM_2_1.tag, names[0]),
+            FROM_2_1.tag,
+            &[("industry", b"a made tarball of its own")],
+        );
+        let data = made[0].1.clone();
+        std::fs::write(p.join(&names[0]), &data).unwrap();
+        let hex: String = Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        std::fs::write(p.join(&names[1]), format!("{hex}  {}\n", names[0])).unwrap();
+        std::fs::write(p.join(&names[2]), &made[2].1).unwrap();
+
+        // The very bytes under the sum written here pass every check.
+        let held = Release {
+            tag: FROM_2_1.tag,
+            sums: [("x86_64", hex.as_str()), ("aarch64", hex.as_str())],
+        };
+        assert_eq!(checked(&p, &names, &key, &held, "x86_64").unwrap(), data);
+
+        // The same bytes under another sum are refused as the pinned
+        // one's mismatch, not the `.sha256`'s or the signature's.
+        let other = "0".repeat(64);
+        let wrong = Release {
+            tag: FROM_2_1.tag,
+            sums: [("x86_64", other.as_str()), ("aarch64", other.as_str())],
+        };
+        let why = checked(&p, &names, &key, &wrong, "x86_64")
+            .expect_err("a sum not written here was taken");
+        assert!(
+            why.contains("its SHA-256 is not the one hop.rs holds"),
+            "{why}"
+        );
         std::fs::remove_dir_all(&p).unwrap();
     }
 }

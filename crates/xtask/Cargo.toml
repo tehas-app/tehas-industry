@@ -44,6 +44,9 @@ workshop-sessions = { path = "../workshop-sessions" }
 workshop-sync = { path = "../workshop-sync" }
 
 [dev-dependencies]
+# The signed fixture releases of layout::release, so the hop's pinned-sum
+# refusal can be exercised under a fixture key of its own.
+provision = { path = "../provision", features = ["fakes"] }
 # The validator the a2ui tests run the fixtures through. No default
 # features: `resolve-http` would bring reqwest, and the tests fetch
 # nothing, the registry is built from the files on disk and `.offline()`
