@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use queue::milestone::release_tag;
 use testing::TestDir;
 use xtask::{
-    ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL,
-    MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES, TEHAS_BRANCH, VENDOR, adapter_pin_refused,
-    check_folder, check_kit, check_mode, differences, from_release, from_source, front_pin,
-    is_world_file, kit_pin_refused, on_branch, pin_refused, pull_kit, read_folder, root,
-    sha256_hex, shapes_hash, tag_commit, take_commit, untar, verify_front, verify_release,
-    with_kit, without_kit,
+    ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
+    INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES,
+    TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode, differences,
+    from_release, from_source, front_pin, is_world_file, kit_pin_refused, on_branch, pin_refused,
+    pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
+    verify_front, verify_release, with_kit, without_kit,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -46,6 +46,34 @@ fn the_vendored_folder_matches_its_manifest() {
     ] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
+}
+
+/// The vendored adapter's recipe copies the world to `host-wit/` beside it
+/// every time the crate builds. The manifest names none of those bytes,
+/// yet they are the release's own, not a hand edit: the check passes with
+/// the four build outputs standing there, keeps them in the folder it
+/// reads (the check skips the names, not the folder), and fails any other
+/// file under it.
+#[test]
+fn the_check_skips_the_build_output_of_the_adapter_recipe() {
+    let dir = TestDir::new("xtask-vendored-build-output");
+    let (m, files) = sample();
+    xtask::write(&dir, &m, &files).unwrap();
+    std::fs::create_dir_all(dir.join("console/adapter-api/host-wit")).unwrap();
+    for name in ADAPTER_BUILD_OUTPUTS {
+        std::fs::write(dir.join(name), b"the world as the recipe copies it").unwrap();
+    }
+    assert_eq!(check_folder(&dir).unwrap(), m);
+    let have = read_folder(&dir).unwrap();
+    for name in ADAPTER_BUILD_OUTPUTS {
+        assert!(have.contains_key(name), "{name}");
+    }
+    std::fs::write(dir.join("console/adapter-api/host-wit/extra.wit"), "added").unwrap();
+    let err = check_folder(&dir).unwrap_err();
+    assert_eq!(
+        err,
+        "console/adapter-api/host-wit/extra.wit: not from v0.25.6"
+    );
 }
 
 #[test]
