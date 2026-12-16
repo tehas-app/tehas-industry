@@ -756,7 +756,10 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
 /// program's copy in the home folder, and a clone given by hand alike. A
 /// tree that holds 2.0's names for Obeya's settings is refused with the
 /// load's own sentences, one per name and file, each naming the deploy
-/// guide's "Obeya from 2.0", and nothing is written.
+/// guide's "Obeya from 2.0", and nothing is written. Only the tree given
+/// is judged: industry v2.1.0's upgrade hands over a copy it has already
+/// taken those names out of, so that copy passes, and v2.1.0 then takes
+/// them out of the checkout itself, as the guide says.
 pub fn check_settings_on(
     status: &str,
     l: &Layout,
@@ -1794,7 +1797,7 @@ mod tests {
     /// upgrade stages in the home folder, the checkout itself, and another
     /// user's run. Each refusal is the load's own sentence, one for each
     /// name in each file, and each points at the deploy guide's section.
-    /// Nothing takes the names out: the person does, by the guide.
+    /// This release takes nothing out: the person does, by the guide.
     #[test]
     fn every_check_refuses_the_2_0_obeya_names_and_writes_nothing() {
         let (_root, l) = host_with_the_2_0_obeya_tree("industry-check-obeya-2-0");

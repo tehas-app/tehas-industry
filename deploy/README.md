@@ -2319,12 +2319,13 @@ to check the settings first: 2.1 refuses settings that still hold 2.0's
 names for Obeya, and nothing changes. So 2.0's names come out before the
 upgrade, and 2.1's go in after it.
 
-Nothing takes them out for you: neither 2.0's upgrade nor 2.1's own
-takes `[obeya]` and the `obeya` line under `[workshop]` out of the
-settings. Whichever program runs the upgrade, the new release's check
-refuses settings that still hold one, with one sentence for each name in
-each file, naming the file and this section, and nothing changes. The
-steps below are the whole way, by hand.
+Nothing takes them out for you on the way from 2.0: 2.0's upgrade does
+not take `[obeya]` and the `obeya` line under `[workshop]` out of the
+settings, and the 2.1 release it upgrades to refuses settings that still
+hold one, with one sentence for each name in each file, naming the file
+and this section, and nothing changes. The steps below are the whole way,
+by hand. (Industry v2.1.0 itself is the one release whose upgrade does take
+them out: see "A host that already runs 2.1" below.)
 
 Which steps a host takes:
 
@@ -2501,12 +2502,26 @@ sudo incus exec workshop -- rm -rf -- /var/lib/industry-workshop-keys
 **A host that already runs 2.1.** 2.1 loads no settings that hold one of
 2.0's names for Obeya, so its settings hold none. If one comes back, by a
 merge into the settings repository, 2.1 refuses the settings with the same
-sentences, and its upgrade to a later release stops before anything
-changes, as from 2.0. Nothing takes the name out for you here either.
-Write it in 2.1's name as step 2 says, in place of 2.0's, in one change:
-2.1 reads 2.1's names, so there is nothing to take out first. Check your
-clone with `industry settings check --repo <your clone>`, merge, pull as in
-step 1, and upgrade again.
+sentences. What its upgrade to a later release does then depends on the
+release that runs it, because the running program drives the upgrade:
+
+- A host on industry v2.1.0 still takes the names out by itself. Its
+  upgrade checks a copy of the settings with the names already taken out,
+  so the new release's check passes; once the upgrade's gates pass, v2.1.0
+  takes `[obeya]` and the `obeya` line under `[workshop]` out of the
+  checkout, says "settings rewritten" for each, and says that the checkout
+  now differs from its repository. Make the same change in the settings
+  repository in a pull request, and put the files back with `git checkout`
+  once it is merged, or industry-pull cannot move the checkout. If the
+  host is to run Obeya, write 2.1's names as step 2 says.
+- A host on a later 2.1 release takes nothing out: its upgrade stops before
+  anything changes, as from 2.0.
+
+To keep Obeya's settings either way, write them in 2.1's names as step 2
+says, in place of 2.0's, in one change before you upgrade: 2.1 reads 2.1's
+names, so there is nothing to take out first. Check your clone with
+`industry settings check --repo <your clone>`, merge, pull as in step 1,
+and upgrade.
 
 The settings of each state are in this repository, under
 `crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before step 1,

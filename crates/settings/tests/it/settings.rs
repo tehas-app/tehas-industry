@@ -5739,8 +5739,8 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
 /// 2.1 refuses both with the sentences that name the guide, so a tree
-/// that still holds 2.0's names is told where to read, whichever release
-/// drives the upgrade. The two files' lines are named in the one run
+/// that still holds 2.0's names is told where to read whenever 2.1 is
+/// given it. The two files' lines are named in the one run
 /// (#2443): acme-api holds its own 2.0 flag in both states, and its
 /// sentence comes beside the others.
 #[test]
