@@ -339,3 +339,30 @@ crates/millwright file_issue::a_body_or_title_with_a_marker_is_refused_before_an
 # file-issue verb is driven over the seam's test host, as the served
 # millwright batch brings it back.
 crates/millwright file_issue::a_gh_that_is_logged_out_or_a_github_that_fails_exits_1
+||||||| merged common ancestors
+# The workshop sign-in cut, tehas-app/tehas-industry#2901 (unit I-P15a),
+# the cut ledger row "workshop sign-in": People and SignInClient leave with
+# the sign-in, the workshop's sites come from the seam, and sign-in comes
+# back with unit I-P15b (the gateway's exchange, a person's credential).
+# The sign-in's tests leave in the same change and are named there: web.rs
+# with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin and
+# a_sign_in_that_cannot_finish_says_why_in_our_words, with the support.rs
+# helper made_up_sign_ins; their laws come back with the sign-in. These
+# serve boots stand red until the test host gives them the rows file
+# (I-P16): the boot now refuses without a rows file, fail closed.
+crates/workshop serve::a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states
+crates/workshop serve::a_sign_in_with_a_bad_state_or_code_opens_no_session
+crates/workshop serve::a_state_is_used_once_and_only_by_the_browser_that_started_it
+crates/workshop serve::a_token_is_never_in_the_state_or_the_output
+crates/workshop serve::obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut
+crates/workshop serve::one_sign_in_on_the_landing_site_signs_in_the_chat
+crates/workshop serve::pi_s_settings_are_written_under_serve_s_home
+crates/workshop serve::serve_starts_pi_when_a_variable_is_not_unicode
+crates/workshop serve::sign_in_uses_client_secrets
+crates/workshop serve::signout_forgets_the_session_from_the_site_only
+crates/workshop serve::sigterm_stops_each_pi_in_order_and_exits_0
+crates/workshop serve::the_boot_gives_the_door_the_entry_s_grants
+crates/workshop serve::the_boot_gives_the_door_the_new_key_when_both_are_read
+crates/workshop serve::the_boot_opens_the_door_with_the_new_key_alone
+crates/workshop serve::without_a_sign_in_pages_are_the_signin_page_and_data_is_401
+crates/workshop serve::without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts

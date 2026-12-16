@@ -45,9 +45,7 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item, made_up_sign_ins,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item};
 
 const CHAT: &str = "chat.example.org";
 const INDUSTRY: &str = LANDING;
@@ -137,8 +135,6 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
-    /// The made-up GitHub app sites, kept while the sign-in arms answer.
-    _sign_dirs: Vec<TestDir>,
     addr: SocketAddr,
     /// The landing site's cookie of the test person.
     cookie: String,
@@ -223,13 +219,10 @@ impl Rig {
                 FACTORY.to_owned(),
                 Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
             )]),
-            None,
         );
-        // The sign-in arms answer against a made-up GitHub app, as web.rs
-        // does: the token exchange points at a closed port, so GitHub is
-        // never reached and a callback cannot finish here.
-        let (sign_sites, people, sign_dirs) = made_up_sign_ins(&[LANDING_ORIGIN, CHAT_ORIGIN]);
-        app.sign_in_sites(sign_sites, people);
+        // The sign-in is cut (I-P15a): the sign-in arms answer 503 in our
+        // words, so the recorded sign-in redirects stand red until the
+        // credential host brings the sign-in back.
         let id = auth
             .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
             .unwrap();
@@ -292,7 +285,6 @@ impl Rig {
         let pass_state_out = hand_off_state(addr, HOST_SITE, "/ticket/42").await;
         Rig {
             _dir: dir,
-            _sign_dirs: sign_dirs,
             addr,
             cookie,
             out_cookie,
