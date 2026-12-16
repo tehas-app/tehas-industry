@@ -98,7 +98,7 @@ pub use reserved::{
 pub use run::{DELTA_MAX, HostStart, Report, gateway, run, sync};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
-    say as say_once,
+    say as say_once, set_adapter_rows,
 };
 pub use stale::{
     Ask, AskOutcome, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED,
