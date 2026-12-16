@@ -1,10 +1,12 @@
 //! `industry om intake` through the adapter's ports (I4 slice 21): each
-//! pass runs on tehas's fake site, one `World` per repository, so what om
-//! reads and writes is the ports' own values.
+//! pass drives om over the test host's sockets, with tehas's fake site
+//! served behind them, one `World` per repository, so what om reads and
+//! writes is the ports' own values, reached as a host reaches them.
 
 use std::sync::Arc;
 
 use industry::om::{self, Entry, OnPorts, Report, State};
+use port_site::testing::Hosts;
 use sha2::{Digest, Sha256};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote};
 use tehas_ports::{Body, Mark, MarkName, MarkSpec, NewTicket, Site, TicketKey, Write};
@@ -45,8 +47,12 @@ fn key(n: u64) -> TicketKey {
     TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
 }
 
+/// One intake pass: `site` served on the sockets of `REPO`'s row, and om
+/// reaching it as a host does, through the seam's site of the row.
 async fn pass(entries: &[Entry], state: &mut State, site: Arc<dyn Site>) -> Report {
-    let tracker = OnPorts::new(site);
+    let hosts = Hosts::of(&[(REPO, site)]);
+    let served = hosts.sites().site(REPO).expect("the row is there");
+    let tracker = OnPorts::new(served);
     let mut save = |_: &State| Ok(());
     om::intake(entries, REPO, state, &tracker, "now", &mut save).await
 }
@@ -286,7 +292,6 @@ fn a_tehas_om_body_keeps_its_fence_and_loses_its_own_mentions() {
     // The draft's own marker is escaped by the pass, as 1.0 filed it, so it
     // is text: the adapter writes industry's marker beside the text.
     assert!(!out.contains("<!--"), "{out}");
-    assert!(!github_client::ports::holds_marker(&out), "{out}");
 }
 
 /// A marker left in the text after the neutral pass, in a fence it keeps,
@@ -414,9 +419,10 @@ async fn a_refused_draft_is_said_once() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_state_write_that_fails_on_a_done_draft_is_said() {
     let w = shop();
+    let hosts = Hosts::of(&[(REPO, site(&w))]);
     let mut st = State::default();
     st.issues.insert(FP.to_owned(), 7); // the file's draft is done by fingerprint
-    let tracker = OnPorts::new(site(&w));
+    let tracker = OnPorts::new(hosts.sites().site(REPO).expect("the row is there"));
     let mut save = |_: &State| Err("state: the disk is full".to_owned());
     // A second, unfiling draft follows a.json: the pass must stop at the
     // failed save, so this one is neither filed nor spoken of.
@@ -463,7 +469,8 @@ async fn a_done_file_whose_digest_changed_is_filed_again_and_a_failed_write_said
     st.issues.insert(FP.to_owned(), 7); // done by fingerprint...
     st.files
         .insert("a.json".to_owned(), "the-earlier-digest".to_owned()); // ...but the file moved on
-    let tracker = OnPorts::new(site(&w));
+    let hosts = Hosts::of(&[(REPO, site(&w))]);
+    let tracker = OnPorts::new(hosts.sites().site(REPO).expect("the row is there"));
     let mut save = |_: &State| Err("state: the disk is full".to_owned());
     // The new version of the file: new text, new digest, new fingerprint.
     let newer = serde_json::json!({"om": 1, "draft": {

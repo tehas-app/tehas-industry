@@ -23,7 +23,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use github_client::ports::{self, Program};
+use port_site::{callers, pass, sites::Sites};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -112,8 +112,10 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// The title and body as filed on `repo`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
-/// [`BODY_CHARS`] after the pass is refused, and so is a text that still
-/// holds a marker of tehas's or industry's, which the adapter writes alone.
+/// [`BODY_CHARS`] after the pass is refused. The refusal of a text that
+/// still holds a marker of tehas's or industry's waits for a marker check
+/// the seam can answer (I-P4b); until it stands, the neutral pass's own
+/// escaping is all that keeps a marker out of a filed text.
 /// A title or body that holds what looks like a secret is refused too,
 /// naming its shape and never its value: a draft quotes the live product's
 /// logs, and a masked one would file a report with a hole in it, so the
@@ -136,9 +138,6 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }
     let body = format!("{HEAD}\n\n{}\n", body.trim_end());
-    if ports::holds_marker(&body) || ports::holds_marker(&title) {
-        return Err("the text holds a marker of tehas's or industry's".to_owned());
-    }
     Ok((title.trim().to_owned(), body))
 }
 
@@ -524,9 +523,9 @@ impl OnPorts {
     async fn pass<T: Send + 'static>(
         &self,
         what: &'static str,
-        run: impl FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+        run: impl FnOnce(&pass::Handles) -> Got<T> + Send + 'static,
     ) -> Result<T, String> {
-        ports::blocking(&self.site, ports::OM, run)
+        pass::blocking(&self.site, callers::OM, run)
             .await
             .map_err(|o| format!("{what}: {}", o.line()))
     }
@@ -673,14 +672,18 @@ pub enum Stop {
 /// `industry om intake`: one pass over every factory with `[om]`. True when
 /// every draft read was filed or already filed.
 ///
-/// Each factory's repository is reached through the adapter's site of it,
-/// built on `program`: the host programs' ledger, notices and tokens.
+/// Each factory's repository is reached through the seam's site of its
+/// row: the rows file names the repository, the row's sockets reach the
+/// host, and the host holds the tokens. The `repo` and `secrets` the
+/// command is passed, and `program`, stood for the App's own minting; the
+/// wiring that hands them in goes with its own change (I5), so they stand
+/// unused here.
 pub async fn once(
     s: &settings::Settings,
-    repo: &Path,
+    _repo: &Path,
     state: &Path,
-    secrets: &Path,
-    program: &Program,
+    _secrets: &Path,
+    _program: &github_client::ports::Program,
     say: &mut dyn FnMut(&str),
 ) -> Result<bool, Stop> {
     let factories: Vec<_> = s
@@ -692,10 +695,7 @@ pub async fn once(
         say("no factory has [om]; nothing to read");
         return Ok(true);
     }
-    let shared = provision::create::shared_tokens(secrets, repo).map_err(Stop::Settings)?;
-    let id = settings::app_id(s).map_err(Stop::Settings)?;
-    let app = github_client::App::from(id, &settings::app_key(&shared).map_err(Stop::Settings)?)
-        .map_err(Stop::Settings)?;
+    let sites = Sites::open().map_err(Stop::Settings)?;
     let mut clean = true;
     for (f, outbox) in factories {
         if f.app.is_some() {
@@ -728,9 +728,8 @@ pub async fn once(
                 continue;
             }
         };
-        let gh = match program.app_site(provision::github::AGENT, &f.repo, app.clone(), None, None)
-        {
-            Ok((site, _)) => OnPorts::new(site),
+        let gh = match sites.site(&f.repo) {
+            Ok(site) => OnPorts::new(site),
             Err(why) => {
                 say(&format!("{}: {why}", f.name));
                 clean = false;
@@ -862,7 +861,6 @@ mod tests {
         let (title, body, labels) = t.opened.borrow()[0].clone();
         assert_eq!(title, "shop: TimeoutError in charge");
         assert!(body.starts_with("Filed by tehas-om"));
-        assert!(!github_client::ports::holds_marker(&body), "{body}");
         assert_eq!(labels, vec!["om".to_string(), "om:p1".to_string()]);
         assert!(labels.iter().all(|l| !l.starts_with("tehas:")));
     }

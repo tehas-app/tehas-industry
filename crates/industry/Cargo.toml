@@ -55,6 +55,9 @@ libc.workspace = true
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
 base64.workspace = true
+# The test host: each fake site served on the sockets of its row, with a
+# rows file naming it (the om tests drive intake over real sockets).
+port-site = { path = "../port-site", features = ["testing"] }
 # tehas's fake site over a World, which mints the batch millwright's token
 # (I4 slice 22c).
 tehas-ports.workspace = true
