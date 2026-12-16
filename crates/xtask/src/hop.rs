@@ -402,13 +402,21 @@ mod tests {
     struct NoNet(System);
 
     impl provision::create::Runner for NoNet {
-        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<std::process::Output> {
+        fn ask(
+            &self,
+            program: &str,
+            _args: &[String],
+        ) -> Result<provision::Output, std::io::Error> {
             Err(std::io::Error::other(format!(
                 "no network to run {program}"
             )))
         }
 
-        fn run(&self, program: &str, _args: &[String]) -> std::io::Result<std::process::Output> {
+        fn run(
+            &self,
+            program: &str,
+            _args: &[String],
+        ) -> Result<provision::Output, std::io::Error> {
             self.ask(program, &[])
         }
 
