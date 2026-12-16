@@ -1629,7 +1629,10 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
    ```
 
-   Nothing of the workshop is served without a GitHub sign-in. In the App's
+   A page of a factory follows that factory's repository: a page of a public
+   repository can be read without signing in, and a page of a private one
+   needs a GitHub sign-in and read access to that repository. What is not a
+   page of one repository stays behind the sign-in. In the App's
    settings on GitHub, add two callback URLs: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
@@ -1644,9 +1647,13 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET
    ```
 
-   Any GitHub account may sign in. What a person can change is still the
-   factory's rule (its allowed labellers), applied to their own account. A
-   restart of the workshop signs everyone out.
+   Any GitHub account may sign in. Reading a page of a private factory needs
+   read access to the factory's repository, the same way the Obeya room
+   checks: a person whose account cannot read it is refused the page. What a
+   person can change is still the factory's rule (its allowed labellers),
+   applied to their own account. A restart of the workshop signs everyone
+   out. The releases view and its JSON follow the repository too: public for
+   a public repository, its readers only for a private one.
 4. The workshop's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-workshop`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
@@ -1848,8 +1855,10 @@ and graphs, and nothing of any other factory (spec
 page links to it. It shows what goes through the gateway, so a factory with its
 own `models.json` that points straight at a server has no rows.
 
-The page is for the tailnet only, and like every page of the workshop it needs a
-GitHub sign-in. No page of the site may be framed.
+The page is for the tailnet only. It follows the factory's repository: a page
+of a public repository answers without a sign-in, and a page of a private one
+needs a GitHub sign-in and read access to that repository. No page of the site
+may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
 `panel` command (tehas#1145 was never released), and over http a session

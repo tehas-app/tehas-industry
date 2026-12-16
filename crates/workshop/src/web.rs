@@ -72,6 +72,7 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+mod reader;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -1726,13 +1727,26 @@ fn auth_router() -> Router<Arc<App>> {
 }
 
 /// The door's layer: the gate's own table (`gate_check`), asked before
-/// the sign-in's arms and the dispatcher. It answers headers alone; the
-/// sign-in's arms, the ones that wait on GitHub, live in `auth_router`
-/// and the dispatcher below it (#2090).
+/// the sign-in's arms and the dispatcher. The table answers headers alone;
+/// the sign-in's arms, the ones that wait on GitHub, live in `auth_router`
+/// and the dispatcher below it (#2090). The table passed the request, the
+/// read gate of #2943 is next: the one that asks GitHub whether a factory's
+/// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req) {
         Some(r) => r,
-        None => next.run(req).await,
+        None => {
+            // The read gate is asked before the tables: the gate's future
+            // waits on GitHub, so the parts it reads are handed over
+            // owned, the body's handle staying with the door (#2943).
+            let headers = req.headers().clone();
+            let path = req.uri().path().to_owned();
+            let method = req.method().clone();
+            match app.page_gate(headers, path, method).await {
+                Some(r) => r,
+                None => next.run(req).await,
+            }
+        }
     }
 }
 
@@ -2128,8 +2142,10 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     app.milestones_json(name)
 }
 
-/// A factory's releases page, which stands outside the sign-in, as the
-/// gate says (#2090).
+/// A factory's releases page, which follows its repository: public for a
+/// public one, its readers only for a private one, the owner's ruling on
+/// tehas-app/tehas-industry#2943; the read gate of #2943 answers it before
+/// this arm (#2090).
 async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
@@ -2137,7 +2153,8 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
     app.releases_page(name)
 }
 
-/// A factory's releases as JSON, exempt as its page is (#2090).
+/// A factory's releases as JSON, which follows its repository as its page
+/// does (#2090, the owner's ruling on tehas-app/tehas-industry#2943).
 async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
         return not_found();
@@ -3061,17 +3078,14 @@ impl App {
         {
             return None;
         }
-        // The read-only Releases view is for anyone who can see the
-        // factory's dashboard, which has no sign-in: release names, counts
-        // and issue titles, and no press or login (owner's call, spec
-        // 2026-11-12-release-target.md).
-        if site == Site::Industry
-            && *method == Method::GET
-            && matches!(
-                parts.as_slice(),
-                ["factory", _, "releases"] | ["factory", _, "releases.json"]
-            )
-        {
+        // A page or a file of a factory follows its repository (#2943):
+        // the door's layer asks the read gate for every GET the rule
+        // answers, signed-in or not, in place of the tail. A private
+        // factory's page still gets the tail's answer for the person it
+        // has no session of. The releases view and its JSON follow their
+        // repository too, by the owner's ruling on the ticket's open
+        // question: they no longer stand outside the sign-in.
+        if *method == Method::GET && reader::page_factory(&site, &parts).is_some() {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,

@@ -955,26 +955,7 @@
  },
  {
   "name": "factory releases gate",
-  "status": 200,
-  "headers": [
-   [
-    "content-type",
-    "application/json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
- },
- {
-  "name": "factory releases empty name gate",
-  "status": 404,
+  "status": 401,
   "headers": [
    [
     "content-type",
@@ -989,7 +970,26 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
+ },
+ {
+  "name": "factory releases empty name gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/problem+json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
  },
  {
   "name": "factory page empty name gate",
@@ -1082,22 +1082,22 @@
    ],
    [
     "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors http://acme-web.example.org"
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
    ],
    [
     "etag",
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web releases len=1890>"
+  "body": "<html title=Sign in · tehas industry len=1645>"
  },
  {
   "name": "factory releases.json",
-  "status": 200,
+  "status": 401,
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1108,7 +1108,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"view\":{\"repo\":\"acme/acme-web\",\"latest\":\"0.9.1\",\"own_releases\":false,\"hand\":false,\"current\":{\"number\":1,\"title\":\"0.9 Ripeä Ilves\",\"version\":\"0.9\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"next\":{\"number\":2,\"title\":\"0.10 Rohkea Karhu\",\"version\":\"0.10\",\"open_issues\":0,\"closed_issues\":1,\"epics\":[]},\"later\":[],\"backlog\":null,\"target\":null,\"epics\":[],\"patch_holds\":[],\"pending\":null,\"buttons\":{\"patch\":null,\"minor\":null}}}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401}"
  },
  {
   "name": "factory usage.json",
