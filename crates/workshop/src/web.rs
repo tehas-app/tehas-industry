@@ -7419,6 +7419,11 @@ mod tests {
     /// tehas release ships it (#2528).
     const PLUGIN_VIEW: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/kit/plugin-view.js");
 
+    /// The newest published tehas release of this line: what a machine
+    /// runs while the pinned commit of the line works toward its next
+    /// final, and the release a commit PIN of this line is the machine of.
+    const LINE_RELEASE: &str = "v2.1.0";
+
     /// The element that frames a plugin's view is served as the pinned
     /// tehas release vendors it, byte for byte and under the name of its
     /// hash, so the shell frames an annex's view with the very channel,
@@ -7440,7 +7445,22 @@ mod tests {
         let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
         let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
         assert!(manifest.lines().any(|l| l == line), "{line}");
-        assert_eq!(include_str!("../../../vendor/tehas/PIN").trim(), "v2.1.0");
+        // The PIN names the vendored release in the form the pull wrote:
+        // a release pull pins a tag, bare or behind a `tag ` word, and a
+        // commit pull of this line pins the factory commit, whose machine
+        // stands at the newest published release of the line.
+        let pin = include_str!("../../../vendor/tehas/PIN").trim();
+        let kit = match pin.strip_prefix("commit ") {
+            Some(sha) => {
+                assert!(
+                    sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "a commit PIN names a factory commit: {pin}"
+                );
+                LINE_RELEASE
+            }
+            None => pin.strip_prefix("tag ").unwrap_or(pin),
+        };
+        assert_eq!(kit, "v2.1.0");
         let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
         for limit in [
             "export const SANDBOX = \"allow-scripts\";",

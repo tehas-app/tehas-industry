@@ -497,7 +497,17 @@ do_clock() {
 #     the login user writes, the fetch-only run reads), staged (the adapter
 #     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
-#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system
+#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system,
+#     and beside the adapter host's unit the drop in
+#     tehas-ad-<id>.service.d/zzzz-tehas.conf. Images built with distrobuilder
+#     write a drop in of their own for every service at each start of a
+#     system container: an empty LoadCredential=, which clears the unit's
+#     own, and NoNewPrivileges=no, ProtectProc=default,
+#     ProtectKernelTunables=no and ProtectControlGroups=no. The drop in says
+#     those lines again, in a name that sorts after the image's, so the host
+#     keeps its credentials directory and its fences. It is written
+#     everywhere, not only in a container: on a plain host it says what the
+#     unit says
 #   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
 #     the adapter host and the operator, and start the fetch-only run, as one
 #     full literal command each, and nothing else
@@ -519,6 +529,9 @@ plugin_units=$plugin_etc/systemd/system
 plugin_sudoers=$plugin_etc/sudoers.d
 plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
 plugin_templates=$root/host/plugins
+# Where a process's status is read for the proof of the adapter host; a test
+# names its own tree.
+plugin_proc=${BOOTSTRAP_PROC:-/proc}
 plugin_unit_names=(ad.service af.service af.timer op.service)
 # Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
@@ -652,26 +665,32 @@ upstream_sources() {
 }
 
 # The upstream the installed adapter host unit of <id> carries, for a run
-# that names none: no unit, no upstream. A unit is read only as the
-# repository is, and only its four upstream lines as plugin_unit_text renders
-# them, in order and each value in its form; otherwise the run stops.
+# that names none: no unit and no drop in, no upstream. The unit is read only
+# as the repository is, and only its two Environment lines as plugin_unit_text
+# renders them; the two LoadCredential= sources are read from the drop in
+# bootstrap.sh wrote beside the unit, never from the unit, so the two can
+# never disagree. Each value is held to its form; otherwise the run stops.
 plugin_unit_upstream() { # <id>
-  local f lines=() fix
+  local f d e lines=() creds=() fix
   f=$(plugin_unit_path ad.service "$1")
+  d=$(plugin_ad_dropin_path "$1")
   fix="run sudo ./bootstrap.sh plugins <user> with --upstream and the instance's upstream settings, or --upstream direct; nothing was changed"
-  [ -e "$f" ] || [ -L "$f" ] || return 0
-  if [ ! -f "$f" ] || ! root_only "$f"; then
-    die "$f is not a regular file of root's that no one else writes, so its upstream is not kept: $fix"
-  fi
-  mapfile -t lines < <(grep -E '^(Environment="?TEHAS_ADAPTER_UPSTREAM|LoadCredential=)' -- "$f")
-  [ "${#lines[@]}" != 0 ] || return 0
-  if ! { [ "${#lines[@]}" = 4 ] &&
+  for e in "$f" "$d"; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ ! -f "$e" ] || ! root_only "$e"; then
+      die "$e is not a regular file of root's that no one else writes, so its upstream is not kept: $fix"
+    fi
+  done
+  mapfile -t lines < <(grep -E '^Environment="?TEHAS_ADAPTER_UPSTREAM' -- "$f" 2>/dev/null)
+  mapfile -t creds < <(grep -E '^LoadCredential=' -- "$d" 2>/dev/null)
+  [ "${#lines[@]}" != 0 ] || [ "${#creds[@]}" != 0 ] || return 0
+  if ! { [ "${#lines[@]}" = 2 ] && [ "${#creds[@]}" = 2 ] &&
     [[ ${lines[0]} =~ ^Environment=TEHAS_ADAPTER_UPSTREAM=(.*)$ ]] && plug_up=${BASH_REMATCH[1]} &&
     [[ ${lines[1]} =~ ^Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=(.*)\"$ ]] && plug_up_spki=${BASH_REMATCH[1]} &&
-    [[ ${lines[2]} =~ ^LoadCredential=upstream-cert:(.*)$ ]] && plug_up_cert=${BASH_REMATCH[1]} &&
-    [[ ${lines[3]} =~ ^LoadCredential=upstream-key:(.*)$ ]] && plug_up_key=${BASH_REMATCH[1]} &&
+    [[ ${creds[0]} =~ ^LoadCredential=upstream-cert:(.*)$ ]] && plug_up_cert=${BASH_REMATCH[1]} &&
+    [[ ${creds[1]} =~ ^LoadCredential=upstream-key:(.*)$ ]] && plug_up_key=${BASH_REMATCH[1]} &&
     upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
-    die "$f does not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
+    die "$f and $d do not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
   fi
 }
 
@@ -860,6 +879,22 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
     -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
+}
+
+# The adapter host's own drop in, written beside its unit wherever the unit
+# goes. A system container image writes a drop in for every service that
+# clears the unit's LoadCredential= and opens four of its fences; the name
+# sorts after it, so these lines win. On a plain host they say what the unit
+# already says. The sources are the ones plugin_unit_text renders, held in
+# the same names, so unit and drop in take them from one reading.
+plugin_ad_dropin_path() { echo "$plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf"; } # <id>
+plugin_ad_dropin_text() { # <id> <instance>
+  echo "$(plugin_mark "$1")($2). Run it again to change this file: an edit here is lost."
+  printf '%s\n' "[Service]"
+  if [ -n "${plug_up:-}" ]; then
+    printf '%s\n' "LoadCredential=upstream-cert:$plug_up_cert" "LoadCredential=upstream-key:$plug_up_key"
+  fi
+  printf '%s\n' "NoNewPrivileges=yes" "ProtectProc=invisible" "ProtectKernelTunables=yes" "ProtectControlGroups=yes"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -1164,9 +1199,14 @@ plugin_plan() { # <user>
     die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
   fi
   [ -n "$plug_repo" ] || plug_no_ad=1
-  for f in "${plugin_unit_names[@]}" sudoers; do
+  for f in "${plugin_unit_names[@]}" ad-dropin sudoers; do
     [ "$f" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
-    if [ "$f" = sudoers ]; then f=$plugin_sudoers/tehas-$plug_id; else f=$(plugin_unit_path "$f" "$plug_id"); fi
+    [ "$f" != ad-dropin ] || [ "$plug_no_ad" = 0 ] || continue
+    case $f in
+      sudoers) f=$plugin_sudoers/tehas-$plug_id ;;
+      ad-dropin) f=$(plugin_ad_dropin_path "$plug_id") ;;
+      *) f=$(plugin_unit_path "$f" "$plug_id") ;;
+    esac
     [ ! -e "$f" ] && [ ! -L "$f" ] && continue
     if [ ! -f "$f" ] || [ -L "$f" ] || ! plugin_marked "$f" "$plug_id"; then
       die "$f is there and was not written for the instance $plug_id; nothing was changed"
@@ -1223,6 +1263,32 @@ plugin_units_do() {
     return 2
   done
   systemctl "$@" >/dev/null 2>&1
+}
+
+# The proof that the adapter host of <id> runs fenced. The service being up
+# proves nothing: with a system container image that cleared the unit's
+# fences, a host with the credentials alone restored starts, opens its
+# sockets and looks right while NoNewPrivs is 0. So the proof reads NoNewPrivs
+# of the running process and stops when it is 0, or when a running process is
+# there and its status does not answer. No main process is no proof either
+# way: the unit is skipped until install.sh puts the program in place, and
+# starts at its next start.
+plugin_ad_prove() { # <id>
+  local unit pid line
+  unit="tehas-ad-$1.service"
+  pid=$(unit_show "$unit" -p MainPID) ||
+    die "could not ask the system manager for the main process of $unit"
+  pid=${pid#MainPID=}
+  [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
+  [ "$pid" = 0 ] && return 0
+  [ -r "$plugin_proc/$pid/status" ] ||
+    die "$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
+  line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status")
+  case $line in
+    1) return 0 ;;
+    0) die "$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
+    *) die "$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
+  esac
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
@@ -1300,6 +1366,23 @@ plugin_apply() { # <user>
     install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
     changed=1
   done
+  # The adapter host's drop in, beside its unit. It changed with the unit
+  # when an upstream came or went: the unit is restarted once either did. A
+  # run that leaves the adapter host out writes no unit, so it writes no
+  # drop in for one either.
+  if [ "$plug_no_ad" = 0 ]; then
+    want=$(plugin_ad_dropin_path "$id")
+    plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
+    if ! cmp -s "$tmp" "$want"; then
+      # A drop in that was there with other text is one reason to restart the
+      # adapter host: the unit's own name goes in once, from either change.
+      if [ -e "$want" ]; then
+        case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
+      fi
+      install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+      changed=1
+    fi
+  fi
   plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
   want=$plugin_sudoers/tehas-$id
   if ! cmp -s "$tmp" "$want"; then
@@ -1340,6 +1423,7 @@ plugin_apply() { # <user>
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
   else
+    plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
     if [ -n "$plug_up" ]; then
       echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
