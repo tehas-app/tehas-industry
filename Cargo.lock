@@ -1361,6 +1361,7 @@ dependencies = [
  "mcp",
  "model-client",
  "net",
+ "port-site",
  "queue",
  "redact",
  "rusqlite",

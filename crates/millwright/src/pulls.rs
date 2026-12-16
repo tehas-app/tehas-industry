@@ -225,11 +225,60 @@ fn label_of(m: &tehas_ports::Mark) -> &'static str {
         .map_or("-", |i| queue::STATE_LABELS[i])
 }
 
+/// What opens a comment on GitHub.
+const COMMENT: &str = "<!--";
+/// pi-rukas's word for its handoff.
+const WORD: &str = "pi-rukas:handoff";
+
+/// What a handoff marker says: the issue it is of, as written when it is a
+/// number written plainly, and its cap, None for `none` or one not given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Handoff {
+    issue: Option<u64>,
+    cap: Option<String>,
+}
+
+/// The first handoff marker in `body`, None when there is none. One whose
+/// issue is not followed by ` cap=` names no issue and no cap.
+///
+/// pi-rukas's handoff marker is not one of tehas's markers
+/// (`host/markers.tsv` has no row for it), so a comment holding it reads
+/// through the ports as text, the line kept in its body. Its reading is
+/// industry's own, and the millwright keeps it here beside its readers, as
+/// the millwright read it before the adapter did.
+fn handoff(body: &str) -> Option<Handoff> {
+    let open = format!("{COMMENT} {WORD} issue=");
+    let at = body.find(&open)?;
+    let rest = &body[at + open.len()..];
+    let Some((number, rest)) = rest.split_once(" cap=") else {
+        return Some(Handoff {
+            issue: None,
+            cap: None,
+        });
+    };
+    let issue = number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == number);
+    let cap = rest
+        .split_whitespace()
+        .next()
+        .filter(|c| *c != "none")
+        .map(str::to_owned);
+    Some(Handoff { issue, cap })
+}
+
+/// Whether `body` names pi-rukas's handoff anywhere, as a stopped cycle's
+/// comment does.
+pub(crate) fn names_handoff(body: &str) -> bool {
+    body.contains(WORD)
+}
+
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
-/// marker, as the adapter reads it (`github_client::ports::handoff`), or
-/// the words tehas's cycle writes where it has no marker.
+/// marker, as the millwright reads it above, or the words tehas's cycle
+/// writes where it has no marker.
 pub fn cap_of(body: &str, issue: u64) -> Option<String> {
-    if let Some(h) = github_client::ports::handoff(body) {
+    if let Some(h) = handoff(body) {
         return h.cap.filter(|_| h.issue == Some(issue));
     }
     let at = body.find(PROSE)? + PROSE.len();

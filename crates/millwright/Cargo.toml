@@ -34,6 +34,7 @@ sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
 github-client = { path = "../github-client" }
+port-site = { path = "../port-site" }
 mcp = { path = "../mcp" }
 wire = { path = "../wire" }
 
