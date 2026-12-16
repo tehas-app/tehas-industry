@@ -118,6 +118,14 @@ const SHELL: &str = "crates/workshop/src/web.rs";
 /// is read from its source the way the shell's table is.
 const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
+/// The relay of an annex's framed views, whose `METHOD_HEADER` names the
+/// header a relayed write says its method in. The page sends it to
+/// industry's own relay route alone, which reads it and never passes it on,
+/// so it is on industry's surface but never reaches the annex's door: the
+/// `obeya` record leaves it out. The module is private to the workshop
+/// crate, so the name is read from its source.
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
+
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ApiVersion {
@@ -544,11 +552,15 @@ fn file_name(path: &Path) -> String {
 /// names), the recorded samples and the schemas.
 fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let surface = xtask::surface::generate(root)?.names;
+    let own_header = format!(
+        "header {}",
+        xtask::surface::Code::load(root, &[RELAY])?.str_const(RELAY, "METHOD_HEADER")?
+    );
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || n.starts_with("header ")
+                || (n.starts_with("header ") && **n != own_header)
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -1534,6 +1546,34 @@ mod tests {
             "gateway",
             "shape 503 application/json .error.message string",
         );
+    }
+
+    /// The relay's headers in the `obeya` record are the two that reach
+    /// the annex's door, the framed version and the relay's word; the
+    /// header a relayed write names its method in goes only to industry's
+    /// own relay route, so it is on industry's surface and in no record.
+    #[test]
+    fn the_obeya_record_holds_only_the_relay_headers_that_reach_the_annex() {
+        let tree = real();
+        let made = &tree.made[annex::NAME];
+        for name in [annex::FRAMED_HEADER, annex::RELAY_HEADER] {
+            assert!(made.contains(&format!("header {name}")), "no `{name}`");
+        }
+        let method = xtask::surface::Code::load(&root(), &[RELAY])
+            .and_then(|code| code.str_const(RELAY, "METHOD_HEADER"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let line = format!("header {method}");
+        let surface = xtask::surface::generate(&root())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .names;
+        assert!(surface.contains(&line), "the surface has no `{line}`");
+        assert!(!made.contains(&line), "the obeya API names `{line}`");
+        for ((api, v), record) in &tree.records {
+            assert!(
+                !record.lines().any(|l| l == line),
+                "{api} {v}'s record names `{line}`"
+            );
+        }
     }
 
     /// What Obeya's industry adapter reads (tehas-app/tehas-annex-obeya at
