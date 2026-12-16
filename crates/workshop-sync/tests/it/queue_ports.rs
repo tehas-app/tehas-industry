@@ -87,7 +87,7 @@ async fn sync_ordering(
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status()));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let q = QueueSite::new(site, None);
+    let q = QueueSite::new(site);
     let markers: BTreeSet<String> = ["acme-owner".to_owned()].into();
     github::sync(
         &q,

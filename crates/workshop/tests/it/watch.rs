@@ -175,7 +175,6 @@ pub(crate) async fn pass_over(
     ));
     let queue = workshop_sync::github::QueueSite {
         site: Arc::new(tehas_ports::fake::FakeSite::new(world)),
-        kept: None,
         me: workshop_sync::github::Me::known(),
     };
     let (ordering, _) = ordering(features);
