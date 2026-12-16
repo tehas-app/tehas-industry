@@ -7,8 +7,8 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
 use tehas_adapter_api::serve::Served;
@@ -129,7 +129,10 @@ mod tests {
             .take_while(|c| *c != '"')
             .collect();
         assert_eq!(id.len(), 8, "{id}");
-        assert!(id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
     }
 
     /// A fake site of a world of its own.
@@ -169,10 +172,7 @@ mod tests {
             let ours = Actor::Ours(Scope::Read);
             assert!(h.tickets(&ours).is_ok(), "the reading socket serves reads");
             let full = Actor::Ours(Scope::Full);
-            assert!(
-                h.ticket_writes(&full).is_ok(),
-                "the console serves writes"
-            );
+            assert!(h.ticket_writes(&full).is_ok(), "the console serves writes");
             let read = Actor::Ours(Scope::Read);
             assert!(
                 h.ticket_writes(&read).is_err(),
@@ -181,9 +181,11 @@ mod tests {
             Ok(())
         }))
         .expect("the pass ran");
-        rt.block_on(pass::blocking(&sites.site("acme/api").expect("the row"), callers::HOST, |h| {
-            h.tickets(&Actor::Ours(Scope::Read)).map(|_| ())
-        }))
+        rt.block_on(pass::blocking(
+            &sites.site("acme/api").expect("the row"),
+            callers::HOST,
+            |h| h.tickets(&Actor::Ours(Scope::Read)).map(|_| ()),
+        ))
         .expect("the second row is served too");
     }
 
@@ -196,7 +198,10 @@ mod tests {
         let sites = folder.sites();
         sites.bot(7);
         let site = sites.site("acme/web").expect("the row is there");
-        assert!(!site.realms().is_empty(), "the served host names its realms");
+        assert!(
+            !site.realms().is_empty(),
+            "the served host names its realms"
+        );
         let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
         let word = site.mark_name(&mark);
         assert!(!word.is_empty(), "the served host gives the word");

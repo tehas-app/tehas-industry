@@ -54,18 +54,10 @@ impl Rows {
     /// written whole by root, so a key this reader does not know says a
     /// newer world wrote it, and half a read is not a read.
     pub fn read(path: &Path) -> Result<Rows, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| {
-            format!(
-                "the rows file {} does not read: {e}",
-                path.display()
-            )
-        })?;
-        let file: File = serde_json::from_str(&text).map_err(|e| {
-            format!(
-                "the rows file {} does not read: {e}",
-                path.display()
-            )
-        })?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("the rows file {} does not read: {e}", path.display()))?;
+        let file: File = serde_json::from_str(&text)
+            .map_err(|e| format!("the rows file {} does not read: {e}", path.display()))?;
         if file.api != API {
             return Err(format!(
                 "the rows file {} names api {}, which this reader does not know (it takes {API})",
@@ -122,7 +114,10 @@ impl Rows {
 
 /// Whether `id` is eight lower case hex digits.
 fn is_row_id(id: &str) -> bool {
-    id.len() == 8 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 8
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whether `place` is one of the two places.
@@ -139,9 +134,9 @@ fn is_repository(repository: &str) -> bool {
             !owner.is_empty()
                 && !name.is_empty()
                 && !owner.contains('/')
-                && owner.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
-                })
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -256,7 +251,9 @@ mod tests {
     fn an_unknown_key_is_refused() {
         let e = read(r#"{"api": 1, "rows": [], "secrets": true}"#);
         assert!(e.is_err(), "unknown keys are refused");
-        let e = read(r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "acme/web", "extra": 1}]}"#);
+        let e = read(
+            r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "acme/web", "extra": 1}]}"#,
+        );
         assert!(e.is_err(), "an unknown key in a row is refused");
     }
 
@@ -272,8 +269,10 @@ mod tests {
         let e = read(r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "elsewhere", "repository": "acme/web"}]}"#)
             .expect_err("a bad place is refused");
         assert!(e.contains("host nor workshop"), "{e}");
-        let e = read(r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "web"}]}"#)
-            .expect_err("a bare name is refused");
+        let e = read(
+            r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "web"}]}"#,
+        )
+        .expect_err("a bare name is refused");
         assert!(e.contains("owner/name"), "{e}");
         let e = read(
             r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "acme/web"},

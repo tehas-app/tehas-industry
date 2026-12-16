@@ -16,12 +16,12 @@ use std::time::{Duration, Instant, SystemTime};
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    Actor, At, Blueprints, BlueprintWrites, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
+    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
     Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites, Tickets,
     Token,
 };
 
-use crate::rows::{Rows, ROWS};
+use crate::rows::{ROWS, Rows};
 
 /// The tehas state folder: a row's sockets stand in `<root>/<id>/sock`.
 const STATE: &str = "/var/lib/tehas";
@@ -106,12 +106,8 @@ struct FileVersion {
 
 impl FileVersion {
     fn of(path: &Path) -> Result<FileVersion, String> {
-        let meta = std::fs::metadata(path).map_err(|e| {
-            format!(
-                "the rows file {} does not read: {e}",
-                path.display()
-            )
-        })?;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("the rows file {} does not read: {e}", path.display()))?;
         let modified = meta.modified().map_err(|e| {
             format!(
                 "the rows file {} names no time it was written: {e}",
@@ -171,7 +167,11 @@ impl Sites {
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         let want = repo.trim().to_lowercase();
         let rows = self.inner.rows()?;
-        match rows.rows.iter().find(|row| row.repository.to_lowercase() == want) {
+        match rows
+            .rows
+            .iter()
+            .find(|row| row.repository.to_lowercase() == want)
+        {
             Some(row) => Ok(Arc::new(RepoSite {
                 inner: Arc::clone(&self.inner),
                 id: row.id.clone(),
@@ -284,7 +284,13 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(used) = self.inner.slots.lock().expect("the slots").get_mut(&self.id) {
+        if let Some(used) = self
+            .inner
+            .slots
+            .lock()
+            .expect("the slots")
+            .get_mut(&self.id)
+        {
             *used = used.saturating_sub(1);
         }
         self.inner.ready.notify_all();
@@ -343,21 +349,13 @@ impl Site for RepoSite {
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
         self.through(by, caller, |s, b, c| s.blueprints(b, c))
     }
-    fn blueprint_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.through(by, caller, |s, b, c| s.blueprint_writes(b, c))
     }
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         self.through(by, caller, |s, b, c| s.code_host(b, c))
     }
-    fn code_host_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.through(by, caller, |s, b, c| s.code_host_writes(b, c))
     }
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
@@ -373,7 +371,10 @@ impl Site for RepoSite {
         if let Some(word) = self.inner.marks.lock().expect("the words").get(mark) {
             return word.clone();
         }
-        let word = self.ask().map(|site| site.mark_name(mark)).unwrap_or_default();
+        let word = self
+            .ask()
+            .map(|site| site.mark_name(mark))
+            .unwrap_or_default();
         if !word.is_empty() {
             self.inner
                 .marks
@@ -490,21 +491,13 @@ impl Site for PassSite {
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
         self.through(by, caller, |s, b, c| s.blueprints(b, c))
     }
-    fn blueprint_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.through(by, caller, |s, b, c| s.blueprint_writes(b, c))
     }
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         self.through(by, caller, |s, b, c| s.code_host(b, c))
     }
-    fn code_host_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.through(by, caller, |s, b, c| s.code_host_writes(b, c))
     }
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
@@ -717,8 +710,8 @@ mod tests {
     #[test]
     fn sites_refuse_when_the_file_or_the_folder_is_not_there() {
         let folder = Folder::of(&[]);
-        let e = Sites::at(Path::new("/nonexistent/p0b/rows.json"), &folder.dir)
-            .expect_err("no file");
+        let e =
+            Sites::at(Path::new("/nonexistent/p0b/rows.json"), &folder.dir).expect_err("no file");
         assert!(e.contains("does not read"), "{e}");
         let e = Sites::at(folder.rows_path(), folder.dir.join("nowhere")).expect_err("no folder");
         assert!(e.contains("no folder"), "{e}");
@@ -756,7 +749,10 @@ mod tests {
     fn a_factory_added_later_is_found() {
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
         let sites = folder.sites();
-        assert!(sites.site("acme/later").is_err(), "the row is not there yet");
+        assert!(
+            sites.site("acme/later").is_err(),
+            "the row is not there yet"
+        );
         folder.write(&[("acme/web", "1234abcd"), ("acme/later", "feedface")]);
         assert!(sites.site("acme/later").is_ok(), "the file was read again");
         assert_eq!(sites.repositories().len(), 2);
