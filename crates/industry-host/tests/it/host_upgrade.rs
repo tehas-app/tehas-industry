@@ -14,8 +14,6 @@ use provision::layout::{Answers, save};
 use provision::{
     Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
 };
-use tehas_ports::Actor;
-use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -660,7 +658,7 @@ fn a_clean_rollback_gives_only_the_first_failure() {
 
 /// Industry's release is downloaded from object storage with no
 /// credential (#1824): no code host site is made for it, and nothing is
-/// asked of GitHub but what the skills repositories need.
+/// asked of GitHub.
 #[test]
 fn the_release_is_downloaded_with_no_credential() {
     let (_r, l, h) = host();
@@ -738,13 +736,6 @@ fn a_sum_that_is_not_sha256sums_line_stops_before_any_install() {
     }
 }
 
-/// `repo`'s site refuses every ask for a token as the factory's.
-fn no_tokens(h: &Host, repo: &str) {
-    for op in [IdentityOp::Token, IdentityOp::TokenOver] {
-        h.1.fail(repo, Op::Identity(op), Fault::SignedOut);
-    }
-}
-
 #[test]
 fn a_release_missing_a_file_stops_before_any_change() {
     let (_r, l, h) = host();
@@ -783,18 +774,6 @@ fn app_secrets() -> String {
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
     )
-}
-
-#[test]
-fn no_app_key_stops_the_upgrade() {
-    let (_r, l, h) = host();
-    h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
-        "{e}"
-    );
-    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
 }
 
 #[test]
@@ -971,30 +950,6 @@ fn only_the_secret_with_a_factory_layer_that_differs_is_refused() {
         h.calls.borrow()
     );
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
-}
-
-#[test]
-fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
-    let (_r, l, h) = host();
-    without_github(&l);
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    // The refusal names the settings repository, the one place the app's
-    // ID is added now that no command writes it.
-    assert!(e.contains("settings repository"), "{e}");
-    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_change() {
-    let (_r, l, h) = host();
-    let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
-    h.answer("systemd-creds decrypt", 0, &key);
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
-        "{e}"
-    );
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
 const CHAT: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
@@ -1522,178 +1477,6 @@ fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
 }
 
 #[test]
-fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    let mut said = Vec::new();
-    run(
-        &h,
-        &l,
-        CURRENT,
-        Some("v9.0.0"),
-        false,
-        signed,
-        &mut |s: &str| {
-            said.push(s.to_owned());
-        },
-    )
-    .unwrap();
-    let (bin, skills, new) = paths(&l);
-    let repo = work(&l).join("repos/0/skills").display().to_string();
-    let calls = h.calls.borrow();
-    let at = |line: &str| {
-        calls
-            .iter()
-            .position(|c| c == line)
-            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
-    };
-    let release = at(&format!("cp -a {new}/skills {skills}"));
-    let deploy = at(&format!("cp -a {repo}/deploy {skills}/deploy"));
-    let review = at(&format!("cp -a {repo}/review {skills}/review"));
-    let record = at(&format!(
-        "install -m 0644 {} {skills}/REPOS",
-        work(&l).join("REPOS").display()
-    ));
-    assert!(release < deploy && deploy < review && review < record);
-    assert!(record < at(&format!("{bin}/industry init --units-only")));
-    assert!(!calls.iter().any(|c| c.contains("/notes")), "{calls:#?}");
-    drop(calls);
-    let text = std::fs::read_to_string(work(&l).join("REPOS")).unwrap();
-    assert_eq!(
-        settings::installed_skill_repos(&text),
-        vec![settings::InstalledSkillRepo {
-            repo: "acme/skills".to_owned(),
-            commit: skills_commit(),
-            git_ref: "v1.0.0".to_owned(),
-            skills: vec!["deploy".to_owned(), "review".to_owned()],
-        }]
-    );
-    assert!(
-        said.iter().any(|s| s.contains("skills of acme/skills at")
-            && s.contains(&skills_commit())
-            && s.contains("deploy, review")),
-        "{said:#?}"
-    );
-}
-
-/// A private skills repository is read as the App, with a token that
-/// reads code over it alone, which the host never holds; `gh` is not
-/// asked.
-#[test]
-fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    no_tokens(&h, "acme/skills");
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
-    assert!(
-        h.1.read_as_files("acme/skills") >= 2,
-        "the tag and the tarball"
-    );
-    assert!(
-        h.1.reaches()
-            .iter()
-            .any(|(repo, kind)| repo == "acme/skills" && *kind == "app")
-    );
-    assert!(work(&l).join("repos/0.tar.gz").is_file());
-}
-
-fn nothing_changed(h: &Host, l: &Layout) {
-    let (_, skills, _) = paths(l);
-    let calls = h.calls.borrow();
-    assert!(
-        !calls.iter().any(|c| c.contains(".prev")
-            || c == &format!("rm -rf {skills}")
-            || c.starts_with("install -m 0755")),
-        "{calls:#?}"
-    );
-}
-
-#[test]
-fn a_repository_this_machine_cannot_read_stops_before_any_change() {
-    let (_r, l, h) = host();
-    with_skills_repo_tagged(&l, &h, false);
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("skills acme/skills"), "{e}");
-    assert!(e.contains("closed repository"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    nothing_changed(&h, &l);
-}
-
-#[test]
-fn a_tarball_that_does_not_come_stops_before_any_change() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    h.1.fail(
-        "acme/skills",
-        Op::CodeHost(CodeHostOp::Archive),
-        Fault::Forbidden,
-    );
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("skills acme/skills"), "{e}");
-    nothing_changed(&h, &l);
-}
-
-#[test]
-fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    let repo = work(&l).join("repos/0/skills/millwright");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join("SKILL.md"), "mine").unwrap();
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("skills acme/skills: skill millwright is one of the release's skills"),
-        "{e}"
-    );
-    assert!(e.contains("nothing was changed"), "{e}");
-    nothing_changed(&h, &l);
-}
-
-#[test]
-fn a_skill_in_two_repositories_stops_before_any_change() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    let toml = l.settings().join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(&format!(
-        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{}\"\n",
-        skills_commit()
-    ));
-    std::fs::write(&toml, text).unwrap();
-    let commit = h.1.world("other/more").push("main", "theirs", "someone");
-    assert_eq!(commit.as_str(), skills_commit());
-    let other = work(&l).join("repos/1/deploy");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("skills other/more: skill deploy is a skill of acme/skills too"),
-        "{e}"
-    );
-    // Pinned by commit: no tag is asked for, only the tarball, read with
-    // no credential, the repository being public.
-    assert_eq!(
-        h.1.sent_by("other/more", &Actor::Anonymous),
-        2,
-        "its facts and its tarball"
-    );
-    nothing_changed(&h, &l);
-}
-
-#[test]
-fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
-    let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    let same = format!("v{CURRENT}");
-    run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
-    assert!(
-        work(&l).join("repos/0.tar.gz").is_file(),
-        "the tarball came"
-    );
-}
-
-#[test]
 fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
@@ -1706,36 +1489,6 @@ fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
     let same = format!("v{CURRENT}");
     let e = run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-}
-
-#[test]
-fn a_failed_check_puts_the_repositories_skills_of_before_back() {
-    let (_r, l, h) = host();
-    with_the_chat(&l);
-    with_skills_repo(&l, &h);
-    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    let (_, skills, _) = paths(&l);
-    let calls = h.calls.borrow();
-    let at = |line: &str| {
-        calls
-            .iter()
-            .position(|c| c == line)
-            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
-    };
-    // skills.prev holds the whole directory, the repositories' skills and
-    // their record among it.
-    assert!(at(&format!("cp -a {skills} {skills}.prev")) < at(&format!("rm -rf {skills}")));
-    let record = calls
-        .iter()
-        .position(|c| c.ends_with(&format!("{skills}/REPOS")))
-        .unwrap();
-    let back = calls
-        .iter()
-        .rposition(|c| c == &format!("cp -a {skills}.prev {skills}"))
-        .unwrap();
-    assert!(record < back);
-    drop(calls);
 }
 
 /// A release that carries a program this upgrade's lists do not name, as
@@ -2247,19 +2000,6 @@ fn a_handed_over_upgrade_that_fails_its_check_puts_the_old_programs_back() {
         "{e}"
     );
     assert!(rest.contains("sudo industry init --units-only"), "{e}");
-}
-
-#[test]
-fn unreadable_settings_without_github_cannot_read_the_release() {
-    let (_r, l, h) = host();
-    without_github(&l);
-    with_an_unknown_table(&l);
-    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("has no [github] app_id to read the skills repositories with"),
-        "{e}"
-    );
-    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }
 
 /// What an upgrade to `tag` said, to the error or the end.

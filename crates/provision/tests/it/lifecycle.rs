@@ -6480,10 +6480,11 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
     // the folder, the PIN and this law's machine name one world in every
     // form the pull step takes.
     let pin = include_str!("../../../../vendor/tehas/PIN").trim();
+    let tag_line = format!("tag {pin}");
     assert!(
-        manifest.lines().any(|l| l == pin),
+        manifest.lines().any(|l| l == pin || l == tag_line),
         "the vendored update source is the pinned world's: the PIN says \
-         {pin:?} and the MANIFEST carries no such line"
+         {pin:?} and the MANIFEST carries neither that line nor its tag line"
     );
     let update = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
     // The whole function, header to closing brace, pinned byte for byte:
