@@ -35,7 +35,6 @@ wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
 workshop-sync = { path = "../workshop-sync" }
-github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -56,8 +55,6 @@ calamine.workspace = true
 pdf-extract.workspace = true
 
 [dev-dependencies]
-# The adapter's fake GitHub, for the tests that mint its tokens.
-github-client = { path = "../github-client", features = ["fake"] }
 # The tests read the clock (chrono::Utc::now), which the library does not.
 chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.

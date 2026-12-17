@@ -45,7 +45,6 @@ remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 # The seam: the site of each repository from the rows file, the pass bridge.
 port-site = { path = "../port-site" }
-github-client = { path = "../github-client" }
 tehas-ports.workspace = true
 sha2.workspace = true
 # The open of a lock already there with no link followed and no wait on

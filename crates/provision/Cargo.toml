@@ -28,7 +28,6 @@ factory-api = { path = "../factory-api" }
 # reference that points further back than the bytes written, as zlib does,
 # where the default backend copies zeros from its zero-filled window.
 flate2 = { workspace = true, features = ["zlib-rs"] }
-github-client = { path = "../github-client" }
 # The download of industry's releases from object storage, with no
 # credential (tehas-industry#1824).
 http-body-util.workspace = true

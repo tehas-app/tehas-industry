@@ -1078,11 +1078,11 @@ fn pull_want_refuses_a_name_that_is_not_a_repository() {
 /// A spent budget fails the sync in words a loop's notice reads as a hold,
 /// so the log hears of it once when it starts and once when it ends, and
 /// after the reset the sync reads again. Holding the requests themselves
-/// until the reset is the adapter's (github-client's health and ledger
-/// tests); over tehas's fake site each pass asks, and the fault answers.
+/// until the reset is the adapter's; over tehas's fake site each pass asks,
+/// and the fault answers.
 #[tokio::test]
 async fn a_spent_budget_fails_the_sync_in_words_said_once() {
-    use github_client::limit::{self, Notice};
+    use queue::{Notice, RENEWED, is_spent};
     let reset = net::now() + 2;
     let (s, _) = setup_queue_faulty(
         Tickets::Labels,
@@ -1102,17 +1102,16 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
         let why = workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
             .await
             .unwrap_err();
-        assert!(limit::is_spent(&why), "{why}");
+        assert!(is_spent(&why), "{why}");
         lines.extend(notice.failed(&why));
     }
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("the open tickets' read: "), "{lines:?}");
     // No count of the requests here: the fake site counts none. That a spent
-    // pool sends no request until its reset, and then reads again, is
-    // github-client's `a_spent_pool_holds_its_calls_until_it_resets`, in
-    // `crates/github-client/src/ports/health.rs`.
+    // pool sends no request until its reset, and then reads again, is the
+    // plugin's to keep when it answers the limit, not this loop's.
     queue_pass(&s).await;
-    assert_eq!(notice.worked(), Some(limit::RENEWED));
+    assert_eq!(notice.worked(), Some(RENEWED));
     assert_eq!(notice.worked(), None);
 }
 
@@ -1126,7 +1125,7 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
 /// workshop/tests/it/web.rs's.
 #[tokio::test]
 async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
-    use github_client::limit::{Notice, WORKS_AGAIN};
+    use queue::{Notice, WORKS_AGAIN};
     let (s, asked) = setup_queue_faulty(
         Tickets::Labels,
         None,
@@ -1162,7 +1161,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
     s.world.clone().ticket(900, |t| {
         t.title("An epic")
-            .mark(github_client::ports::mark_of(queue::ticket::EPIC))
+            .mark(queue::ticket::mark_of(queue::ticket::EPIC))
     });
     let sites = workshop_sync::milestones::Sites {
         queue: s.watched.queue.clone(),

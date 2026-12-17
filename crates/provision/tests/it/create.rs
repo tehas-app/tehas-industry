@@ -43,7 +43,7 @@ const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-ap
 /// `[github].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
-const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 /// The start of every token tehas's fake World mints for the App.
 const APP_TOKEN: &str = "minted-";
 /// The version of industry an install is given: the binary's, passed in,
