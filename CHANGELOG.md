@@ -4,7 +4,12 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.2 (2026-12-17)
+
+These versions belong together: industry v2.1.2, tehas v2.1.2 and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0: tehas v2.1.2 changes none of its API or kit files, so a factory may run either release.
+
 - `industry factory create` writes `TEHAS_HOST_ADDR=0.0.0.0` into the factory's machine when the factory's `instance.env` sets none, so a new factory answers behind the host's Caddy without a hand edit. Before, its dashboard listened only inside its machine and the workshop got 502 from it. `industry factory upgrade` adds the same line to a factory that lacks it. A value set by hand in `instance.env` goes in as it is, and industry adds nothing beside it. The line goes into the copy pushed into the machine; the settings file is not changed. Adopter action: none. The manual step of v2.1.0 is no longer needed: a factory without the line gets it at its next `sudo industry factory upgrade <project>` (tehas-app/tehas-industry#2941).
+- The light check of a pull request picks the packages its change reaches only after its cheap steps pass, and reads a package name with a dot whole; the release keeps the full suite (tehas-app/tehas-industry#3028).
 
 ## v2.1.1 (2026-12-16)
 
