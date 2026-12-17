@@ -1,4 +1,4 @@
-//! The ten neutral verbs on tehas's fake site: a law per verb, and the
+//! The twelve neutral verbs on tehas's fake site: a law per verb, and the
 //! laws that hold across them. Each verb answers itself on the ports, as
 //! the operator, over one `World` of the repository; what a verb writes
 //! is checked in the world's own record of writes, and what prints is
@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use millwright::{ItemSettings, item_parse, item_refused_in_audit, item_run};
 use std::num::NonZeroU64;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World, Wrote};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World, Wrote};
 
 use tehas_ports::{
-    Act, At, Body, Check, CheckStatus, CloseReason, Conclusion, Happened, Mark, MarkName,
-    Mergeable, Site, TicketKey, Write,
+    Act, At, Body, ChangeState, Check, CheckStatus, CloseReason, Conclusion, Happened, Mark,
+    MarkName, Mergeable, Site, TicketKey, Write,
 };
 use testing::TestDir;
 
@@ -153,6 +153,45 @@ async fn a_missing_branch_exits_1() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn changes_prints_the_changes_whose_head_is_the_branch_in_every_state() {
+    let at = At::new(1_700_000_000);
+    let w = World::new()
+        .named(REPO)
+        .change(12, "feature", |c| c.title("open on the branch"))
+        .change(9, "feature", |c| {
+            c.title("merged one")
+                .state(ChangeState::Merged { at, by: None, commit: None })
+        })
+        .change(30, "feature", |c| {
+            c.title("closed one")
+                .state(ChangeState::Closed { at })
+        })
+        .change(41, "other", |c| c.title("another branch"));
+    let (code, out, err) = run(&w, &["changes", "feature"]).await;
+    assert_eq!(code, 0, "{err}");
+    // All three changes of the branch print, whichever state they
+    // stand in, oldest filed first with ties broken by number; the
+    // change of another branch prints nothing.
+    assert_eq!(
+        out,
+        "#9 state=merged draft=no merged one\n\
+         #12 state=open draft=no open on the branch\n\
+         #30 state=closed draft=no closed one\n"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn changes_not_read_print_no_line_and_exit_2() {
+    let w = World::new().named(REPO).change(12, "feature", |c| c.title("a"));
+    let faulty: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Changes), Fault::Timeout),
+    );
+    let (code, out, _err) = run_at(&faulty, &["changes", "feature"]).await;
+    assert_eq!(code, 2);
+    assert_eq!(out, "", "a read not answered is never a branch with no change");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn epics_print_the_approvals_and_the_set_backs_with_who_and_when() {
     let early = At::new(1_700_000_000);
     let later = At::new(1_700_003_600);
@@ -219,6 +258,39 @@ async fn without_drops_the_items_carrying_that_mark() {
     let (code, out, err) = run(&w, &["list", "--without", "urgent"]).await;
     assert_eq!(code, 0, "{err}");
     assert_eq!(out, "#6 - third\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn search_prints_the_items_holding_the_words_open_and_closed() {
+    let w = World::new()
+        .named(REPO)
+        .blueprint(7, |b| b.title("Skill review: one").body("a body.\n"))
+        .blueprint(8, |b| b.title("unrelated").body("nothing here.\n"))
+        .blueprint(9, |b| {
+            b.title("Skill review: two")
+                .body("an older body.\n")
+                .closed()
+        });
+    let (code, out, err) = run(&w, &["search", "o/backlog", "Skill", "review"]).await;
+    assert_eq!(code, 0, "{err}");
+    // The hits print open and closed, state first; the words search the
+    // title and the text together, and the item without them is out.
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(out.contains("#7 state=open Skill review: one\n"), "{out}");
+    assert!(out.contains("#9 state=closed Skill review: two\n"), "{out}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_search_not_read_is_never_an_empty_backlog() {
+    let w = World::new()
+        .named(REPO)
+        .blueprint(7, |b| b.title("Skill review: one"));
+    let faulty: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Search), Fault::Timeout),
+    );
+    let (code, out, _err) = run_at(&faulty, &["search", "o/backlog", "Skill", "review"]).await;
+    assert_eq!(code, 2);
+    assert_eq!(out, "", "a search not answered prints no lines");
 }
 
 // The writes.
@@ -354,7 +426,7 @@ async fn close_done_and_dropped_close_the_item_with_their_reasons() {
     );
 }
 
-// The laws that hold across the ten.
+// The laws that hold across the twelve.
 
 #[test]
 fn an_audit_writes_nothing() {
@@ -381,12 +453,14 @@ fn an_audit_writes_nothing() {
     }
     for args in [
         vec!["change", "12"],
+        vec!["changes", "ready"],
         vec!["issue", "7"],
         vec!["issue", "7", "--body"],
         vec!["branch", "ready"],
         vec!["epics"],
         vec!["list"],
         vec!["list", "--without", "urgent"],
+        vec!["search", "o/backlog", "words"],
     ] {
         let rest: Vec<String> = args[1..].iter().map(|a| a.to_string()).collect();
         let call = item_parse(args[0], &rest).expect("a parsed call");
@@ -418,10 +492,12 @@ fn an_audit_writes_nothing() {
     }
     for args in [
         vec!["change", "12"],
+        vec!["changes", "ready"],
         vec!["issue", "7"],
         vec!["branch", "ready"],
         vec!["epics"],
         vec!["list"],
+        vec!["search", "o/backlog", "words"],
     ] {
         let out = binary(&dir, &args, Some("1"));
         assert_ne!(
@@ -475,6 +551,47 @@ fn a_repository_outside_the_three_allowed_is_refused() {
     );
 }
 
+/// The search verb's own law: it reads the backlog its call names,
+/// though the settings name it not. That is the improve skill's case,
+/// where `file-issue search` exits 78 for want of an `MW_BACKLOG` and
+/// the backlog is still searched by the name the pass holds.
+#[test]
+fn the_searched_backlog_is_held_to_no_setting() {
+    let dir = TestDir::new("millwright-item-verbs-search-repo");
+    // The settings still hold their verbs on a repository they do not
+    // name; the search is not stopped there. It gets past the settings'
+    // stop and ends, like every binary read here without a row, at the
+    // site.
+    let out = binary(&dir, &["change", "12", "--repo", "o/other"], None);
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "the settings still hold their verbs"
+    );
+    let out = binary(&dir, &["search", "o/other", "Skill", "review"], None);
+    assert_ne!(
+        out.status.code(),
+        Some(78),
+        "the named backlog passes the settings' stop: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Its name must still be one repository, `--repo` is not its flag,
+    // and words that look like a token or key are refused before any
+    // search.
+    let out = binary(&dir, &["search", "nope", "words"], None);
+    assert_eq!(
+        out.status.code(),
+        Some(64),
+        "a backlog that is not owner/repo is refused"
+    );
+    let refused = |args: &[&str]| {
+        let rest: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        assert!(item_parse("search", &rest).is_err(), "{args:?} must not parse");
+    };
+    refused(&["o/r", "--repo", "o/a", "words"]);
+    refused(&["o/r", "ghp_abcdefghijklmnopqrstuvwxyz"]);
+}
+
 #[test]
 fn arguments_outside_the_shape_are_refused() {
     let bad = |verb: &str, args: &[&str]| {
@@ -496,8 +613,15 @@ fn arguments_outside_the_shape_are_refused() {
     bad("close", &["7", "gone"]);
     bad("epics", &["7"]);
     bad("branch", &[]);
-    // `--repo` is accepted on every verb, anywhere among the arguments.
-    for verb in ["change", "issue", "branch", "epics", "list"] {
+    bad("changes", &[]);
+    bad("changes", &["ready", "extra"]);
+    bad("search", &[]);
+    bad("search", &["o/backlog"]);
+    bad("search", &["not-a-repo", "words"]);
+    bad("search", &["o/backlog", "  "]);
+    // `--repo` is accepted on every verb but `search`, anywhere among
+    // the arguments: `search` names its backlog in its own arguments.
+    for verb in ["change", "changes", "issue", "branch", "epics", "list"] {
         let args: Vec<String> = ["12", "--repo", "o/r"]
             .iter()
             .map(|a| a.to_string())

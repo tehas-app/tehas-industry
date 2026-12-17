@@ -1,19 +1,22 @@
-//! The millwright's ten neutral verbs: `change`, `issue`, `branch`,
-//! `epics`, `list`, `edit`, `comment`, `mark`, `open` and `close`. Each
-//! answers itself on tehas's ports as the operator, one pass over the
-//! repository's site, and prints in industry's own words, so the skills
-//! can name these verbs and no command line of a provider. `CodeHost`
-//! answers `change` and `branch`, `Blueprints` and `BlueprintWrites`
-//! answer `issue`, `edit`, `comment` and `open`, and `Tickets` and
-//! `TicketWrites` answer `epics`, `list`, `mark` and `close`. No verb
-//! merges, tags, releases or pushes, and none offers it.
+//! The millwright's twelve neutral verbs: `change`, `changes`, `issue`,
+//! `branch`, `epics`, `list`, `search`, `edit`, `comment`, `mark`, `open`
+//! and `close`. Each answers itself on tehas's ports as the operator, one
+//! pass over the repository's site, and prints in industry's own words, so
+//! the skills can name these verbs and no command line of a provider.
+//! `CodeHost` answers `change`, `changes` and `branch`, `Blueprints` and
+//! `BlueprintWrites` answer `issue`, `edit`, `comment` and `open`, and
+//! `Tickets` and `TicketWrites` answer `epics`, `list`, `search`, `mark`
+//! and `close`. No verb merges, tags, releases or pushes, and none offers
+//! it.
 //!
 //! The repository a verb acts on is its `--repo` or `MW_REPO`, and it
 //! must be `MW_REPO`, `MW_BACKLOG` or one the `MW_COMPONENTS` names:
 //! any other name is a malformed setting and stops the verb before it
-//! reads or writes anything (rule 2). A write asked for from an audit's
-//! agent (`MW_AUDIT` set) is refused, as `file_issue` refuses a filing
-//! from one; the reads keep working.
+//! reads or writes anything (rule 2). `search` is the one verb that names
+//! its own repository, the backlog its call gives, for the case where the
+//! settings name no backlog; its name must still be one repository. A
+//! write asked for from an audit's agent (`MW_AUDIT` set) is refused, as
+//! `file_issue` refuses a filing from one; the reads keep working.
 
 use std::io::Write;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -21,9 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tehas_ports::{
-    Act, BlueprintNo, Body, Bound, Branch, ChangeNo, ChangeState, CloseReason, Depth, Filter, Got,
-    Happened, HappenedKind, Mark, MarkerEdit, Marks, NewBlueprint, Outcome, Review, Site,
-    TicketKey, Verdict, Window,
+    Act, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
+    CloseReason, Depth, Filter, Got, Happened, HappenedKind, Mark, MarkerEdit, Marks, NewBlueprint,
+    Outcome, Review, Site, TicketKey, TicketState, Verdict, Within, Window,
 };
 
 use crate::file_issue::BAD_USAGE;
@@ -44,13 +47,18 @@ const EVENTS_MAX: u32 = 200;
 /// The files, reviews and comments one change read takes.
 const CHANGE_MAX: u32 = 200;
 
-/// One of the ten verbs, with what its arguments gave.
+/// One of the twelve verbs, with what its arguments gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verb {
     /// One line for a change, its checks read at its head.
     Change {
         /// The change's number.
         change: u64,
+    },
+    /// The changes whose head is a branch, in every state.
+    Changes {
+        /// The branch's name.
+        name: String,
     },
     /// The state and title of an item, or its body alone.
     Issue {
@@ -70,6 +78,15 @@ pub enum Verb {
     List {
         /// A mark's word: items carrying it drop out.
         without: Option<String>,
+    },
+    /// The open and closed items of a backlog the call names, holding
+    /// the words in their title or text.
+    Search {
+        /// The backlog's name, `owner/repo`: the repository to search,
+        /// which the settings need not name.
+        backlog: String,
+        /// The words to search for, one question's worth.
+        words: String,
     },
     /// Replace an item's body, at the revision just read.
     Edit {
@@ -134,6 +151,23 @@ pub struct Call {
     pub verb: Verb,
 }
 
+impl Call {
+    /// The repository the call acts on, and whether the settings' three
+    /// must name it: `search` acts on the backlog its own arguments give,
+    /// which the settings need not name; the rest take `--repo` or
+    /// `MW_REPO` and must be `MW_REPO`, `MW_BACKLOG` or one of
+    /// `MW_COMPONENTS`.
+    pub fn target(&self, default: &str) -> (String, bool) {
+        match &self.verb {
+            Verb::Search { backlog, .. } => (backlog.clone(), false),
+            _ => (
+                self.repo.clone().unwrap_or_else(|| default.to_owned()),
+                true,
+            ),
+        }
+    }
+}
+
 /// The verb and its arguments: `--repo` anywhere, then the verb's own
 /// words. Anything malformed is one line of why, answered 64 by the
 /// command before anything reads or writes.
@@ -171,8 +205,33 @@ pub fn parse(verb: &str, args: &[String]) -> Result<Call, String> {
         ("branch", [name]) => Verb::Branch {
             name: (*name).clone(),
         },
+        ("changes", [name]) => Verb::Changes {
+            name: (*name).clone(),
+        },
         ("epics", []) => Verb::Epics,
         ("list", []) => Verb::List { without },
+        ("search", [backlog, rest @ ..]) => {
+            if !queue::login::is_repo(backlog) {
+                return Err(format!("search: the backlog is owner/repo: {backlog}"));
+            }
+            let words = rest
+                .iter()
+                .map(|w| w.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if words.trim().is_empty() {
+                return Err("search: needs words to search for".to_owned());
+            }
+            if let Some(shape) = redact::holds_secret(&words) {
+                return Err(format!(
+                    "search: the words look like a token or key ({shape:?})"
+                ));
+            }
+            Verb::Search {
+                backlog: (*backlog).clone(),
+                words,
+            }
+        }
         ("edit", [n]) => Verb::Edit {
             no: number(n)?,
             file: body_file.ok_or("edit: --body-file is needed")?,
@@ -211,6 +270,9 @@ pub fn parse(verb: &str, args: &[String]) -> Result<Call, String> {
         },
         _ => return Err(format!("{verb}: wrong arguments, see the help")),
     };
+    if matches!(verb, Verb::Search { .. }) && repo.is_some() {
+        return Err("search: it names its backlog itself: --repo is not its flag".to_owned());
+    }
     Ok(Call { repo, verb })
 }
 
@@ -396,6 +458,67 @@ async fn run_on(
                         word,
                         d.title,
                     );
+                    0
+                }
+            }
+        }
+        Verb::Changes { name } => {
+            let Ok(branch) = Branch::new(name.clone()) else {
+                let _ = writeln!(err, "millwright: not a branch name: {name}");
+                return BAD_USAGE;
+            };
+            let shown = branch.as_str().to_owned();
+            let filter = ChangeFilter {
+                states: ChangeStates::All,
+                author: None,
+                head: Some(branch),
+                carrying: Vec::new(),
+                closing: Vec::new(),
+                merged_since: None,
+                updated_since: None,
+                numbers: Vec::new(),
+                bodies: false,
+            };
+            let changes = site::pass(site, said, move |h| {
+                let mut reports = Vec::new();
+                let mut host = match h.code_host(&OPERATOR) {
+                    Ok(host) => host,
+                    Err(o) => return (Err(o), reports),
+                };
+                let got = host.changes(&filter, bound(LIST_MAX));
+                reports.extend(host.take_reports());
+                (got, reports)
+            })
+            .await
+            .map(|whole| whole.into_items());
+            match changes {
+                Err(o) => {
+                    let _ = writeln!(
+                        err,
+                        "millwright: {}",
+                        site::failed(&format!("{repo}: the changes of branch {shown}"), &o)
+                    );
+                    NOT_READ
+                }
+                Ok(mut changes) => {
+                    // Oldest filed first, ties broken by number: the
+                    // order never depends on what the site's own list
+                    // happens to give.
+                    changes.sort_by(|a, b| {
+                        a.created
+                            .cmp(&b.created)
+                            .then_with(|| a.no.get().cmp(&b.no.get()))
+                    });
+                    for c in changes {
+                        let _ = writeln!(
+                            out,
+                            "#{} state={} draft={} {}",
+                            c.no.get(),
+                            state_word(&c.state),
+                            yes_no(c.draft),
+                            c.title,
+                        );
+                    }
                     0
                 }
             }
@@ -621,6 +744,49 @@ async fn run_on(
                 let _ = writeln!(out, "{} {marks} {}", key_word(&d.key), d.title);
             }
             0
+        }
+        Verb::Search { words, .. } => {
+            let asked = words.clone();
+            let first = NonZeroU32::new(LIST_MAX).unwrap_or(NonZeroU32::MIN);
+            let took = site::pass(site, said, move |h| {
+                let mut reports = Vec::new();
+                let mut ts = match h.tickets(&OPERATOR) {
+                    Ok(ts) => ts,
+                    Err(o) => return (Err(o), reports),
+                };
+                let got = ts.search(&asked, Within::Everything, None, first);
+                reports.extend(ts.take_reports());
+                (got, reports)
+            })
+            .await;
+            match took {
+                Err(o) => {
+                    let _ = writeln!(
+                        err,
+                        "millwright: {}",
+                        site::failed(&format!("{repo}: the search for {words:?}"), &o)
+                    );
+                    NOT_READ
+                }
+                Ok(took) => {
+                    // The site's own order of relevance, as `file_issue
+                    // search` keeps it.
+                    for d in took.items {
+                        let _ = writeln!(
+                            out,
+                            "{} state={} {}",
+                            key_word(&d.key),
+                            if d.state == TicketState::Open {
+                                "open"
+                            } else {
+                                "closed"
+                            },
+                            d.title,
+                        );
+                    }
+                    0
+                }
+            }
         }
         Verb::Edit { no, file } => {
             let Some(which) = BlueprintNo::new(*no) else {
