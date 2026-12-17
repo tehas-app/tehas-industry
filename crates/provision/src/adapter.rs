@@ -188,7 +188,10 @@ pub fn spki(r: &impl Runner, cert: &Path) -> Result<Option<String>, String> {
     if !out.ok() {
         return Err(format!("{}: {}", cert.display(), out.stderr));
     }
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let said = std::str::from_utf8(&out.stdout)
+        .map_err(|_| format!("{}: its pin is not text", cert.display()))?
+        .trim()
+        .to_owned();
     let Some(hex) = pin_of(&said) else {
         return Err(format!(
             "{}: its pin is not sixty-four hex digits: {said:?}",
