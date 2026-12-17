@@ -63,6 +63,32 @@ fn the_release_key_is_a_key() {
     assert!(is_key(PUBLIC_KEY));
 }
 
+/// The signing step of the release workflow gates on the check's own
+/// status and not on the match of the trusted comment alone: the check
+/// of each signature with the key in the tree stands apart from the
+/// `grep -Fqx` that reads the comment. Piped into the match, a check
+/// that fails speaks nothing, and its silence reads as no comment: the
+/// step could then sign on past a file it never vouched for.
+#[test]
+fn the_signing_step_gates_on_the_check_and_not_on_the_match_alone() {
+    let flow = repo_file(".github/workflows/release.yml");
+    assert!(
+        flow.contains("minisign -V -p deploy/minisign.pub -m \"$f\""),
+        "the signing step does not check each file with the key in the tree"
+    );
+    assert!(
+        flow.contains("grep -Fqx \"Trusted comment: $word $TAG $name\""),
+        "the signing step does not match the trusted comment whole"
+    );
+    for l in flow.lines() {
+        let l = l.trim();
+        assert!(
+            !(l.contains("minisign -V") && l.contains("grep -Fqx")),
+            "the signing step pipes the check into the match, so a failed check reads as no match: {l}"
+        );
+    }
+}
+
 #[test]
 fn obeya_files_follow_its_release_names() {
     assert_eq!(

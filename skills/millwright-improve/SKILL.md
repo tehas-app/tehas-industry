@@ -65,8 +65,8 @@ The chat never pushes, and its memory stays in its container, so there:
 - In place of step 3, put each change worth making in the backlog, where
   the owner's own review reads it. `file-issue search "Skill review:
   <factory>"` first. When that exits 78 (no `MW_BACKLOG`), search the
-  backlog with `gh issue list -R <backlog> --search "Skill review"` and say
-  in the report that you did. With several open items of that title,
+  backlog with `industry-millwright search <backlog> "Skill review"` and
+  say in the report that you did. With several open items of that title,
   comment on the one updated most recently and name it in the report. Before
   writing a change, search its own words too: an item may carry it already.
   With an open item, comment on it in the

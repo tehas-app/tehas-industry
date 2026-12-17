@@ -27,10 +27,10 @@ id = "github-rest-paths-place"
 rule = "R1"
 what = "the gateway adapter's one named place for GitHub's GraphQL and issue search paths holds those two paths alone: no other GitHub path is written there"
 pattern = '"(\{\})?/?repos/|format!\("(\{\})?/?repos/|"(\{\})?/(app|user|users|search|graphql|app-manifests|login/oauth)\b|\bapi\.github\.com|uploads\.github\.com|codeload\.github\.com'
-files = ["crates/gateway/src/adapter/paths.rs"]
+files = ["crates/gateway/src/adapter/mod.rs"]
 comment = "//"
-max = 2
-why = "2 at tehas-app/tehas-industry#2618: the two routes the adapter forwards, GraphQL's and the issue search's, are the file's whole content in the clear, read by `adapter_reaches` and the minting laws; `allowed` of github-rest-paths lets the file go, so this check counts it, and a third line holding a GitHub path in the file is a rise the ratchet refuses (the check counts lines, so a path added to a line already counted is not seen). The aim then: 2, the two routes, until a route is a github-client port's."
+max = 0
+why = "0 at the mint and sign-in exchange cut, by the programme manager's ruling of 2026-12-16: the file that held the two forwarded routes in the clear left the tree with them, so the named place now stands where the adapter classifies its classes, crates/gateway/src/adapter/mod.rs, which holds no line this pattern reads; a GitHub path written there is a rise the ratchet refuses, and the check stays whole so it cannot come back quietly. Before: 2 at tehas-app/tehas-industry#2618: the two routes the adapter forwards, GraphQL's and the issue search's, are the file's whole content in the clear, read by `adapter_reaches` and the minting laws; `allowed` of github-rest-paths lets the file go, so this check counts it, and a third line holding a GitHub path in the file is a rise the ratchet refuses (the check counts lines, so a path added to a line already counted is not seen). The aim then: 0."
 
 [[check]]
 id = "github-graphql"
