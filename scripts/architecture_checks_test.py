@@ -71,7 +71,7 @@ class PublicItemForms(unittest.TestCase):
             self.assertEqual(counted(entry), [1, 2, 3, 4, 5], name)
 
 
-PLACE = "crates/gateway/src/adapter/paths.rs"
+PLACE = "crates/gateway/src/adapter/mod.rs"
 
 
 def check(name):
@@ -94,14 +94,17 @@ def places(entry, files):
 
 
 class GithubPathsPlace(unittest.TestCase):
-    """The gateway adapter names its two forwarded routes in one place; the
-    paths check allows that place, and any other GitHub path is still
-    counted, there or anywhere else (tehas-app/tehas-industry#2618)."""
+    """The gateway adapter's one named place for GitHub paths is its
+    classification module, which the mint and sign-in cut left holding none:
+    the place holds no GitHub path, the paths check reads it like any other
+    file, and a path written into it is a rise the ratchet refuses
+    (tehas-app/tehas-industry#2618; the place moved to this file at the cut
+    tehas-app/tehas-industry#2819)."""
 
-    def test_the_place_holds_the_two_paths_and_the_paths_check_allows_it(self):
+    def test_the_place_holds_no_github_path_and_both_checks_read_none_there(self):
         text = place_text()
         self.assertEqual(places(check("github-rest-paths"), {PLACE: text}), [])
-        self.assertEqual(len(places(check("github-rest-paths-place"), {PLACE: text})), 2)
+        self.assertEqual(places(check("github-rest-paths-place"), {PLACE: text}), [])
 
     def test_a_github_path_outside_the_place_is_still_counted(self):
         files = {PLACE: place_text(),
@@ -110,11 +113,13 @@ class GithubPathsPlace(unittest.TestCase):
         self.assertEqual([p for p, _ in places(check("github-rest-paths"), files)],
                          ["crates/gateway/src/adapter/elsewhere.rs"])
 
-    def test_a_third_github_path_in_the_place_is_counted(self):
+    def test_a_github_path_added_to_the_place_is_counted_as_a_rise(self):
         files = {PLACE: place_text() + 'const R: &str = "/repos/x/y";\n'}
         entry = check("github-rest-paths-place")
-        self.assertEqual(len(places(entry, files)), 3)
+        self.assertEqual([p for p, _ in places(entry, files)], [PLACE])
         self.assertGreater(len(places(entry, files)), entry["max"])
+        self.assertEqual([p for p, _ in places(check("github-rest-paths"), files)],
+                         [PLACE])
 
 
 if __name__ == "__main__":
