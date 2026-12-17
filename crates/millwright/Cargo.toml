@@ -38,9 +38,6 @@ mcp = { path = "../mcp" }
 wire = { path = "../wire" }
 
 [dev-dependencies]
-# The tests of the units not yet on the seam still write 1.x marker text
-# through its adapter's writer (hold, industry, reserved).
-github-client = { path = "../github-client" }
 # The test host: `Hosts` serves a child run of the millwright its laws aim
 # at over the rows file the seam names.
 port-site = { path = "../port-site", features = ["testing"] }

@@ -27,7 +27,6 @@ site = { path = "../site" }
 # own router, served in process and seeded with a sample world. Dev-only:
 # xtask ships nothing, and no route here is reachable outside the fixture.
 bytes.workspace = true
-github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

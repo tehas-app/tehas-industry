@@ -819,7 +819,6 @@ dependencies = [
  "chrono",
  "decision",
  "flate2",
- "github-client",
  "http-body",
  "http-body-util",
  "hyper",
@@ -887,31 +886,6 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "github-client"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bytes",
- "comrak",
- "files",
- "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
- "net",
- "queue",
- "redact",
- "ring",
- "serde",
- "serde_json",
- "sha2",
- "tehas-ports",
- "testing",
- "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -1093,7 +1067,6 @@ dependencies = [
  "futures-util",
  "gate-client",
  "gateway",
- "github-client",
  "industry-host",
  "industry-loop",
  "libc",
@@ -1122,7 +1095,6 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
- "github-client",
  "net",
  "provision",
  "queue",
@@ -1354,7 +1326,6 @@ dependencies = [
  "bytes",
  "chrono",
  "factory-api",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1657,7 +1628,6 @@ dependencies = [
  "decision",
  "factory-api",
  "flate2",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2029,7 +1999,6 @@ dependencies = [
  "base64",
  "blake2",
  "flate2",
- "github-client",
  "provision",
  "queue",
  "ring",
@@ -2828,7 +2797,6 @@ dependencies = [
  "factory-api",
  "flate2",
  "gate-client",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2898,7 +2866,6 @@ dependencies = [
  "chrono",
  "factory-api",
  "gate-client",
- "github-client",
  "mcp",
  "model-client",
  "net",
@@ -2927,7 +2894,6 @@ dependencies = [
  "argv-owners",
  "bytes",
  "flate2",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",

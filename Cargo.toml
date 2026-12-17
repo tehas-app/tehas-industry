@@ -12,7 +12,6 @@ members = [
     "crates/fleet",
     "crates/gate-client",
     "crates/gateway",
-    "crates/github-client",
     "crates/industry",
     "crates/industry-host",
     "crates/industry-loop",
@@ -55,8 +54,6 @@ blake2 = "0.10"
 bytes = "1"
 calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-# Pinned: github-client's marker oracle holds its reader to a corpus
-# recorded with this comrak (src/ports/tests/markers_oracle.rs).
 comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
