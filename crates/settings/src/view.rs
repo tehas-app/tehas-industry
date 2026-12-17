@@ -17,6 +17,7 @@ mod fleet;
 mod names;
 mod obeya;
 mod push;
+mod reach;
 mod sandbox;
 mod upstream;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use push::{
     models, providers, redacted, relay_models, secret_names, with_lines,
 };
 pub(crate) use push::{apps_in_env, own_refused};
+pub use reach::{Named, Place, Row, RowId, credential_row, row_id, rows};
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub(crate) use upstream::is_host_name;

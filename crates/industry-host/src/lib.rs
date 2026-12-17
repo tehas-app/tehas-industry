@@ -12,6 +12,7 @@
 //! share a word, the root spelling carries the module's word:
 //! `check_run`, `settings_phase_run` and `bootstrap_install_steps`.
 
+pub mod adapter;
 pub mod creds;
 pub mod init;
 pub mod preflight;
