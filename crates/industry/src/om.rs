@@ -675,15 +675,14 @@ pub enum Stop {
 /// Each factory's repository is reached through the seam's site of its
 /// row: the rows file names the repository, the row's sockets reach the
 /// host, and the host holds the tokens. The `repo` and `secrets` the
-/// command is passed, and `program`, stood for the App's own minting; the
-/// wiring that hands them in goes with its own change (I5), so they stand
-/// unused here.
+/// command is passed stood for the App's own minting; the wiring that
+/// hands them in goes with its own change (I5), so they stand unused
+/// here.
 pub async fn once(
     s: &settings::Settings,
     _repo: &Path,
     state: &Path,
     _secrets: &Path,
-    _program: &github_client::ports::Program,
     say: &mut dyn FnMut(&str),
 ) -> Result<bool, Stop> {
     let factories: Vec<_> = s

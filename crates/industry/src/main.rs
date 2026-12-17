@@ -1617,10 +1617,7 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
     };
     let mut say = |line: &str| log(&format!("om: {line}"));
-    // The host programs' GitHub ledger, in industry's shared state root, as
-    // the loop's (I4 slice 21).
-    let program = github_client::ports::Program::new(state_root(state));
-    match industry::om::once(s, repo, state, secrets, &program, &mut say).await {
+    match industry::om::once(s, repo, state, secrets, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(EX_FAILED),
         Err(industry::om::Stop::Settings(e)) => {
@@ -2607,21 +2604,6 @@ fn reviews_reader() -> Result<industry_loop::Reader, String> {
         caller: port_site::callers::LOOP,
         bridge: Arc::new(|pass| Box::pin(port_site::pass::off_runtime(pass))),
     }))
-}
-
-/// industry's shared state root on the host, the trust domain of its host
-/// programs, which holds their one GitHub ledger (`<root>/ledger/`): the
-/// folder `--state` is a part of. Each program's state is a part of it,
-/// `provision::layout::Layout::state(part)`, which the units name as
-/// `StateDirectory=industry/state/<part>`: on a host the loop's is
-/// `/var/lib/industry/state/loop`, so the ledger is
-/// `/var/lib/industry/state/ledger/`, beside the millwright's part. A
-/// `--state` with no parent is its own root.
-fn state_root(state: &Path) -> &Path {
-    state
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(state)
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
