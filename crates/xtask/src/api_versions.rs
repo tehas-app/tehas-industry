@@ -118,6 +118,14 @@ const SHELL: &str = "crates/workshop/src/web.rs";
 /// is read from its source the way the shell's table is.
 const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
+/// The relay of an annex's framed views, whose `METHOD_HEADER` names the
+/// header a relayed write says its method in. The page sends it to
+/// industry's own relay route alone, which reads it and never passes it on,
+/// so it is on industry's surface but never reaches the annex's door: the
+/// `obeya` record leaves it out. The module is private to the workshop
+/// crate, so the name is read from its source.
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
+
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ApiVersion {
@@ -544,11 +552,15 @@ fn file_name(path: &Path) -> String {
 /// names), the recorded samples and the schemas.
 fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let surface = xtask::surface::generate(root)?.names;
+    let own_header = format!(
+        "header {}",
+        xtask::surface::Code::load(root, &[RELAY])?.str_const(RELAY, "METHOD_HEADER")?
+    );
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || n.starts_with("header ")
+                || (n.starts_with("header ") && **n != own_header)
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -1536,6 +1548,34 @@ mod tests {
         );
     }
 
+    /// The relay's headers in the `obeya` record are the two that reach
+    /// the annex's door, the framed version and the relay's word; the
+    /// header a relayed write names its method in goes only to industry's
+    /// own relay route, so it is on industry's surface and in no record.
+    #[test]
+    fn the_obeya_record_holds_only_the_relay_headers_that_reach_the_annex() {
+        let tree = real();
+        let made = &tree.made[annex::NAME];
+        for name in [annex::FRAMED_HEADER, annex::RELAY_HEADER] {
+            assert!(made.contains(&format!("header {name}")), "no `{name}`");
+        }
+        let method = xtask::surface::Code::load(&root(), &[RELAY])
+            .and_then(|code| code.str_const(RELAY, "METHOD_HEADER"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let line = format!("header {method}");
+        let surface = xtask::surface::generate(&root())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .names;
+        assert!(surface.contains(&line), "the surface has no `{line}`");
+        assert!(!made.contains(&line), "the obeya API names `{line}`");
+        for ((api, v), record) in &tree.records {
+            assert!(
+                !record.lines().any(|l| l == line),
+                "{api} {v}'s record names `{line}`"
+            );
+        }
+    }
+
     /// What Obeya's industry adapter reads (tehas-app/tehas-annex-obeya at
     /// its release v2.0.0-beta.1, #2497), held by the `obeya` record: the
     /// status words of an ordinary answer under `/annex/obeya/`, the fewer
@@ -1784,6 +1824,77 @@ mod tests {
         assert!(refused.contains("git fetch --tags"), "{refused}");
         assert_eq!(read_back(&dir, &rel), text(&lines(&[A, B])));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The tree's own git, read with no global or system settings; `None`
+    /// where git cannot answer.
+    fn git_here(args: &[&str]) -> Option<String> {
+        let words = argv_owners::git_argv(args);
+        let out = std::process::Command::new(words[0])
+            .args(&words[1..])
+            .current_dir(root())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Every record a release candidate or a release carries is here as
+    /// that tag carries it, byte for byte (spec 11.2, rule 5 and P6). The
+    /// check cannot see a record edited together with its lock line, so a
+    /// released record rewritten in place, and its lock line with it, is
+    /// caught here against the tags. A checkout with no tags or a shallow
+    /// one has nothing to hold the records to, and says so.
+    #[test]
+    fn a_released_record_is_the_one_its_tag_carries() {
+        if git_here(&["rev-parse", "--is-shallow-repository"]).as_deref() != Some("false\n") {
+            eprintln!("not a full clone: the records are not held to the tags");
+            return;
+        }
+        let tags = git_here(&["tag", "--list", "v*"]).unwrap_or_default();
+        let tags: Vec<&str> = tags
+            .lines()
+            .filter(|t| !t.is_empty() && locks_records(t))
+            .collect();
+        if tags.is_empty() {
+            eprintln!("no release tag here: the records are not held to the tags");
+            return;
+        }
+        // Each released record's blob, with the first tag that carries it.
+        let mut blobs: BTreeMap<(String, String), &str> = BTreeMap::new();
+        for tag in &tags {
+            let tree = format!("refs/tags/{tag}");
+            let listed = git_here(&["ls-tree", "-r", tree.as_str(), "--", DIR])
+                .unwrap_or_else(|| panic!("git ls-tree {tree}"));
+            for line in listed.lines() {
+                let (meta, rel) = line.split_once('\t').expect("<mode> <type> <blob>\t<path>");
+                let blob = meta.rsplit(' ').next().unwrap_or_default();
+                if rel.ends_with(".txt") {
+                    blobs
+                        .entry((rel.to_owned(), blob.to_owned()))
+                        .or_insert(*tag);
+                }
+            }
+        }
+        let mut problems = Vec::new();
+        for ((rel, blob), tag) in &blobs {
+            let released = git_here(&["cat-file", "blob", blob.as_str()])
+                .unwrap_or_else(|| panic!("git cat-file blob {blob}"));
+            match std::fs::read_to_string(root().join(rel)) {
+                Ok(here) if here == released => {}
+                Ok(_) => problems.push(format!(
+                    "{rel} is not the record {tag} released: a record is never edited; an \
+                     addition is a new minor, a removal or a change a new major"
+                )),
+                Err(e) => problems.push(format!(
+                    "{rel}, which {tag} released, is gone ({e}): a record is never removed"
+                )),
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
     #[test]

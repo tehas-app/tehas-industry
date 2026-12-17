@@ -441,9 +441,10 @@ impl Status {
         self.paused.local
     }
 
-    /// When the newest running cycle started.
+    /// When the newest running cycle started. None when no running cycle
+    /// says when it started.
     pub fn last_start(&self) -> Option<DateTime<Utc>> {
-        self.running.iter().map(|r| r.since).max()
+        self.running.iter().filter_map(|r| r.since).max()
     }
 }
 
@@ -568,7 +569,12 @@ impl TryFrom<LimitState> for KnownLimitState {
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Running {
     pub issue: u64,
-    pub since: DateTime<Utc>,
+    /// When the cycle started. The schema lets the factory print null for
+    /// a running cycle whose start it cannot read: that cycle is one
+    /// running with no age, not a status that does not read, and its age
+    /// shows as unknown (tehas-industry#2838).
+    #[serde(default, deserialize_with = "readable")]
+    pub since: Option<DateTime<Utc>>,
     #[serde(default)]
     pub step: Option<String>,
     /// The step the cycle is on, from 1.

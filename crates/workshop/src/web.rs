@@ -72,6 +72,9 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+mod reader;
+mod relay;
+mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -85,6 +88,10 @@ mod view_lists;
 /// held under, and what a page says of an outcome: the tests build their
 /// fake sites and their expectations by them.
 pub use ticket_port::{page_ask, person_key, says};
+
+/// The header a person's frame session rides in: on an annex's calls of
+/// the door, and on the relay's calls of an annex.
+const SESSION_HEADER: &str = "x-industry-session";
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -416,6 +423,9 @@ pub struct App {
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
     view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    /// What the relay of the annexes' framed views keeps: its client and
+    /// each person's frame session for it.
+    relay: relay::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -679,10 +689,15 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
 /// as the element takes them, so none can carry a space or a `;` into
 /// the header.
 fn shell_policy(shell: &pages::Shell) -> String {
-    let paths: BTreeSet<String> = shell
-        .entries
-        .iter()
-        .filter_map(|e| e.view.as_ref())
+    framing_policy(shell.entries.iter().filter_map(|e| e.view.as_ref()))
+}
+
+/// [`POLICY`] with a `frame-src` naming the plugin path of each of
+/// `frames`, as [`shell_policy`] says, for a page that frames views
+/// beside its bar's.
+fn framing_policy<'f>(frames: impl IntoIterator<Item = &'f pages::PluginFrame>) -> String {
+    let paths: BTreeSet<String> = frames
+        .into_iter()
         .map(|v| annex_view::scope(&v.origin, &v.version, &v.name))
         .collect();
     if paths.is_empty() {
@@ -1095,6 +1110,9 @@ const P_CHAT_TAIL: &str = "/chat/{name}";
 /// A factory's ticket page inside the shell (#2098, spec 5's table): the
 /// factory's name, then the issue's number.
 const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
+/// A view an annex's embedded plugin opens as a page (#2587, spec 5's
+/// table): the annex, then the view's id.
+const P_VIEW_PAGE: &str = "/v/{part}/{view}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1497,6 +1515,8 @@ fn shell_entries<'a>(
                 origin: p.origin.clone(),
                 version: p.version.clone(),
                 src: src.clone(),
+                annex: p.annex.clone(),
+                view: p.id.clone(),
             };
             // The plugin's name is in the key before the view's id, so two
             // plugins of one annex that name a view alike keep one order
@@ -1586,6 +1606,7 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_CHAT,
             P_CHAT_TAIL,
             P_SHELL_TICKET,
+            P_VIEW_PAGE,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1666,6 +1687,7 @@ fn landing_router() -> Router<Arc<App>> {
         .route(P_RELEASES, get(h_releases_page))
         .route(P_RELEASES_JSON, get(h_releases_json))
         .route(P_SHELL_TICKET, get(h_shell_ticket))
+        .route(P_VIEW_PAGE, get(h_view_page))
         .fallback(|| async { not_found() })
 }
 
@@ -1716,13 +1738,29 @@ fn auth_router() -> Router<Arc<App>> {
 }
 
 /// The door's layer: the gate's own table (`gate_check`), asked before
-/// the sign-in's arms and the dispatcher. It answers headers alone; the
-/// sign-in's arms, the ones that wait on GitHub, live in `auth_router`
-/// and the dispatcher below it (#2090).
+/// the sign-in's arms and the dispatcher. The table answers headers alone;
+/// the sign-in's arms, the ones that wait on GitHub, live in `auth_router`
+/// and the dispatcher below it (#2090). The table passed the request, the
+/// read gate of #2943 is next: the one that asks GitHub whether a factory's
+/// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req) {
         Some(r) => r,
-        None => next.run(req).await,
+        // The millwright's own queue read keeps its door: a program with
+        // no session, which the gate's table already exempted (#2943).
+        None if app.millwright_queue(&req) => next.run(req).await,
+        None => {
+            // The read gate is asked before the tables: the gate's future
+            // waits on GitHub, so the parts it reads are handed over
+            // owned, the body's handle staying with the door (#2943).
+            let headers = req.headers().clone();
+            let path = req.uri().path().to_owned();
+            let method = req.method().clone();
+            match app.page_gate(headers, path, method).await {
+                Some(r) => r,
+                None => next.run(req).await,
+            }
+        }
     }
 }
 
@@ -2065,6 +2103,16 @@ async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
     )
 }
 
+/// A view an annex's embedded plugin opens as a page (#2587). The handler
+/// reads the raw path again, as the factory's page does.
+async fn h_view_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(b) = landing_binds(req.uri().path(), P_VIEW_PAGE) else {
+        return not_found();
+    };
+    let query = req.uri().query().unwrap_or("");
+    app.view_page(b[0], b[1], query, app.login(&req).as_deref())
+}
+
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
 /// available until #2103's view replaces it.
 async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -2118,8 +2166,10 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     app.milestones_json(name)
 }
 
-/// A factory's releases page, which stands outside the sign-in, as the
-/// gate says (#2090).
+/// A factory's releases page, which follows its repository: public for a
+/// public one, its readers only for a private one, the owner's ruling on
+/// tehas-app/tehas-industry#2943; the read gate of #2943 answers it before
+/// this arm (#2090).
 async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
@@ -2127,7 +2177,8 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
     app.releases_page(name)
 }
 
-/// A factory's releases as JSON, exempt as its page is (#2090).
+/// A factory's releases as JSON, which follows its repository as its page
+/// does (#2090, the owner's ruling on tehas-app/tehas-industry#2943).
 async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
         return not_found();
@@ -2186,6 +2237,7 @@ impl App {
             view_lists: view_lists::Kept::default(),
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
+            relay: relay::Kept::default(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
@@ -2653,10 +2705,8 @@ impl App {
         };
         let factories = self.board.tabs.keys().map(String::as_str);
         let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
-        pages::Shell::bar(
-            login,
-            shell_entries(path, login, prefix, factories, &offers, &kept, &plugins),
-        )
+        let entries = shell_entries(path, login, prefix, factories, &offers, &kept, &plugins);
+        pages::Shell::bar(login, self.page_links(entries, &plugins, path, prefix))
     }
 
     /// Where factory `f` offers `offer`'s page, as the host bridge offers
@@ -2814,7 +2864,7 @@ impl App {
         };
         let session = req
             .headers()
-            .get("x-industry-session")
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         // The route asks the annex's grants next (epic #2155 item 5,
@@ -2899,6 +2949,35 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
+    /// Whether this request is the millwright's own queue read from the
+    /// loopback: the door exempts it from the sign-in, a program with a
+    /// mover's word and no GitHub sign-in, and the door's layer exempts
+    /// it from the read gate too, as the mover holds no session (#2943).
+    fn millwright_queue(&self, req: &AxumRequest) -> bool {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if self.site_of(host) != Some(Site::Chat)
+            || !matches!(
+                site::segments(req.uri().path()).as_slice(),
+                ["api", _, "queue"]
+            )
+        {
+            return false;
+        }
+        req.extensions()
+            .get::<Peer>()
+            .copied()
+            .is_some_and(|Peer(peer)| {
+                matches!(
+                    mover_of(req.headers().get("x-viewer"), peer.ip()),
+                    Ok(Who::Millwright)
+                )
+            })
+    }
+
     /// The gate as the door's layer: the response when the request has no
     /// live session and nothing exempts it, None when it may reach the
     /// tables. The sign-in's own arms ride `auth_router`, whose fallback
@@ -2928,8 +3007,10 @@ impl App {
             return None;
         }
         let parts = site::segments(path);
-        // Obeya's service holds its own gate.
-        if site == Site::Industry && obeya_door(path) {
+        // Obeya's service holds its own gate, and so does the relay of the
+        // annexes' framed views, which answers a call with no session in
+        // its own words.
+        if site == Site::Industry && (obeya_door(path) || relay_route(path)) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -2946,17 +3027,10 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request.
-        if site == Site::Chat && matches!(parts.as_slice(), ["api", _, "queue"]) {
-            let peer = req.extensions().get::<Peer>().copied();
-            if peer.is_some_and(|Peer(peer)| {
-                matches!(
-                    mover_of(req.headers().get("x-viewer"), peer.ip()),
-                    Ok(Who::Millwright)
-                )
-            }) {
-                return None;
-            }
+        // accept loop puts the door's own address on the request. The
+        // door's layer keeps the same word for the read gate (#2943).
+        if self.millwright_queue(req) {
+            return None;
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
@@ -2970,17 +3044,15 @@ impl App {
         {
             return None;
         }
-        // The read-only Releases view is for anyone who can see the
-        // factory's dashboard, which has no sign-in: release names, counts
-        // and issue titles, and no press or login (owner's call, spec
-        // 2026-11-12-release-target.md).
-        if site == Site::Industry
-            && *method == Method::GET
-            && matches!(
-                parts.as_slice(),
-                ["factory", _, "releases"] | ["factory", _, "releases.json"]
-            )
-        {
+        // A page or a file of a factory whose repository this workshop
+        // knows follows that repository (#2943): the door's layer asks the
+        // read gate for it, signed-in or not, in place of the tail. The
+        // releases view and its JSON follow their repository too, by the
+        // owner's ruling on the ticket's open question: they no longer
+        // stand outside the sign-in. A factory the workshop does not know
+        // keeps the tail below, as it always did: the rule never opens a
+        // door the sign-in kept shut.
+        if reader::answers_get(self, &site, &parts, method) {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,
@@ -3546,6 +3618,10 @@ impl App {
             if site == Site::Industry && obeya_door(&path) {
                 return says_served_apis(refused);
             }
+            // Under the relay it ends the view's call as refused.
+            if site == Site::Industry && relay_route(&path) {
+                return relay::refused_path();
+            }
             return refused;
         }
         let query = req.uri().query().unwrap_or("").to_owned();
@@ -3595,6 +3671,16 @@ impl App {
                     self.press_milestone(&name, req).await
                 }
                 ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                // The relay of the annexes' framed views: a read, a
+                // stream, or a write that names its method (spec 7.4).
+                ["relay", annex, p @ ..] if get => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
+                ["relay", annex, p @ ..] if post => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
                 // The shell's ticket page reads and presses through the
                 // same answers as the chat site's, under the same path
                 // (#2098).
@@ -6470,6 +6556,14 @@ fn obeya_door(path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether `path` is under the relay of the annexes' framed views,
+/// `/relay/` (docs/specs/2026-12-01-ui-layer.md, section 7.4).
+fn relay_route(path: &str) -> bool {
+    path.strip_prefix('/')
+        .and_then(|p| p.strip_prefix(relay::SEGMENT))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Whether `path`, as it came, has no `.` or `..` segment and no encoded
 /// `/`, `.` or `%`, in either case.
 pub fn plain_path(path: &str) -> bool {
@@ -7430,6 +7524,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "room".to_owned(),
                     }),
                 }
             })
@@ -7453,6 +7549,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "main".to_owned(),
                     }),
                 }
             })
@@ -7680,6 +7778,7 @@ mod tests {
             order,
             origin: "http://plant-a-view.tehas".to_owned(),
             version: V.to_owned(),
+            page: true,
         }
     }
 
@@ -7715,6 +7814,8 @@ mod tests {
                 src:
                     "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
                         .to_owned(),
+                annex: "plant-a".to_owned(),
+                view: "room".to_owned(),
             })
         );
         // The vouched view sits between the factories' 400 and the room's 500.
@@ -7776,10 +7877,14 @@ mod tests {
     fn the_shell_bar_draws_the_element_with_its_script_and_no_driver() {
         let page = pages::room(Some(&framing(&["http://obeya-view.tehas"])));
         assert!(
-            page.contains(
+            page.contains(&format!(
                 "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
-            ),
+                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" \
+                 data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+                 aria-label=\"Room\"></tehas-plugin-view>",
+                pages::VIEW_THEME,
+                pages::VIEW_LOCALE
+            )),
             "{page}"
         );
         let script = format!(
@@ -7790,5 +7895,41 @@ mod tests {
         assert!(!page.contains("driver"), "{page}");
         let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
         assert!(!plain.contains("plugin-view"), "{plain}");
+    }
+
+    /// The bar tells each framed view the annex its relay names, its view,
+    /// the theme and the locale, and no factory, as the bar is no
+    /// factory's; it loads the relay with the element, and hands the
+    /// element nothing of the person (#2586, #2587).
+    #[test]
+    fn the_shell_bar_tells_each_framed_view_its_context_and_gives_it_the_relay() {
+        let plugins = [vouched_view("room", 450)];
+        let entries = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let page = pages::room(Some(&pages::Shell::bar(Some("jules"), entries)));
+        let element = format!(
+            "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
+             src=\"http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html\" \
+             data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+             aria-label=\"Room\"></tehas-plugin-view>",
+            pages::VIEW_THEME,
+            pages::VIEW_LOCALE
+        );
+        assert!(page.contains(&element), "{page}");
+        let relay = format!(
+            "<script type=\"module\" src=\"{}\"></script>",
+            crate::assets::SHELL_RELAY_WIRE_JS
+        );
+        assert_eq!(page.matches(&relay).count(), 1, "{page}");
+        assert!(!page.contains(" part="), "{page}");
+        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
+        assert!(
+            !plain.contains(crate::assets::SHELL_RELAY_WIRE_JS),
+            "{plain}"
+        );
+        // The theme is the one the pages load, by its file's name.
+        assert_eq!(
+            format!("theme-{}.css", pages::VIEW_THEME),
+            site::theme::THEME_NAME
+        );
     }
 }
