@@ -98,10 +98,6 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
-
-    fn github_api(&self) -> String {
-        "http://127.0.0.1:9".to_owned()
-    }
 }
 
 /// The host command a step runs.
@@ -235,10 +231,6 @@ impl Runner for OnPort {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.keep();
         self.host.input(program, args, stdin)
-    }
-
-    fn github_api(&self) -> String {
-        self.host.github_api()
     }
 
     fn machines(&self) -> impl provision::Machines + '_ {
