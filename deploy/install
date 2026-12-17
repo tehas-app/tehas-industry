@@ -173,6 +173,19 @@ fi
 
 [ "$(id -u)" = 0 ] || die "run it as root" 77
 
+# An install killed between the two moves of the adapter swap below
+# leaves a kept copy under the adapter home that no later run knows by
+# name: sweep the stale ones away at install start, before a swap
+# begins. Kept copies alone are touched, and nothing here refuses a run.
+# driven by scripts/pack-release_test.sh
+# kept-sweep begin
+for stale in "$ADAPTER"/.kept-*; do
+  if [ -d "$stale" ]; then
+    rm -rf "$stale"
+  fi
+done
+# kept-sweep end
+
 missing=
 for tool in curl minisign tar sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
