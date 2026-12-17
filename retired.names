@@ -1737,10 +1737,9 @@ fn app_login(&self	#2817
 Operator::new	#2897
 
 # The last uses of the GitHub client outside its crate and the gateway go
-# (#3058, I-P26a): the om command's Program, provision's command site,
-# ambient reach and App reads, and the workshop's App sign-in. The reads
-# return on the credential port; these lines retire the client-side paths
-# this cut closed. The client's own definitions stand until its crate goes.
+# (#3058): the om command's Program, provision's command site, ambient
+# reach and App reads, and the workshop's App sign-in. The client's own
+# definitions stand until its crate goes.
 fn state_root	#3058
 \bstranger_facts\b	#3058
 fn is_public(	#3058

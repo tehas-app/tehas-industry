@@ -941,13 +941,11 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it,
-/// in every form tehas's ports reader takes: the `https://` and `git@`
-/// forms of github.com, `ssh://git@github.com/`, and the two
-/// `ssh.github.com` forms of SSH over HTTPS. The reader is the ports',
-/// the one owner of a remote's shape: the client's own parser went with
-/// its crate. A remote written with a trailing slash is refused, as it
-/// was before the port. None for any other remote.
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints
+/// it, in every form tehas's ports reader takes: the `https://` and
+/// `git@` forms of github.com, `ssh://git@github.com/`, and the two
+/// `ssh.github.com` forms of SSH over HTTPS. The client's own parser
+/// went with its crate; a trailing slash is refused, as before.
 pub fn repo_of_remote(url: &str) -> Option<String> {
     let url = url.trim();
     if url.ends_with('/') {
@@ -1592,10 +1590,8 @@ pub async fn sync(
     })
 }
 
-/// `gh`'s two files for `token`, written here since the built-in client
-/// went: a version-one config, and the host line with the token and
-/// https for git. An empty token, or one with a space or a control
-/// character, is refused: it would write `gh` a file it cannot read back.
+/// `gh`'s two files for `token`, written here since the client went: an
+/// empty token, or one with a space or a control character, is refused.
 fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("the token is empty or not one word".to_owned());
@@ -1614,8 +1610,7 @@ fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
 /// without a restart. The files are mode 600 and replaced atomically, so
 /// `gh` never reads half of one.
 pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    let files = gh_files(token)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let files = gh_files(token).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     for (name, text) in files {

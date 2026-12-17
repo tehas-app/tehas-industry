@@ -159,8 +159,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     .ok_or_else(|| format!("serve needs {n}"))
             };
             // The App's reads are cut (I-P26a): the flag stays so a start
-            // that names its stand-in still starts, and the URL is read for
-            // its shape alone until the credential port returns them.
+            // that names its stand-in still starts.
             if let Some(api) = flags.get("--github-api")
                 && !(api.starts_with("https://") || api.starts_with("http://"))
             {
@@ -486,9 +485,8 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    // The App's reads are cut with the built-in client, so nothing mints
-    // with the ID; the setting is still read, and a start that lost it
-    // stops here as it did (fail closed).
+    // The App's reads are cut, so nothing mints with the ID; the setting
+    // is still read, and a start that lost it stops here as it did.
     let _app_id = settings::app_id(&settings).unwrap_or_else(|e| {
         problems.push(e);
         0
@@ -497,11 +495,11 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     let secret = |name: &str, problems: &mut Vec<String>| {
         kept(&scrub, workshop::secret(&s.secrets.join(name)), problems)
     };
-    // The App's key is handed, not read here: as root from the keys folder
-    // before the drop, or as the user from the secrets folder. It is read
-    // so its bytes join the redaction and a missing one stops the start;
-    // the client that minted with it is cut, so nothing checks or uses the
-    // key until the credential port returns it (I-P15b, I-P17b, I-P18b).
+    // The App's key is handed, not read here: as root from the keys
+    // folder before the drop, or as the user from the secrets folder.
+    // It is read for the redaction and the start's own check; nothing
+    // mints with it until the credential port returns it (I-P15b,
+    // I-P17b, I-P18b).
     let _ = kept(&scrub, sign_in.app_key, &mut problems);
     if workshop.url.is_none() {
         problems.push(
@@ -817,11 +815,9 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             }
         }
     }
-    // The workshop acted as the App, whose login was what GitHub said it
-    // is: the ask went with the built-in client, so the sign-in exchange
-    // stops working in the alpha and returns on the credential port
-    // (I-P15b). The empty login marks no account: no touch counts as ours
-    // until the ask returns.
+    // The ask who the App is went with the built-in client: the sign-in
+    // exchange stops working in the alpha and returns on the credential
+    // port (I-P15b). The empty login marks no account.
     let login = String::new();
     tokio::spawn(workshop_sync::keep_token(
         Arc::clone(&sites_of),

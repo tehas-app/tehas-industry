@@ -1,13 +1,8 @@
 //! GitHub as industry asks it from the laptop: the token `gh` is signed
-//! in with here, read by nothing else in this crate.
-//!
-//! The command site, the App, the reach and the API root are cut: they
-//! were the built-in GitHub client's, and the client goes. The paths
-//! that asked them stop working in the alpha and return on the
-//! credential port (I-P17b, I-P18b). A release, a tag and a
-//! repository's tarball are read by nothing here either: the reader
-//! that asked for them is cut, and the reads come back as a child host
-//! over the direct wire.
+//! in with here, read by nothing else in this crate. The command site,
+//! the App, the reach and the API root are cut with the built-in
+//! client: the paths that asked them stop working in the alpha and
+//! return on the credential port (I-P17b, I-P18b).
 
 use std::time::Duration;
 

@@ -1709,11 +1709,10 @@ pub struct Setup {
     pub app_id: Option<u64>,
 }
 
-/// The App an actor acts as on GitHub: its numeric ID and the key's text
-/// as the tokens file holds it. The built-in client's App decoded the
-/// base64 and checked the PEM before its crate went; nothing here decodes
-/// it, so [`FactoryApp::of`] refuses a path that would hand a key on. The
-/// ID and the text stay typed as the pushes' fields take them.
+/// The App an actor acts as on GitHub: its ID and the key's text as the
+/// tokens hold it. The client decoded and checked the key before its
+/// crate went; nothing here decodes, so [`FactoryApp::of`] refuses a
+/// path that would hand a key on.
 #[derive(Clone)]
 pub struct App {
     pub id: u64,
@@ -1731,14 +1730,12 @@ pub struct FactoryApp {
 }
 
 impl FactoryApp {
-    /// For `f` at `tag`, from its tokens: its own `[github]` with
-    /// [`settings::FACTORY_APP_KEY`], else industry's app. The Apps were
-    /// read from the settings and the tokens, and the built-in client
-    /// decoded and checked each key: with the client gone nothing here
-    /// decodes, and a key that cannot be checked must not reach a machine
-    /// (AGENTS.md rule 2). So every path that needs an App's key stops
-    /// here, before anything is touched, and returns when the credential
-    /// port reads the key (I-P17b, I-P18b).
+    /// For `f` at `tag`, from its tokens. The Apps were read from the
+    /// settings and the tokens, and the client checked each key: nothing
+    /// here decodes, and a key that cannot be checked must not reach a
+    /// machine (AGENTS.md rule 2). So every path that needs a key stops
+    /// here, before anything is touched, and returns on the credential
+    /// port (I-P17b, I-P18b).
     pub fn of<R: Runner>(
         _r: &R,
         _s: &settings::Settings,
