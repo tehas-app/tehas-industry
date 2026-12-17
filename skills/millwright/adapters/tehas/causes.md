@@ -25,8 +25,8 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
    test: file it, and do not requeue until it is fixed.
    The same files red in several cycles on a CI-green base is the sandbox,
    not the host: a test that reads the host (the slice, cgroups) or that the
-   container's guards change (pi-rukas's public-hygiene guard blocks
-   `gh api graphql` even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
+   container's guards change (pi-rukas's public-hygiene guard blocks calls
+   to the code host's GraphQL endpoint even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
    `dispatch_shadow_test.sh` parked #848 and #818 that way (backlog#6, #7).
    Requeueing parks again, so leave the line idle rather than refill it, and
    say so in the report. The finished change is in the kept workspace: ask

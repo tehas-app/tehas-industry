@@ -74,7 +74,8 @@ A factory's settings come from two places. Run every script with
    `severity:medium`, `severity:low`, `from:millwright`, `untriaged`,
    `triaged` and `security`;
    `file-issue` makes each `component:<name>` label itself.
-4. `gh` logged in as an account the factory accepts approvals from.
+4. The adapter host answers `industry-millwright issue`; approvals are given
+   in the chat or on the site.
 5. `scripts/mw-mem init` once per machine; it also brings an older memory up
    to date in place. The memory is `~/.local/share/millwright/memory.db`
    (`MW_MEMORY` overrides it). One memory serves every factory.

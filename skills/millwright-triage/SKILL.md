@@ -98,7 +98,7 @@ carries only what a run or a person needs to do the work:
   issue and pull request numbers may stay;
 - nothing of a product the ticket's component does not own: its code, file
   paths, test names, issue titles or text, error messages that quote it.
-  Describe the platform's behaviour ("a product's test that stubs `gh`"),
+  Describe the platform's behaviour ("a product's test that stubs a command"),
   not the product's;
 - a line saying where the detail is: "Analysis: backlog#<n> (private)".
 
@@ -116,8 +116,8 @@ may call it when the backlog has grown.
 
 Read only, apart from labels and one comment per item on the backlog itself.
 
-1. **List the open items**, oldest first: `gh issue list -R "$MW_BACKLOG"
-   --state open`. Skip one triaged since its last change (`triaged` label,
+1. **List the open items**, oldest first: `industry-millwright list --repo
+   "$MW_BACKLOG"`. Skip one triaged since its last change (`triaged` label,
    no newer comment or edit).
 2. **For each item, check before judging.** Read the body and its evidence.
    Then:
