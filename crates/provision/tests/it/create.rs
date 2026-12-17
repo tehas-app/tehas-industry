@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::common;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
-use tehas_ports::{Actor, Scope, Site};
+use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
+use tehas_ports::{Actor, Scope};
 
 use decision::Priority;
 use provision::Output;
@@ -617,24 +617,6 @@ impl Runner for Fake {
 
     fn machines(&self) -> impl Machines + '_ {
         &self.port
-    }
-
-    fn github_api(&self) -> String {
-        // Nothing listens there: no test reaches GitHub.
-        "http://127.0.0.1:9".to_owned()
-    }
-
-    fn code_host_site(
-        &self,
-        repo: &str,
-        _reach: provision::github::Reach,
-    ) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, "tehas-app/tehas-factory");
-        let site = FakeSite::new(&self.code.world);
-        Ok(match *self.code.fault.borrow() {
-            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
-            None => Arc::new(site),
-        })
     }
 
     fn kit_words(&self) -> Vec<&'static str> {

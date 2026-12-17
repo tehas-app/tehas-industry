@@ -17,8 +17,7 @@ use provision::{
     Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,
     Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
 };
-use tehas_ports::Site;
-use tehas_ports::fake::{FakeSite, World as CodeWorld};
+use tehas_ports::fake::World as CodeWorld;
 
 /// A line in the order asked: whether it was a question, and its text.
 pub type Line = (bool, String);
@@ -359,26 +358,6 @@ impl Runner for Fake {
 
     fn machines(&self) -> impl Machines + '_ {
         &self.port
-    }
-
-    fn github_api(&self) -> String {
-        // Nothing listens there: no test reaches GitHub.
-        "http://127.0.0.1:9".to_owned()
-    }
-
-    fn code_host_site(
-        &self,
-        repo: &str,
-        reach: provision::github::Reach,
-    ) -> Result<Arc<dyn Site>, String> {
-        let (name, world) = self.code.as_ref().expect("this run reads no repository");
-        assert_eq!(repo, *name);
-        self.reaches.borrow_mut().push(match reach {
-            provision::github::Reach::App(_) => "app",
-            provision::github::Reach::Operator(_) => "operator",
-            provision::github::Reach::Anonymous => "anonymous",
-        });
-        Ok(Arc::new(FakeSite::new(world)))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {

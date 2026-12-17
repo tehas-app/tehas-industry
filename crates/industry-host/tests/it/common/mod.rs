@@ -9,19 +9,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use industry_host::HostRunner;
 use industry_host::Prompt;
 use provision::Output;
 use provision::create::Runner;
-use provision::github::Reach;
 use provision::{
     Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
 };
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
-use tehas_ports::{Actor, Scope, Site};
+use tehas_ports::fake::{Fault, Op, World};
+use tehas_ports::{Actor, Scope};
 use testing::fake_host::{self, Reply};
 
 /// The code host the host's commands read releases, tags and tarballs
@@ -50,33 +49,6 @@ impl Code {
     pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
         let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
         let _ = self.world(repo).release(tag, &files);
-    }
-
-    /// The fake site of `repo`, kept as made for `reach`.
-    pub fn site(&self, repo: &str, reach: &Reach) -> Arc<dyn Site> {
-        let kind = match reach {
-            Reach::App(_) => "app",
-            Reach::Operator(_) => "operator",
-            Reach::Anonymous => "anonymous",
-        };
-        self.reaches.lock().unwrap().push((repo.to_owned(), kind));
-        let site = FakeSite::new(&self.world(repo));
-        let faults: Vec<(Op, Fault)> = self
-            .faults
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(r, _, _)| r == repo)
-            .map(|(_, op, f)| (*op, *f))
-            .collect();
-        if faults.is_empty() {
-            return Arc::new(site);
-        }
-        let mut faulty = Faulty::new(site);
-        for (op, fault) in faults {
-            faulty = faulty.on(op, fault);
-        }
-        Arc::new(faulty)
     }
 
     /// Every later call of `op` on `repo` answers `fault`.
@@ -306,10 +278,6 @@ impl Runner for Host {
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
-    }
-
-    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
-        Ok(self.1.site(repo, &reach))
     }
 
     fn downloads_root(&self) -> String {
