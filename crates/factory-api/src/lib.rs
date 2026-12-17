@@ -216,6 +216,38 @@ pub fn kit_words() -> Vec<&'static str> {
         .collect()
 }
 
+/// The vendored kit's `api/question.plan.json`: the question an issue waits
+/// on, with its three choices, as `tehas question --json` prints it.
+const QUESTION_PLAN: &str = include_str!("../../../vendor/tehas/api/question.plan.json");
+
+/// The vendored kit's `api/answer.option.json`: an answer of a chosen
+/// option, as `tehas answer --json` prints it.
+const ANSWER_OPTION: &str = include_str!("../../../vendor/tehas/api/answer.option.json");
+
+/// The vendored kit's `api/answer.sample.json`: a retry answer, as
+/// `tehas answer --json` prints it.
+const ANSWER_SAMPLE: &str = include_str!("../../../vendor/tehas/api/answer.sample.json");
+
+/// The text of the vendored kit's `api/question.plan.json`, byte for byte.
+/// The factory api contract lives in this crate, so a caller that speaks a
+/// factory's question reads the kit's own answer here rather than taking
+/// the vendored file into its own tests.
+pub fn question_plan() -> &'static str {
+    QUESTION_PLAN
+}
+
+/// The text of the vendored kit's `api/answer.option.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_option() -> &'static str {
+    ANSWER_OPTION
+}
+
+/// The text of the vendored kit's `api/answer.sample.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_sample() -> &'static str {
+    ANSWER_SAMPLE
+}
+
 #[derive(Debug)]
 pub enum Error {
     Json(serde_json::Error),
