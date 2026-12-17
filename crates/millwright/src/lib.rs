@@ -10,7 +10,10 @@
 //! The crate also builds `industry-millwright`, the millwright skill's
 //! helper: the verbs that hold logic for the skill's scripts (`factory`,
 //! `overlap`, `stuck`, `titles`, `stale`, `held`,
-//! `approvals`, `file-issue`, `reserved`, `release`, `audit-agent`), and the
+//! `approvals`, `file-issue`, `reserved`, `release`, `audit-agent`), the
+//! ten neutral item verbs that answer themselves on tehas's ports
+//! (`change`, `issue`, `branch`, `epics`, `list`, `edit`, `comment`,
+//! `mark`, `open`, `close`), and the
 //! memory's verbs,
 //! all of `mw-mem` (`mem`). It starts no cycle;
 //! the factory's dispatcher does.
@@ -25,6 +28,7 @@ mod factory;
 pub mod facts;
 mod file_issue;
 mod hold;
+mod item;
 pub mod marker;
 pub mod mem;
 mod overlap;
@@ -74,6 +78,10 @@ pub use file_issue::{
     run as file_issue_run, search,
 };
 pub use hold::{line as hold_line, live};
+pub use item::{
+    Call as ItemCall, NOT_READ, Settings as ItemSettings, Verb as ItemVerb, WRITE_FAILED,
+    parse as item_parse, refused_in_audit as item_refused_in_audit, run as item_run,
+};
 pub use overlap::{
     Change, FILES_MAX, Found as OverlapFound, Kind as OverlapKind, LINE_MAX, Line, Running, exit,
     line as overlap_line, meets, overlap, paths, shared,
