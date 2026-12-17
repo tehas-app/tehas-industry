@@ -186,7 +186,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::ports::label_of;
+            let label = queue::ticket::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -4284,7 +4284,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::ports::mark_of("tehas:ready");
+    let ready = queue::ticket::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4329,7 +4329,7 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::ports::mark_of("tehas:ready");
+        let ready = queue::ticket::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }
