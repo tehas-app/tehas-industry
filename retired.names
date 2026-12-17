@@ -1735,3 +1735,25 @@ fn app_login(&self	#2817
 \bbot_login_of\b	#2817
 \bADAPTER_UPSTREAM_LOGIN\b	#2817
 Operator::new	#2897
+
+# The last uses of the GitHub client outside its crate and the gateway go
+# (#3058): the om command's Program, provision's command site, ambient
+# reach and App reads, and the workshop's App sign-in. The client's own
+# definitions stand until its crate goes.
+fn state_root	#3058
+\bstranger_facts\b	#3058
+fn is_public(	#3058
+fn github_api(	#3058
+fn code_host_site(	#3058
+fn app_login(app:	#3058
+fn ambient(	#3058
+ports::command_site	#3058
+github_client::API.to_owned()	#3058
+github_client::ports::Program	#3058
+github_client::app::App	#3058
+github_client::app::login	#3058
+github_client::app::jwt	#3058
+github_client::ports::gh_files	#3058
+crate::github::App	#3058
+crate::github::Reach	#3058
+provision::github::Reach	#3058

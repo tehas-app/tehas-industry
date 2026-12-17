@@ -20,8 +20,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use github_client::ports::mark_of;
-use queue::ticket::{self, Action, Hold, Said, Ticket};
+use queue::ticket::{self, Action, Hold, Said, Ticket, mark_of};
 use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};

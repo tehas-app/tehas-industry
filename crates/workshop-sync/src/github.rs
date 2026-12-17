@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::ports::label_of;
 use port_site::{callers::WORKSHOP_SYNC, pass::blocking, targets::milestone_of};
 use queue::Mark as PullMark;
 use queue::epoch_of;
@@ -288,7 +287,7 @@ pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
         .digest
         .marks
         .iter()
-        .map(label_of)
+        .map(ticket::label_of)
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -859,7 +858,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
-            let label = label_of(mark);
+            let label = ticket::label_of(mark);
             if label.is_empty() {
                 return None;
             }
@@ -941,14 +940,18 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it,
-/// in every form `github_client::remote_repo_path` reads: the `https://`
-/// and `git@` forms of github.com, `ssh://git@github.com/`, and the two
-/// `ssh.github.com` forms of SSH over HTTPS. None for any other remote.
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints
+/// it, in every form tehas's ports reader takes: the `https://` and
+/// `git@` forms of github.com, `ssh://git@github.com/`, and the two
+/// `ssh.github.com` forms of SSH over HTTPS. The client's own parser
+/// went with its crate; a trailing slash is refused, as before.
 pub fn repo_of_remote(url: &str) -> Option<String> {
-    let path = github_client::remote_repo_path(url.trim())?;
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    split_repo(path).ok().map(|_| path.to_owned())
+    let url = url.trim();
+    if url.ends_with('/') {
+        return None;
+    }
+    tehas_ports::remote_repo(url, "github.com", Some("ssh.github.com"))
+        .map(|repo| repo.as_str().to_owned())
 }
 
 /// What one sync saw and changed.
@@ -1586,13 +1589,27 @@ pub async fn sync(
     })
 }
 
+/// `gh`'s two files for `token`, written here since the client went: an
+/// empty token, or one with a space or a control character, is refused.
+fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("the token is empty or not one word".to_owned());
+    }
+    Ok([
+        ("config.yml", "version: \"1\"\n".to_owned()),
+        (
+            "hosts.yml",
+            format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
+        ),
+    ])
+}
+
 /// `gh`'s configuration in `dir` (its `GH_CONFIG_DIR`) with `token`. The
 /// pi process's `gh` reads it on each call, so a renewed token reaches it
 /// without a restart. The files are mode 600 and replaced atomically, so
 /// `gh` never reads half of one.
 pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    let files = github_client::ports::gh_files(token)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let files = gh_files(token).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     for (name, text) in files {

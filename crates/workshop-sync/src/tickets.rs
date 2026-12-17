@@ -8,8 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use github_client::ports::mark_of;
-use queue::ticket::{self, Hold, Source, Ticket};
+use queue::ticket::{self, Hold, Source, Ticket, mark_of};
 use tehas_ports::Outcome;
 
 use crate::github;
