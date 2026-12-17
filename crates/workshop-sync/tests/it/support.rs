@@ -143,23 +143,6 @@ pub fn at_of(v: &serde_json::Value) -> Option<tehas_ports::At> {
         .map(|t| tehas_ports::At::new(t.timestamp()))
 }
 
-/// The markers a test wrote into a comment's text, as GitHub's adapter
-/// reads them out of it: the hold, the blocked markers, the millwright's
-/// decisions and the factory's parks. The text left is the comment's body.
-pub fn markers_of(body: &str, n: u64) -> (Vec<tehas_ports::Marker>, String) {
-    use github_client::ports;
-    let hold = tehas_ports::MarkName::new(queue::ticket::HOLD).unwrap();
-    let (mut markers, rest) = ports::read(body, &[&hold]);
-    markers.extend(ports::blocked(body));
-    let (theirs, _) = ports::markers_of(body, n);
-    for m in theirs {
-        if !markers.contains(&m) {
-            markers.push(m);
-        }
-    }
-    (markers, rest)
-}
-
 /// The account `login` names in `world`: an App's (`[bot]`) is a
 /// program's.
 fn account_of(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::Account {
@@ -178,11 +161,11 @@ fn happened(
     Option<String>,
     Option<tehas_ports::At>,
 )> {
-    use github_client::ports;
+    use queue::ticket::mark_of;
     use tehas_ports::{Happened, Item, Kind, Ref};
     let what = match e["__typename"].as_str()? {
-        "LabeledEvent" => Happened::Marked(ports::mark_of(e["label"]["name"].as_str()?)),
-        "UnlabeledEvent" => Happened::Unmarked(ports::mark_of(e["label"]["name"].as_str()?)),
+        "LabeledEvent" => Happened::Marked(mark_of(e["label"]["name"].as_str()?)),
+        "UnlabeledEvent" => Happened::Unmarked(mark_of(e["label"]["name"].as_str()?)),
         "IssueTypeAddedEvent" | "IssueTypeChangedEvent" => Happened::Kind(Some(Kind::named(
             e["issueType"]["name"].as_str().unwrap_or("Task"),
         ))),
@@ -218,12 +201,12 @@ fn happened(
 }
 
 /// Files `v`, an issue as the 1.x queue read gave it, into `world`: its
-/// title, state, body with its markers, author, labels as marks, type,
+/// title, state, body as given, author, labels as marks, type,
 /// milestone as a target, sub-issues as parts, links as blockers, label,
-/// type and link events, comments with their markers, and the pull
+/// type and link events, comments as given, and the pull
 /// requests that close it as changes with their labels as marks.
 pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
-    use github_client::ports;
+    use queue::ticket::mark_of;
     use tehas_ports::{ChangeState, CloseReason, Item, Kind, TicketKey};
     let nodes = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let n = v["number"].as_u64().unwrap();
@@ -285,7 +268,7 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         world.clone().change(no, &head, |c| {
             let mut c = c.closes(n).state(state);
             for l in &labels {
-                c = c.mark(ports::mark_of(l));
+                c = c.mark(mark_of(l));
             }
             if added.is_some() || deleted.is_some() {
                 let a = u32::try_from(added.unwrap_or(0)).unwrap_or(u32::MAX);
@@ -305,7 +288,6 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         .filter_map(happened)
         .collect();
     let body = v["body"].as_str().unwrap_or("").to_owned();
-    let body_markers = ports::blocked(&body);
     let open = v["state"].as_str().is_none_or(|s| s == "OPEN");
     let reason = match v["stateReason"].as_str() {
         Some("NOT_PLANNED") => CloseReason::NotPlanned,
@@ -317,16 +299,13 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             t = t.author(a);
         }
         for l in &labels {
-            t = t.mark(ports::mark_of(l));
+            t = t.mark(mark_of(l));
         }
         if let Some(k) = v["issueType"]["name"].as_str() {
             t = t.kind(Kind::named(k));
         }
         if v["milestone"]["title"].is_string() {
             t = t.target(&v["milestone"]["number"].as_u64().unwrap_or(1).to_string());
-        }
-        for m in &body_markers {
-            t = t.marker(m.clone());
         }
         for s in nodes(&v["subIssues"]) {
             if let Some(p) = s["number"].as_u64() {
@@ -353,10 +332,9 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             .as_str()
             .unwrap_or("someone")
             .to_owned();
-        let (markers, body) = markers_of(c["body"].as_str().unwrap_or(""), n);
         world
             .clone()
-            .ticket(n, |t| t.comment_marked(&who, &body, markers));
+            .ticket(n, |t| t.comment(&who, c["body"].as_str().unwrap_or("")));
     }
     world.set_now(then);
 }
@@ -530,7 +508,7 @@ pub fn closed_items(nodes: &[serde_json::Value]) -> Vec<tehas_ports::WorkItem> {
     let mut board = site
         .board(
             &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_ACHIEVEMENTS,
+            port_site::callers::WORKSHOP_ACHIEVEMENTS,
         )
         .unwrap();
     kept.into_iter()
