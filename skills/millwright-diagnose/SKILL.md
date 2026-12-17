@@ -85,6 +85,6 @@ own tracker may be public.
    `security` as a fifth word, which adds that label.
 4. `mw-mem act <issue> file <url>` with the factory issue that showed it.
 
-Never `gh issue create` in a component's repository, and never comment a
+Never `industry-millwright open` in a component's repository, and never comment a
 finding there. A backlog issue cannot block a factory issue: when a finding
 stops the line, say so in the report so a person can move it.

@@ -121,8 +121,8 @@ Try in this order.
 | 1. v0.7.26 cap drop (#380) killed every container in the entrypoint's `setpriv` (2026-10-19) | All cycles died at start | Factory paused; PR #421 runs containers with `--user uid:gid`; v0.7.27 deployed; #40 #52 #110 relabelled | A cap change needs one real cycle before release |
 | 2. Plan test race broke tag-release twice | Release job failed | PR #423 (#422) | Release gates flake under load too |
 | 3. Host reboot (2026-10-20 ~13:15) | Four running cycles gone | Requeued #434 #315 #379 #408 | After an outage, requeue what was running |
-| 4. Repo moved tehas-org to tehas-app | Dispatcher failed closed every poll; `gh issue list` on the old name returned `[]` silently | Owner changed host settings; `tehas labels` recreated missing labels (`tehas:refreshing`) | After a move, use the new name and recreate labels |
-| 5. Refresh could never start | Failed marks; `gh pr edit` needs `read:org`, the token had only `repo`; failed starts counted toward `TEHAS_REFRESH_MAX` (#41, #248) | #471 (REST labels endpoint, failed starts not counted) | A failed start must not burn a retry |
+| 4. Repo moved tehas-org to tehas-app | Dispatcher failed closed every poll; the issue list read on the old name returned `[]` silently | Owner changed host settings; `tehas labels` recreated missing labels (`tehas:refreshing`) | After a move, use the new name and recreate labels |
+| 5. Refresh could never start | Failed marks; the pull request edit needs `read:org`, the token had only `repo`; failed starts counted toward `TEHAS_REFRESH_MAX` (#41, #248) | #471 (REST labels endpoint, failed starts not counted) | A failed start must not burn a retry |
 | 6. Deploy stopped running cycles (2026-10-20 ~19:40) | #453 #315 #434 #413 stopped | Requeued | Deploys interrupt cycles |
 | 7. Disk full (2026-10-20 ~21:30): build cache 41G, images 77G | Disk alerts | Space freed; later #534 (disk-free hold) and #574 (cleaner) | Hold starts below a free-space floor; `millwright-disk` watches it |
 | 8. Review wall clock too short | Most cycles ended lens-review/lens-fix timeouts with drafts | PR #479: 3 h | Size issues to one behaviour change |
@@ -131,7 +131,7 @@ Try in this order.
 | 11. `tehas:question` silently blocks refine and plan | Refine never started on #410 #353 #352 | Label removed by hand; #541 | Silent filters exist; read `dispatch.log` |
 | 12. Refine flagged each issue as a duplicate of itself (pi-rukas v0.14.3) | Sessions stopped at turn 1 and 2 | #542 | Answering in a comment does not help |
 | 13. Main force-pushed (2026-10-22 22:24Z) | `dispatch.log` WARN: host checkout cannot fast-forward | Ready held on #578 #582; owner reset the host checkout; PRs #580-#585 rebased | Check the host checkout follows origin/main |
-| 14. Bot account suspended (2026-10-24 06:16Z) | Every poll failed `gh repo view`; 403 "account was suspended" | Owner paused; GitHub App (#639; #640-#644; v0.10.6); hidden PR #624 reopened as #646; stale branch blocked #574 | A machine user is a single point of failure; its PRs, comments and branches vanish but still claim names |
+| 14. Bot account suspended (2026-10-24 06:16Z) | Every poll failed the repository read; 403 "account was suspended" | Owner paused; GitHub App (#639; #640-#644; v0.10.6); hidden PR #624 reopened as #646; stale branch blocked #574 | A machine user is a single point of failure; its PRs, comments and branches vanish but still claim names |
 | 15. pi-rukas moved tag v0.14.8 to a commit with no published image | `tehas update` could not find the image | `PI_RUKAS_FOLLOW=commit:3f17806` pin in `instance.env` | Remove the pin when the image exists |
 | 16. Host env leaked into tests | Baseline-red on bases green in CI (#353, #650, #687); gate passes under `env -i` | #712 | Tests must unset `TEHAS_*`, `PI_RUKAS_*`, `GH_TOKEN` |
 | 17. Live `instance.env` broken by a manager's test run (2026-10-24 22:22Z) | Dispatcher failed closed: "no product checkout at repos/widget" | Owner restored from backup; factory down 22:22Z-07:18Z | Never run tests in a factory host's environment; use `env -i` and a scratch HOME |
@@ -186,10 +186,10 @@ For `SKILL.md`'s "Stuck pull requests". The issue is in review: never relabel
 it, and never queue it. Taking `needs-human-attention` off is the owner's, and
 that, or the merge, is what takes `needs-human-attention` off the pull request. Before you decide, read
 the pull request's checks, whether it conflicts and whether anyone reviewed it
-(`gh pr view <n> --json state,isDraft,mergeable,reviews`). Do not ask that
+(`industry-millwright change <n>`). Do not ask that
 read for `statusCheckRollup`: on one install it answered 403, and the whole
 read failed with it. Take the checks from `factory stuck`'s `checks=`, or from
-`gh pr checks <n>`. Checks that cannot be read are reported as unreadable,
+`industry-millwright change <n>`'s `checks=`. Checks that cannot be read are reported as unreadable,
 never as passing. This is the pull-request half of section 2, step 3, which
 trusts `grep FAILED:` over a "baseline red" verdict: the fact read beats the
 summary, and a read that failed is not a fact.

@@ -45,7 +45,7 @@ The scripts run only the factory's own commands as its user, plus reads of
 its logs where the API has no answer yet (marked GAP in the adapter's code,
 `crates/millwright/src/factory`).
 `factory status --sweep` reads `tehas status --json` and, from GitHub as
-`gh` is logged in, when `needs-human-attention` last went on each open issue that carries it. Its
+the chat's account, when `needs-human-attention` last went on each open issue that carries it. Its
 `queued` is what the dispatcher could start: ready issues not running or
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
@@ -105,8 +105,7 @@ labels.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release
-installs it; in a session of your own, `cargo install --path crates/millwright`
-from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
+installs it. It reads GitHub as the chat's account.
 
 ### Over MCP
 
@@ -283,15 +282,14 @@ it takes the `tehas:ready` off, comments "Tehas took `tehas:ready` off this
 issue and started nothing ... An epic is never started", and starts nothing
 (tehas `host/docs/operating.md`). List the open ones it declined:
 
-    gh api -X GET search/issues --jq '.items[].number' \
-      -f q="repo:$MW_REPO is:issue is:open in:comments \"an epic is never started\""
+    industry-millwright epics
 
-The search also finds issues that quote the phrase. For each, read the
-`tehas:ready` events (`gh api "repos/$MW_REPO/issues/<n>/timeline"
---paginate`): the epic was made ready when its last `labeled` event came
-from an account in `TEHAS_ALLOWED_LABELERS` and the bot took the label off
-after it. It is taken up when `mw-mem act` already holds an `epic` action on
-it at or after that label. A ready from anyone else, the millwright's own
+The verb prints each open epic whose approve mark moved, one event a line:
+`#<n> approved by=<login> at=<ISO> <title>`, or the same with `set back`.
+The epic was made ready when its last approve came from an account in
+`TEHAS_ALLOWED_LABELERS` and the bot took the label off after it. It is
+taken up when `mw-mem act` already holds an `epic` action on it at or after
+that label. A ready from anyone else, the millwright's own
 included, asks for nothing.
 
 The parts are the sub-issues, in `factory chain` order. A part is planned
@@ -362,8 +360,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   since"), even when the cause is gone. The edit ends the approval, so the
   requeue is the owner's: propose a one-line resume note that names what
   changed (the fix that merged), then hand the issue to the owner in the
-  chat with its link (see "Who starts a cycle"). In a session whose `gh` is
-  an allowed labeller's, add the note, then remove and add `tehas:ready`.
+  chat with its link (see "Who starts a cycle").
 - The blocked marker's numbers may be pull requests: the dispatcher reads
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll
@@ -459,14 +456,13 @@ A cycle's pull request that does not close the issue its branch names is a
 cannot be read, or is of another repository, the verb writes nothing.
 
 The verb writes through tehas's ports (a mark on or off the pull request,
-and its title), not `gh pr edit`, which asks a question a bot's token may
-not answer (#120). It writes as `gh` is logged in. In the chat that is the chat's App; in a session of your own it is
-your account. Who may start a cycle does not come into it.
+and its title). It writes as the chat's account. Who may start a cycle does
+not come into it.
 
 The labels follow the issue only as often as the verb runs, once a pass. Read
 the state from `factory stuck`, which goes by the issue's labels. A pull
-request with no state label is not one that is merged: `gh pr view <n> --json
-state,mergedAt` says that.
+request with no state label is not one that is merged: `industry-millwright
+change <n>` says that, with `state=merged`.
 
 ## Asking the factory to finish
 
@@ -509,12 +505,12 @@ The ask is a comment, then the label, from the same login:
 The first line is the marker alone, with the issue's own number. The reason
 follows and goes into the draft's body as written, so name the cap, the
 failing lines and why they are not the change's; an empty reason is
-refused. Then, within ten minutes, `gh issue edit <n> --add-label
-tehas:finish`. Never edit the comment after: the poll reads only the
+refused. Then, within ten minutes, `industry-millwright mark <n>
++tehas:finish`. Never edit the comment after: the poll reads only the
 asker's newest marked comment that nobody edited after the label.
 
 `tehas:finish` is made by `tehas labels` on the factory's repository, which
-is the owner's to run. When the label is missing, `gh` refuses: do not create
+is the owner's to run. When the label is missing, the verb refuses: do not create
 it, tell the owner.
 
 The next poll takes the label off and answers with one comment of the bot's:
@@ -567,7 +563,7 @@ as possibly load until a rerun passes or fails again.
 
 ## Refusals seen
 
-Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
+Agent harnesses have refused: a merge, editing bot comments, writes to
 host files over ssh, deleting remote branches without the owner's explicit
 word. Under auto mode on 2026-10-26, also: taking a label off an issue in
 review, closing a pull request or an issue (even superseded ones), and

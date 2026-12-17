@@ -49,7 +49,7 @@ person. `mw-mem` stays the millwright's record of cases and outcomes;
 
 ## Verify
 
-Read the issue (`gh issue view <n> -R "$MW_REPO"`) and check it against each
+Read the issue (`industry-millwright issue <n>`) and check it against each
 rule below, on the default branch, not a local checkout. Write the report for
 yourself, blocking items first:
 
@@ -127,8 +127,7 @@ section the owner can read and overrule at once:
 Then the factory's route for a changed issue (`millwright-shape`, the
 adapter's README). A body change ends the person's approval: make the
 change, then hand the issue to the owner in the chat with its link, one line
-for each decision. In a session whose `gh` is an allowed labeller's, the
-body, then the requeue.
+for each decision.
 
 Each decision also gets a line in the next hourly report, `mw-mem act <issue>
 decide "<the decision>"`, and a `vipune add`.

@@ -113,14 +113,14 @@ each, and commit as soon as they pass.
 ```
 
 Before a note says "continue from the branch" or points at files in the
-workspace, check the branch is on GitHub (`gh api repos/$MW_REPO/branches/<name>`).
+workspace, check the branch is on GitHub (`industry-millwright branch <name>`).
 A fresh start removes a branch that lives only in the workspace, and the
 workspace's `tmp/` with it; the intent check then parks the body for naming
 them (#681 twice, #687 and #688). Never claim an expected test output you
 have not read in the code: a stub's artefact is not the program's behaviour.
 
-`gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
-`gh issue edit N -R $MW_REPO --body-file body.md`, then the label.
-A body edit ends the approval: unless `gh` is an allowed labeller's, do not
-apply the label, hand the issue to the owner in the chat with its link
+`industry-millwright issue N --body > body.md`, edit, then
+`industry-millwright edit N --body-file body.md`, then the label.
+A body edit ends the approval: do not apply the label, hand the issue to the
+owner in the chat with its link
 (README, "Who starts a cycle").
