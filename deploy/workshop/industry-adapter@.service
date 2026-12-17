@@ -1,0 +1,56 @@
+# The adapter host of one repository, @REPO@, in the workshop's container.
+# Written by industry workshop create: an edit here is lost.
+[Unit]
+Description=industry-workshop: the adapter host of @REPO@
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tehas-ad-@ID@
+Group=tehas-ad-@ID@
+ExecStart=@LIB@/adapter/@TAG@/tehas-adapter
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78 243
+UMask=0007
+LoadCredential=upstream-cert:/etc/industry/adapter/@ID@/client.pem
+LoadCredential=upstream-key:/etc/industry/adapter/@ID@/client.key
+Environment=TEHAS_ADAPTER_LOGIN_UID=@UID@
+Environment=TEHAS_REPO=@REPO@
+Environment=TEHAS_ADAPTER_UPSTREAM=https://@LISTENER@
+Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=@PINS@"
+ProtectHome=tmpfs
+InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tehas/@ID@/sock
+@EXTRA_PATHS@
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=@LISTENER_ADDRESSES@
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=1G
+CPUQuota=100%
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy
+@EXTRA_ENV@
+
+[Install]
+WantedBy=multi-user.target
