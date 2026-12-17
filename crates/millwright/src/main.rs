@@ -46,10 +46,12 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
        industry-millwright change <change> [--repo OWNER/NAME]
+       industry-millwright changes <branch> [--repo OWNER/NAME]
        industry-millwright issue <issue> [--body] [--repo OWNER/NAME]
        industry-millwright branch <branch> [--repo OWNER/NAME]
        industry-millwright epics [--repo OWNER/NAME]
        industry-millwright list [--without <mark>] [--repo OWNER/NAME]
+       industry-millwright search <backlog> <words...>
        industry-millwright edit <issue> --body-file <file> [--repo OWNER/NAME]
        industry-millwright comment <issue> <file> [--repo OWNER/NAME]
        industry-millwright mark <issue> +<word>|-<word> [--repo OWNER/NAME]
@@ -153,17 +155,20 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            settings first: search, new, comment and visibility on the
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
-  exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
-        usage, 65 the title, the body or the search words look like they
-        hold a token or key, 77 new or comment from an audit's agent
-        (MW_AUDIT set), 78 a setting missing or malformed, or the backlog
-        is one of the components' repositories
+  exit: 0 done, 1 the code host could not be read, 3 an open backlog issue
+        has the title, 64 bad usage, 65 the title, the body or the search
+        words look like they hold a token or key, 77 new or comment from an
+        audit's agent (MW_AUDIT set), 78 a setting missing or malformed, or
+        the backlog is one of the components' repositories
   change   one line for one change, its head's checks read with it:
              state=<open|merged|closed> merged=<yes|no> draft=<yes|no> conflict=<yes|no|unknown> head=<commit> reviews=<approved|changes|commented|none> checks=<checks> <title>
            checks is ok, failing, pending, none or unreadable, as `stuck`
            says; a field whose own read failed prints unread, and the rest
            of the line prints. reviews is the latest word of each reviewer,
            folded to one.
+  changes  the changes whose head is that branch, open, merged and closed,
+           oldest filed first, one a line:
+             #<n> state=<open|merged|closed> draft=<yes|no> <title>
   issue    one item, its state and its title:
              #<n> state=<open|closed> <title>
            with --body, its body alone.
@@ -177,6 +182,12 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              #<n> <marks|-> <title>
            marks are the item's mark words, comma joined, or - for none.
            --without drops the items carrying that mark's word.
+  search   the open and closed items of one backlog whose title or text
+           holds the words, one a line, in the site's order of relevance:
+             #<n> state=<open|closed> <title>
+           The backlog is the OWNER/NAME the call gives, not --repo or
+           MW_REPO, for the case where the settings name no backlog; words
+           that look like a token or key are refused.
   edit     replace an item's body with the file's, at the revision just
            read; prints the link.
   comment  one note, read from the file, on the item; prints the link.
@@ -189,8 +200,10 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
   exit: 0 read or written, 1 a write failed or (branch) no such branch,
         2 a read not answered, 64 bad argument, 77 a write from an audit's
         agent (MW_AUDIT set), 78 a setting missing or malformed, or the
-        repository is not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS.
-        None of the ten merges, tags, releases or pushes.
+        repository is not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS
+        (`search` names its backlog in its own arguments, which the
+        settings need not name).
+        None of the twelve merges, tags, releases or pushes.
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
@@ -490,8 +503,8 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
             return ExitCode::from(pseudonym_run(rest, &places));
         }
         Some((
-            v @ ("change" | "issue" | "branch" | "epics" | "list" | "edit" | "comment" | "mark"
-            | "open" | "close"),
+            v @ ("change" | "changes" | "issue" | "branch" | "epics" | "list" | "search" | "edit"
+            | "comment" | "mark" | "open" | "close"),
             rest,
         )) => {
             return item_verb(v, rest, &get);
@@ -610,8 +623,10 @@ fn item_verb(verb: &str, args: &[String], get: &impl Fn(&str) -> Option<String>)
         eprintln!("{why}");
         return ExitCode::from(IN_AUDIT);
     }
-    let repo = call.repo.unwrap_or_else(|| settings.repo.clone());
-    if !settings.allows(&repo) {
+    // `search` acts on the backlog its own arguments name, which the
+    // settings need not; every other verb is held to the three.
+    let (repo, held_to_settings) = call.target(&settings.repo);
+    if held_to_settings && !settings.allows(&repo) {
         eprintln!(
             "millwright: {repo}: not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS: the verbs act only on the millwright's own repositories"
         );

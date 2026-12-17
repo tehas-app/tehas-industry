@@ -495,7 +495,8 @@ Ask only when all of these hold:
   approved, and nobody outside `TEHAS_ALLOWED_LABELERS` changed the title
   or text since. `reserved is <issue>` exiting 0 or 2 stops the ask too.
 
-The ask is a comment, then the label, from the same login:
+The ask is a comment (`industry-millwright comment <n> <file>`), then the
+label, from the same login:
 
 ```
 <!-- tehas:millwright issue=<n> action=finish -->
