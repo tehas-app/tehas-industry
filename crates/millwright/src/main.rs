@@ -27,11 +27,11 @@ use std::process::ExitCode;
 
 use millwright::mem;
 use millwright::{
-    BAD_USAGE, Env, FileIssueSettings, GH_FAILED, IN_AUDIT, Io, Line, Memory, Next,
-    PseudonymPlaces, SETTINGS, Stop, Tracker, Waiting, api_of, approvals_read, asks, exit,
-    factory_run, factorys, file_issue_run, hold_line, hours, is_login, keep, overlap, overlap_line,
-    pseudonym_run, refused_in_audit, release_run, reserved_run, stale, stale_read, stuck_of,
-    sweep_run, verb,
+    BAD_USAGE, Env, FileIssueSettings, GH_FAILED, IN_AUDIT, Io, ItemSettings, Line, Memory,
+    NOT_READ, Next, PseudonymPlaces, SETTINGS, Stop, Tracker, WRITE_FAILED, Waiting, api_of,
+    approvals_read, asks, exit, factory_run, factorys, file_issue_run, hold_line, hours, is_login,
+    item_parse, item_refused_in_audit, item_run, keep, overlap, overlap_line, pseudonym_run,
+    refused_in_audit, release_run, reserved_run, stale, stale_read, stuck_of, sweep_run, verb,
 };
 use net::now;
 
@@ -45,6 +45,16 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
        industry-millwright mem <command> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
+       industry-millwright change <change> [--repo OWNER/NAME]
+       industry-millwright issue <issue> [--body] [--repo OWNER/NAME]
+       industry-millwright branch <branch> [--repo OWNER/NAME]
+       industry-millwright epics [--repo OWNER/NAME]
+       industry-millwright list [--without <mark>] [--repo OWNER/NAME]
+       industry-millwright edit <issue> --body-file <file> [--repo OWNER/NAME]
+       industry-millwright comment <issue> <file> [--repo OWNER/NAME]
+       industry-millwright mark <issue> +<word>|-<word> [--repo OWNER/NAME]
+       industry-millwright open <title> <file> [--repo OWNER/NAME]
+       industry-millwright close <issue> done|dropped [--repo OWNER/NAME]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
        industry-millwright industry status [industry]
        industry-millwright pseudonym <name...> | list
@@ -148,6 +158,39 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
         hold a token or key, 77 new or comment from an audit's agent
         (MW_AUDIT set), 78 a setting missing or malformed, or the backlog
         is one of the components' repositories
+  change   one line for one change, its head's checks read with it:
+             state=<open|merged|closed> merged=<yes|no> draft=<yes|no> conflict=<yes|no|unknown> head=<commit> reviews=<approved|changes|commented|none> checks=<checks> <title>
+           checks is ok, failing, pending, none or unreadable, as `stuck`
+           says; a field whose own read failed prints unread, and the rest
+           of the line prints. reviews is the latest word of each reviewer,
+           folded to one.
+  issue    one item, its state and its title:
+             #<n> state=<open|closed> <title>
+           with --body, its body alone.
+  branch   the commit a branch stands at, alone on a line; 1 when there
+           is no such branch.
+  epics    the open epics whose approve mark moved, one event a line,
+           oldest epics first:
+             #<n> approved by=<login> at=<ISO> <title>
+             #<n> set back by=<login> at=<ISO> <title>
+  list     the open items, oldest filed first, one a line:
+             #<n> <marks|-> <title>
+           marks are the item's mark words, comma joined, or - for none.
+           --without drops the items carrying that mark's word.
+  edit     replace an item's body with the file's, at the revision just
+           read; prints the link.
+  comment  one note, read from the file, on the item; prints the link.
+  mark     put a word on an item (+word) or take it off (-word); a word
+           no mark answers to is refused; prints nothing.
+  open     file an item with that title and the file's text as its body;
+           prints the link.
+  close    close an item: done, or dropped when nothing will come of it;
+           prints nothing.
+  exit: 0 read or written, 1 a write failed or (branch) no such branch,
+        2 a read not answered, 64 bad argument, 77 a write from an audit's
+        agent (MW_AUDIT set), 78 a setting missing or malformed, or the
+        repository is not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS.
+        None of the ten merges, tags, releases or pushes.
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
@@ -446,6 +489,13 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
             let places = PseudonymPlaces::read(get);
             return ExitCode::from(pseudonym_run(rest, &places));
         }
+        Some((
+            v @ ("change" | "issue" | "branch" | "epics" | "list" | "edit" | "comment" | "mark"
+            | "open" | "close"),
+            rest,
+        )) => {
+            return item_verb(v, rest, &get);
+        }
         _ => {}
     }
     match parse(args) {
@@ -533,6 +583,65 @@ fn file_issue_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> Ex
         &mut std::io::stderr(),
     ));
     ExitCode::from(code)
+}
+
+/// The settings come first, so a missing or malformed one stops even a
+/// malformed call before anything is read (rule 2); then the verb's own
+/// arguments; then the audit's refusal, before a site is opened; then the
+/// repository: a name the settings do not give is a malformed setting,
+/// answered 78 like the rest of them. A site that cannot be opened fails
+/// a write as a failed write and a read as a failed read.
+fn item_verb(verb: &str, args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let settings = match ItemSettings::read(get) {
+        Ok(s) => s,
+        Err(why) => {
+            eprintln!("millwright: {why}");
+            return ExitCode::from(SETTINGS);
+        }
+    };
+    let call = match item_parse(verb, args) {
+        Ok(call) => call,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(BAD_USAGE);
+        }
+    };
+    if let Some(why) = item_refused_in_audit(&call.verb, get) {
+        eprintln!("{why}");
+        return ExitCode::from(IN_AUDIT);
+    }
+    let repo = call.repo.unwrap_or_else(|| settings.repo.clone());
+    if !settings.allows(&repo) {
+        eprintln!(
+            "millwright: {repo}: not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS: the verbs act only on the millwright's own repositories"
+        );
+        return ExitCode::from(SETTINGS);
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("millwright: {e}");
+            return ExitCode::from(WRITE_FAILED);
+        }
+    };
+    let site = match operator().site(&repo) {
+        Ok(site) => site,
+        Err(why) => {
+            eprintln!("industry-millwright: {repo}: {why}");
+            // A write that never reached the code host is a failed write;
+            // a read that was not answered is 2, as the read verbs say it.
+            return ExitCode::from(if call.verb.writes() {
+                WRITE_FAILED
+            } else {
+                NOT_READ
+            });
+        }
+    };
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    ExitCode::from(rt.block_on(item_run(&call.verb, &repo, &site, &mut out, &mut err)))
 }
 
 /// A malformed setting stops a verb before it reads anything (rule 2).
