@@ -20,11 +20,25 @@
 #                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.minisig   its signature
-#   install, install.minisig                    the installer
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz     the same release as one
+#                                               top folder
+#                                               tehas-industry-vX.Y.Z/
+#                                               holding VERSION, COMMIT,
+#                                               LICENSE, bin/, skills/ and
+#                                               adapter/ (the rule of the
+#                                               tag in the provision layout
+#                                               names the tags that have it)
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz.sha256  its hash, for sha256sum -c
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz.minisig its signature
+#   install, install.minisig                    the installer, its TAG line
+#                                               written with this release's
+#                                               tag before it is signed
 #
-# Each signature's trusted comment is "industry <tag> <file>", which
-# `industry bootstrap`, `upgrade` and `install` check, so a signed file of
-# another release or of tehas is refused.
+# A signature's trusted comment names its file's own package word:
+# "industry <tag> <file>" for the old package and for the installer, and
+# "tehas-industry <tag> <file>" for the new one, which `industry bootstrap`,
+# `upgrade` and `install` check against the rule of the tag, so a signed
+# file of another release or of tehas is refused.
 #
 # The same files go to object storage, public read and listing off, where
 # anyone downloads them with no credential (tehas-industry#1824):
@@ -187,6 +201,12 @@ jobs:
               "$bin/industry-fleet" "$tehas"
           done
           cp deploy/install "$DIST/install"
+          # The published installer carries its own release: the tag is written
+          # into the bare TAG line here, and the tree's copy keeps none, so a
+          # copy that never came from a release installs nothing.
+          sed -i "s/^TAG=$/TAG=$TAG/" "$DIST/install"
+          [ "$(sed -n 's/^TAG=//p' "$DIST/install")" = "$TAG" ] ||
+            { echo "the published installer does not name $TAG; nothing was published" >&2; exit 1; }
       - name: sign, and check each signature with the key in the tree
         env:
           INDUSTRY_MINISIGN_SECRET_KEY: ${{ secrets.INDUSTRY_MINISIGN_SECRET_KEY }}
@@ -199,11 +219,15 @@ jobs:
           printf '%s\n' "$INDUSTRY_MINISIGN_SECRET_KEY" >"$key"
           for f in "$DIST"/*.tar.gz "$DIST/install"; do
             name=$(basename "$f")
+            case $name in
+              tehas-industry-*) word=tehas-industry ;;
+              *) word=industry ;;
+            esac
             # A key with a password reads it from standard input; one without
             # reads nothing.
             printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$f" -t "industry $TAG $name" >/dev/null
-            minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: industry $TAG $name"
+              minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
+            minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: $word $TAG $name"
           done
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the

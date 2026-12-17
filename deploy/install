@@ -3,18 +3,41 @@
 #
 #   sh install [--version vX.Y.Z]
 #
+# The published copy of this script carries the tag of its own release in
+# TAG below, written there by the release workflow. It installs that
+# release alone, with or without --version; a copy with no tag written
+# in, such as this one in the tree, stops and installs nothing, and
+# --version with another tag is refused with that tag's own install
+# named. So this script never reads a release beside the one it was
+# published with, and it asks the bucket for no newest release: the tag
+# of the release is the one written in here.
+#
 # The release is downloaded with no credential, from the object storage the
 # release workflow copies each release to (tehas-industry#1824): public
 # read, listing off. Its root is provision::layout::release::ROOT;
-# crates/provision/tests/it/downloads.rs checks that they match. Without
-# --version, the newest stable release, which <root>/latest names. Needs
+# crates/provision/tests/it/downloads.rs checks that they match. Needs
 # curl, minisign, tar and sha256sum; on Debian and Ubuntu it installs curl
 # and minisign when they are missing.
 #
-# The tarball is checked against its sha256 file and against industry's
-# release key, written below, with a trusted comment that must name this
-# release's file. Then the programs go to /usr/local/bin and the workshop's
-# skills to /usr/local/share/industry/skills, replacing what was there.
+# The release has one of two shapes, and the list below says which one a
+# tag has, as the rule of the tag in provision/src/layout/release.rs does
+# (design record DS10, section 3.1); a test of this crate holds the list
+# to that rule. The new shape is tehas-industry-<tag>-linux-<arch>.tar.gz
+# with one top folder tehas-industry-<tag>/, its programs in bin/, the
+# skills, and the adapter host's files in adapter/. The old shape is the
+# flat industry-<tag>-linux-<arch>.tar.gz of 2.0 and 2.1. The tarball is
+# checked against its sha256 file, which must name its own file, and
+# against industry's release key, written below, with the trusted comment
+# compared whole as fixed text: `tehas-industry <tag> <file>` for the new
+# shape and `industry <tag> <file>` for the old one, so the one shape
+# never answers as the other and no file passes as another release's.
+# Nothing is unpacked before sum, signature and comment hold.
+#
+# Then the programs go to /usr/local/bin and the workshop's skills to
+# /usr/local/share/industry/skills, replacing what was there; the
+# new-shape package's adapter host's files go to
+# /usr/local/lib/industry/adapter/<tag>, made anew whole beside its place
+# and renamed in, which is where industry init takes them.
 # Next: sudo industry init.
 #
 # Exit: 0 installed, 64 a bad argument, 77 not root, 1 a failure.
@@ -23,11 +46,17 @@ set -eu
 ROOT=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
+# The release this install installs, written in by the release workflow
+# when it publishes the file. The tree's copy carries none, and then this
+# script stops and installs nothing.
+TAG=
 # The host's programs of crates/industry/src/release-programs, in its order;
 # crates/industry-host/tests/it/host_release.rs checks that they match.
 PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright"
 # Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
+# Where the adapter host's files stand, one folder per release tag.
+ADAPTER=/usr/local/lib/industry/adapter
 
 die() {
   echo "install: $1" >&2
@@ -41,6 +70,44 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument: $1" 64 ;;
   esac
 done
+
+# The release of this script alone, before anything else is asked or
+# downloaded: its own tag, and never another one's.
+[ -n "$TAG" ] ||
+  die "this install carries no release tag, so it installs nothing: run the install the release you want publishes, at $ROOT/<tag>/install"
+if [ -n "$version" ] && [ "$version" != "$TAG" ]; then
+  die "--version $version is not this release, which carries $TAG: run that tag's own install, $ROOT/$version/install" 64
+fi
+version=$TAG
+
+case $version in
+  v[0-9]*.[0-9]*.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-alpha.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-beta.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;;
+  *) die "not a release tag: $version" 64 ;;
+esac
+case $version in *[!0-9A-Za-z.-]*) die "not a release tag: $version" 64 ;; esac
+
+# The rule of the tag, as a list of patterns and comparing nothing, for
+# the script that runs before any program is there: these tags have the
+# old flat package, every other one the new. The test
+# the_installer_holds_the_shape_list_to_the_rule (crates/provision/tests/it/release.rs)
+# holds this list to the rule the Rust readers follow. A missing file of
+# the shape the tag has is an error, never a reason to try the other.
+case $version in
+  # rule-of-the-tag begin
+  v0.* | v1.* | v2.0.* | v2.1.* | \
+  v2.2.0-alpha.1 | v2.2.0-alpha.2 | v2.2.0-alpha.3 | v2.2.0-alpha.4 | \
+  v2.3.0-alpha.1)
+    shape=old ;;
+  # rule-of-the-tag end
+  *) shape=new ;;
+esac
+if [ "$shape" = new ]; then
+  name=tehas-industry-$version-linux
+  word=tehas-industry
+else
+  name=industry-$version-linux
+  word=industry
+fi
 
 [ "$(id -u)" = 0 ] || die "run it as root" 77
 
@@ -60,19 +127,10 @@ case $(uname -m) in
   aarch64 | arm64) arch=aarch64 ;;
   *) die "no release is built for $(uname -m)" ;;
 esac
-get() { curl -fsS --proto '=https' --tlsv1.2 --retry 3 --max-time 900 "$@"; }
-if [ -z "$version" ]; then
-  version=$(get "$ROOT/latest") || die "cannot read the newest release from $ROOT/latest"
-  # latest names a stable release only, as industry upgrade reads it.
-  case $version in *-*) die "$ROOT/latest names a pre-release: $version" ;; esac
-fi
-case $version in
-  v[0-9]*.[0-9]*.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-alpha.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-beta.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;;
-  *) die "not a release tag: $version" 64 ;;
-esac
-case $version in *[!0-9A-Za-z.-]*) die "not a release tag: $version" 64 ;; esac
+name=$name-$arch.tar.gz
+top=tehas-industry-$version
 
-name=industry-$version-linux-$arch.tar.gz
+get() { curl -fsS --proto '=https' --tlsv1.2 --retry 3 --max-time 900 "$@"; }
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 for f in "$name" "$name.sha256" "$name.minisig"; do
@@ -80,28 +138,90 @@ for f in "$name" "$name.sha256" "$name.minisig"; do
 done
 (cd "$dir" && sha256sum -c "$name.sha256" >/dev/null) || die "$name does not match its sha256"
 said=$(minisign -V -P "$KEY" -m "$dir/$name" -x "$dir/$name.minisig") || die "$name: the signature does not hold"
-printf '%s\n' "$said" | grep -qx "Trusted comment: industry $version $name" ||
-  die "$name was not signed as industry $version's"
+printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $version $name" ||
+  die "$name was not signed as $word $version's"
+
 mkdir "$dir/x"
-tar -xzf "$dir/$name" -C "$dir/x"
-# All of it or none of it: a release without one of them is refused.
-for p in $PROGRAMS; do
-  [ -f "$dir/x/$p" ] || die "$name has no $p"
-done
-[ -d "$dir/x/skills" ] || die "$name has no skills"
-for p in $PROGRAMS; do
-  install -m 0755 "$dir/x/$p" "/usr/local/bin/$p"
-done
-# The adapter host's files: the one uncompressed tar, and the same members
-# beside it. The x86_64 release carries them; a pack built without a
-# factory tarball does not, and then a host gets them from no pack.
-if [ -f "$dir/x/industry-adapter-files" ]; then
-  install -m 0644 "$dir/x/industry-adapter-files" /usr/local/bin/industry-adapter-files
-elif [ "$arch" = x86_64 ]; then
-  die "$name has no industry-adapter-files"
+if [ "$shape" = old ]; then
+  tar -xzf "$dir/$name" -C "$dir/x"
+  src=$dir/x
+  # All of it or none of it: a release without one of them is refused.
+  for p in $PROGRAMS; do
+    [ -f "$src/$p" ] || die "$name has no $p"
+  done
+  [ -d "$src/skills" ] || die "$name has no skills"
+  for p in $PROGRAMS; do
+    install -m 0755 "$src/$p" "/usr/local/bin/$p"
+  done
+  # The adapter host's files: the one uncompressed tar, which 2.1 hosts
+  # install beside the programs.
+  if [ -f "$src/industry-adapter-files" ]; then
+    install -m 0644 "$src/industry-adapter-files" /usr/local/bin/industry-adapter-files
+  elif [ "$arch" = x86_64 ]; then
+    die "$name has no industry-adapter-files"
+  fi
+else
+  # The list, first, and nothing written before it holds: every member a
+  # plain file or a folder under the one top folder, with no .. part, no
+  # name the readers' walk would refuse, and no link.
+  list=
+  list=$(LC_ALL=C tar -tzvf "$dir/$name" |
+    LC_ALL=C awk -v top="$top" -v exec="$dir/exec" '
+      {
+        mode = $1; path = $6; kind = substr(mode, 1, 1)
+        if (kind != "-" && kind != "d") { print "an entry that is no plain file or folder: " path; exit 1 }
+        if (path != top && index(path, top "/") != 1) { print "an entry outside the top folder: " path; exit 1 }
+        if (path ~ /^\// || path ~ /(^|\/)\.($|\/)/ || path ~ /(^|\/)\.\.($|\/)/ || path ~ /\/\//)
+          { print "a path that is not plain: " path; exit 1 }
+        if (length(path) > 100) { print "a path longer than the 100 bytes the walk reads: " path; exit 1 }
+        if (kind == "-" && mode ~ /x/) print path >> exec
+      }
+      END { if (NR < 2) { print "a package with nothing under its top folder"; exit 1 } }
+    ') || die "$name: $list"
+  # Owner and permissions are not the archive's to keep: the modes are
+  # set here, and no link survives the check.
+  tar --no-same-owner --no-same-permissions -xzf "$dir/$name" -C "$dir/x"
+  if find "$dir/x" -type l | grep -q .; then
+    die "$name holds a link"
+  fi
+  find "$dir/x" -type d -exec chmod 0755 {} +
+  find "$dir/x" -type f -exec chmod 0644 {} +
+  touch "$dir/exec"
+  while IFS= read -r p; do
+    [ -f "$dir/x/$p" ] && chmod 0755 "$dir/x/$p"
+  done < "$dir/exec"
+  src=$dir/x/$top
+  # All of it or none of it: a release without one of them is refused.
+  for p in $PROGRAMS; do
+    [ -f "$src/bin/$p" ] || die "$name has no $p in its bin"
+  done
+  [ -d "$src/skills" ] || die "$name has no skills"
+  for p in $PROGRAMS; do
+    install -m 0755 "$src/bin/$p" "/usr/local/bin/$p"
+  done
+  # The adapter host's files, from the package's adapter folder to the
+  # host's: made anew whole beside its place and renamed in, never
+  # filled in, root's alone to write. industry init checks it against
+  # the pins it carries before it stands the host up.
+  if [ -d "$src/adapter" ]; then
+    hold=$ADAPTER/.new-$version.$$
+    mkdir -p -m 0755 "$ADAPTER"
+    rm -rf "$hold"
+    cp -R "$src/adapter" "$hold"
+    find "$hold" -type d -exec chmod 0755 {} +
+    find "$hold" -type f -exec chmod 0644 {} +
+    if find "$hold" -type l | grep -q .; then
+      rm -rf "$hold"
+      die "$name holds a link in its adapter folder"
+    fi
+    rm -rf "$ADAPTER/$version"
+    mv "$hold" "$ADAPTER/$version"
+  elif [ "$arch" = x86_64 ]; then
+    die "$name has no $top/adapter"
+  fi
 fi
 # Replaced, not merged, so a skill or file the release dropped does not stay.
 install -d -m 0755 "$(dirname "$SKILLS")"
 rm -rf "$SKILLS"
-cp -R "$dir/x/skills" "$SKILLS"
+cp -R "$src/skills" "$SKILLS"
 echo "installed industry $version in /usr/local/bin, its skills in $SKILLS. Next: sudo industry init"

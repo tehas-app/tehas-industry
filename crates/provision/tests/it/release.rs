@@ -4074,3 +4074,208 @@ fn a_signed_release_gives_the_member_reader_its_installer() {
     .unwrap();
     assert_eq!(got, release_bytes());
 }
+
+// --- the rule of the tag: which package a tag names ------------------------
+
+use provision::layout::{files, tarball};
+
+/// The old flat file of `tag`, as 2.0 and 2.1 shipped it.
+fn old_file(tag: &str, arch: &str) -> String {
+    format!("industry-{tag}-linux-{arch}.tar.gz")
+}
+
+/// The new file of `tag`: the repository's name, and the one top folder
+/// of it that the name derives.
+fn new_file(tag: &str, arch: &str) -> String {
+    format!("tehas-industry-{tag}-linux-{arch}.tar.gz")
+}
+
+/// Bytes, signature and key made under the whole trusted comment
+/// `comment`: the fixture signer of the `fakes` feature, so a law can
+/// hold a comment to a shape and a tag.
+fn signed_as(comment: &str, tag: &str) -> (Vec<u8>, String, String) {
+    let (made, key) = signed_tehas_release_under_comment(comment, tag, &[("x", b"payload")]);
+    (
+        made[0].1.clone(),
+        String::from_utf8(made[2].1.clone()).unwrap(),
+        key,
+    )
+}
+
+#[test]
+fn a_tag_from_first_new_has_the_new_package_and_an_older_one_the_old() {
+    for tag in [
+        "v0.1.0",
+        "v2.0.0-rc.1",
+        "v2.1.0",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.4",
+    ] {
+        assert_eq!(tarball(tag, "x86_64"), old_file(tag, "x86_64"), "{tag}");
+        let t = old_file(tag, "aarch64");
+        assert_eq!(
+            files(tag, "aarch64"),
+            [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")],
+            "{tag}"
+        );
+    }
+    for tag in [
+        "v2.2.0-alpha.5",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.9",
+        "v2.2.0",
+        "v2.3.1",
+        "v9.9.9",
+    ] {
+        let t = new_file(tag, "x86_64");
+        assert_eq!(tarball(tag, "x86_64"), t, "{tag}");
+        assert_eq!(
+            files(tag, "x86_64"),
+            [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")],
+            "{tag}"
+        );
+        // The whole trusted comment names the repository, the tag and
+        // the file: the top folder the tag derives, and nothing else.
+        let (data, sig, key) = signed_as(&format!("tehas-industry {tag} {t}"), tag);
+        verify_industry(&key, &data, &sig, tag, &t).unwrap();
+    }
+}
+
+#[test]
+fn a_listed_tag_of_the_2_3_line_has_the_old_package() {
+    let tag = "v2.3.0-alpha.1";
+    let old = old_file(tag, "x86_64");
+    assert_eq!(tarball(tag, "x86_64"), old);
+    assert_eq!(tarball(tag, "aarch64"), old_file(tag, "aarch64"));
+    // Its own shape answers for it, whole: the comment of the old word,
+    // the old name.
+    let (data, sig, key) = signed_as(&format!("industry {tag} {old}"), tag);
+    verify_industry(&key, &data, &sig, tag, &old).unwrap();
+    // Sorting past the first new tag of its own line does not make it
+    // new: the name it sorts under is the name it answers under.
+    let new = new_file(tag, "x86_64");
+    let e = verify_industry(&key, &data, &sig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+}
+
+#[test]
+fn a_missing_file_never_tries_the_other_name() {
+    // A new tag: its own shape answers, whole.
+    let tag = "v2.2.0-alpha.5";
+    let new = new_file(tag, "x86_64");
+    let old = old_file(tag, "x86_64");
+    let (ndata, nsig, nkey) = signed_as(&format!("tehas-industry {tag} {new}"), tag);
+    verify_industry(&nkey, &ndata, &nsig, tag, &new).unwrap();
+    // The other shape is refused for this tag three ways: by its name,
+    // by its comment, and by both at once. A reader never walks over to
+    // it: the file that is not there stays the error.
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &old).unwrap_err();
+    assert!(e.contains("the new package"), "{e}");
+    let (odata, osig, okey) = signed_as(&format!("industry {tag} {old}"), tag);
+    let e = verify_industry(&okey, &odata, &osig, tag, &old).unwrap_err();
+    assert!(e.contains("industry"), "{e}");
+    let e = verify_industry(&okey, &odata, &osig, tag, &new).unwrap_err();
+    assert!(e.contains("not as"), "{e}");
+    // An old tag, mirrored.
+    let tag = "v2.1.0-rc.4";
+    let new = new_file(tag, "x86_64");
+    let old = old_file(tag, "x86_64");
+    let (odata, osig, okey) = signed_as(&format!("industry {tag} {old}"), tag);
+    verify_industry(&okey, &odata, &osig, tag, &old).unwrap();
+    let e = verify_industry(&okey, &odata, &osig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+    let (ndata, nsig, nkey) = signed_as(&format!("tehas-industry {tag} {new}"), tag);
+    // The new comment under the old tag's own name: refused at the
+    // comment, the shape check having passed.
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &old).unwrap_err();
+    assert!(e.contains("not as"), "{e}");
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+    // A string that is no release tag answers for no shape and is
+    // refused before any file is weighed.
+    for bad in [
+        "",
+        "2.2.0",
+        "v2.2",
+        "v2.2.0.",
+        "v2.2.0-alpha",
+        "v2.2.0-alpha.01",
+        "v2.2.0-dev.1",
+        "v2.2.0-alpha.1.1",
+        "v2.2.0+build",
+        "latest",
+    ] {
+        let e = verify_industry(&nkey, &ndata, &nsig, bad, &new).unwrap_err();
+        assert!(e.contains("not a release tag"), "{bad:?}: {e}");
+    }
+}
+
+/// The installer names its own release's file from a list of patterns
+/// and compares nothing, being the script that runs before any program
+/// is there. This holds that list to the rule the readers follow, tag by
+/// tag (design record DS10, section 3.1).
+#[test]
+fn the_installer_holds_the_shape_list_to_the_rule() {
+    let install =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"))
+            .unwrap();
+    let body = install
+        .split_once("# rule-of-the-tag begin")
+        .expect("the rule of the tag in deploy/install")
+        .1;
+    let body = body
+        .split_once("# rule-of-the-tag end")
+        .expect("the end of the rule-of-the-tag list in deploy/install")
+        .0;
+    let mut patterns: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let line = line.trim().replace('\\', "");
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let pats = line.split(')').next().unwrap().trim();
+        for p in pats.split('|') {
+            let p = p.trim();
+            if !p.is_empty() {
+                patterns.push(p.to_owned());
+            }
+        }
+    }
+    assert!(patterns.len() >= 9, "the list lost patterns: {patterns:?}");
+    for tag in [
+        "v0.0.1",
+        "v0.1.0",
+        "v1.0.0",
+        "v1.9.9",
+        "v2.0.0",
+        "v2.0.0-rc.1",
+        "v2.0.1",
+        "v2.1.0",
+        "v2.1.9",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.2",
+        "v2.2.0-alpha.3",
+        "v2.2.0-alpha.4",
+        "v2.2.0-alpha.5",
+        "v2.2.0-alpha.6",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.1",
+        "v2.2.0",
+        "v2.2.1",
+        "v2.3.0-alpha.1",
+        "v2.3.0-alpha.2",
+        "v2.3.0",
+        "v3.0.0",
+    ] {
+        let listed = patterns.iter().any(|pat| match pat.strip_suffix(".*") {
+            Some(prefix) => tag.starts_with(&format!("{prefix}.")),
+            None => pat == tag,
+        });
+        assert_eq!(
+            listed,
+            tarball(tag, "x86_64") == old_file(tag, "x86_64"),
+            "{tag} is read differently by the installer's list and by the rule",
+        );
+    }
+}
