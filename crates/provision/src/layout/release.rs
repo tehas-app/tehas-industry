@@ -5,6 +5,12 @@
 //! with its own. An annex's program name and repository are the registry's
 //! (`settings::view::annex`, #2527 A2), so nothing here names an annex. This
 //! program's own version and industry's key are `host::release`'s.
+//!
+//! Industry's own release has two shapes, and the rule of the tag says which
+//! one a tag has: one function answers for a tag, and the naming and the
+//! checking of a file both ask it, so a name, a top folder and a trusted
+//! comment that belong together can only come from here. The readers go on
+//! asking [`files`] and [`tarball`], which ask the rule.
 
 use minisign_verify::{PublicKey, Signature};
 use std::path::Path;
@@ -23,9 +29,109 @@ pub fn arch(uname_m: &str) -> Result<&'static str, String> {
     }
 }
 
-/// The tarball of a tag for an architecture.
+/// The first tag whose release is the new package:
+/// `tehas-industry-<tag>-linux-<arch>.tar.gz` with one top folder named
+/// `tehas-industry-<tag>`, its programs standing in `bin/`, its `.sha256`
+/// and `.minisig` beside it and the trusted comment naming the repository
+/// (design record DS10, section 3.1). The next tag cut after the pack of
+/// both files landed. It is written once and never moves.
+const FIRST_NEW: &str = "v2.2.0-alpha.5";
+
+/// Tags past [`FIRST_NEW`] that still have the old three, the flat
+/// package of 2.0 and 2.1: pre-releases cut on the 2.3 line before that
+/// line merged 2.2, which nobody upgrades to. When that line cuts one
+/// more before the merge, its name goes here and into the list of
+/// patterns in `deploy/install`; the test
+/// `the_installer_holds_the_shape_list_to_the_rule` refuses when the two
+/// lists stop answering the same for a tag.
+const OLD_PAST_FIRST_NEW: [&str; 1] = ["v2.3.0-alpha.1"];
+
+/// Whether `tag` names the new package: at or past [`FIRST_NEW`], save
+/// the named pre-releases of the 2.3 line. `None` is a string that is not
+/// a release tag: the naming of [`tarball`] holds such a string to the
+/// old name, as it did before the rule existed, and [`verify_industry`]
+/// refuses it, so nothing that trusts a name reads one out of a tag no
+/// reader can weigh. A missing file of the shape a tag has is an error,
+/// never a reason to try the other name.
+fn is_new(tag: &str) -> Option<bool> {
+    if OLD_PAST_FIRST_NEW.contains(&tag) {
+        return Some(false);
+    }
+    let first = release_tag(FIRST_NEW)?;
+    Some(release_tag(tag)? >= first)
+}
+
+/// A release tag read to be compared. Versions compare as tags do: the
+/// three numbers first, then the pre-release, alpha under beta under rc
+/// under no pre-release at all, so `v2.2.0-rc.1` stands under `v2.2.0`
+/// and over `v2.2.0-beta.9`. `None` is a string that is not a release
+/// tag: `v`, three dot-separated numbers, and an optional `-alpha.N`,
+/// `-beta.N` or `-rc.N` whose number carries no leading zero.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ReleaseTag {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// The pre-release kind and number: 0 alpha, 1 beta, 2 rc, 3 none,
+    /// and the number reads 0 where there is none.
+    pre: (u8, u64),
+}
+
+fn release_tag(text: &str) -> Option<ReleaseTag> {
+    let rest = text.strip_prefix('v')?;
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let mut parts = core.split('.');
+    let major = tag_number(parts.next()?)?;
+    let minor = tag_number(parts.next()?)?;
+    let patch = tag_number(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        None => (3, 0),
+        Some(pre) => {
+            let (kind, num) = pre.split_once('.')?;
+            let kind = match kind {
+                "alpha" => 0,
+                "beta" => 1,
+                "rc" => 2,
+                _ => return None,
+            };
+            (kind, tag_number(num)?)
+        }
+    };
+    Some(ReleaseTag {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+/// One dot-separated number of a tag: ASCII digits, no leading zero save
+/// a `0` alone.
+fn tag_number(text: &str) -> Option<u64> {
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The tarball of a tag for an architecture, by the rule of the tag: the
+/// new package at and past [`FIRST_NEW`], the old flat one before it. The
+/// name is fixed by the tag: the readers download what is named here and
+/// nothing else.
 pub fn tarball(tag: &str, arch: &str) -> String {
-    format!("industry-{tag}-linux-{arch}.tar.gz")
+    match is_new(tag) {
+        Some(true) => format!("tehas-industry-{tag}-linux-{arch}.tar.gz"),
+        _ => format!("industry-{tag}-linux-{arch}.tar.gz"),
+    }
 }
 
 /// The tarball, its hash and its signature.
@@ -882,9 +988,13 @@ pub fn is_key(key: &str) -> bool {
     PublicKey::decode(key).is_ok()
 }
 
-/// `data` is industry's release `file` of `tag`, signed with `key`: its
-/// trusted comment is `industry <tag> <file>`, so Obeya's files, and
-/// industry's of another tag, are refused.
+/// `data` is industry's release `file` of `tag`, signed with `key`. The
+/// rule of the tag says the shape, and with it the whole trusted comment
+/// the signature must carry: `industry <tag> <file>` for the old flat
+/// package of a tag before [`FIRST_NEW`], and `tehas-industry <tag>
+/// <file>` for the new package of one at and past it. So Obeya's files,
+/// industry's of another tag, and the other shape's file of this very
+/// tag are all refused: what a tag's release is, one function says.
 pub fn verify_industry(
     key: &str,
     data: &[u8],
@@ -892,7 +1002,20 @@ pub fn verify_industry(
     tag: &str,
     file: &str,
 ) -> Result<(), String> {
-    verify_signed(key, data, signature, "industry", tag, file)
+    let new = is_new(tag).ok_or_else(|| format!("not a release tag: {tag}"))?;
+    let (word, other_shape) = if new {
+        ("tehas-industry", format!("industry-{tag}-"))
+    } else {
+        ("industry", format!("tehas-industry-{tag}-"))
+    };
+    if file.starts_with(&other_shape) {
+        let shape = if new { "new" } else { "old" };
+        return Err(format!(
+            "{file}: the release of {tag} is the {shape} package, so no file of the \
+             other shape answers for it"
+        ));
+    }
+    verify_signed(key, data, signature, word, tag, file)
 }
 
 /// The tarball of tehas `tag` in `dir`, read whole once its own checks

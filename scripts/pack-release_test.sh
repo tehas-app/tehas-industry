@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # The release's own checks, run by the release workflow before it signs:
-# the install script carries the release key, and a pack has the
-# programs, the workshop's skills and no other, and a hash that holds.
+# the install script carries the release key and takes its own release
+# alone, a pack holds the programs, the workshop's skills and no other,
+# in both the flat package and the one of the repository's name with its
+# single top folder, the two packages hold what they must and their
+# hashes hold, and the pair check refuses a pair the pack would never
+# write.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 key=$(sed -n 2p "$root/deploy/minisign.pub")
@@ -18,7 +22,9 @@ trap 'rm -rf "$tmp"' EXIT
 for p in a b c d e f; do printf '%s\n' "$p" >"$tmp/$p"; done
 "$root/scripts/pack-release.sh" v0.0.1 "$tmp/dist" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null
 tarball=$tmp/dist/industry-v0.0.1-linux-x86_64.tar.gz
+newtarball=$tmp/dist/tehas-industry-v0.0.1-linux-x86_64.tar.gz
 (cd "$tmp/dist" && sha256sum -c industry-v0.0.1-linux-x86_64.tar.gz.sha256 >/dev/null)
+(cd "$tmp/dist" && sha256sum -c tehas-industry-v0.0.1-linux-x86_64.tar.gz.sha256 >/dev/null)
 tar -tzf "$tarball" >"$tmp/list"
 # The names the upgrade reads too, so a program packed here is one it knows.
 grep -v '^#' "$root/crates/industry/src/release-programs" | while read -r p _; do
@@ -58,10 +64,132 @@ done <"$tmp/want"
 if grep -v '^skills/' "$tmp/list" | grep -vqxF -f "$tmp/programs"; then
   fail "the pack has more than the programs and the skills"
 fi
+
+# The new package of the repository's name: one top folder of it, the
+# programs in bin/ with the gone rows left out, VERSION, COMMIT and
+# LICENSE at its top, and the skills. Nothing flat beside them.
+top=tehas-industry-v0.0.1
+tar -tzf "$newtarball" | LC_ALL=C sort >"$tmp/nlist"
+{
+  printf '%s/\n%s/bin/\n' "$top" "$top"
+  printf '%s\n' "$top/VERSION" "$top/COMMIT" "$top/LICENSE"
+  grep -v '^#' "$root/crates/industry/src/release-programs" | while read -r p goes; do
+    [ -z "$p" ] || [ "$goes" = gone ] || echo "$top/bin/$p"
+  done
+  grep '^skills/' "$tmp/list" | sed "s#^#$top/#"
+} | LC_ALL=C sort >"$tmp/nwant"
+cmp -s "$tmp/nlist" "$tmp/nwant" ||
+  fail "the new package is not the top folder with bin/, the three files and the skills: $(diff "$tmp/nwant" "$tmp/nlist" | tr '\n' ' ')"
+mkdir -p "$tmp/nx"
+tar -xzf "$newtarball" -C "$tmp/nx"
+[ "$(cat "$tmp/nx/$top/VERSION")" = v0.0.1 ] || fail "VERSION does not name the tag"
+[ "$(cat "$tmp/nx/$top/COMMIT")" = "$(git -C "$root" rev-parse HEAD)" ] ||
+  fail "COMMIT does not name the commit the pack came from"
+cmp -s "$tmp/nx/$top/LICENSE" "$root/LICENSE" || fail "LICENSE is not the repository's"
+[ "$(cat "$tmp/nx/$top/bin/industry")" = a ] && [ "$(cat "$tmp/nx/$top/bin/industry-fleet")" = f ] ||
+  fail "the programs are not in bin/ of the new package where they were given"
+if [ -e "$tmp/nx/$top/bin/industry-wizard" ]; then
+  fail "the new package carries the stub of a program that is gone"
+fi
+if grep -qxF industry-adapter-files "$tmp/nlist" || grep -q '^adapter/' "$tmp/nlist"; then
+  fail "the new package carries the adapter tar or folder, which belong to the other shape"
+fi
+
+# The pack's own byte check and strict walk, asked directly, so a pair it
+# would never write is refused: the good pair passes, a member that
+# differs between the two packages is refused, a member of the new
+# package outside the top folder is refused, a member only one package
+# holds is refused, and a path the walk refuses stops the pair.
+check() { # <top> <old> <new> [pin]
+  "$root/scripts/pack-release.sh" --check "$@" 2>"$tmp/check-err"
+}
+check "$top" "$tarball" "$newtarball" ||
+  fail "the pair the pack wrote was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+repack() { # <out> <dir> [member...]: the same flags the pack uses
+  local out=$1 dir=$2
+  shift 2
+  [ $# -gt 0 ] || set -- $(cd "$dir" && ls)
+  tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
+    -czf "$out" -C "$dir" "$@"
+}
+# One byte changed in place, so the pair differs in bytes and in nothing
+# else: the byte check must be what refuses it.
+tamper_byte() { # <file>
+  printf 'T' | dd of="$1" bs=1 count=1 seek=0 conv=notrunc status=none
+}
+odir=$tmp/od ndir=$tmp/nd
+mkdir -p "$odir" "$ndir"
+tar -xzf "$tarball" -C "$odir"
+tar -xzf "$newtarball" -C "$ndir"
+# A member whose bytes differ between the packages is refused, whichever
+# side holds them.
+for side in o n; do
+  rm -rf "$tmp/tamper-o" "$tmp/tamper-n"
+  cp -R "$odir" "$tmp/tamper-o"
+  cp -R "$ndir" "$tmp/tamper-n"
+  if [ "$side" = o ]; then
+    tamper_byte "$tmp/tamper-o/skills/$(head -1 "$tmp/want")/SKILL.md"
+  else
+    tamper_byte "$(find "$tmp/tamper-n/$top/skills" -name SKILL.md | head -1)"
+  fi
+  repack "$tmp/tampered-old.tar.gz" "$tmp/tamper-o"
+  repack "$tmp/tampered-new.tar.gz" "$tmp/tamper-n" "$top"
+  if check "$top" "$tmp/tampered-old.tar.gz" "$tmp/tampered-new.tar.gz"; then
+    fail "a member that differs between the two packages on the $side side was accepted"
+  fi
+  grep -q 'differs between the two packages' "$tmp/check-err" ||
+    fail "the pair check refused for another reason on the $side side: $(tr '\n' ' ' <"$tmp/check-err")"
+done
+# A member stored with another mode than its twin is refused by the
+# listing of kinds and modes, before any byte is read. The repack here
+# keeps the modes of the tree, since the pack's own flag would set them
+# equal again.
+rm -rf "$tmp/tamper-m"
+cp -R "$odir" "$tmp/tamper-m"
+chmod 700 "$tmp/tamper-m/industry-gateway"
+( cd "$tmp/tamper-m" && tar --owner=0 --group=0 --numeric-owner --sort=name \
+  -czf "$tmp/moded-old.tar.gz" $(ls) )
+if check "$top" "$tmp/moded-old.tar.gz" "$newtarball"; then
+  fail "a member stored with another mode than its twin was accepted"
+fi
+grep -q 'kinds and modes' "$tmp/check-err" ||
+  fail "the other mode was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# A member of the new package outside the top folder is refused by the
+# strict walk.
+printf 'stray\n' >"$ndir/stray"
+repack "$tmp/stray-new.tar.gz" "$ndir" "$top" stray
+if check "$top" "$tarball" "$tmp/stray-new.tar.gz"; then
+  fail "a member of the new package outside the top folder was accepted"
+fi
+grep -q 'lives under the one top folder' "$tmp/check-err" ||
+  fail "the strict walk refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# A member only the new package holds, beyond VERSION, COMMIT and LICENSE
+# and the adapter folder, is refused.
+printf 'extra\n' >"$ndir/$top/EXTRA"
+repack "$tmp/extra-new.tar.gz" "$ndir" "$top"
+if check "$top" "$tarball" "$tmp/extra-new.tar.gz"; then
+  fail "a member only the new package holds was accepted"
+fi
+rm -f "$ndir/$top/EXTRA"
+# A path longer than the 100 bytes the walk reads is refused.
+deep=$top/skills/deep
+while [ "${#deep}" -le 100 ]; do deep=$deep/deeper; done
+mkdir -p "$ndir/$deep"
+printf 'deep\n' >"$ndir/$deep/SKILL.md"
+repack "$tmp/deep-new.tar.gz" "$ndir" "$top"
+if check "$top" "$tarball" "$tmp/deep-new.tar.gz"; then
+  fail "a path the strict walk refuses was packed"
+fi
+grep -q '100 bytes' "$tmp/check-err" ||
+  fail "the long path was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+rm -rf "$ndir/$top/skills/deep"
+
 for tag in v0.0.1-alpha.1 v0.0.1-beta.1 v0.0.1-rc.12; do
   "$root/scripts/pack-release.sh" "$tag" "$tmp/pre" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null ||
     fail "the pre-release $tag was not packed"
   [ -f "$tmp/pre/industry-$tag-linux-x86_64.tar.gz" ] || fail "the pre-release $tag is not named by its tag"
+  [ -f "$tmp/pre/tehas-industry-$tag-linux-x86_64.tar.gz" ] ||
+    fail "the pre-release $tag has no package of the repository's name"
 done
 for tag in v0.0.1-alpha v0.0.1-beta v0.0.1-beta1 v0.0.1-alpha.01 v0.0.1-rc.01 v0.0.1-dev.1 v0.0.1+build v0.0.1-rc.1.1; do
   if "$root/scripts/pack-release.sh" "$tag" "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - 2>/dev/null; then
@@ -99,8 +227,9 @@ st=0
 fake=$tmp/fake
 mkdir -p "$fake/scripts" "$fake/crates/industry/src" "$fake/skills/one" "$fake/deploy"
 cp -R "$root/deploy/gone" "$fake/deploy/gone"
+cp "$root/LICENSE" "$fake/LICENSE"
 cp "$root/scripts/pack-release.sh" "$fake/scripts/pack-release.sh"
-printf 'industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\nindustry-fleet\nindustry-wizard\n' \
+printf 'industry host\nindustry-gateway host\nindustry-workshop host\nindustry-mcp host\nindustry-millwright host\nindustry-fleet laptop\nindustry-wizard gone\n' \
   >"$fake/crates/industry/src/release-programs"
 printf 'one\n' >"$fake/crates/industry/src/workshop-skills"
 printf 'one skill\n' >"$fake/skills/one/SKILL.md"
@@ -128,42 +257,55 @@ for tag in v9.9.9-rc.1 v9.9.9; do
 done
 # The adapter host's files: the pack takes them from the factory's tarball
 # the pin names, compares every member with the pin, and carries them as
-# the one uncompressed tar and as the package's adapter folder.
+# the one uncompressed tar of the old package and as the adapter folder of
+# the new one.
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 tb=$tmp/tehas-build
-top=tehas-v9.9.9-linux-x86_64
-mkdir -p "$fake/vendor" "$tb/$top/libexec/adapter/dist"
-printf 'the adapter program\n' >"$tb/$top/libexec/tehas-adapter"
-printf 'the adapter component\n' >"$tb/$top/libexec/adapter/adapter.wasm"
-printf '{"routes":[]}\n' >"$tb/$top/libexec/adapter/dist/routes.json"
-printf '{"operations":[]}\n' >"$tb/$top/libexec/adapter/dist/operations.json"
+tbtop=tehas-v9.9.9-linux-x86_64
+mkdir -p "$fake/vendor" "$tb/$tbtop/libexec/adapter/dist"
+printf 'the adapter program\n' >"$tb/$tbtop/libexec/tehas-adapter"
+printf 'the adapter component\n' >"$tb/$tbtop/libexec/adapter/adapter.wasm"
+printf '{"routes":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
+printf '{"operations":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/operations.json"
 make_tehas() { # rebuild the tarball and its pin from the build folder
-  tar -czf "$tmp/$top.tar.gz" -C "$tb" "$top"
+  tar -czf "$tmp/$tbtop.tar.gz" -C "$tb" "$tbtop"
   {
     printf 'tag v9.9.9\n'
-    printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$top.tar.gz")" "$top"
+    printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbtop.tar.gz")" "$tbtop"
     for f in tehas-adapter adapter/adapter.wasm adapter/dist/routes.json adapter/dist/operations.json; do
-      printf 'file %s libexec/%s\n' "$(sha "$tb/$top/libexec/$f")" "$f"
+      printf 'file %s libexec/%s\n' "$(sha "$tb/$tbtop/libexec/$f")" "$f"
     done
     printf 'shapes %s\n' 0321f52483b4897154b85cbbddfa3149899bb1853502fc3d50c7df8db379a223
   } >"$fake/vendor/tehas-adapter.pin"
 }
 pack_adapter() {
   "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$1" x86_64 \
-    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/$top.tar.gz" >/dev/null
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/$tbtop.tar.gz" >/dev/null
 }
 make_tehas
 pack_adapter "$tmp/adist"
 tar -tzf "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" >"$tmp/alist"
-for want in industry-adapter-files adapter/tehas-adapter adapter/adapter/adapter.wasm \
+tar -tzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" >"$tmp/anlist"
+grep -qxF industry-adapter-files "$tmp/alist" ||
+  fail "the old package holds no industry-adapter-files, which 2.1 installs"
+if grep -q '^adapter/' "$tmp/alist"; then
+  fail "the old package carries the adapter folder, which belongs to the new shape"
+fi
+if grep -qxF industry-adapter-files "$tmp/anlist"; then
+  fail "the new package carries the one tar, which belongs to the old shape"
+fi
+atop=tehas-industry-v9.9.9-alpha.1
+for want in adapter/tehas-adapter adapter/adapter/adapter.wasm \
   adapter/adapter/dist/routes.json adapter/adapter/dist/operations.json; do
-  grep -qx "$want" "$tmp/alist" || fail "the pack has no $want"
+  grep -qx "$atop/$want" "$tmp/anlist" || fail "the new package has no $want"
 done
-mkdir -p "$tmp/ax"
+mkdir -p "$tmp/ax" "$tmp/anx"
 tar -xzf "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/ax"
-# The tar is one member of the package and uncompressed, holding exactly
-# the pinned members, each its pin's hash.
-[ -f "$tmp/ax/industry-adapter-files" ] || fail "the package has no industry-adapter-files"
+tar -xzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/anx"
+# The tar is one member of the old package and uncompressed, holding
+# exactly the pinned members, each its pin's hash, and the new package's
+# adapter folder holds the same members at the same paths.
+[ -f "$tmp/ax/industry-adapter-files" ] || fail "the old package has no industry-adapter-files"
 tar -tf "$tmp/ax/industry-adapter-files" | LC_ALL=C sort >"$tmp/afull"
 printf '%s\n' adapter/adapter.wasm adapter/dist/operations.json adapter/dist/routes.json tehas-adapter \
   >"$tmp/awant"
@@ -172,23 +314,39 @@ cmp -s "$tmp/afull" "$tmp/awant" ||
 mkdir -p "$tmp/at"
 tar -xf "$tmp/ax/industry-adapter-files" -C "$tmp/at"
 for f in tehas-adapter adapter/adapter.wasm adapter/dist/routes.json adapter/dist/operations.json; do
-  [ "$(sha "$tmp/at/$f")" = "$(sha "$tb/$top/libexec/$f")" ] ||
+  [ "$(sha "$tmp/at/$f")" = "$(sha "$tb/$tbtop/libexec/$f")" ] ||
     fail "the adapter tar's $f is not the pinned bytes"
-  cmp -s "$tmp/at/$f" "$tmp/ax/adapter/$f" ||
-    fail "the package's adapter folder has no $f as the tar holds it"
+  cmp -s "$tmp/at/$f" "$tmp/anx/$atop/adapter/$f" ||
+    fail "the new package's adapter folder has no $f as the tar holds it"
 done
+# The good adapter pair passes the pair check with its pin.
+check "$atop" "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" ||
+  fail "the adapter pair the pack wrote was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+# The tar and the adapter folder may not drift apart.
+rm -rf "$tmp/adrift"
+mkdir -p "$tmp/adrift"
+tar -xzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/adrift"
+printf 'torn\n' >"$tmp/adrift/$atop/adapter/tehas-adapter"
+repack "$tmp/adrift-new.tar.gz" "$tmp/adrift" "$atop"
+if check "$atop" "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/adrift-new.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "an adapter folder that differs from the tar was accepted"
+fi
+grep -q "differs between the old package's tar" "$tmp/check-err" ||
+  fail "the adapter drift was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 # A member whose bytes are not the pin's stops the pack, even when the
 # tarball itself is the pinned one.
-printf 'tampered\n' >"$tb/$top/libexec/adapter/dist/routes.json"
-tar -czf "$tmp/$top.tar.gz" -C "$tb" "$top"
+printf 'tampered\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
+tar -czf "$tmp/$tbtop.tar.gz" -C "$tb" "$tbtop"
 {
   printf 'tag v9.9.9\n'
-  printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$top.tar.gz")" "$top"
-  printf 'file %s libexec/tehas-adapter\n' "$(sha "$tb/$top/libexec/tehas-adapter")"
-  printf 'file %s libexec/adapter/adapter.wasm\n' "$(sha "$tb/$top/libexec/adapter/adapter.wasm")"
+  printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbtop.tar.gz")" "$tbtop"
+  printf 'file %s libexec/tehas-adapter\n' "$(sha "$tb/$tbtop/libexec/tehas-adapter")"
+  printf 'file %s libexec/adapter/adapter.wasm\n' "$(sha "$tb/$tbtop/libexec/adapter/adapter.wasm")"
   printf 'file %s libexec/adapter/dist/routes.json\n' \
     1111111111111111111111111111111111111111111111111111111111111111
-  printf 'file %s libexec/adapter/dist/operations.json\n' "$(sha "$tb/$top/libexec/adapter/dist/operations.json")"
+  printf 'file %s libexec/adapter/dist/operations.json\n' "$(sha "$tb/$tbtop/libexec/adapter/dist/operations.json")"
   printf 'shapes %s\n' 0321f52483b4897154b85cbbddfa3149899bb1853502fc3d50c7df8db379a223
 } >"$fake/vendor/tehas-adapter.pin"
 st=0
@@ -196,15 +354,54 @@ pack_adapter "$tmp/bad" 2>/dev/null || st=$?
 [ "$st" = 1 ] || fail "a member that is not the pin's was packed: $st"
 [ ! -e "$tmp/bad/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" ] ||
   fail "a member that is not the pin's left a pack"
+[ ! -e "$tmp/bad/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" ] ||
+  fail "a member that is not the pin's left the new pack too"
 # The right bytes again, and an aarch64 pack asked for none of it.
-printf '{"routes":[]}\n' >"$tb/$top/libexec/adapter/dist/routes.json"
+printf '{"routes":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
 make_tehas
 "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$tmp/nodist" aarch64 \
   "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null
 tar -tzf "$tmp/nodist/industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" >"$tmp/nolist"
-if grep -qE '^(adapter|industry-adapter-files)' "$tmp/nolist"; then
+tar -tzf "$tmp/nodist/tehas-industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" >"$tmp/nonlist"
+if grep -qE '^(adapter|industry-adapter-files)' "$tmp/nolist" ||
+  grep -qE "^($atop/adapter/|industry-adapter-files)" "$tmp/nonlist"; then
   fail "the pack without a factory tarball carries adapter files"
 fi
+check "$atop" "$tmp/nodist/industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" \
+  "$tmp/nodist/tehas-industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" ||
+  fail "the pair without adapter files was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+
+# The install script takes its own release alone. The copy in the tree
+# carries no tag written in, so it stops and installs nothing; a published
+# copy installs its own tag with or without --version, and --version with
+# another tag is refused with that tag's own install named. It never reads
+# latest: what it installs is the release it was published with.
+if grep -q 'latest' "$root/deploy/install"; then
+  fail "deploy/install reads latest, which is not its own release"
+fi
+st=0
+out=$(sh "$root/deploy/install" 2>&1) || st=$?
+[ "$st" = 1 ] || fail "the install script in the tree installed something with no tag written in: $st"
+printf '%s\n' "$out" | grep -q 'installs nothing' ||
+  fail "the install script in the tree does not say it installs nothing: $out"
+if sh "$root/deploy/install" --version v9.9.9 2>/dev/null; then
+  fail "the install script in the tree took --version although it carries no tag"
+fi
+sed 's/^TAG=$/TAG=v9.9.9/' "$root/deploy/install" >"$tmp/install-tagged"
+st=0
+out=$(sh "$tmp/install-tagged" --version v9.9.8 2>&1) || st=$?
+[ "$st" = 64 ] || fail "--version with another tag was not refused with 64: $st"
+printf '%s\n' "$out" | grep -q 'v9\.9\.8/install' ||
+  fail "--version with another tag did not name that tag's own install: $out"
+# Past the rules of its own release the script asks for root, so on a
+# builder it stops at 77: the tag rules let its own release through and
+# nothing beyond it.
+st=0
+sh "$tmp/install-tagged" >/dev/null 2>&1 || st=$?
+[ "$st" = 77 ] || fail "the tagged install script did not reach the root check for its own release: $st"
+st=0
+sh "$tmp/install-tagged" --version v9.9.9 >/dev/null 2>&1 || st=$?
+[ "$st" = 77 ] || fail "the tagged install script did not reach the root check for its own tag: $st"
 
 # The fetch of the factory's tarball the pin names: the release run gives
 # the pack only bytes the pin hashes and tehas signs. The laws run on

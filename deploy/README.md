@@ -21,6 +21,25 @@ sudo industry init
 The installer runs only once its signature holds with industry's release
 key (`deploy/minisign.pub`) and its trusted comment names the tag it was
 downloaded as; `install` then checks the release's tarball the same way.
+The published installer carries its own tag written in by the release
+workflow and installs that release alone, with or without `--version`; it
+asks the bucket for no newest release, and a copy with no tag written in,
+such as the one in the tree, stops and installs nothing.
+
+Each release from the rule's first new tag on is published as two packages
+of one staged build: the old flat `industry-<tag>-linux-<arch>.tar.gz`,
+which readers that predate the rule still take, and the new
+`tehas-industry-<tag>-linux-<arch>.tar.gz`, which holds everything under
+the one top folder `tehas-industry-<tag>/`: the programs in `bin/`, the
+workshop's skills, the adapter host's files in `adapter/`, and `VERSION`,
+`COMMIT` and `LICENSE` at the top. The rule of the tag
+(`crates/provision/src/layout/release.rs`) answers which package a tag
+names; `scripts/pack-release.sh` packs the pair and refuses when the two
+do not hold the same programs, kinds, modes and bytes, so the two names
+never drift apart. `install` takes the one its own tag names, and each
+package is signed with the comment its shape names: `tehas-industry <tag>
+<file>` for the new one and `industry <tag> <file>` for the old, so no
+file of one shape passes as the other.
 
 Industry's releases download with no credential (tehas-industry#1824): the
 release workflow copies each one to object storage that reads publicly and
@@ -35,8 +54,11 @@ which may only put objects, can also replace a release's files. That does
 not reach a host: a replaced file fails its signature, and a signed file of
 another release or another file fails its trusted comment. What the key can
 do is point `latest` at an older signed release. `industry upgrade` refuses
-one that is not newer than the host's; a first install would take it, so
-`install --version` names the tag when that matters. The GitHub release of
+one that is not newer than the host's. A first install reads `latest` only
+to choose which folder to fetch the installer from: the installer itself
+names its own tag, `--version` must name that same tag, and no file of
+another release passes its comment, so pointing `latest` elsewhere changes
+nothing a published installer puts down. The GitHub release of
 each tag holds the same files, signed, to put back. Versioning would keep
 old copies but stop no overwrite, and object lock is set only when a bucket
 is made, so neither is on.
