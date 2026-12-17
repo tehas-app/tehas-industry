@@ -2516,6 +2516,50 @@ mod tests {
         );
     }
 
+    /// The certificate's three commands are the machine's own words: the
+    /// probe with its checkend, the making with its curve, its days and
+    /// its two modes, and the pin pipeline. The machine's own source is
+    /// read here as well, so a drift on either side is refused at this law.
+    #[test]
+    fn the_certificates_use_the_machines_one_liner() {
+        let probe = cert_probe("c.pem", "k.pem");
+        assert_eq!(
+            probe,
+            "test -f c.pem && test -f k.pem && openssl x509 -checkend 34560000 -noout -in c.pem",
+            "the container's probe is the machine's probe with its seconds"
+        );
+        let make = cert_make("c.pem", "k.pem", "ab12cd34");
+        assert_eq!(
+            make,
+            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+             -subj /CN=ab12cd34 -out c.pem -keyout k.pem \
+             && chmod 0644 c.pem && chmod 0600 k.pem",
+            "the container's making is the machine's one line, so a half pair never stands"
+        );
+        let pin = cert_pin("c.pem");
+        assert_eq!(
+            pin,
+            "openssl x509 -pubkey -noout -in c.pem | openssl pkey -pubin -outform der | openssl dgst -sha256",
+            "the container's pin question is the machine's pipeline"
+        );
+        let machine = include_str!("../../../crates/industry-host/src/adapter.rs");
+        for part in [
+            "openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in",
+            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650",
+            "&& chmod 0644",
+            "chmod {key_mode}",
+            "\"0600\", None",
+            "openssl x509 -pubkey -noout -in",
+            "openssl pkey -pubin -outform der",
+            "openssl dgst -sha256",
+        ] {
+            assert!(
+                machine.contains(part),
+                "the machine rule no longer says {part}"
+            );
+        }
+    }
+
     /// The drop-in says the unit's own credentials and the four
     /// protections, nothing more and nothing less, and says the six the
     /// machine's own drop-in says: a line the unit does not say, or a
