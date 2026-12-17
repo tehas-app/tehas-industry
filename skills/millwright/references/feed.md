@@ -38,7 +38,7 @@ the paths to the body and run it again. That line is a no-op, not a pass: it
 prints whenever no backticked span reads as a path, which covers a body that
 names its files only in prose, one that names them in fenced blocks, and one
 whose spans hold a space, a glob or a leading `/`. Before you trust a clean
-exit 0, read the body (`gh issue view <n> --json body`) and check the files it
+exit 0, read the body (`industry-millwright issue <n> --body`) and check the files it
 names in prose or in a fence: those were not compared. On exit 1, queue it
 behind every
 change ahead: `tehas:blocked` with `<!-- tehas:blocked by=<n>,<m> -->` in
@@ -70,7 +70,7 @@ merged (#759).
 
 A stacked pull request turns conflicting when the one it sits on lands. Read
 the body's stacking line for the base's number, then whether that pull request
-merged (`gh pr view <n> --json state,mergedAt`): when the base has landed,
+merged (`industry-millwright change <n>`: `state=merged`): when the base has landed,
 the ask is a retarget, not a re-run. Where the stacking line is missing or the
 state was not read, say what was not read and leave the ask as it is:
 the pass does not guess which of the two the owner is being asked for.

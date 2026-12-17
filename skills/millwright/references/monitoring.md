@@ -33,7 +33,7 @@ standard error is that, not an event: restart it.
 | Event | Means | Do |
 | --- | --- | --- |
 | A run started | A slot was taken | Nothing; check the line next pass |
-| A run ended with a pull request | Work is in review | Leave the case open: an open pull request is "in review", not an outcome. The `pr=` of a `status=handoff` end line is an open pull request too, not a merge. Close it as `shipped` only when `gh pr view <n> --json state,mergedAt` says it merged; where that read did not answer, say the merge was not read and do not name the outcome either way |
+| A run ended with a pull request | Work is in review | Leave the case open: an open pull request is "in review", not an outcome. The `pr=` of a `status=handoff` end line is an open pull request too, not a merge. Close it as `shipped` only when `industry-millwright change <n>` says `state=merged`; where that read did not answer, say the merge was not read and do not name the outcome either way |
 | A run ended without one (a park) | It needs you | Unstick it now, not at the next pass |
 | A conflict count above the usual | A merge left open work behind | Check that industry asked for each refresh and the factory took it; report one it declined |
 | A refresh declined, with a reason | Refresh will not fix that one | Report the reason once; industry asks again when the head or labels change, and every 10 minutes |
