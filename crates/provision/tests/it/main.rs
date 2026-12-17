@@ -3,6 +3,7 @@
 
 mod common;
 
+mod adapter;
 mod adopt;
 mod archive;
 mod backend;
