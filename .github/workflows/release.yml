@@ -227,7 +227,7 @@ jobs:
             # reads nothing.
             printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
               minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
-            minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: $word $TAG $name"
+            minisign -V -p deploy/minisign.pub -m "$f" | grep -Fqx "Trusted comment: $word $TAG $name"
           done
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
