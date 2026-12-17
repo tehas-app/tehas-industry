@@ -589,7 +589,7 @@ fn the_searched_backlog_is_held_to_no_setting() {
         assert!(item_parse("search", &rest).is_err(), "{args:?} must not parse");
     };
     refused(&["o/r", "--repo", "o/a", "words"]);
-    refused(&["o/r", "ghp_abcdefghijklmnopqrstuvwxyz"]);
+    refused(&["o/r", "sk-abcdefghijklmnopqrstuvwxyz"]);
 }
 
 #[test]
