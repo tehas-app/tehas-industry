@@ -29,7 +29,7 @@ is `-` say the time is not known, not a guess.
 
 Before you report a stop as a repeat, record the published head: `mw-mem act
 <pull> head <sha>` when the pass first sees the pull request, then compare it
-with the head read now (`gh pr view <n> --json headRefOid`). Read the last
+with the head read now (`industry-millwright change <n>`: `head=`). Read the last
 comment too: when a refresh ran between the two heads, or the owner answered
 a retry to the park, report one event and drop the ask the re-run
 overtook. Where neither read shows which happened, report the repeat and name

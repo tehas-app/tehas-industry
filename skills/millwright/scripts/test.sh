@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
-# loading, reserved issues, traits and the memory, with gh and ssh stubbed.
+# loading, reserved issues, traits and the memory, with industry-millwright,
+# industry-workshop and industry-mcp stubbed.
 # The factory verbs themselves are industry-millwright's, with Rust tests
 # (crates/millwright/tests/it/factory.rs), and so are all of the memory's verbs,
 # run through the mw-mem shim (crates/millwright/tests/it/mem.rs), the industry
@@ -348,20 +349,12 @@ check "stats count security items apart" 1 "$(grep -cE '^security items +1' <<<"
 check "stats count shipped tickets" 1 "$(grep -cE '^shipped +1' <<<"$st")"
 check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select security from triage where id = $t3")"
 
-# A stub gh that logs its arguments and answers lists from $GH_OPEN and
-# GraphQL from $GH_GRAPHQL, for the adapter's cases below. file-issue's cases
-# are Rust tests now: crates/millwright/tests/it/file_issue.rs.
+# A bin folder first on PATH: the cases below write their stubs of
+# industry-millwright, industry-workshop and industry-mcp there, so they come
+# before the real binary. file-issue's cases are Rust tests now:
+# crates/millwright/tests/it/file_issue.rs.
 mkdir -p "$tmp/bin"
-cat >"$tmp/bin/gh" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GH_LOG"
-case "$1 $2" in
-  "issue list") cat "$GH_OPEN" 2>/dev/null ;;
-  "api graphql") cat "$GH_GRAPHQL" 2>/dev/null ;;
-esac
-SH
-chmod +x "$tmp/bin/gh"
-export PATH="$tmp/bin:$PATH" GH_LOG=$tmp/gh.log GH_OPEN=$tmp/open
+export PATH="$tmp/bin:$PATH"
 
 # Settings from the industry's settings repository, then the local file.
 mkdir -p "$tmp/other" "$tmp/settings/s1"

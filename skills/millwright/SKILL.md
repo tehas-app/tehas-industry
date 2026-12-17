@@ -1,6 +1,6 @@
 ---
 name: millwright
-description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Also when a person asks why a factory starts nothing, why an issue is stuck or parked, or why a run stopped. Runs in any agent harness that has a shell, gh, jq, sqlite3, ssh and industry-millwright.
+description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Also when a person asks why a factory starts nothing, why an issue is stuck or parked, or why a run stopped. Runs in any agent harness that has a shell, jq, sqlite3, ssh and industry-millwright.
 ---
 
 # Millwright
@@ -106,11 +106,11 @@ bundled dumps started each shift more than half full (#302). So:
 - A command the merge guard held (its result begins `command held (not a
   merge)`) did not run. What it would have read is unknown: never empty,
   never clean, never a conflict. Read it again with a verb that names no
-  forge and no merge word, or as one plain `gh ... --json` read with no pipe, substitution, loop or body
+  forge and no merge word, or as one plain `industry-millwright change` or `issue` read with no pipe, substitution, loop or body
   from a file. Still held: say in the report what was not read, and act as on
   a read that failed.
-- Bound every read whose size you do not know: `gh` with `--json`, the fields
-  you need and a `--limit`; `factory history <issue>`, not every run;
+- Bound every read whose size you do not know: `industry-millwright list`, or
+  one item by its number; `factory history <issue>`, not every run;
   `tail -n 40` on a log; a section of a file, not the file. `factory status`
   prints short lines: ask `factory status --json` only for a field they leave
   out, and through `jq` to that field.
@@ -174,7 +174,7 @@ For each factory:
    (see "Holds on the line").
 3. **Close the loop on old cases.** `mw-mem case open` (the newest 20,
    `--all` for every one). For each, see what became of the issue: only a
-   pull request `gh pr view <n> --json state,mergedAt` says merged is
+   pull request that `industry-millwright change <n>` says `state=merged` is
    `shipped`; an open
    one is still in review, so its case stays open. A new stop is
    `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
@@ -266,7 +266,7 @@ pass `security` as the last word of `file-issue new`.
   release part), or as the processed ticket of a backlog item triage
   decided (`millwright-triage`, phase 2, or a row the owner's rules leave to
   the millwright), filed as written and linked from the item. Never
-  `gh issue create` in a component's repository otherwise, and never
+  `industry-millwright open` in a component's repository otherwise, and never
   comment a finding there: triage decides what a component's tracker sees.
 - Search before filing; the issue may exist.
 
