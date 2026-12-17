@@ -44,6 +44,7 @@ use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
 use provision::{
     Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
 };
+use provision::{cert_make, cert_pin, cert_probe, is_hex64, pin_of, shift_pins};
 use settings::view::{Named, Place};
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -1804,8 +1805,11 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
 // rows file whole and renamed, then the units and their drop-ins, one
 // reload, and only then any start. A Unix socket and its peer, the
 // gateway's name and port, and the rules of a pin's renewal are taken
-// from the machine's rows file and its own rules, never re-invented: the
-// laws at the bottom of this file read both sides and refuse drift.
+// from the machine's rows file, and the certificate making, the pin
+// shape and the one run shift are provision's one copy, which the
+// machine calls too: nothing is re-invented here. The laws at the
+// bottom of this file read the container's unit and drop-in against
+// the machine's own files and refuse drift.
 //
 // The container's copy of the rows says its rows alone: the credential
 // host, the also list and the factories belong to the machine's file and
@@ -1829,9 +1833,6 @@ const ADAPTER_LIB: &str = "/usr/local/lib/industry";
 /// credentials and the four protections the unit asks for; a law at the
 /// bottom holds the two names in that order.
 const ADAPTER_DROPIN_NAME: &str = "zzzz-adapter.conf";
-/// A certificate made here lasts ten years and is renewed when fewer than
-/// four hundred days are left, as the machine's own host code counts it.
-const RENEW_AFTER_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// The container's own copy of the unit: the same lines as the machine's,
 /// named from [`crate`]'s tree, a law below refuses any drift between them.
 const ADAPTER_TEMPLATE: &str = include_str!("../../../deploy/workshop/industry-adapter@.service");
@@ -1880,58 +1881,6 @@ fn is_row_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Sixty-four lower case hex digits: what a pin is.
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// The shift of pins across a renewal: the new pin first, and the old one
-/// kept for exactly one run after it. The machine's own host code keeps the
-/// same rule; this copy stands the container's file, whose pins no other
-/// hand writes.
-fn shift_pins(have: &[String], now: &str) -> Vec<String> {
-    if have.first().is_some_and(|p| p == now) {
-        return vec![now.to_owned()];
-    }
-    let mut out = vec![now.to_owned()];
-    out.extend(have.iter().cloned());
-    out
-}
-
-/// The pin from what `openssl dgst -sha256` printed: its last word, and
-/// none when the answer is not a pin.
-fn pin_of(said: &str) -> Option<String> {
-    let hex = said.rsplit([' ', '=']).next().unwrap_or("").trim();
-    is_hex64(hex).then(|| hex.to_owned())
-}
-
-/// The question a certificate still has its ten years' worth of days left.
-fn cert_probe(cert: &str, key: &str) -> String {
-    format!(
-        "test -f {cert} && test -f {key} && openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in {cert}"
-    )
-}
-
-/// The documented one-liner, the making and the modes in one line so a
-/// half pair never stands: the certificate world readable, the key the
-/// owner's alone, as on the machine.
-fn cert_make(cert: &str, key: &str, cn: &str) -> String {
-    format!(
-        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
-         -subj /CN={cn} -out {cert} -keyout {key} \
-         && chmod 0644 {cert} && chmod 0600 {key}"
-    )
-}
-
-/// The question that prints the certificate's pin.
-fn cert_pin(cert: &str) -> String {
-    format!(
-        "openssl x509 -pubkey -noout -in {cert} | openssl pkey -pubin -outform der | openssl dgst -sha256"
-    )
 }
 
 /// The tag the release pins the adapter's files at, whose folder on the
@@ -2281,7 +2230,7 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
             unless(
                 exec(
                     "make the adapter host's certificate",
-                    &["sh", "-c", &cert_make(&cert, &key, id)],
+                    &["sh", "-c", &cert_make(&cert, &key, id, "0600", None)],
                 )?,
                 ON,
                 root(&["sh", "-c", &cert_probe(&cert, &key)])?,
@@ -2516,50 +2465,6 @@ mod tests {
         );
     }
 
-    /// The certificate's three commands are the machine's own words: the
-    /// probe with its checkend, the making with its curve, its days and
-    /// its two modes, and the pin pipeline. The machine's own source is
-    /// read here as well, so a drift on either side is refused at this law.
-    #[test]
-    fn the_certificates_use_the_machines_one_liner() {
-        let probe = cert_probe("c.pem", "k.pem");
-        assert_eq!(
-            probe,
-            "test -f c.pem && test -f k.pem && openssl x509 -checkend 34560000 -noout -in c.pem",
-            "the container's probe is the machine's probe with its seconds"
-        );
-        let make = cert_make("c.pem", "k.pem", "ab12cd34");
-        assert_eq!(
-            make,
-            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
-             -subj /CN=ab12cd34 -out c.pem -keyout k.pem \
-             && chmod 0644 c.pem && chmod 0600 k.pem",
-            "the container's making is the machine's one line, so a half pair never stands"
-        );
-        let pin = cert_pin("c.pem");
-        assert_eq!(
-            pin,
-            "openssl x509 -pubkey -noout -in c.pem | openssl pkey -pubin -outform der | openssl dgst -sha256",
-            "the container's pin question is the machine's pipeline"
-        );
-        let machine = include_str!("../../../crates/industry-host/src/adapter.rs");
-        for part in [
-            "openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in",
-            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650",
-            "&& chmod 0644",
-            "chmod {key_mode}",
-            "\"0600\", None",
-            "openssl x509 -pubkey -noout -in",
-            "openssl pkey -pubin -outform der",
-            "openssl dgst -sha256",
-        ] {
-            assert!(
-                machine.contains(part),
-                "the machine rule no longer says {part}"
-            );
-        }
-    }
-
     /// The drop-in says the unit's own credentials and the four
     /// protections, nothing more and nothing less, and says the six the
     /// machine's own drop-in says: a line the unit does not say, or a
@@ -2701,32 +2606,6 @@ mod tests {
             reads_back(r#"{"api":1,"rows":[]}"#).is_err(),
             "no listener is refused"
         );
-    }
-
-    /// A pin is sixty-four lower case hex digits, and the shift across a
-    /// renewal keeps the old pin for exactly one run, the machine's rule.
-    #[test]
-    fn pins_are_pins_and_they_shift_by_keeping_the_old_one_run() {
-        let a = "a".repeat(64);
-        let b = "b".repeat(64);
-        assert!(is_hex64(&a));
-        assert!(!is_hex64(&a.to_uppercase()));
-        assert!(!is_hex64(&a[..63]));
-        assert!(!is_hex64(&format!("{a}0")));
-        assert_eq!(
-            pin_of(&format!("SHA256(stdin)= {a}")).as_deref(),
-            Some(a.as_str())
-        );
-        assert_eq!(pin_of(&a).as_deref(), Some(a.as_str()));
-        assert_eq!(pin_of(""), None);
-        assert_eq!(pin_of("not a pin"), None);
-        assert_eq!(shift_pins(&[], &a), vec![a.clone()]);
-        assert_eq!(shift_pins(std::slice::from_ref(&a), &a), vec![a.clone()]);
-        assert_eq!(
-            shift_pins(std::slice::from_ref(&a), &b),
-            vec![b.clone(), a.clone()]
-        );
-        assert_eq!(shift_pins(&[b.clone(), a.clone()], &b), vec![b.clone()]);
     }
 
     /// A put names a row's unit by its id alone: not its drop-in, not

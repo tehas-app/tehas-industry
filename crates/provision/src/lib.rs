@@ -20,7 +20,12 @@
 //! and the system units named there), the GitHub reads of an install
 //! ([`github`]) and the disk guard ([`disk`]). The others are
 //! crate-private, the factory API's backend over Incus with them, and
-//! every item a reader names from them has a name here at the root. Where
+//! every item a reader names from them has a name here at the root.
+//! Among them the adapter rules (`adapter`: the certificate making and
+//! renewal, the pin shape and the one run shift, and the rules a rows
+//! file must pass before it goes into place), the machine's own, which
+//! its adapter hosts in industry-host and the workshop container's in
+//! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
 //! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
@@ -35,6 +40,7 @@ pub mod github;
 pub mod layout;
 pub mod lifecycle;
 
+mod adapter;
 mod adopt;
 mod analytics;
 mod archive;
@@ -46,6 +52,10 @@ mod incus;
 mod journal;
 mod machines;
 
+pub use adapter::{
+    ADAPTER_PIN, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_pin, cert_probe,
+    ensure_cert, is_hex64, parse_pin, parse_rows, pin_of, render_rows, shift_pins, spki,
+};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
