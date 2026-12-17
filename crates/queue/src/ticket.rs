@@ -4,8 +4,10 @@
 //! Pure (AGENTS.md rule 4): the caller reads the marks, the hold markers
 //! and the blockers from GitHub, and applies the labels, the comment and
 //! the markers a [`Step`] names, as the person who acted. The rules read
-//! tehas-ports' `Mark` and `Marker`; how GitHub spells each is the
-//! adapter's words table. tehas reads the same marks, so nothing here may
+//! tehas-ports' `Mark` and `Marker`; how GitHub spells each is [`mark_of`]
+//! and [`label_of`], beside the consts, held to the vendored table by the
+//! same law as the adapter's words table. tehas reads the same marks, so
+//! nothing here may
 //! give one of its marks a meaning tehas does not. The labels industry owns
 //! are named here beside tehas's: [`INDUSTRY_OM`], [`FROM_MILLWRIGHT`],
 //! [`UNTRIAGED`], [`SECURITY`], [`BUG`] and [`URGENT`], with [`om`],
@@ -21,7 +23,7 @@ pub use industry::{
 pub use label::{
     AWAITING_MERGE, BLOCKED, CLASSIC, CYCLE, EPIC, ESCALATED, FINISH, FLOWS, IMPROVEMENT, LEAN,
     NEEDS_PERSON, PAUSE, PHASE, PLAN, PLANNING, PRODUCTION, QUESTION, READY, REFINE, REFINED,
-    REFRESHING, REPLACED, RUNNING, SHIPPED, filled, filled_len, phase, starts,
+    REFRESHING, REPLACED, RUNNING, SHIPPED, filled, filled_len, label_of, mark_of, phase, starts,
 };
 
 /// tehas's labels as GitHub spells them, each named once: the words
@@ -30,7 +32,7 @@ pub use label::{
 /// read. The adapter's words table, built from tehas's vendored table, maps
 /// a label to its mark, and its tests hold each const here to that table.
 mod label {
-    use tehas_ports::{Act, Mark, State};
+    use tehas_ports::{Act, Choice, Mark, MarkName, State};
 
     pub const READY: &str = "tehas:ready";
     pub const RUNNING: &str = "tehas:running";
@@ -93,6 +95,61 @@ mod label {
         FINISH,
         IMPROVEMENT,
     );
+
+    /// Each label const beside its mark: the pairs tehas's vendored table
+    /// holds, the adapter's words table built from it, and its law
+    /// (`the_queues_labels_are_the_adapters_words`) holds each const here
+    /// to that table. `PAUSE` is no pair: rc.1 stopped creating the pause
+    /// label, the table has no row for it, so its name reads as a project's
+    /// own mark and its mark has no label, as the adapter reads them.
+    const MARKED: [(&str, Mark); 19] = [
+        (READY, Mark::Act(Act::Approve)),
+        (RUNNING, Mark::State(State::Running)),
+        (AWAITING_MERGE, Mark::State(State::AwaitingMerge)),
+        (SHIPPED, Mark::State(State::Shipped)),
+        (NEEDS_PERSON, Mark::State(State::NeedsPerson)),
+        (QUESTION, Mark::State(State::Question)),
+        (PLAN, Mark::Act(Act::Plan)),
+        (REFINE, Mark::Act(Act::Refine)),
+        (PLANNING, Mark::State(State::Planning)),
+        (REPLACED, Mark::State(State::Replaced)),
+        (REFINED, Mark::State(State::Refined)),
+        (ESCALATED, Mark::State(State::Escalated)),
+        (LEAN, Mark::Choice(Choice::Lean)),
+        (CLASSIC, Mark::Choice(Choice::Classic)),
+        (BLOCKED, Mark::Act(Act::Block)),
+        (REFRESHING, Mark::State(State::Refreshing)),
+        (EPIC, Mark::Epic),
+        (FINISH, Mark::Act(Act::Finish)),
+        (IMPROVEMENT, Mark::State(State::Proposal)),
+    ];
+
+    /// The mark a label is: a const's, whatever the ASCII case of its name,
+    /// as the table matches one; a project's own mark by its name for any
+    /// other name the ports can carry; and `Mark::Unknown`, which
+    /// authorises nothing, for a name no mark can have.
+    pub fn mark_of(label: &str) -> Mark {
+        MARKED
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(label))
+            .map(|(_, mark)| mark.clone())
+            .or_else(|| MarkName::new(label).ok().map(Mark::Project))
+            .unwrap_or(Mark::Unknown)
+    }
+
+    /// The label a mark is on GitHub: a project's own mark by its name, a
+    /// const for its mark, and `""` for a mark no label is, which is never
+    /// written.
+    pub fn label_of(mark: &Mark) -> String {
+        match mark {
+            Mark::Project(name) => name.as_str().to_owned(),
+            _ => MARKED
+                .iter()
+                .find(|(_, m)| *m == *mark)
+                .map(|(name, _)| (*name).to_owned())
+                .unwrap_or_default(),
+        }
+    }
 
     /// The flows the dispatcher keeps a blocked issue (`Act::Block`) out of
     /// its ready list for. A lone block starts once its blockers close, as
