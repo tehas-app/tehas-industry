@@ -78,6 +78,64 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
         .map(|m| m.factories.keys().cloned().collect())
 }
 
+/// The adapter hosts, as `init` stands them up: the pinned program, the
+/// users, the certificates, the rows file and the units, then systemd's
+/// word on each row after it has read the units. A row that fails is said
+/// and does not stop the others; the run then stops with the failures, so
+/// it exits 1 with the other rows left standing. True when anything
+/// changed.
+fn adapter_plan<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    settings_url: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<crate::adapter::Sync, Stop> {
+    let repo = crate::adapter::settings_repo(settings_url).map_err(Stop::Settings)?;
+    let named = settings::view::Named {
+        settings: &repo,
+        backlog: None,
+        components: &[],
+    };
+    // Rows that do not read are the settings' own fault, answered with 78
+    // like every other settings error; a row that fails to stand is 1.
+    settings::view::rows(s, settings::view::Place::Host, &named).map_err(Stop::Settings)?;
+    crate::adapter::sync(r, l, s, &named, None, say).map_err(Stop::Failed)
+}
+
+/// systemd's word on each row, after it has read the units. A row that
+/// fails is said and does not stop the others; the run then stops with the
+/// failures, so it exits 1 with the other rows left standing.
+fn adapter_speak<R: Runner>(
+    r: &R,
+    out: &mut crate::adapter::Sync,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    crate::adapter::sync_start(r, out, say);
+    for f in &out.failures {
+        say(f);
+    }
+    if !out.failures.is_empty() {
+        return Err(Stop::Failed(out.failures.join("\n")));
+    }
+    Ok(())
+}
+
+/// One `daemon-reload`, the words systemd reads the units with.
+fn reload(r: &impl Runner, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
+    let words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
+    run_steps(
+        r,
+        &[Step::new(
+            "systemd: read the units",
+            words[0],
+            strs(&words[1..]),
+        )],
+        say,
+    )
+    .map_err(Stop::Failed)
+}
+
 /// `init --units-only`: the units written from this program and the current
 /// settings, read by systemd only when one changed. After every pull, so a
 /// change to `[millwright] factories` reaches its unit's credential lines.
@@ -93,22 +151,17 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
-    let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
     take_away_left_behind(l, &listed, say);
+    // The adapter's units stand with the rest: the plan first, systemd's
+    // word only after it has read the units, once for both parts.
+    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, say)?;
+    changed |= hosts.changed;
     if changed {
-        let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
-        run_steps(
-            r,
-            &[Step::new(
-                "systemd: read the units",
-                reload[0],
-                strs(&reload[1..]),
-            )],
-            say,
-        )
-        .map_err(Stop::Failed)?;
+        reload(r, say)?;
     }
+    adapter_speak(r, &mut hosts, say)?;
     Ok(changed)
 }
 
@@ -212,6 +265,13 @@ pub fn run<R: HostRunner, P: Prompt>(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",
         );
     }
+
+    // The adapter hosts stand before the check opens their sockets.
+    let mut hosts = adapter_plan(r, l, s, &a.settings_url, say)?;
+    if hosts.changed {
+        reload(r, say)?;
+    }
+    adapter_speak(r, &mut hosts, say)?;
 
     let stale = l.gateway_stale();
     let new_keys = stale.exists();

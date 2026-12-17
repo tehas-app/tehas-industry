@@ -32,7 +32,10 @@ pub use release::{
     signed_tehas_release_with_sum,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
-pub use units::{ENABLE, units};
+pub use units::{
+    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, adapter_dropin, adapter_unit,
+    adapter_unit_name, units,
+};
 
 use std::path::{Path, PathBuf};
 

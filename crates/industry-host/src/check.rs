@@ -217,6 +217,68 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
     }
 }
 
+/// The adapter hosts, as the check opens them: every row the rows file
+/// names answers on its socket, the credential host with them, and a
+/// factory of 2.2 or later that runs on the pair industry made has left
+/// its machine's copy of the App's key behind. No rows file says nothing:
+/// `init` has not stood the hosts up yet.
+fn adapter_hosts<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    failed: &mut Vec<String>,
+    say: &mut impl FnMut(&str),
+) {
+    let rows = match super::adapter::read_rows(l) {
+        Ok(Some(d)) => d,
+        Ok(None) => return,
+        Err(e) => {
+            failed.push(e);
+            return;
+        }
+    };
+    // A row that does not answer is said, not failed: the check names it
+    // and a person decides, as with millwright's last run in `init`.
+    let mut knock = |id: &str, who: &str| {
+        let at = super::adapter::sock_dir(l, id).join("console.sock");
+        if !super::adapter::answers(&at) {
+            say(&format!(
+                "the adapter host of {who} does not answer on {} (journalctl -u {})",
+                at.display(),
+                super::adapter::adapter_unit_name(id)
+            ));
+        }
+    };
+    for row in &rows.rows {
+        knock(&row.id, &row.repository);
+    }
+    knock(
+        settings::view::credential_row().as_str(),
+        "the credential host",
+    );
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    for (name, f) in &s.factories {
+        if !super::adapter::crosses_2_2(&f.tag) || f.app.is_some() || f.adapter_client_cert.is_some()
+        {
+            continue;
+        }
+        let path = provision::create::app_key_on_machine(user);
+        let Ok(guest) = GuestPath::new(&path) else {
+            continue;
+        };
+        let Ok(machine) = MachineName::new(name) else {
+            continue;
+        };
+        match r.machines().read(&Target::Factory(machine), &guest) {
+            Ok(Some(_)) => failed.push(format!(
+                "{name}: its machine still holds the App's key at {path}, which it no longer uses; the host reaches the gateway on the pair industry made (sudo industry factory upgrade {name})"
+            )),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{name}: the App's key on its machine cannot be read: {e}")),
+        }
+    }
+}
+
 /// Each factory machine whose limits or tehas.slice differ from its size,
 /// a line for each: what `doctor` adds to the check. A machine not made yet
 /// has nothing to differ, and a stopped one has no slice to read; both are
@@ -393,6 +455,7 @@ fn check<R: HostRunner>(
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
     }
     developers(r, l, s, names.is_some(), say);
+    adapter_hosts(r, l, s, &mut failed, say);
     if failed.is_empty() {
         say("the check passed");
         Ok(())

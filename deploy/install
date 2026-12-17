@@ -92,6 +92,14 @@ done
 for p in $PROGRAMS; do
   install -m 0755 "$dir/x/$p" "/usr/local/bin/$p"
 done
+# The adapter host's files: the one uncompressed tar, and the same members
+# beside it. The x86_64 release carries them; a pack built without a
+# factory tarball does not, and then a host gets them from no pack.
+if [ -f "$dir/x/industry-adapter-files" ]; then
+  install -m 0644 "$dir/x/industry-adapter-files" /usr/local/bin/industry-adapter-files
+elif [ "$arch" = x86_64 ]; then
+  die "$name has no industry-adapter-files"
+fi
 # Replaced, not merged, so a skill or file the release dropped does not stay.
 install -d -m 0755 "$(dirname "$SKILLS")"
 rm -rf "$SKILLS"
