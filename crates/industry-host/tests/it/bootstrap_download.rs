@@ -3,15 +3,13 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use industry_host::download;
 use provision::Output;
 use provision::create::Runner;
-use provision::github::Reach;
 use provision::layout::files;
-use tehas_ports::Site;
 
 use crate::sums::sum_line;
 
@@ -70,10 +68,6 @@ impl Runner for Laptop {
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.ask(program, args)
-    }
-
-    fn code_host_site(&self, repo: &str, _: Reach) -> Result<Arc<dyn Site>, String> {
-        panic!("no code host is asked for a release: {repo}")
     }
 
     fn downloads_root(&self) -> String {
