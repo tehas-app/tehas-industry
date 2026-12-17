@@ -4352,7 +4352,10 @@ fn the_installer_picks_the_shape_by_the_rule_of_the_tag() {
         + install[begin..]
             .find("# rule-of-the-tag end")
             .expect("the end of the rule-of-the-tag list in deploy/install");
-    let esac = end + install[end..].find("esac").expect("the esac of the shape case");
+    let esac = end
+        + install[end..]
+            .find("esac")
+            .expect("the esac of the shape case");
     let statement = &install[statement_at..esac + "esac".len()];
     let script = format!("set -eu\nversion=$1\nshape=\n{statement}\nprintf '%s\\n' \"$shape\"\n");
     for tag in [
@@ -4581,7 +4584,10 @@ fn the_list_guard_refuses_anything_but_plain_entries_under_the_one_top() {
     let stray = dir.join("stray.tar.gz");
     pack(&stray, &[top, "stray dir"]);
     let (rc, out, _err) = run_guard("stray", &stray);
-    assert_eq!(rc, 1, "the guard let a member outside the top folder through");
+    assert_eq!(
+        rc, 1,
+        "the guard let a member outside the top folder through"
+    );
     assert!(
         out.contains("an entry outside the top folder: stray dir/"),
         "{out}"
@@ -4618,8 +4624,11 @@ fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        std::fs::set_permissions(src.join("adapter/dist"), std::fs::Permissions::from_mode(0o777))
-            .unwrap();
+        std::fs::set_permissions(
+            src.join("adapter/dist"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
     }
     let holds = |adapter: &Path| -> Vec<String> {
         std::fs::read_dir(adapter)
@@ -4664,7 +4673,11 @@ fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
     use std::os::unix::fs::PermissionsExt;
     let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode_of(&standing), 0o755, "the adapter folder's mode");
-    assert_eq!(mode_of(&standing.join("dist")), 0o755, "a kept folder's mode");
+    assert_eq!(
+        mode_of(&standing.join("dist")),
+        0o755,
+        "a kept folder's mode"
+    );
     assert_eq!(
         mode_of(&standing.join("tehas-adapter")),
         0o644,
@@ -4726,7 +4739,10 @@ fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
             "x86_64",
         ],
     );
-    assert_eq!(rc, 1, "an x86_64 package without an adapter folder installed");
+    assert_eq!(
+        rc, 1,
+        "an x86_64 package without an adapter folder installed"
+    );
     assert!(err.contains(&format!("has no {top}/adapter")), "{err}");
     let (rc, _out, err) = run_sh(
         &harness,
