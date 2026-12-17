@@ -4104,7 +4104,13 @@ fn signed_as(comment: &str, tag: &str) -> (Vec<u8>, String, String) {
 
 #[test]
 fn a_tag_from_first_new_has_the_new_package_and_an_older_one_the_old() {
-    for tag in ["v0.1.0", "v2.0.0-rc.1", "v2.1.0", "v2.2.0-alpha.1", "v2.2.0-alpha.4"] {
+    for tag in [
+        "v0.1.0",
+        "v2.0.0-rc.1",
+        "v2.1.0",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.4",
+    ] {
         assert_eq!(tarball(tag, "x86_64"), old_file(tag, "x86_64"), "{tag}");
         let t = old_file(tag, "aarch64");
         assert_eq!(
@@ -4113,7 +4119,14 @@ fn a_tag_from_first_new_has_the_new_package_and_an_older_one_the_old() {
             "{tag}"
         );
     }
-    for tag in ["v2.2.0-alpha.5", "v2.2.0-beta.1", "v2.2.0-rc.9", "v2.2.0", "v2.3.1", "v9.9.9"] {
+    for tag in [
+        "v2.2.0-alpha.5",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.9",
+        "v2.2.0",
+        "v2.3.1",
+        "v9.9.9",
+    ] {
         let t = new_file(tag, "x86_64");
         assert_eq!(tarball(tag, "x86_64"), t, "{tag}");
         assert_eq!(
@@ -4203,10 +4216,9 @@ fn a_missing_file_never_tries_the_other_name() {
 /// tag (design record DS10, section 3.1).
 #[test]
 fn the_installer_holds_the_shape_list_to_the_rule() {
-    let install = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"),
-    )
-    .unwrap();
+    let install =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"))
+            .unwrap();
     let body = install
         .split_once("# rule-of-the-tag begin")
         .expect("the rule of the tag in deploy/install")
