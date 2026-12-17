@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The workshop's log says at most five of the views an annex's view list leaves out, a line each, and the count of the rest in one more line, and says an annex's left-out views no more than once in ten minutes. Before, every left-out view had a line of its own, said again whenever the set changed, so one faulty list read every 30 s could write gigabytes a day. Adopter action: none (tehas-app/tehas-industry#2862).
+
 ## v2.1.2 (2026-12-17)
 
 These versions belong together: industry v2.1.2, tehas v2.1.2 and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0: tehas v2.1.2 changes none of its API or kit files, so a factory may run either release.
