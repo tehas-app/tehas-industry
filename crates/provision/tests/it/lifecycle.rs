@@ -4070,10 +4070,8 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         "the instance beside the key names that App: {}",
         u.envs[0]
     );
-    let other = String::from_utf8_lossy(include_bytes!(
-        "../../fixtures/test-app-key.pem"
-    ))
-    .to_string();
+    let other =
+        String::from_utf8_lossy(include_bytes!("../../fixtures/test-app-key.pem")).to_string();
     let other_b64 = key_b64();
     for (to, bytes) in &u.pushed {
         let text = String::from_utf8_lossy(bytes);

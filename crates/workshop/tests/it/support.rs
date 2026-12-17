@@ -71,8 +71,7 @@ pub fn frame_path(origin: &str, challenge: &str) -> String {
 /// app-key secret reads.
 pub fn app_key_pem() -> String {
     std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/test-app-key.pem"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/test-app-key.pem"),
     )
     .unwrap()
 }
