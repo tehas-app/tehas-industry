@@ -125,7 +125,9 @@ pub struct Pin {
 }
 
 fn is_hex64(h: &str) -> bool {
-    h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    h.len() == 64
+        && h.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The pin's text, read back: a `tag`, a `release` line, one `file` line
@@ -143,10 +145,17 @@ pub fn parse_pin(text: &str) -> Result<Pin, String> {
             (Some("tag"), Some(t), None, None) => tag = Some(t.to_owned()),
             (Some("release"), Some(h), Some(_name), None) if is_hex64(h) => {}
             (Some("file"), Some(h), Some(p), None) if is_hex64(h) && p.starts_with("libexec/") => {
-                files.insert(p.strip_prefix("libexec/").unwrap_or(p).to_owned(), h.to_owned());
+                files.insert(
+                    p.strip_prefix("libexec/").unwrap_or(p).to_owned(),
+                    h.to_owned(),
+                );
             }
             (Some("shapes"), Some(h), None, None) if is_hex64(h) => {}
-            _ => return Err(format!("the adapter pin has a line it cannot read: {line:?}")),
+            _ => {
+                return Err(format!(
+                    "the adapter pin has a line it cannot read: {line:?}"
+                ));
+            }
         }
     }
     let tag = tag.ok_or("the adapter pin names no tag")?;
@@ -261,13 +270,13 @@ pub fn place_program(
         }
         std::fs::set_permissions(
             &at,
-            std::os::unix::fs::PermissionsExt::from_mode(if member.ends_with(".wasm")
-                || member.ends_with(".json")
-            {
-                0o644
-            } else {
-                0o755
-            }),
+            std::os::unix::fs::PermissionsExt::from_mode(
+                if member.ends_with(".wasm") || member.ends_with(".json") {
+                    0o644
+                } else {
+                    0o755
+                },
+            ),
         )
         .map_err(|e| format!("{}: {e}", at.display()))?;
     }
@@ -278,7 +287,10 @@ pub fn place_program(
         std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     std::fs::rename(&fresh, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    say(&format!("{}: the pinned adapter program, hashed where it runs", dir.display()));
+    say(&format!(
+        "{}: the pinned adapter program, hashed where it runs",
+        dir.display()
+    ));
     Ok(true)
 }
 
@@ -309,7 +321,9 @@ fn check_members(members: &BTreeMap<String, Vec<u8>>, pin: &Pin) -> Result<(), S
     }
     for (member, bytes) in members {
         if !pin.files.contains_key(member) {
-            return Err(format!("the adapter source has {member}, which the pin does not name"));
+            return Err(format!(
+                "the adapter source has {member}, which the pin does not name"
+            ));
         }
         if sha256_hex(bytes) != pin.files[member] {
             return Err(format!("{member}: its hash is not the pin's"));
@@ -354,13 +368,14 @@ fn untar_plain(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
                 if !clean {
                     return Err(format!("the adapter tar holds the path {name:?}"));
                 }
-                out.insert(
-                    name,
-                    bytes[at + 512..data_end].to_vec(),
-                );
+                out.insert(name, bytes[at + 512..data_end].to_vec());
             }
             b'5' => {}
-            _ => return Err(format!("the adapter tar holds {name:?}, which is no plain file")),
+            _ => {
+                return Err(format!(
+                    "the adapter tar holds {name:?}, which is no plain file"
+                ));
+            }
         }
         at = data_end + pad as usize;
     }
@@ -371,7 +386,11 @@ fn untar_plain(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
 fn header_sum_holds(block: &[u8]) -> bool {
     let mut sum = 0u32;
     for (i, b) in block.iter().take(512).enumerate() {
-        sum += if (148..156).contains(&i) { b' ' as u32 } else { *b as u32 };
+        sum += if (148..156).contains(&i) {
+            b' ' as u32
+        } else {
+            *b as u32
+        };
     }
     let field = &block[148..156];
     let digits: Vec<u8> = field
@@ -460,7 +479,11 @@ pub fn ensure_cert(
         .ask("sh", &["-c".to_owned(), make])
         .map_err(|e| format!("{}: {e}", cert.display()))?;
     if !out.ok() {
-        return Err(format!("{}: the certificate did not make: {}", cert.display(), out.stderr));
+        return Err(format!(
+            "{}: the certificate did not make: {}",
+            cert.display(),
+            out.stderr
+        ));
     }
     Ok(true)
 }
@@ -487,7 +510,10 @@ pub fn spki(r: &impl Runner, cert: &Path) -> Result<Option<String>, String> {
     let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     let hex = said.rsplit([' ', '=']).next().unwrap_or("").to_owned();
     if !is_hex64(&hex) {
-        return Err(format!("{}: its pin is not sixty-four hex digits: {said:?}", cert.display()));
+        return Err(format!(
+            "{}: its pin is not sixty-four hex digits: {said:?}",
+            cert.display()
+        ));
     }
     Ok(Some(hex))
 }
@@ -587,10 +613,16 @@ pub fn render_rows(d: &RowsDoc) -> String {
 pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("rows.json: {e}"))?;
-        let obj = value
-        .as_object()
-        .ok_or("rows.json: not an object")?;
-    let known = ["api", "listener", "credential", "client", "also", "rows", "factories"];
+    let obj = value.as_object().ok_or("rows.json: not an object")?;
+    let known = [
+        "api",
+        "listener",
+        "credential",
+        "client",
+        "also",
+        "rows",
+        "factories",
+    ];
     for k in obj.keys() {
         if !known.contains(&k.as_str()) {
             return Err(format!("rows.json: unknown key {k:?}"));
@@ -599,27 +631,35 @@ pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
     if obj.get("api").and_then(|v| v.as_u64()) != Some(1) {
         return Err("rows.json: api is not 1".to_owned());
     }
-    let str_of = |o: &serde_json::Map<String, serde_json::Value>, k: &str| -> Result<String, String> {
-        o.get(k)
-            .and_then(|v| v.as_str())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("rows.json: {k:?} is no string"))
-    };
-    let hex_list = |o: &serde_json::Map<String, serde_json::Value>,
-                    k: &str|
-     -> Result<Vec<String>, String> {
-        let v = o.get(k).and_then(|v| v.as_array()).ok_or_else(|| format!("rows.json: {k:?} is no list"))?;
-        let mut out = Vec::new();
-        for e in v {
-            let s = e.as_str().ok_or_else(|| format!("rows.json: {k:?} holds no string"))?;
-            if !is_hex64(s) {
-                return Err(format!("rows.json: {k:?} holds {s:?}, no pin"));
+    let str_of =
+        |o: &serde_json::Map<String, serde_json::Value>, k: &str| -> Result<String, String> {
+            o.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("rows.json: {k:?} is no string"))
+        };
+    let hex_list =
+        |o: &serde_json::Map<String, serde_json::Value>, k: &str| -> Result<Vec<String>, String> {
+            let v = o
+                .get(k)
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| format!("rows.json: {k:?} is no list"))?;
+            let mut out = Vec::new();
+            for e in v {
+                let s = e
+                    .as_str()
+                    .ok_or_else(|| format!("rows.json: {k:?} holds no string"))?;
+                if !is_hex64(s) {
+                    return Err(format!("rows.json: {k:?} holds {s:?}, no pin"));
+                }
+                out.push(s.to_owned());
             }
-            out.push(s.to_owned());
-        }
-        Ok(out)
-    };
-    let listener_v = obj.get("listener").and_then(|v| v.as_object()).ok_or("rows.json: no listener")?;
+            Ok(out)
+        };
+    let listener_v = obj
+        .get("listener")
+        .and_then(|v| v.as_object())
+        .ok_or("rows.json: no listener")?;
     for k in listener_v.keys() {
         if !["name", "port", "addresses", "spki"].contains(&k.as_str()) {
             return Err(format!("rows.json: listener has unknown key {k:?}"));
@@ -638,13 +678,21 @@ pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
                 .and_then(|v| v.as_array())
                 .ok_or("rows.json: addresses is no list")?;
             v.iter()
-                .map(|e| e.as_str().map(str::to_owned).ok_or("rows.json: addresses holds no string".to_owned()))
+                .map(|e| {
+                    e.as_str()
+                        .map(str::to_owned)
+                        .ok_or("rows.json: addresses holds no string".to_owned())
+                })
                 .collect::<Result<_, _>>()?
         },
         spki: hex_list(listener_v, "spki")?,
     };
     let mut rows = Vec::new();
-    for e in obj.get("rows").and_then(|v| v.as_array()).ok_or("rows.json: rows is no list")? {
+    for e in obj
+        .get("rows")
+        .and_then(|v| v.as_array())
+        .ok_or("rows.json: rows is no list")?
+    {
         let o = e.as_object().ok_or("rows.json: a row is no object")?;
         for k in o.keys() {
             if !["id", "place", "repository", "spki"].contains(&k.as_str()) {
@@ -680,9 +728,16 @@ pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
         });
     }
     let also = {
-        let v = obj.get("also").and_then(|v| v.as_array()).ok_or("rows.json: also is no list")?;
+        let v = obj
+            .get("also")
+            .and_then(|v| v.as_array())
+            .ok_or("rows.json: also is no list")?;
         v.iter()
-            .map(|e| e.as_str().map(str::to_owned).ok_or("rows.json: also holds no string".to_owned()))
+            .map(|e| {
+                e.as_str()
+                    .map(str::to_owned)
+                    .ok_or("rows.json: also holds no string".to_owned())
+            })
             .collect::<Result<_, _>>()?
     };
     Ok(RowsDoc {
@@ -734,7 +789,11 @@ pub fn listener_of(s: &Settings) -> (String, u16, String) {
                 None => (name, LISTENER_PORT, g.listen.ip().to_string()),
             }
         }
-        None => (LISTENER_NAME.to_owned(), LISTENER_PORT, "127.0.0.1".to_owned()),
+        None => (
+            LISTENER_NAME.to_owned(),
+            LISTENER_PORT,
+            "127.0.0.1".to_owned(),
+        ),
     }
 }
 
@@ -764,11 +823,15 @@ pub fn settings_repo(url: &str) -> Result<String, String> {
     let cut = url.trim().trim_end_matches('/').trim_end_matches(".git");
     let parts: Vec<&str> = cut.rsplit(['/', ':']).take(2).collect();
     if parts.len() != 2 {
-        return Err(format!("{url:?} names no settings repository of owner/name"));
+        return Err(format!(
+            "{url:?} names no settings repository of owner/name"
+        ));
     }
     let name = format!("{}/{}", parts[1], parts[0]);
     if !queue::login::is_repo(&name) {
-        return Err(format!("{url:?} names no settings repository of owner/name"));
+        return Err(format!(
+            "{url:?} names no settings repository of owner/name"
+        ));
     }
     Ok(name)
 }
@@ -811,7 +874,10 @@ pub fn sync<R: Runner>(
     ids.push(cred.as_str().to_owned());
     for id in &ids {
         let user = format!("tehas-ad-{id}");
-        if !r.ask("id", std::slice::from_ref(&user)).is_ok_and(|o| o.ok()) {
+        if !r
+            .ask("id", std::slice::from_ref(&user))
+            .is_ok_and(|o| o.ok())
+        {
             let add = vec![
                 "--system".to_owned(),
                 "--no-create-home".to_owned(),
@@ -822,9 +888,7 @@ pub fn sync<R: Runner>(
                 "--user-group".to_owned(),
                 user.clone(),
             ];
-            let o = r
-                .ask("useradd", &add)
-                .map_err(|e| format!("{user}: {e}"))?;
+            let o = r.ask("useradd", &add).map_err(|e| format!("{user}: {e}"))?;
             if !o.ok() {
                 out.failures.push(format!("{user}: {}", o.stderr));
             }
@@ -868,7 +932,12 @@ pub fn sync<R: Runner>(
     let mut touch: BTreeMap<String, bool> = BTreeMap::new();
     let mut row_spki: BTreeMap<String, Vec<String>> = had
         .as_ref()
-        .map(|h| h.rows.iter().map(|x| (x.id.clone(), x.spki.clone())).collect())
+        .map(|h| {
+            h.rows
+                .iter()
+                .map(|x| (x.id.clone(), x.spki.clone()))
+                .collect()
+        })
         .unwrap_or_default();
     for row in &host_rows {
         let id = row.id.as_str();
@@ -947,7 +1016,12 @@ pub fn sync<R: Runner>(
         .collect();
     for gone in had
         .as_ref()
-        .map(|h| h.factories.iter().map(|f| f.factory.clone()).collect::<Vec<_>>())
+        .map(|h| {
+            h.factories
+                .iter()
+                .map(|f| f.factory.clone())
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default()
     {
         if !keep.contains(gone.as_str()) {
@@ -1006,11 +1080,8 @@ pub fn sync<R: Runner>(
         let line = format!("{}\n", instance_home(l, id).display());
         if std::fs::read_to_string(&record).ok().as_deref() != Some(&line) {
             std::fs::write(&record, &line).map_err(|e| format!("{}: {e}", record.display()))?;
-            std::fs::set_permissions(
-                &record,
-                std::os::unix::fs::PermissionsExt::from_mode(0o644),
-            )
-            .map_err(|e| format!("{}: {e}", record.display()))?;
+            std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                .map_err(|e| format!("{}: {e}", record.display()))?;
             out.changed = true;
         }
     }
@@ -1122,7 +1193,9 @@ pub fn sync<R: Runner>(
         let Some(rest) = name.strip_prefix("industry-adapter@") else {
             continue;
         };
-        let Some(id) = rest.strip_suffix(".service").or_else(|| rest.strip_suffix(".service.d"))
+        let Some(id) = rest
+            .strip_suffix(".service")
+            .or_else(|| rest.strip_suffix(".service.d"))
         else {
             continue;
         };
@@ -1152,13 +1225,14 @@ pub fn sync<R: Runner>(
             let probe = systemctl("is-enabled", &["--quiet"], &unit);
             r.ask(&probe[0], &probe[1..]).is_ok_and(|o| o.ok())
         };
-        let (verb, flags, what): (&str, &[&str], String) = if !enabled || fresh.iter().any(|f| f == id) {
-            ("enable", &["--now"], format!("enable and start {unit}"))
-        } else if placed || touch.get(id).is_some_and(|t| *t) {
-            ("try-restart", &[], format!("restart {unit}"))
-        } else {
-            continue;
-        };
+        let (verb, flags, what): (&str, &[&str], String) =
+            if !enabled || fresh.iter().any(|f| f == id) {
+                ("enable", &["--now"], format!("enable and start {unit}"))
+            } else if placed || touch.get(id).is_some_and(|t| *t) {
+                ("try-restart", &[], format!("restart {unit}"))
+            } else {
+                continue;
+            };
         out.actions.push((what, systemctl(verb, flags, &unit)));
     }
     let cred_unit = adapter_unit_name(cred.as_str());
@@ -1252,7 +1326,12 @@ pub fn openable_rows(l: &Layout) -> Vec<(String, PathBuf)> {
         .map(|d| {
             d.rows
                 .iter()
-                .map(|r| (r.repository.clone(), sock_dir(l, &r.id).join("console.sock")))
+                .map(|r| {
+                    (
+                        r.repository.clone(),
+                        sock_dir(l, &r.id).join("console.sock"),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()

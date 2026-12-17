@@ -258,7 +258,9 @@ fn adapter_hosts<R: HostRunner>(
     );
     let settings::Backend::Incus { user, .. } = &s.backend;
     for (name, f) in &s.factories {
-        if !super::adapter::crosses_2_2(&f.tag) || f.app.is_some() || f.adapter_client_cert.is_some()
+        if !super::adapter::crosses_2_2(&f.tag)
+            || f.app.is_some()
+            || f.adapter_client_cert.is_some()
         {
             continue;
         }

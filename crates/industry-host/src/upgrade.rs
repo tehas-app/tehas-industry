@@ -709,7 +709,10 @@ fn finish<R: HostRunner>(
             // has nothing left to do.
             let _ = r.ask(
                 "rm",
-                &["-f".to_owned(), path(&l.bin().join(crate::adapter::ADAPTER_FILES))],
+                &[
+                    "-f".to_owned(),
+                    path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
+                ],
             );
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));

@@ -307,10 +307,16 @@ mod adapter_hosts {
 
     /// The example's settings under a folder of their own, every factory at
     /// `tag`.
-    fn example(what: &str, tag: &str) -> (testing::TestDir, std::path::PathBuf, settings::Settings) {
+    fn example(
+        what: &str,
+        tag: &str,
+    ) -> (testing::TestDir, std::path::PathBuf, settings::Settings) {
         let d = testing::TestDir::new(what);
         let at = d.path().join("settings");
-        copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"), &at);
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &at,
+        );
         for f in std::fs::read_dir(at.join("factories")).unwrap() {
             let dir = f.unwrap().path();
             let toml = dir.join("factory.toml");
@@ -343,15 +349,29 @@ mod adapter_hosts {
     #[test]
     fn the_rows_hold_the_settings_and_what_the_caller_names() {
         let (_d, _at, s) = example("adapter-rows", "v2.2.0");
-        let host = settings::view::rows(&s, settings::view::Place::Host, &named("acme/settings")).unwrap();
+        let host =
+            settings::view::rows(&s, settings::view::Place::Host, &named("acme/settings")).unwrap();
         let repos: Vec<&str> = host.iter().map(|r| r.repository.as_str()).collect();
-        assert_eq!(repos, ["example-org/acme-web", "acme/settings"], "{repos:?}");
+        assert_eq!(
+            repos,
+            ["example-org/acme-web", "acme/settings"],
+            "{repos:?}"
+        );
         assert!(host.iter().all(|r| r.place == settings::view::Place::Host));
         let work =
-            settings::view::rows(&s, settings::view::Place::Workshop, &named("acme/settings")).unwrap();
+            settings::view::rows(&s, settings::view::Place::Workshop, &named("acme/settings"))
+                .unwrap();
         let repos: Vec<&str> = work.iter().map(|r| r.repository.as_str()).collect();
-        for want in ["acme/settings", "acme/backlog", "acme/components", "acme/parts"] {
-            assert!(repos.contains(&want), "{want} is no workshop row: {repos:?}");
+        for want in [
+            "acme/settings",
+            "acme/backlog",
+            "acme/components",
+            "acme/parts",
+        ] {
+            assert!(
+                repos.contains(&want),
+                "{want} is no workshop row: {repos:?}"
+            );
         }
         let mut ids: Vec<&str> = work.iter().map(|r| r.id.as_str()).collect();
         let before = ids.len();
@@ -373,7 +393,10 @@ mod adapter_hosts {
     /// repository; the credential host's is the same rule over its word.
     #[test]
     fn a_row_identifier_is_eight_hex_of_the_place_and_the_repository() {
-        assert_eq!(settings::view::row_id(settings::view::Place::Host, "Acme/Repo").as_str(), "e304cbd5");
+        assert_eq!(
+            settings::view::row_id(settings::view::Place::Host, "Acme/Repo").as_str(),
+            "e304cbd5"
+        );
         assert_eq!(
             settings::view::row_id(settings::view::Place::Workshop, "acme/repo").as_str(),
             "22caf8a9"
@@ -382,7 +405,9 @@ mod adapter_hosts {
         let id = settings::view::row_id(settings::view::Place::Host, "example-org/acme-web");
         assert_eq!(id.as_str().len(), 8, "{}", id.as_str());
         assert!(
-            id.as_str().bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            id.as_str()
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
             "{}",
             id.as_str()
         );
@@ -394,10 +419,17 @@ mod adapter_hosts {
     #[test]
     fn two_rows_that_share_an_identifier_are_refused() {
         let (_d, _at, s) = example("adapter-twins", "v2.2.0");
-        let e = settings::view::rows(&s, settings::view::Place::Host, &named("Example-Org/ACME-Web"))
-            .expect_err("acme-web and ACME-Web are one row's identifier");
+        let e = settings::view::rows(
+            &s,
+            settings::view::Place::Host,
+            &named("Example-Org/ACME-Web"),
+        )
+        .expect_err("acme-web and ACME-Web are one row's identifier");
         assert!(e.contains("identifier"), "{e}");
-        assert!(e.contains("example-org/acme-web") && e.contains("Example-Org/ACME-Web"), "{e}");
+        assert!(
+            e.contains("example-org/acme-web") && e.contains("Example-Org/ACME-Web"),
+            "{e}"
+        );
     }
 
     /// A repository name that is no `owner/name` never becomes a row.
@@ -424,27 +456,57 @@ mod adapter_hosts {
             said.push(s.to_owned())
         })
         .unwrap();
-        assert_eq!(h.count("sh -c openssl req -x509"), 1, "the pair was not made once");
-        assert!(said.iter().any(|s| s.contains("making a certificate")), "{said:?}");
+        assert_eq!(
+            h.count("sh -c openssl req -x509"),
+            1,
+            "the pair was not made once"
+        );
+        assert!(
+            said.iter().any(|s| s.contains("making a certificate")),
+            "{said:?}"
+        );
         // It stands with its days: the probe says yes, and nothing is made.
         h.answer("sh -c test -f", 0, "");
-        let renewed =
-            industry_host::adapter::ensure_cert(&h, &dir, "client", "acme", "0600", None, &mut |_| {})
-                .unwrap();
+        let renewed = industry_host::adapter::ensure_cert(
+            &h,
+            &dir,
+            "client",
+            "acme",
+            "0600",
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
         assert!(!renewed, "a certificate with its days was made again");
         assert_eq!(h.count("sh -c openssl req -x509"), 1);
         // Fewer than four hundred days left: the probe says no again, and
         // the pair is made anew.
         h.answer("sh -c test -f", 1, "");
-        let renewed =
-            industry_host::adapter::ensure_cert(&h, &dir, "client", "acme", "0600", None, &mut |_| {})
-                .unwrap();
+        let renewed = industry_host::adapter::ensure_cert(
+            &h,
+            &dir,
+            "client",
+            "acme",
+            "0600",
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
         assert!(renewed, "a certificate past its days was left to run out");
         assert_eq!(h.count("sh -c openssl req -x509"), 2);
         // The documented one-liner, a key of the caller's mode, and the
         // ten years the rows outlive.
-        let made = h.calls.borrow().clone().into_iter().find(|c| c.starts_with("sh -c openssl req")).unwrap();
-        assert!(made.contains("-newkey ec") && made.contains("ec_paramgen_curve:P-256"), "{made}");
+        let made = h
+            .calls
+            .borrow()
+            .clone()
+            .into_iter()
+            .find(|c| c.starts_with("sh -c openssl req"))
+            .unwrap();
+        assert!(
+            made.contains("-newkey ec") && made.contains("ec_paramgen_curve:P-256"),
+            "{made}"
+        );
         assert!(made.contains("-days 3650"), "{made}");
         assert!(made.contains("-subj /CN=acme"), "{made}");
     }
@@ -456,9 +518,18 @@ mod adapter_hosts {
     fn a_renewed_pin_keeps_the_old_one_for_one_run() {
         let old = "a".repeat(64);
         let new = "b".repeat(64);
-        assert_eq!(industry_host::adapter::shift_pins(&[], &new), [new.as_str()]);
-        assert_eq!(industry_host::adapter::shift_pins(std::slice::from_ref(&old), &new), [new.as_str(), old.as_str()]);
-        assert_eq!(industry_host::adapter::shift_pins(&[new.clone(), old], &new), [new.as_str()]);
+        assert_eq!(
+            industry_host::adapter::shift_pins(&[], &new),
+            [new.as_str()]
+        );
+        assert_eq!(
+            industry_host::adapter::shift_pins(std::slice::from_ref(&old), &new),
+            [new.as_str(), old.as_str()]
+        );
+        assert_eq!(
+            industry_host::adapter::shift_pins(&[new.clone(), old], &new),
+            [new.as_str()]
+        );
     }
 
     /// The rows file refuses a key it does not know, whole: a file that
@@ -487,8 +558,14 @@ mod adapter_hosts {
         assert_eq!(industry_host::adapter::parse_rows(&text).unwrap(), good);
         for bad in [
             text.replace("\"api\": 1", "\"api\": 1, \"secrets\": []"),
-            text.replace("\"repository\": \"acme/repo\"", "\"repository\": \"acme/repo\", \"token\": \"x\""),
-            text.replace("\"name\": \"adapter.industry.internal\"", "\"name\": \"adapter.industry.internal\", \"ca\": \"x\""),
+            text.replace(
+                "\"repository\": \"acme/repo\"",
+                "\"repository\": \"acme/repo\", \"token\": \"x\"",
+            ),
+            text.replace(
+                "\"name\": \"adapter.industry.internal\"",
+                "\"name\": \"adapter.industry.internal\", \"ca\": \"x\"",
+            ),
             text.replace("\"spki\": [\n", "\"keys\": [\"x\"],\n      \"spki\": [\n"),
         ] {
             assert!(
@@ -507,7 +584,10 @@ mod adapter_hosts {
         let at = industry_host::adapter::rows_file(&l);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, "{\"api\": 1, \"surprise\": true}").unwrap();
-        assert!(industry_host::adapter::read_rows(&l).is_err(), "a file with an unknown key read");
+        assert!(
+            industry_host::adapter::read_rows(&l).is_err(),
+            "a file with an unknown key read"
+        );
     }
 
     /// `init` stands the hosts in the recorded order: the program's folder,
@@ -547,7 +627,10 @@ mod adapter_hosts {
         let user = at_call("useradd");
         let cert = at_call("sh -c openssl req");
         assert!(user < cert, "a certificate was made before the users");
-        assert!(industry_host::adapter::rows_file(&l).is_file(), "no rows file");
+        assert!(
+            industry_host::adapter::rows_file(&l).is_file(),
+            "no rows file"
+        );
         let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
         assert_eq!(doc.rows.len(), 2, "{:?}", doc.rows);
         assert_eq!(doc.credential, settings::view::credential_row().as_str());
@@ -556,13 +639,18 @@ mod adapter_hosts {
         assert_eq!(h.count("useradd --system"), doc.rows.len() + 1);
         for row in &doc.rows {
             assert!(
-                l.units().join(industry_host::adapter::adapter_unit_name(&row.id)).is_file(),
+                l.units()
+                    .join(industry_host::adapter::adapter_unit_name(&row.id))
+                    .is_file(),
                 "no unit for {}",
                 row.repository
             );
             assert!(
                 l.units()
-                    .join(format!("{}.d", industry_host::adapter::adapter_unit_name(&row.id)))
+                    .join(format!(
+                        "{}.d",
+                        industry_host::adapter::adapter_unit_name(&row.id)
+                    ))
                     .is_dir(),
                 "no drop-in for {}",
                 row.repository
@@ -576,8 +664,10 @@ mod adapter_hosts {
             .map(|(_, c)| c.join(" "))
             .collect();
         assert!(
-            said.iter().all(|c| c.starts_with("systemctl enable --now industry-adapter@")
-                || c.starts_with("systemctl try-restart industry-adapter@")),
+            said.iter().all(
+                |c| c.starts_with("systemctl enable --now industry-adapter@")
+                    || c.starts_with("systemctl try-restart industry-adapter@")
+            ),
             "systemd was asked to do something else: {said:?}"
         );
     }
@@ -601,9 +691,16 @@ mod adapter_hosts {
         h.answer("sh -c test -f", 1, "");
         h.answer("systemctl is-enabled", 1, "");
         industry_host::init::units_only(&h, &l, &mut |_| {}).unwrap();
-        assert_eq!(h.count("systemctl daemon-reload"), 1, "systemd read the units twice");
+        assert_eq!(
+            h.count("systemctl daemon-reload"),
+            1,
+            "systemd read the units twice"
+        );
         let calls: Vec<String> = h.calls.borrow().clone();
-        let reload_at = calls.iter().position(|c| c == "systemctl daemon-reload").unwrap();
+        let reload_at = calls
+            .iter()
+            .position(|c| c == "systemctl daemon-reload")
+            .unwrap();
         let enable_at = calls
             .iter()
             .position(|c| c.starts_with("systemctl enable --now industry-adapter@"))
@@ -638,7 +735,10 @@ mod adapter_hosts {
         let failing = hosts
             .actions
             .iter()
-            .find(|(_, c)| c.join(" ").starts_with("systemctl enable --now industry-adapter@"))
+            .find(|(_, c)| {
+                c.join(" ")
+                    .starts_with("systemctl enable --now industry-adapter@")
+            })
             .unwrap()
             .1
             .join(" ");
@@ -646,7 +746,11 @@ mod adapter_hosts {
         let started = hosts.actions.len();
         industry_host::adapter::sync_start(&h, &mut hosts, &mut |_| {});
         assert_eq!(hosts.failures.len(), 1, "{:?}", hosts.failures);
-        assert!(hosts.failures[0].contains("industry-adapter@"), "{:?}", hosts.failures);
+        assert!(
+            hosts.failures[0].contains("industry-adapter@"),
+            "{:?}",
+            hosts.failures
+        );
         let calls: Vec<String> = h.calls.borrow().clone();
         let said = calls
             .iter()
@@ -687,10 +791,18 @@ mod adapter_hosts {
         ] {
             assert!(text.contains(want), "the unit does not say {want}:\n{text}");
         }
-        assert!(!text.contains("@REPO@") && !text.contains("@ID@"), "a mark was left:\n{text}");
+        assert!(
+            !text.contains("@REPO@") && !text.contains("@ID@"),
+            "a mark was left:\n{text}"
+        );
         let (dropin, text) = &parts[1];
-        assert_eq!(dropin, "industry-adapter@e304cbd5.service.d/zzzz-tehas.conf");
-        assert!(text.contains("LoadCredential=upstream-key:/etc/industry/adapter/e304cbd5/client.key"));
+        assert_eq!(
+            dropin,
+            "industry-adapter@e304cbd5.service.d/zzzz-tehas.conf"
+        );
+        assert!(
+            text.contains("LoadCredential=upstream-key:/etc/industry/adapter/e304cbd5/client.key")
+        );
         assert!(
             "zzz-lxc-service.conf" < provision::layout::ADAPTER_DROPIN_NAME,
             "the image's drop-in sorts after ours, and it would undo ours"
@@ -709,7 +821,10 @@ mod adapter_hosts {
             extra_paths: &[],
         })[0];
         assert_eq!(name, "industry-adapter@e265b6f5.service");
-        assert!(!text.contains("TEHAS_REPO"), "the credential host speaks for a repository");
+        assert!(
+            !text.contains("TEHAS_REPO"),
+            "the credential host speaks for a repository"
+        );
     }
 
     /// The check opens every row and says which do not answer; a factory
@@ -742,13 +857,15 @@ mod adapter_hosts {
         let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
         for row in &doc.rows {
             assert!(
-                said.iter().any(|e| e.contains(&row.repository) && e.contains("does not answer")),
+                said.iter()
+                    .any(|e| e.contains(&row.repository) && e.contains("does not answer")),
                 "{} is not said: {said:?}",
                 row.repository
             );
         }
         assert!(
-            said.iter().any(|e| e.contains("the credential host") && e.contains("does not answer")),
+            said.iter()
+                .any(|e| e.contains("the credential host") && e.contains("does not answer")),
             "the credential host is not said: {said:?}"
         );
         // The App's key on a 2.2 factory's machine fails the check, named.
@@ -758,10 +875,14 @@ mod adapter_hosts {
         let path = provision::create::app_key_on_machine(&user);
         let acme = Target::Factory(MachineName::new("acme-web").unwrap());
         h.port().machine(&acme, provision::Presence::Running);
-        h.port().file(&acme, &GuestPath::new(&path).unwrap(), b"the App's key");
-        let outcome = industry_host::check_run(&h, &l, &s, &mut |_| {}).expect_err("a kept key passed");
+        h.port()
+            .file(&acme, &GuestPath::new(&path).unwrap(), b"the App's key");
+        let outcome =
+            industry_host::check_run(&h, &l, &s, &mut |_| {}).expect_err("a kept key passed");
         assert!(
-            outcome.iter().any(|f| f.contains("acme-web") && f.contains(&path)),
+            outcome
+                .iter()
+                .any(|f| f.contains("acme-web") && f.contains(&path)),
             "the kept key is not named: {outcome:?}"
         );
         // Without the key the check says nothing about it.
@@ -774,11 +895,26 @@ mod adapter_hosts {
     #[test]
     fn the_pack_carries_the_adapter_files_and_compares_each_member_with_the_pin() {
         let pack = repo_file("scripts/pack-release.sh");
-        assert!(pack.contains("vendor/tehas-adapter.pin"), "the pack reads no pin");
-        assert!(pack.contains("is not the pinned factory tarball"), "the pack trusts a name");
-        assert!(pack.contains("the pin says"), "no member is compared with the pin");
-        assert!(pack.contains("-cf \"$stage/industry-adapter-files\""), "no uncompressed tar is built");
-        assert!(pack.contains("cp -R \"$unpack/$top/libexec\" \"$stage/adapter\""), "the package has no adapter folder");
+        assert!(
+            pack.contains("vendor/tehas-adapter.pin"),
+            "the pack reads no pin"
+        );
+        assert!(
+            pack.contains("is not the pinned factory tarball"),
+            "the pack trusts a name"
+        );
+        assert!(
+            pack.contains("the pin says"),
+            "no member is compared with the pin"
+        );
+        assert!(
+            pack.contains("-cf \"$stage/industry-adapter-files\""),
+            "no uncompressed tar is built"
+        );
+        assert!(
+            pack.contains("cp -R \"$unpack/$top/libexec\" \"$stage/adapter\""),
+            "the package has no adapter folder"
+        );
         let programs = fixture("release-programs-2.0");
         assert!(
             !repo_file("crates/industry/src/release-programs").contains("industry-adapter-files"),
@@ -819,9 +955,16 @@ mod adapter_hosts {
         );
         for hash in pin.files.values() {
             assert_eq!(hash.len(), 64, "{hash}");
-            assert!(hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{hash}");
+            assert!(
+                hash.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{hash}"
+            );
         }
         assert!(industry_host::adapter::parse_pin("tag v1.0.0\ncurious line\n").is_err());
-        assert!(industry_host::adapter::parse_pin("file aa libexec/x\n").is_err(), "a pin of no tag read");
+        assert!(
+            industry_host::adapter::parse_pin("file aa libexec/x\n").is_err(),
+            "a pin of no tag read"
+        );
     }
 }

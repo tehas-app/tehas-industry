@@ -84,6 +84,15 @@ pub fn adapter_unit_name(id: &str) -> String {
     format!("industry-adapter@{id}.service")
 }
 
+/// The files of `deploy/system/` that `init` never writes under their own
+/// name: the adapter host's unit reaches a host as one rendered instance
+/// per row (`adapter_unit`), so its bare template name stands in
+/// `deploy/system/` and in this list and not in the list of `units`. The
+/// law in `tests/it/units.rs` reads the two lists as one: a file in neither
+/// would sit in the repository and never be installed, and a name in one
+/// list alone stops the law.
+pub const INSTANCE_ONLY: [&str; 1] = ["industry-adapter@.service"];
+
 /// The drop-in that says again, after a container image's own drop-in,
 /// what the image's generator undoes for every service. Its name sorts
 /// after `zzz-lxc-service.conf`.
@@ -159,10 +168,7 @@ pub fn adapter_unit(spec: &AdapterSpec<'_>) -> Vec<(String, String)> {
         .replace("@UID@", &login_uid.to_string())
         .replace("@LISTENER@", listener)
         .replace("@PINS@", &pins.join(" "))
-        .replace(
-            "@LISTENER_ADDRESSES@",
-            &listener_addresses.join(" "),
-        )
+        .replace("@LISTENER_ADDRESSES@", &listener_addresses.join(" "))
         .replace("@EXTRA_ENV@\n", &env)
         .replace("@EXTRA_PATHS@\n", &paths);
     // The credential host is no repository's host: it stands without the
