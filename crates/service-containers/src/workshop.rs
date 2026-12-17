@@ -18,7 +18,10 @@
 //!    has applied exactly them (a digest), they are left alone and the workshop
 //!    is not restarted. The digest covers the settings the workshop reads from
 //!    the clone when it starts too ([`settings::workshop_files`]), so a
-//!    change to them restarts it, after the clone is pulled.
+//!    change to them restarts it, after the clone is pulled. The same part
+//!    stands the adapter hosts the container runs of its own, its rows and
+//!    units and certificates, in the order the machine's own host code
+//!    stands them outside: see the section of that name at the bottom.
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
@@ -37,10 +40,11 @@ use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
-use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
+use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
 use provision::{
     Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
 };
+use settings::view::{Named, Place};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -184,7 +188,9 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
 
 /// What the workshop and the skills run besides node: git and gh, jq and
 /// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
-/// for node and bun.
+/// for node and bun. The adapter hosts' certificates are made and read
+/// with openssl, which the image of the release the container launches
+/// from already carries, as a server's own openssl comes with its system.
 // tesseract-ocr reads the text of an image attached in a ticket chat when
 // no vision model is set or it does not answer (#970).
 const PACKAGES: [&str; 10] = [
@@ -750,6 +756,53 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     for p in PROGRAMS {
         steps.push(machine::install(ON, c.bin, p)?);
     }
+    // The adapter hosts' own program, from the host's pinned folder, which
+    // the digest above covers file by file: cleared first, so a release with
+    // other files in it leaves none of the old ones, and kept root's and
+    // read only, since every row's unit runs it. The rows themselves say
+    // whether the container runs any: their units are among the puts.
+    let adapter_run = c.puts.iter().any(|p| adapter_row_id(&p.path).is_some());
+    if adapter_run {
+        let tag = adapter_tag().ok_or_else(|| {
+            "vendor/tehas-adapter.pin names no tag to run the adapter hosts from".to_owned()
+        })?;
+        let at = format!("{ADAPTER_LIB}/adapter/{tag}");
+        steps.extend([
+            exec(
+                "clear the adapter hosts' program",
+                &["rm", "-rf", "--", &at],
+            )?,
+            exec(
+                "make the folder of the adapter hosts' programs",
+                &[
+                    "install",
+                    "-d",
+                    "-m",
+                    "0755",
+                    "-o",
+                    "root",
+                    "-g",
+                    "root",
+                    &format!("{ADAPTER_LIB}/adapter"),
+                ],
+            )?,
+            machine::push(
+                "push the adapter hosts' program",
+                ON,
+                &PathBuf::from(ADAPTER_LIB).join("adapter").join(tag),
+                &format!("{ADAPTER_LIB}/adapter/"),
+                true,
+            )?,
+            exec(
+                "keep the adapter hosts' program root's",
+                &["chown", "-R", "root:root", "--", &at],
+            )?,
+            exec(
+                "keep the adapter hosts' program read only",
+                &["chmod", "-R", "a-w", &at],
+            )?,
+        ]);
+    }
     let skills = container_skills();
     // Those a repository put there before go first, so one it dropped, or
     // a repository the settings dropped, does not stay.
@@ -829,11 +882,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     for p in units {
         steps.push(put(p)?);
     }
+    steps.push(exec(
+        "systemd: read the units",
+        &systemd_argv_no_unit("daemon-reload", &[]),
+    )?);
     steps.extend([
-        exec(
-            "systemd: read the units",
-            &systemd_argv_no_unit("daemon-reload", &[]),
-        )?,
         exec(
             "pull the settings every five minutes",
             &systemd_argv("enable", &["--now"], "industry-workshop-pull.timer"),
@@ -1117,6 +1170,34 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
         let path = c.bin.join(p);
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         part(p, &bytes);
+    }
+    // The adapter hosts' programs: the host's pinned folder, which the run
+    // pushes into the container whole. Its files join the digest under
+    // their names beside the folder, so a host with a new adapter release
+    // restarts the rows that run it. Absent the folder, nothing of the
+    // kind is standing and nothing is claimed.
+    let progs = Path::new(ADAPTER_LIB).join("adapter");
+    if progs.is_dir() {
+        let mut tags = Vec::new();
+        let at = progs.display().to_string();
+        for e in std::fs::read_dir(&progs).map_err(|e| format!("{at}: {e}"))? {
+            let e = e.map_err(|e| format!("{at}: {e}"))?;
+            let is_dir = e.file_type().map_err(|e| format!("{at}: {e}"))?.is_dir();
+            if is_dir {
+                tags.push(e.file_name().to_string_lossy().to_string());
+            }
+        }
+        tags.sort();
+        for tag in tags {
+            let mut files = Vec::new();
+            walk(&progs.join(&tag), &mut files)?;
+            files.sort();
+            for path in files {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let rel = path.strip_prefix(&progs).unwrap_or(&path);
+                part(&rel.display().to_string(), &bytes);
+            }
+        }
     }
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
@@ -1566,7 +1647,7 @@ pub fn create<R: Runner>(
     let industry_keys_now = read_or_empty(&industry_keys_at)?;
     let sudoers_now = read_or_empty(&sudoers_at)?;
     let gate_command = gate_command(&bin.join("industry"), repo, &l.state("loop"))?;
-    let c = WorkshopMachine {
+    let mut c = WorkshopMachine {
         image,
         tools: &tools,
         node: (&node_url, &node_sha),
@@ -1596,11 +1677,19 @@ pub fn create<R: Runner>(
         )
         .map_err(Stop::Settings)?,
     };
-    let digest = digest(&c).map_err(Stop::Failed)?;
 
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     rukas(r, &tools, say)?;
+    // The adapter hosts of the container, in the order the machine's own
+    // host code stands them outside: its users and certificates here, the
+    // rows file and the units among the files and units below, and one
+    // reload before any of them starts. The puts join the run only now,
+    // before the digest, so the digest covers them and a change to a row
+    // restarts what it speaks for.
+    let adapter = stand_adapter_hosts(r, l, s, repo, bridge, say)?;
+    c.puts.extend(adapter.puts);
+    let digest = digest(&c).map_err(Stop::Failed)?;
     let public = machine::read(r, ON, &format!("{SECRETS}/{GATE_KEY}.pub"))
         .ok()
         .flatten()
@@ -1630,6 +1719,14 @@ pub fn create<R: Runner>(
         None => say("workshop's files, programs and skills: none applied yet, applying them"),
     }
     run_steps(r, &workshop_steps(&c, &found).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
+    // The adapter hosts go and come after the one reload the steps above
+    // made, the machine's own order: a row no longer spoken for is taken
+    // down and cleared, a new row is enabled and started, and a row whose
+    // unit changed under a host that stands is restarted. Empty when the
+    // machine stands no rows, and on a run that changed nothing.
+    let mut hosts = adapter.gone;
+    hosts.extend(adapter.starts);
+    run_steps(r, &hosts, say).map_err(Stop::Failed)?;
     Ok(())
 }
 
@@ -1695,4 +1792,992 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
         .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
+}
+
+// The adapter hosts of the workshop's container.
+//
+// The container runs its own: a Unix socket cannot cross into it with a
+// peer uid that means anything, so every repository the workshop's
+// programs reach has a host of its own inside, in the container's rows
+// file, under users and units of the container's own. The shape is the
+// machine's own host code's, outside: users and certificates first, the
+// rows file whole and renamed, then the units and their drop-ins, one
+// reload, and only then any start. A Unix socket and its peer, the
+// gateway's name and port, and the rules of a pin's renewal are taken
+// from the machine's rows file and its own rules, never re-invented: the
+// laws at the bottom of this file read both sides and refuse drift.
+//
+// The container's copy of the rows says its rows alone: the credential
+// host, the also list and the factories belong to the machine's file and
+// stand in this one in no shape, which the read-back below refuses as
+// strictly as the reader the hosts themselves use.
+
+/// Where one row's certificates stand, as they do on the machine.
+const ADAPTER_ETC: &str = "/etc/industry/adapter";
+/// The container's rows file, at the place the hosts read it from.
+const ADAPTER_ROWS: &str = "/etc/industry/adapter/rows.json";
+/// The folder holding each row's socket folder, as on the machine.
+const TEHAS_HOME: &str = "/var/lib/tehas";
+/// The folder holding each host's one-line record, as on the machine.
+const ADAPTER_INSTANCES: &str = "/etc/tehas/instances";
+/// Where a row's own files stand: the one line its record names.
+const ADAPTER_STATE: &str = "/var/lib/industry/adapter";
+/// Where the adapter hosts' programs stand, as on the machine.
+const ADAPTER_LIB: &str = "/usr/local/lib/industry";
+/// The drop-in beside each row's unit. The name sorts after the one the
+/// image's own generator writes for every service, which undoes the
+/// credentials and the four protections the unit asks for; a law at the
+/// bottom holds the two names in that order.
+const ADAPTER_DROPIN_NAME: &str = "zzzz-adapter.conf";
+/// A certificate made here lasts ten years and is renewed when fewer than
+/// four hundred days are left, as the machine's own host code counts it.
+const RENEW_AFTER_SECONDS: u64 = 400 * 24 * 60 * 60;
+/// The container's own copy of the unit: the same lines as the machine's,
+/// named from [`crate`]'s tree, a law below refuses any drift between them.
+const ADAPTER_TEMPLATE: &str = include_str!("../../../deploy/workshop/industry-adapter@.service");
+/// The container's own copy of the drop-in, with the same six lines the
+/// machine's says, which a law below checks line for line against it.
+const ADAPTER_DROPIN: &str = include_str!("../../../deploy/workshop/zzzz-adapter.conf");
+
+fn adapter_unit_name(id: &str) -> String {
+    format!("industry-adapter@{id}.service")
+}
+
+fn adapter_unit_path(id: &str) -> String {
+    format!("/etc/systemd/system/{}", adapter_unit_name(id))
+}
+
+fn adapter_dropin_path(id: &str) -> String {
+    format!("{}.d/{ADAPTER_DROPIN_NAME}", adapter_unit_path(id))
+}
+
+fn adapter_cert_dir(id: &str) -> String {
+    format!("{ADAPTER_ETC}/{id}")
+}
+
+fn adapter_record_path(id: &str) -> String {
+    format!("{ADAPTER_INSTANCES}/{id}")
+}
+
+fn adapter_instance_home(id: &str) -> String {
+    format!("{ADAPTER_STATE}/{id}")
+}
+
+/// The id of a put that is one row's unit file: none for its drop-in, and
+/// none for every other file. The id is eight lower case hex digits, the
+/// shape the reader the hosts use refuses for anything else.
+fn adapter_row_id(path: &str) -> Option<String> {
+    let at = path
+        .strip_prefix("/etc/systemd/system/industry-adapter@")?
+        .strip_suffix(".service")?;
+    is_row_id(at).then(|| at.to_owned())
+}
+
+/// Whether `id` is eight lower case hex digits, as the hosts' own reader
+/// counts it.
+fn is_row_id(id: &str) -> bool {
+    id.len() == 8
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Sixty-four lower case hex digits: what a pin is.
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The shift of pins across a renewal: the new pin first, and the old one
+/// kept for exactly one run after it. The machine's own host code keeps the
+/// same rule; this copy stands the container's file, whose pins no other
+/// hand writes.
+fn shift_pins(have: &[String], now: &str) -> Vec<String> {
+    if have.first().is_some_and(|p| p == now) {
+        return vec![now.to_owned()];
+    }
+    let mut out = vec![now.to_owned()];
+    out.extend(have.iter().cloned());
+    out
+}
+
+/// The pin from what `openssl dgst -sha256` printed: its last word, and
+/// none when the answer is not a pin.
+fn pin_of(said: &str) -> Option<String> {
+    let hex = said.rsplit([' ', '=']).next().unwrap_or("").trim();
+    is_hex64(hex).then(|| hex.to_owned())
+}
+
+/// The question a certificate still has its ten years' worth of days left.
+fn cert_probe(cert: &str, key: &str) -> String {
+    format!(
+        "test -f {cert} && test -f {key} && openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in {cert}"
+    )
+}
+
+/// The documented one-liner, the making and the modes in one line so a
+/// half pair never stands: the certificate world readable, the key the
+/// owner's alone, as on the machine.
+fn cert_make(cert: &str, key: &str, cn: &str) -> String {
+    format!(
+        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+         -subj /CN={cn} -out {cert} -keyout {key} \
+         && chmod 0644 {cert} && chmod 0600 {key}"
+    )
+}
+
+/// The question that prints the certificate's pin.
+fn cert_pin(cert: &str) -> String {
+    format!(
+        "openssl x509 -pubkey -noout -in {cert} | openssl pkey -pubin -outform der | openssl dgst -sha256"
+    )
+}
+
+/// The tag the release pins the adapter's files at, whose folder on the
+/// host the rows are run from.
+fn adapter_tag() -> Option<String> {
+    include_str!("../../../vendor/tehas-adapter.pin")
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("tag "))
+        .map(|l| l["tag ".len()..].trim().to_owned())
+        .filter(|t| !t.is_empty() && !t.contains('/') && !t.contains(' '))
+}
+
+/// The settings repository's name, `owner/name`, as its own remote says:
+/// the same read the machine's init makes, asked of the checkout on the
+/// host as the industry user.
+fn settings_repo_name<R: Runner>(r: &R, repo: &Path) -> Result<String, Stop> {
+    let repo_s = repo.display().to_string();
+    let words = provision::host_as_user(
+        HOST_USER,
+        &strings(&git_argv(&["-C", &repo_s, "remote", "get-url", "origin"])),
+    );
+    let url = asked(r, words.program, &words.args).ok_or_else(|| {
+        Stop::Settings(format!("{repo_s}: no answer to git remote get-url origin"))
+    })?;
+    let cut = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let parts: Vec<&str> = cut.rsplit(['/', ':']).take(2).collect();
+    let cand = match parts.as_slice() {
+        [name, owner] => format!("{owner}/{name}"),
+        _ => {
+            return Err(Stop::Settings(format!(
+                "{repo_s}: the remote {cut:?} names no owner/name"
+            )));
+        }
+    };
+    if !queue::login::is_repo(&cand) {
+        return Err(Stop::Settings(format!(
+            "{repo_s}: the remote names {cand:?}, which is no repository name"
+        )));
+    }
+    Ok(cand)
+}
+
+/// What standing the container's adapter hosts decided: the files the run
+/// writes among its puts, and the steps that take rows no longer spoken
+/// for down and clear them, and bring the new and the changed rows up
+/// after the one reload.
+struct AdapterHosts {
+    puts: Vec<Put>,
+    gone: Vec<Step>,
+    starts: Vec<Step>,
+}
+
+/// The machine's rows file, as far as the container needs it: the listener
+/// its hosts reach, name, port and pins. Its rows are the machine's own
+/// and are read nowhere here.
+#[derive(serde::Deserialize)]
+struct MachineListener {
+    name: String,
+    port: u16,
+    spki: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct MachineRows {
+    listener: MachineListener,
+}
+
+/// Read the machine's rows file: none when the machine stands no adapter
+/// rows at all, an error when the file is there and does not read or names
+/// pins that are not pins. Fail closed: a container is never given rows
+/// over a machine whose own file cannot be read.
+fn machine_listener(l: &Layout) -> Result<Option<MachineListener>, String> {
+    let path = l
+        .root
+        .join(ADAPTER_ETC.trim_start_matches('/'))
+        .join("rows.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let file: MachineRows =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            for p in &file.listener.spki {
+                if !is_hex64(p) {
+                    return Err(format!(
+                        "{}: the listener pin {p:?} is not sixty-four hex digits",
+                        path.display()
+                    ));
+                }
+            }
+            Ok(Some(file.listener))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// One row of the container's file, and the pins its host dials by.
+struct ContainerRow {
+    id: String,
+    repository: String,
+    spki: Vec<String>,
+}
+
+/// The listener as the container's file names it: the machine's name and
+/// port and pins, and the one address the container can reach it at.
+struct ContainerListener {
+    name: String,
+    port: u16,
+    addresses: Vec<String>,
+    spki: Vec<String>,
+}
+
+/// The container's rows file, rendered whole: the listener, and rows of
+/// the workshop's place alone, each with what it dials by. The keys the
+/// machine's file carries for the gateway and the credential host are
+/// written in no shape here, and [`reads_back`] refuses any of them as
+/// strictly as the hosts' own reader does.
+fn render_container_rows(listener: &ContainerListener, rows: &[ContainerRow]) -> String {
+    let doc = serde_json::json!({
+        "api": 1,
+        "listener": {
+            "name": listener.name,
+            "port": listener.port,
+            "addresses": listener.addresses,
+            "spki": listener.spki,
+        },
+        "rows": rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id,
+                    "place": Place::Workshop.word(),
+                    "repository": r.repository,
+                    "spki": r.spki,
+                })
+            })
+            .collect::<Vec<_>>(),
+    });
+    let mut text = serde_json::to_string_pretty(&doc).expect("its own document renders");
+    text.push('\n');
+    text
+}
+
+/// The rendered file read back through rules that refuse what the hosts'
+/// own reader refuses, and more: an unknown key, another version, an id
+/// that is not eight hex digits, a place that is not the workshop's, a
+/// repository that is no owner/name, a pin that is not sixty-four hex
+/// digits, an address that is no address. A file that does not read back
+/// never goes into place.
+fn reads_back(text: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReadRow {
+        id: String,
+        place: String,
+        repository: String,
+        spki: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReadListener {
+        name: String,
+        port: u16,
+        addresses: Vec<String>,
+        spki: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReadFile {
+        api: u64,
+        listener: ReadListener,
+        rows: Vec<ReadRow>,
+    }
+    let file: ReadFile =
+        serde_json::from_str(text).map_err(|e| format!("the rows as rendered: {e}"))?;
+    if file.api != 1 {
+        return Err(format!("the rows as rendered name api {}, not 1", file.api));
+    }
+    if file.listener.name.is_empty() || file.listener.port == 0 {
+        return Err("the rows as rendered name no listener to reach".to_owned());
+    }
+    for p in &file.listener.spki {
+        if !is_hex64(p) {
+            return Err(format!(
+                "the rows as render a listener pin {p:?} that is not a pin"
+            ));
+        }
+    }
+    for a in &file.listener.addresses {
+        if a.parse::<std::net::IpAddr>().is_err() {
+            return Err(format!(
+                "the rows as render a listener address {a:?} that is no address"
+            ));
+        }
+    }
+    if file.listener.addresses.is_empty() {
+        return Err("the rows as render a listener no host can reach".to_owned());
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for (at, row) in file.rows.iter().enumerate() {
+        if !is_row_id(&row.id) {
+            return Err(format!(
+                "the rows as render row {at} an id {:?} that is not eight hex digits",
+                row.id
+            ));
+        }
+        if row.place != Place::Workshop.word() {
+            return Err(format!(
+                "the rows as render row {at} the place {:?}, and this file speaks for the workshop's rows alone",
+                row.place
+            ));
+        }
+        if !queue::login::is_repo(&row.repository) {
+            return Err(format!(
+                "the rows as render row {at} the repository {:?}, which is no owner/name",
+                row.repository
+            ));
+        }
+        if ids.contains(&row.id.as_str()) {
+            return Err(format!(
+                "the rows as render row {at} twice over with the id {}",
+                row.id
+            ));
+        }
+        ids.push(row.id.as_str());
+        for p in &row.spki {
+            if !is_hex64(p) {
+                return Err(format!(
+                    "the rows as render row {at} a pin {p:?} that is not a pin"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pins the container's own file has now, per row. None when no file
+/// stands yet; an error when one stands and does not read, which is a
+/// reason to stop, not a reason to start over without pins.
+fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String> {
+    #[derive(serde::Deserialize)]
+    struct OldRow {
+        id: String,
+        #[serde(default)]
+        spki: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct OldRows {
+        rows: Vec<OldRow>,
+    }
+    let Some(text) = have else {
+        return Ok(Vec::new());
+    };
+    let file: OldRows = serde_json::from_str(text)
+        .map_err(|e| format!("the rows the container has do not read: {e}"))?;
+    file.rows
+        .into_iter()
+        .map(|r| {
+            if !is_row_id(&r.id) {
+                return Err(format!(
+                    "the rows the container has name id {:?}, which is not eight hex digits",
+                    r.id
+                ));
+            }
+            for p in &r.spki {
+                if !is_hex64(p) {
+                    return Err(format!(
+                        "the rows the container has name a pin {p:?} that is not a pin"
+                    ));
+                }
+            }
+            Ok((r.id, r.spki))
+        })
+        .collect()
+}
+
+/// One row's unit and its drop-in, from the container's own template: the
+/// machine's listener, reached at the bridge address, the row's pins, and
+/// nothing else, the marks filled in the order the machine's own render
+/// fills them.
+fn container_adapter_unit(
+    id: &str,
+    repo: &str,
+    tag: &str,
+    login_uid: u32,
+    listener: &MachineListener,
+    address: &str,
+    pins: &[String],
+) -> Vec<(String, String)> {
+    let host = if listener.port == 443 {
+        listener.name.clone()
+    } else {
+        format!("{}:{}", listener.name, listener.port)
+    };
+    let text = ADAPTER_TEMPLATE
+        .replace("@REPO@", repo)
+        .replace("@ID@", id)
+        .replace("@LIB@", ADAPTER_LIB)
+        .replace("@TAG@", tag)
+        .replace("@UID@", &login_uid.to_string())
+        .replace("@LISTENER@", &host)
+        .replace("@PINS@", &pins.join(" "))
+        .replace("@LISTENER_ADDRESSES@", address)
+        .replace("@EXTRA_ENV@\n", "")
+        .replace("@EXTRA_PATHS@\n", "");
+    vec![
+        (adapter_unit_path(id), text),
+        (adapter_dropin_path(id), ADAPTER_DROPIN.replace("@ID@", id)),
+    ]
+}
+
+/// The steps that stand the rows' own ground in the container before any
+/// file of theirs is written: the user, the certificates, the folders. The
+/// sockets' group is the container's own user, the one whose programs
+/// reach them, as the machine's group is its industry user.
+fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
+    let mut steps = vec![
+        machine::dir_of(ON, "root", "root", ADAPTER_ETC, "0755")?,
+        machine::dir_of(ON, "root", "root", ADAPTER_INSTANCES, "0755")?,
+        machine::dir_of(ON, "root", "root", TEHAS_HOME, "0755")?,
+    ];
+    for id in ids {
+        let user = format!("tehas-ad-{id}");
+        let cert_dir = adapter_cert_dir(id);
+        let cert = format!("{cert_dir}/client.pem");
+        let key = format!("{cert_dir}/client.key");
+        steps.extend([
+            unless(
+                exec(
+                    "make the adapter host's user",
+                    &[
+                        "useradd",
+                        "--system",
+                        "--no-create-home",
+                        "--home-dir",
+                        "/nonexistent",
+                        "--shell",
+                        SHELL,
+                        "--user-group",
+                        &user,
+                    ],
+                )?,
+                ON,
+                root(&["id", "-u", &user])?,
+            ),
+            machine::dir_of(ON, "root", "root", &cert_dir, "0755")?,
+            unless(
+                exec(
+                    "make the adapter host's certificate",
+                    &["sh", "-c", &cert_make(&cert, &key, id)],
+                )?,
+                ON,
+                root(&["sh", "-c", &cert_probe(&cert, &key)])?,
+            ),
+            machine::dir_of(ON, "root", "root", &format!("{TEHAS_HOME}/{id}"), "0755")?,
+            machine::dir_of(ON, &user, USER, &format!("{TEHAS_HOME}/{id}/sock"), "2750")?,
+            machine::dir_of(
+                ON,
+                "root",
+                "root",
+                &format!("{}.d", adapter_unit_path(id)),
+                "0755",
+            )?,
+        ]);
+    }
+    Ok(steps)
+}
+
+/// Stand the adapter hosts the workshop's container runs of its own, and
+/// give back the files that put them in place. The rows are the settings'
+/// own, of the workshop's place; the listener is the machine's file's, so
+/// the two sides can never name the gateway apart; the pins shift across a
+/// renewal by the machine's own rule, read from the container's own file.
+/// No rows on the machine means no ask of any kind: the container is left
+/// exactly as it stands, with a say naming what would stand both.
+fn stand_adapter_hosts<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    repo: &Path,
+    bridge: Ipv4Addr,
+    say: &mut impl FnMut(&str),
+) -> Result<AdapterHosts, Stop> {
+    let Some(listener) = machine_listener(l).map_err(Stop::Failed)? else {
+        say(
+            "the machine stands no adapter rows, so the container gets none; \
+             sudo industry init --units-only stands the machine's rows and these with them",
+        );
+        return Ok(AdapterHosts {
+            puts: Vec::new(),
+            gone: Vec::new(),
+            starts: Vec::new(),
+        });
+    };
+    let settings_name = settings_repo_name(r, repo)?;
+    let named = Named {
+        settings: &settings_name,
+        backlog: None,
+        components: &[],
+    };
+    let want = settings::view::rows(s, Place::Workshop, &named).map_err(Stop::Settings)?;
+    let tag = adapter_tag().ok_or_else(|| {
+        Stop::Failed(
+            "vendor/tehas-adapter.pin names no tag to run the adapter hosts from".to_owned(),
+        )
+    })?;
+    if !Path::new(ADAPTER_LIB).join("adapter").join(&tag).is_dir() {
+        return Err(Stop::Failed(format!(
+            "{ADAPTER_LIB}/adapter/{tag}: missing; the workshop's container runs the adapter hosts \
+             from it. {SHIPPED}"
+        )));
+    }
+    let ids: Vec<String> = want.iter().map(|x| x.id.as_str().to_owned()).collect();
+    run_steps(r, &adapter_stand_steps(&ids).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
+    let old = old_row_pins(
+        machine::read(r, ON, ADAPTER_ROWS)
+            .map_err(Stop::Failed)?
+            .as_deref(),
+    )
+    .map_err(Stop::Failed)?;
+    let uid_run = as_user(HOME, &[], &["id", "-u", USER]).map_err(Stop::Failed)?;
+    let login_uid = machine::asked(r, ON, &uid_run)
+        .and_then(|said| said.trim().parse().ok())
+        .ok_or_else(|| Stop::Failed("the container did not answer its user's uid".to_owned()))?;
+    let address = bridge.to_string();
+    let mut puts = Vec::new();
+    let mut rows = Vec::new();
+    let mut starts = Vec::new();
+    // A row the settings no longer name is taken down and cleared whole:
+    // the unit, its drop-in, the certificates, the sockets and the record.
+    let mut gone = Vec::new();
+    for (at, _) in &old {
+        if ids.iter().any(|x| x == at) {
+            continue;
+        }
+        let unit = adapter_unit_name(at);
+        gone.push(
+            exec(
+                &format!("take the adapter host {unit} down: no row speaks for it any more"),
+                &systemd_argv("disable", &["--now"], &unit),
+            )
+            .map_err(Stop::Failed)?,
+        );
+        gone.push(
+            exec(
+                &format!("clear the adapter host {at}"),
+                &[
+                    "sh",
+                    "-c",
+                    &format!(
+                        "rm -rf -- {} {}.d {} {}/{at} {}",
+                        adapter_unit_path(at),
+                        adapter_unit_path(at),
+                        adapter_cert_dir(at),
+                        TEHAS_HOME,
+                        adapter_record_path(at)
+                    ),
+                ],
+            )
+            .map_err(Stop::Failed)?,
+        );
+    }
+    for row in &want {
+        let id = row.id.as_str();
+        let cert = format!("{}/client.pem", adapter_cert_dir(id));
+        let have = old
+            .iter()
+            .find(|(at, _)| at == id)
+            .map(|(_, pins)| pins.clone())
+            .unwrap_or_default();
+        let pin_run = as_user(HOME, &[], &["sh", "-c", &cert_pin(&cert)]).map_err(Stop::Failed)?;
+        let pins = match machine::asked(r, ON, &pin_run).and_then(|said| pin_of(&said)) {
+            Some(now) => shift_pins(&have, &now),
+            // No certificate to read a pin from, or an answer that is not
+            // one: the row keeps what its file had, as on the machine,
+            // where a host dials only by pins that stood and read.
+            None => {
+                say(&format!("{id}: no pin to read, keeping what the rows had"));
+                have
+            }
+        };
+        rows.push(ContainerRow {
+            id: id.to_owned(),
+            repository: row.repository.clone(),
+            spki: pins.clone(),
+        });
+        puts.push(Put {
+            path: adapter_record_path(id),
+            owner: "root",
+            mode: "0644",
+            text: format!("{}\n", adapter_instance_home(id)),
+        });
+        let files = container_adapter_unit(
+            id,
+            &row.repository,
+            &tag,
+            login_uid,
+            &listener,
+            &address,
+            &pins,
+        );
+        // What a host was started by is its unit and its drop-in as they
+        // stand: a row whose files are the same is left to run, a new row
+        // is enabled and started, and a changed one is restarted. The
+        // machine's own rule, that the row that changed is the row touched,
+        // read from the container's own folder.
+        let mut stands = true;
+        for (path, text) in &files {
+            let now = machine::read(r, ON, path).map_err(Stop::Failed)?;
+            stands &= now.as_deref() == Some(text.as_str());
+        }
+        if !stands {
+            let unit = adapter_unit_name(id);
+            starts.push(if old.iter().any(|(at, _)| at == id) {
+                exec(
+                    &format!("restart {unit} with what was written"),
+                    &systemd_argv("restart", &[], &unit),
+                )
+                .map_err(Stop::Failed)?
+            } else {
+                exec(
+                    &format!("enable and start {unit}"),
+                    &systemd_argv("enable", &["--now"], &unit),
+                )
+                .map_err(Stop::Failed)?
+            });
+        }
+        for (path, text) in files {
+            puts.push(Put {
+                path,
+                owner: "root",
+                mode: "0644",
+                text,
+            });
+        }
+    }
+    let doc = ContainerListener {
+        name: listener.name,
+        port: listener.port,
+        addresses: vec![address],
+        spki: listener.spki,
+    };
+    let text = render_container_rows(&doc, &rows);
+    reads_back(&text).map_err(Stop::Failed)?;
+    puts.push(Put {
+        path: ADAPTER_ROWS.to_owned(),
+        owner: "root",
+        mode: "0644",
+        text,
+    });
+    Ok(AdapterHosts { puts, gone, starts })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file's lines that mean something: no comments, no blanks.
+    fn service_lines(text: &str) -> Vec<String> {
+        text.lines()
+            .map(str::to_owned)
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .collect()
+    }
+
+    /// The container's unit says what the machine's says, line for line
+    /// but its own name and its own header: a fence, a credential line or
+    /// a mark that drifts on either side is refused here.
+    #[test]
+    fn the_container_unit_says_what_the_machine_unit_says() {
+        let same = |t: &str| {
+            service_lines(t)
+                .into_iter()
+                .filter(|l| !l.starts_with("Description="))
+                .collect::<Vec<_>>()
+        };
+        let machine = include_str!("../../../deploy/system/industry-adapter@.service");
+        assert_eq!(
+            same(machine),
+            same(ADAPTER_TEMPLATE),
+            "the container's unit and the machine's must say the same lines"
+        );
+    }
+
+    /// The drop-in says the unit's own credentials and the four
+    /// protections, nothing more and nothing less, and says the six the
+    /// machine's own drop-in says: a line the unit does not say, or a
+    /// sixth protection the drop-in invented, or a different name's six,
+    /// is refused here.
+    #[test]
+    fn the_drop_in_re_says_the_units_six_and_nothing_else() {
+        let lines = service_lines(ADAPTER_DROPIN);
+        let at = lines
+            .iter()
+            .position(|l| l == "[Service]")
+            .expect("the section");
+        assert_eq!(at, 0, "the drop-in says nothing before the section");
+        let said = &lines[at + 1..];
+        assert_eq!(said.len(), 6, "the drop-in says six lines, no more");
+        let machine = provision::layout::adapter_dropin("@ID@");
+        let m_lines = service_lines(&machine);
+        let m_at = m_lines
+            .iter()
+            .position(|l| l == "[Service]")
+            .expect("the machine's section");
+        assert_eq!(
+            said,
+            &m_lines[m_at + 1..],
+            "the container's drop-in and the machine's say the same six"
+        );
+        let unit = service_lines(ADAPTER_TEMPLATE);
+        for line in said {
+            assert!(
+                unit.iter().any(|u| u == line),
+                "the drop-in says {line:?}, which the unit does not"
+            );
+        }
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("LoadCredential=upstream-cert:")),
+            "the certificate's credential must be re-said"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("LoadCredential=upstream-key:")),
+            "the key's credential must be re-said"
+        );
+    }
+
+    /// The drop-in's name sorts after the one the image's own generator
+    /// writes for every service, or the unit's lines would lose to it.
+    #[test]
+    fn the_drop_in_sorts_after_the_images_generator() {
+        assert!(
+            "zzz-lxc-service.conf" < ADAPTER_DROPIN_NAME,
+            "{} sorts before the image's own drop-in and cannot undo it",
+            ADAPTER_DROPIN_NAME
+        );
+    }
+
+    /// The container's file says its rows alone: the keys the machine's
+    /// file carries for the gateway and the credential host appear in no
+    /// shape, every row speaks for the workshop's place, and the file
+    /// reads back.
+    #[test]
+    fn the_container_rows_say_their_own_rows_alone() {
+        let listener = ContainerListener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            addresses: vec!["192.0.2.1".to_owned()],
+            spki: vec!["a".repeat(64)],
+        };
+        let rows = vec![
+            ContainerRow {
+                id: "1234abcd".to_owned(),
+                repository: "acme/web".to_owned(),
+                spki: vec!["b".repeat(64)],
+            },
+            ContainerRow {
+                id: "deadbeef".to_owned(),
+                repository: "acme/api".to_owned(),
+                spki: Vec::new(),
+            },
+        ];
+        let text = render_container_rows(&listener, &rows);
+        reads_back(&text).expect("the file reads back");
+        for key in ["credential", "client", "also", "factories"] {
+            assert!(
+                !text.contains(&format!("\"{key}\"")),
+                "the container's file carries a {key} key, which is the machine's to say"
+            );
+        }
+        assert!(
+            text.contains(&format!("\"place\": \"{}\"", Place::Workshop.word())),
+            "every row speaks for the workshop's place"
+        );
+    }
+
+    /// A file that the hosts would refuse never goes into place: another
+    /// version, a key the reader does not know, an id that is not eight
+    /// hex digits, a place that is not the workshop's, an address that is
+    /// no address, a pin that is not a pin.
+    #[test]
+    fn an_unreadable_rows_file_never_goes_into_place() {
+        let good = r#"{"api":1,"listener":{"name":"adapter.industry.internal","port":8481,
+            "addresses":["192.0.2.1"],"spki":["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},
+            "rows":[{"id":"1234abcd","place":"workshop","repository":"acme/web","spki":[]}]}"#;
+        reads_back(good).expect("the good file reads");
+        let cases: Vec<(String, &str)> = vec![
+            (good.replace("\"api\":1", "\"api\":2"), "api"),
+            (
+                good.replace("\"rows\":[", "\"secrets\": true, \"rows\":["),
+                "secrets",
+            ),
+            (good.replace("1234abcd", "ZZ34abcd"), "ZZ34abcd"),
+            (good.replace("workshop", "host"), "host"),
+            (good.replace("192.0.2.1", "192.0.2"), "192.0.2"),
+            (
+                good.replace(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "0123",
+                ),
+                "0123",
+            ),
+            (
+                good.replace("\"repository\":\"acme/web\"", "\"repository\":\"web\""),
+                "web",
+            ),
+        ];
+        for (text, what) in cases {
+            let e = reads_back(&text).expect_err(&format!("{what:?} is refused"));
+            assert!(!e.is_empty(), "{text:?} refused in empty words");
+        }
+        // The same file with a row twice over is refused too.
+        let twice = good.replace(
+            "\"rows\":[",
+            "\"rows\":[{\"id\":\"1234abcd\",\"place\":\"workshop\",\"repository\":\"acme/other\",\"spki\":[]},",
+        );
+        assert!(reads_back(&twice).is_err(), "one id in two rows is refused");
+        // And a file that says nothing of the listener is refused: the
+        // hosts would have nothing to dial by.
+        assert!(
+            reads_back(r#"{"api":1,"rows":[]}"#).is_err(),
+            "no listener is refused"
+        );
+    }
+
+    /// A pin is sixty-four lower case hex digits, and the shift across a
+    /// renewal keeps the old pin for exactly one run, the machine's rule.
+    #[test]
+    fn pins_are_pins_and_they_shift_by_keeping_the_old_one_run() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        assert!(is_hex64(&a));
+        assert!(!is_hex64(&a.to_uppercase()));
+        assert!(!is_hex64(&a[..63]));
+        assert!(!is_hex64(&format!("{a}0")));
+        assert_eq!(
+            pin_of(&format!("SHA256(stdin)= {a}")).as_deref(),
+            Some(a.as_str())
+        );
+        assert_eq!(pin_of(&a).as_deref(), Some(a.as_str()));
+        assert_eq!(pin_of(""), None);
+        assert_eq!(pin_of("not a pin"), None);
+        assert_eq!(shift_pins(&[], &a), vec![a.clone()]);
+        assert_eq!(shift_pins(std::slice::from_ref(&a), &a), vec![a.clone()]);
+        assert_eq!(
+            shift_pins(std::slice::from_ref(&a), &b),
+            vec![b.clone(), a.clone()]
+        );
+        assert_eq!(shift_pins(&[b.clone(), a.clone()], &b), vec![b.clone()]);
+    }
+
+    /// A put names a row's unit by its id alone: not its drop-in, not
+    /// another unit, not a name that walks out of the folder.
+    #[test]
+    fn a_row_unit_path_names_its_id_and_nothing_else() {
+        assert_eq!(
+            adapter_row_id("/etc/systemd/system/industry-adapter@1234abcd.service").as_deref(),
+            Some("1234abcd")
+        );
+        assert_eq!(
+            adapter_row_id(
+                "/etc/systemd/system/industry-adapter@1234abcd.service.d/zzzz-adapter.conf"
+            ),
+            None
+        );
+        assert_eq!(
+            adapter_row_id("/etc/systemd/system/industry-workshop.service"),
+            None
+        );
+        assert_eq!(
+            adapter_row_id("/etc/systemd/system/industry-adapter@ab/cd.service"),
+            None
+        );
+        assert_eq!(
+            adapter_record_path("1234abcd"),
+            "/etc/tehas/instances/1234abcd"
+        );
+        assert_eq!(
+            adapter_dropin_path("1234abcd"),
+            "/etc/systemd/system/industry-adapter@1234abcd.service.d/zzzz-adapter.conf"
+        );
+    }
+
+    /// The tag the rows run from comes from the pin the release ships, and
+    /// is a name no path can hide in.
+    #[test]
+    fn the_tag_comes_from_the_pin_the_release_ships() {
+        let tag = adapter_tag().expect("the release pins a tag to run from");
+        assert!(tag.starts_with('v'), "{tag} is no release tag");
+        assert!(!tag.contains('/') && !tag.contains(' ') && !tag.contains(".."));
+    }
+
+    /// The unit fills every mark: none of them survives the render, and
+    /// the listener's name and port and the pins stand where the unit
+    /// says them.
+    #[test]
+    fn a_filled_unit_keeps_no_mark() {
+        let listener = MachineListener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            spki: Vec::new(),
+        };
+        let pins = vec!["c".repeat(64)];
+        let files = container_adapter_unit(
+            "1234abcd",
+            "acme/web",
+            "v2.2.0-alpha.2",
+            990,
+            &listener,
+            "192.0.2.1",
+            &pins,
+        );
+        assert_eq!(files.len(), 2, "the unit and its drop-in");
+        for (_, text) in &files {
+            for mark in [
+                "@REPO@",
+                "@ID@",
+                "@LIB@",
+                "@TAG@",
+                "@UID@",
+                "@LISTENER@",
+                "@PINS@",
+                "@LISTENER_ADDRESSES@",
+                "@EXTRA_ENV@",
+                "@EXTRA_PATHS@",
+            ] {
+                assert!(!text.contains(mark), "{mark} survives the fill");
+            }
+        }
+        assert!(
+            files[0]
+                .1
+                .contains("TEHAS_ADAPTER_UPSTREAM=https://adapter.industry.internal:8481")
+        );
+        assert!(
+            files[0]
+                .1
+                .contains(&format!("TEHAS_ADAPTER_UPSTREAM_SPKI={}", pins[0]))
+        );
+        assert!(files[0].1.contains("IPAddressAllow=192.0.2.1"));
+        assert!(
+            files[1]
+                .1
+                .contains("/etc/industry/adapter/1234abcd/client.pem")
+        );
+    }
 }
