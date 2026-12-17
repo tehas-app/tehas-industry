@@ -49,9 +49,9 @@ person. `mw-mem` stays the millwright's record of cases and outcomes;
 
 ## Verify
 
-Read the issue (`industry-millwright issue <n>`) and check it against each
-rule below, on the default branch, not a local checkout. Write the report for
-yourself, blocking items first:
+Read the issue's body (`industry-millwright issue <n> --body`) and check it
+against each rule below, on the default branch, not a local checkout. Write
+the report for yourself, blocking items first:
 
 ```
 FIX  Acceptance criteria: the list sits under subheadings, so it is not read.
