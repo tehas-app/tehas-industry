@@ -6,6 +6,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 - An annex's view site reads at most 16 MiB of a file of its copy. A larger file, or a larger set or index, is refused with the site's one 404 and a line in the workshop's log naming it, and is never read whole, so the read and the hash each serve makes are bounded (tehas-app/tehas-industry#2557).
 - The workshop's log says at most five of the views an annex's view list leaves out, a line each, and the count of the rest in one more line, and says an annex's left-out views no more than once in ten minutes. Before, every left-out view had a line of its own, said again whenever the set changed, so one faulty list read every 30 s could write gigabytes a day. Adopter action: none (tehas-app/tehas-industry#2862).
+- A failed `industry factory create` removes the instance home, `~/.config/tehas` of the factory's user, when the create made it: before, the rollback removed the files the run pushed and left the empty directory behind. A home that was there before the create stays, with only the pushed files removed. The create asks whether the home is there before it makes it, and after the removal a listing of `~/.config` must show it gone, or the rollback says the removal failed (tehas-app/tehas-industry#2797).
 
 ## v2.1.2 (2026-12-17)
 

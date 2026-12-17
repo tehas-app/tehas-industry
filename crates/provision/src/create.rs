@@ -2804,6 +2804,74 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
     Ok(steps)
 }
 
+/// Whether the instance home, `~/.config/tehas`, is on the machine, asked
+/// before the create makes it. `test` says 1 when it is not there; any other
+/// end stops the create before the machine is changed: a rollback that
+/// guessed could remove a home that was there before.
+pub fn home_there<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
+    let config = format!("{}/.config/tehas", m.home());
+    let what = "ask whether ~/.config/tehas is there";
+    let ran = m
+        .exec(runner, &root_ask("test", &["-e", &config])?)
+        .map_err(|e| format!("{what}: {e}"))?;
+    match ran.ended {
+        Ended::Exit(0) => Ok(true),
+        Ended::Exit(1) => Ok(false),
+        _ => Err(format!("{what}: {}", ran.failure())),
+    }
+}
+
+/// Remove the instance home this run made, as the factory's user, after
+/// the files it pushed. Nothing when it was there before the run: then it
+/// is the factory's, and only what the run pushed into it goes. Everything
+/// in a home the run made is the run's, so all of it goes.
+pub fn home_removal_steps(m: &Machine<'_>, ids: Ids, made: bool) -> Result<Vec<Step>, String> {
+    if !made {
+        return Ok(Vec::new());
+    }
+    let config = format!("{}/.config/tehas", m.home());
+    Ok(vec![as_user(
+        m,
+        ids,
+        &m.home(),
+        "remove ~/.config/tehas, which this run made",
+        &["rm", "-rf", "--", &config],
+    )?])
+}
+
+/// Check with a listing of `~/.config`, as the factory's user, that the
+/// instance home the run made is gone: a removal that said it was done
+/// and left it is a failure, said as one.
+pub fn home_gone<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<(), String> {
+    let home = m.home();
+    let parent = format!("{home}/.config");
+    let what = "list ~/.config after the removal";
+    let list = m
+        .user_run(
+            ids,
+            &home,
+            &[
+                "find",
+                &parent,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-printf",
+                "%P\n",
+            ],
+        )
+        .map_err(|e| format!("{what}: {e}"))?;
+    let out = m.ask_in(runner, what, &list)?;
+    if String::from_utf8_lossy(&out).lines().any(|l| l == "tehas") {
+        return Err(format!(
+            "{parent}/tehas on {} is still there after its removal",
+            m.name
+        ));
+    }
+    Ok(())
+}
+
 /// Remove the copies once tehas has taken the new files, or when keeping
 /// them failed before anything was pushed.
 pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<Step>, String> {
@@ -3066,6 +3134,7 @@ fn apply<R: Runner>(
     let ApplyPlan {
         parts,
         kept,
+        made,
         keep,
         unkeep,
         restore,
@@ -3085,7 +3154,15 @@ fn apply<R: Runner>(
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(put_back(runner, m, &restore, &kept, e, say));
+        return Err(put_back(
+            runner,
+            m,
+            &restore,
+            &kept,
+            made.then_some(ids),
+            e,
+            say,
+        ));
     }
     // The create's plugins part stands here: the pushes above have made
     // the instance directory and put its pointer where the release's
@@ -3096,12 +3173,28 @@ fn apply<R: Runner>(
     // (tehas-app/tehas-industry#2803).
     if let Some(p) = &plugins {
         if let Err(e) = plugins_step(runner, m, p, say) {
-            return Err(put_back(runner, m, &restore, &kept, e, say));
+            return Err(put_back(
+                runner,
+                m,
+                &restore,
+                &kept,
+                made.then_some(ids),
+                e,
+                say,
+            ));
         }
         p.ran.set(true);
     }
     if let Err(e) = run_steps(runner, &parts.setup, say) {
-        return Err(put_back(runner, m, &restore, &kept, e, say));
+        return Err(put_back(
+            runner,
+            m,
+            &restore,
+            &kept,
+            made.then_some(ids),
+            e,
+            say,
+        ));
     }
     run_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
@@ -3114,16 +3207,25 @@ fn apply<R: Runner>(
 /// The words of a failure of the pushed files, of the create's plugins
 /// part or of the setup: the copies kept before the pushes go back in
 /// place, or the removal of what was pushed is said, with the machine's
-/// own words when the putting back fails too.
+/// own words when the putting back fails too. An instance home the run
+/// `made` is removed with the files, and a listing shows it gone.
 fn put_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     restore: &[Step],
     kept: &[String],
+    made: Option<Ids>,
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    match (run_steps(runner, restore, say), kept.is_empty()) {
+    let undone = run_steps(runner, restore, say).and_then(|()| match made {
+        Some(ids) => home_gone(runner, m, ids),
+        None => Ok(()),
+    });
+    match (undone, kept.is_empty()) {
+        (Ok(()), true) if made.is_some() => format!(
+            "{e}; nothing was there before, so the files pushed and ~/.config/tehas are removed"
+        ),
         (Ok(()), false) => format!(
             "{e}; the previous files are back in place ({})",
             kept.join(", ")
@@ -3145,6 +3247,9 @@ fn put_back<R: Runner>(
 struct ApplyPlan {
     parts: Parts,
     kept: Vec<String>,
+    /// The instance home was not there before the run: its rollback
+    /// removes it too, and checks that it is gone.
+    made: bool,
     keep: Vec<Step>,
     /// What drops the copies when keeping them fails.
     unkeep: Vec<Step>,
@@ -3164,11 +3269,14 @@ fn plan_apply<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<ApplyPlan, String> {
     let parts = install_parts(m, ids, src)?;
+    // Asked before the prepare steps make it (tehas-app/tehas-industry#2797).
+    let made = !home_there(runner, m)?;
     run_steps(runner, &parts.prepare, say)?;
     let kept = previous(runner, m, ids)?;
     let first = client_first(src);
     let restore = [
         restore_steps(m, ids, &kept)?,
+        home_removal_steps(m, ids, made)?,
         client_restore_steps(m, src.upstream)?,
     ]
     .concat();
@@ -3189,6 +3297,7 @@ fn plan_apply<R: Runner>(
     Ok(ApplyPlan {
         parts,
         kept,
+        made,
         keep,
         unkeep,
         restore,

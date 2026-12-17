@@ -3994,6 +3994,138 @@ fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     assert_eq!(fake.files_under(CONFIG), [], "nothing half-made is left");
 }
 
+/// The question a create asks before it makes the instance home.
+const HOME_ASKED: &str = "test -e /home/tehas/.config/tehas";
+/// The listing that shows the instance home gone after its removal.
+const HOME_LISTED: &str = "find /home/tehas/.config -mindepth 1 -maxdepth 1";
+/// The removal of the instance home itself, as the calls show it.
+const HOME_REMOVED: &str = "rm -rf -- /home/tehas/.config/tehas";
+
+/// A first create whose machine had no instance home before it: the
+/// machine answers the create's question so.
+fn homeless_release_machine() -> Fake {
+    let fake = fresh_release_machine();
+    fake.exits(HOME_ASKED, 1, "");
+    fake
+}
+
+#[test]
+fn a_refused_setup_removes_the_instance_home_the_create_made() {
+    let d = Dirs::new();
+    let fake = homeless_release_machine();
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with(&format!(
+            "tehas setup: exit 78: {REFUSED}; nothing was there before, so the files \
+             pushed and ~/.config/tehas are removed"
+        )),
+        "{e}"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let removed = calls
+        .iter()
+        .position(|c| c.ends_with(HOME_REMOVED))
+        .unwrap_or_else(|| panic!("no removal of the home in {calls:#?}"));
+    assert!(
+        at(HOME_ASKED) < at("install -d -m 700"),
+        "asked before made"
+    );
+    assert!(at(": rm -rf -- /home/tehas/.config/tehas/instance ") < removed);
+    assert!(removed < at(HOME_LISTED), "listed after the removal");
+    assert!(
+        calls[removed].contains(" as tehas: "),
+        "removed as the factory's user: {}",
+        calls[removed]
+    );
+    assert!(
+        !fake.paths().iter().any(|p| p.starts_with(CONFIG)),
+        "{:#?}",
+        fake.paths()
+    );
+}
+
+#[test]
+fn a_refused_setup_keeps_an_instance_home_that_was_there_before() {
+    let d = Dirs::new();
+    // The machine answers the question as a home that is there.
+    let fake = fresh_release_machine();
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with("nothing was there before, so the files pushed are removed"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.ends_with(HOME_REMOVED) || c.contains(HOME_LISTED)),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
+    let d = Dirs::new();
+    let fake = homeless_release_machine();
+    fake.exits(SETUP, 78, REFUSED);
+    fake.answers_with(HOME_LISTED, ran(0, b"systemd\ntehas\n", ""));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with(&format!(
+            "tehas setup: exit 78: {REFUSED}; removing the files pushed failed too \
+             ({CONFIG} on acme-web is still there after its removal)"
+        )),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_instance_home_that_cannot_be_listed_after_its_removal_is_a_failure() {
+    let d = Dirs::new();
+    let fake = homeless_release_machine();
+    fake.exits(SETUP, 78, REFUSED);
+    fake.exits(HOME_LISTED, 1, "find: permission denied");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with(
+            "removing the files pushed failed too (list ~/.config after the removal: \
+             exit 1: find: permission denied)"
+        ),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_machine_that_cannot_say_whether_the_instance_home_is_there_is_not_touched() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits(HOME_ASKED, 2, "test: odd");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with("ask whether ~/.config/tehas is there: ") && e.contains("test: odd"),
+        "{e}"
+    );
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("install -d -m 700")),
+        "the home is not made"
+    );
+    assert!(
+        fake.pushed()
+            .keys()
+            .all(|to| to.starts_with(&format!("acme-web{RELEASE_WORK}"))),
+        "{:#?}",
+        fake.pushed()
+    );
+}
+
 #[test]
 fn a_successful_create_leaves_no_copies() {
     let d = Dirs::new();
