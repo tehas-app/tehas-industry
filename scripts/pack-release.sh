@@ -63,15 +63,24 @@ refuse() { # why
 # field reads, the top folder and all.
 checked_pair() { # <top> <old> <new> [pin]
   local top=$1 old=$2 new=$3 pin=${4:-}
-  local od nd drop od_keep nd_keep tv_o tv_n gone n p np
+  local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np
   od=$(mktemp -d) nd=$(mktemp -d)
   drop=$(mktemp) od_keep=$(mktemp) nd_keep=$(mktemp)
   tv_o=$(mktemp) tv_n=$(mktemp)
-  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n")
+  new_list=$(mktemp) old_list=$(mktemp)
+  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n" "$new_list" "$old_list")
 
   # The strict walk of the pack: every member of the new package lives
   # under the one top folder and nowhere else, with no empty, dot or
-  # dot-dot part and no name the walk refuses.
+  # dot-dot part and no name the walk refuses. The lister's own status
+  # is weighed before its listing is read, and the listing stands in a
+  # file: errexit and pipefail never see a process substitution's
+  # status, so a corrupt archive whose listing dies would otherwise
+  # leave the walk zero members to pass on.
+  if ! LC_ALL=C tar -tzf "$new" >"$new_list"; then
+    refuse "$new: the archive lister failed on it"
+    return 1
+  fi
   while IFS= read -r n; do
     case $n in
       "$top"|"$top"/*) ;;
@@ -86,7 +95,11 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$new: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
-  done < <(LC_ALL=C tar -tzf "$new")
+  done <"$new_list"
+  if ! LC_ALL=C tar -tzf "$old" >"$old_list"; then
+    refuse "$old: the archive lister failed on it"
+    return 1
+  fi
   while IFS= read -r n; do
     case $n in
       /*|*//*|*/.|*/..|.|..|*/./*|*/../*) refuse "$old: $n is not a plain path the walk reads"
@@ -96,7 +109,7 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$old: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
-  done < <(LC_ALL=C tar -tzf "$old")
+  done <"$old_list"
 
   # The members each package may hold beside the other: the old keeps the
   # rows of the kind gone and the one tar in place of the adapter folder,

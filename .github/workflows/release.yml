@@ -227,7 +227,14 @@ jobs:
             # reads nothing.
             printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
               minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
-            minisign -V -p deploy/minisign.pub -m "$f" | grep -Fqx "Trusted comment: $word $TAG $name"
+            # The check stands apart from the match and its own failure is
+            # refused outright: piped into the match, a check that dies
+            # reads only as no trusted comment, and a file it never
+            # vouched for could pass on an empty listing. The match of the
+            # trusted comment gates whole and fixed as before.
+            said=$(minisign -V -p deploy/minisign.pub -m "$f") ||
+              { echo "minisign does not vouch for $name with the key in the tree" >&2; exit 1; }
+            printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $TAG $name"
           done
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
