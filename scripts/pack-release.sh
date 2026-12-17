@@ -49,6 +49,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cleanup=()
+pair_open=0
 trap 'rm -rf "${cleanup[@]}"' EXIT
 
 refuse() { # why
@@ -62,11 +63,11 @@ refuse() { # why
 # field reads, the top folder and all.
 checked_pair() { # <top> <old> <new> [pin]
   local top=$1 old=$2 new=$3 pin=${4:-}
-  local od nd drop od_keep nd_keep tv_o tv_o_keep tv_n gone n p np
+  local od nd drop od_keep nd_keep tv_o tv_n gone n p np
   od=$(mktemp -d) nd=$(mktemp -d)
   drop=$(mktemp) od_keep=$(mktemp) nd_keep=$(mktemp)
-  tv_o=$(mktemp) tv_o_keep=$(mktemp) tv_n=$(mktemp)
-  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_o_keep" "$tv_n")
+  tv_o=$(mktemp) tv_n=$(mktemp)
+  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n")
 
   # The strict walk of the pack: every member of the new package lives
   # under the one top folder and nowhere else, with no empty, dot or
@@ -78,7 +79,7 @@ checked_pair() { # <top> <old> <new> [pin]
          return 1 ;;
     esac
     case $n in
-      *//*|*/.|*/..|.|..) refuse "$new: $n carries an empty, dot or dot-dot part"
+      *//*|*/.|*/..|.|..|*/./*|*/../*) refuse "$new: $n carries an empty, dot or dot-dot part"
                           return 1 ;;
     esac
     if [ "${#n}" -gt 100 ]; then
@@ -88,7 +89,7 @@ checked_pair() { # <top> <old> <new> [pin]
   done < <(LC_ALL=C tar -tzf "$new")
   while IFS= read -r n; do
     case $n in
-      /*|*//*|*/.|*/..|.|..) refuse "$old: $n is not a plain path the walk reads"
+      /*|*//*|*/.|*/..|.|..|*/./*|*/../*) refuse "$old: $n is not a plain path the walk reads"
                              return 1 ;;
     esac
     if [ "${#n}" -gt 100 ]; then
@@ -123,7 +124,6 @@ checked_pair() { # <top> <old> <new> [pin]
               for (i in g) drop[g[i]] = 1 }
       { p = $6; if (!(p in drop)) print $1, $3, p }' |
     LC_ALL=C sort >"$tv_o"
-  cp "$tv_o" "$tv_o_keep"
   LC_ALL=C tar -tvzf "$new" --numeric-owner |
     top="$top" awk '
       { p = $6; sub("^" ENVIRON["top"] "/?", "", p); sub("^bin/", "", p)
@@ -372,11 +372,22 @@ tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
   -czf "$dist/$new_name" -C "$newstage" "$top"
 
 # Read both back as the signing will see them, and leave neither when the
-# pair does not hold what it must.
-if ! checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin"; then
-  rm -f "$dist/$old_name" "$dist/$new_name"
-  exit 1
-fi
+# pair does not hold what it must. The call stands alone on its line: in
+# an if test or a || list the shell ignores errexit within the function,
+# and a command that fails inside the check would then go on instead of
+# stopping it. Called plain, the check stops at its first failing
+# command, and no later command can speak over a refusal. The trap
+# below takes both tarballs out when the check does not hold, and ends
+# the run at 1, which is a failure's exit.
+pair_open=1
+trap 'rm -rf "${cleanup[@]}"
+      if [ "$pair_open" = 1 ]; then
+        rm -f "$dist/$old_name" "$dist/$new_name"
+        exit 1
+      fi' EXIT
+checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin"
+pair_open=0
+trap 'rm -rf "${cleanup[@]}"' EXIT
 (cd "$dist" && sha256sum "$old_name" >"$old_name.sha256" && sha256sum "$new_name" >"$new_name.sha256")
 echo "$dist/$old_name"
 echo "$dist/$new_name"

@@ -91,7 +91,7 @@ cmp -s "$tmp/nx/$top/LICENSE" "$root/LICENSE" || fail "LICENSE is not the reposi
 if [ -e "$tmp/nx/$top/bin/industry-wizard" ]; then
   fail "the new package carries the stub of a program that is gone"
 fi
-if grep -qxF industry-adapter-files "$tmp/nlist" || grep -q '^adapter/' "$tmp/nlist"; then
+if grep -qxF industry-adapter-files "$tmp/nlist" || grep -q "^$top/adapter/" "$tmp/nlist"; then
   fail "the new package carries the adapter tar or folder, which belong to the other shape"
 fi
 
