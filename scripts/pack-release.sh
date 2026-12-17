@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
-# Pack one architecture of a release: the programs and the workshop's skills
-# in a tarball, and its sha256 file named as the release has it.
+# Pack one architecture of a release: the programs and the workshop's
+# skills in the two tarballs of one staged folder, each with its sha256
+# file named as the release has it. The old package is the flat one 2.0
+# and 2.1 read: the programs at its root, the skills beside them. The new
+# one carries the repository's name and exactly one top folder of it,
+# tehas-industry-<tag>/: VERSION, COMMIT and LICENSE at its top, what a
+# person runs in bin/, the skills, and the adapter host's files in
+# adapter/. The rows of the kind gone, and the one uncompressed adapter
+# tar, go into the old package alone; the adapter folder, VERSION, COMMIT
+# and LICENSE into the new one alone. Both tarballs are read back, as the
+# signing will see them, and refused together unless they hold the same
+# members with the same kinds, modes and bytes, unless every member of
+# the new package lives under the one top folder and nowhere else, and
+# unless each adapter member answers to the pin: the byte check of the
+# release job (design record DS10, sections 3.3 and 6). The readers of a
+# release never mix the shapes; the pack writes both, for every tag, and
+# says nothing about which one a tag has.
 #
 #   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS
+#   scripts/pack-release.sh --check TOP OLD NEW [PIN]
 #
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT and FLEET the
@@ -13,25 +29,220 @@
 # TEHAS is the factory's release tarball the adapter host's program and
 # component come from, checked against vendor/tehas-adapter.pin here: every
 # member is compared with the pin, and the pack adds the one uncompressed
-# adapter tar and the same members beside it as the package's adapter
-# folder. "-" leaves both out, which is how a build without a factory
-# tarball says so.
+# adapter tar to the old package and the same members as the new package's
+# adapter folder. "-" leaves both out, which is how a build without a
+# factory tarball says so.
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
 # The skills are the ones crates/industry/src/workshop-skills lists, from
-# skills/, under skills/ in the tarball. The signature is the release
+# skills/, under skills/ in each package. The signature is the release
 # workflow's.
+# --check answers for a pair without packing anything: TOP is the one
+# folder the new package holds all of under, OLD and NEW name the two
+# tarballs, and PIN is vendor/tehas-adapter.pin when the release carries
+# adapter files. scripts/pack-release_test.sh uses it to refuse a pair
+# the pack itself would never write.
 #
 # Exit: 0 packed, 64 a bad argument, 1 a failure.
 set -euo pipefail
 
-[ $# -eq 10 ] || { sed -n '2,27p' "$0" >&2; exit 64; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+cleanup=()
+trap 'rm -rf "${cleanup[@]}"' EXIT
+
+refuse() { # why
+  echo "pack-release: $1" >&2
+}
+
+# The pair check, run by the pack on its own output and by --check on any
+# pair: the two tarballs, read back as the signing will see them. The
+# paths are weighed as the strict walk of the readers weighs them: plain
+# parts only, and no name of more than the 100 bytes its 100-byte name
+# field reads, the top folder and all.
+checked_pair() { # <top> <old> <new> [pin]
+  local top=$1 old=$2 new=$3 pin=${4:-}
+  local od nd drop od_keep nd_keep tv_o tv_o_keep tv_n gone n p np
+  od=$(mktemp -d) nd=$(mktemp -d)
+  drop=$(mktemp) od_keep=$(mktemp) nd_keep=$(mktemp)
+  tv_o=$(mktemp) tv_o_keep=$(mktemp) tv_n=$(mktemp)
+  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_o_keep" "$tv_n")
+
+  # The strict walk of the pack: every member of the new package lives
+  # under the one top folder and nowhere else, with no empty, dot or
+  # dot-dot part and no name the walk refuses.
+  while IFS= read -r n; do
+    case $n in
+      "$top"|"$top"/*) ;;
+      *) refuse "$new: $n is not $top or under $top/: every member of the new package lives under the one top folder"
+         return 1 ;;
+    esac
+    case $n in
+      *//*|*/.|*/..|.|..) refuse "$new: $n carries an empty, dot or dot-dot part"
+                          return 1 ;;
+    esac
+    if [ "${#n}" -gt 100 ]; then
+      refuse "$new: $n is longer than the 100 bytes the strict walk reads"
+      return 1
+    fi
+  done < <(LC_ALL=C tar -tzf "$new")
+  while IFS= read -r n; do
+    case $n in
+      /*|*//*|*/.|*/..|.|..) refuse "$old: $n is not a plain path the walk reads"
+                             return 1 ;;
+    esac
+    if [ "${#n}" -gt 100 ]; then
+      refuse "$old: $n is longer than the 100 bytes the strict walk reads"
+      return 1
+    fi
+  done < <(LC_ALL=C tar -tzf "$old")
+
+  # The members each package may hold beside the other: the old keeps the
+  # rows of the kind gone and the one tar in place of the adapter folder,
+  # the new keeps VERSION, COMMIT and LICENSE at its top, the bin folder
+  # itself, and the adapter folder the old holds as a tar.
+  gone=$(sed -n 's/^\([^ ]*\) gone$/\1/p' "$root/crates/industry/src/release-programs")
+  {
+    printf 'industry-adapter-files\n'
+    [ -z "$gone" ] || printf '%s\n' $gone
+  } >"$drop"
+
+  tar -tzf "$old" | grep -vxFf "$drop" | LC_ALL=C sort >"$od_keep" || true
+  tar -tzf "$new" |
+    sed -e "\#^$top/*\$#d" -e "s#^$top/##" -e '\#^bin/*$#d' -e 's#^bin/##' |
+    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^$' | LC_ALL=C sort >"$nd_keep" || true
+  if ! cmp -s "$od_keep" "$nd_keep"; then
+    refuse "$old and $new do not hold the same members: $(diff "$od_keep" "$nd_keep" | tr '\n' ' ')"
+    return 1
+  fi
+
+  # Path, kind, mode and size, entry by entry, so a double entry shows.
+  LC_ALL=C tar -tvzf "$old" --numeric-owner |
+    gone="$gone" awk '
+      BEGIN { split(ENVIRON["gone"], g, " "); drop["industry-adapter-files"] = 1; drop[""] = 1
+              for (i in g) drop[g[i]] = 1 }
+      { p = $6; if (!(p in drop)) print $1, $3, p }' |
+    LC_ALL=C sort >"$tv_o"
+  cp "$tv_o" "$tv_o_keep"
+  LC_ALL=C tar -tvzf "$new" --numeric-owner |
+    top="$top" awk '
+      { p = $6; sub("^" ENVIRON["top"] "/?", "", p); sub("^bin/", "", p)
+        if (p == "" || p == "bin" || p == "VERSION" || p == "COMMIT" ||
+            p == "LICENSE" || p == "adapter" || p ~ /^adapter\//) next
+        print $1, $3, p }' |
+    LC_ALL=C sort >"$tv_n"
+  if ! cmp -s "$tv_o" "$tv_n"; then
+    refuse "$old and $new do not hold the same kinds and modes: $(diff "$tv_o" "$tv_n" | tr '\n' ' ')"
+    return 1
+  fi
+
+  # The bytes of each shared member. A program stands at the root of the
+  # old package and in bin/ of the new one; nothing else is flat.
+  tar -xzf "$old" -C "$od"
+  tar -xzf "$new" -C "$nd"
+  while IFS= read -r p; do
+    case $p in */) continue ;; esac
+    case $p in
+      industry*) np=$top/bin/$p ;;
+      *) np=$top/$p ;;
+    esac
+    if ! cmp -s "$od/$p" "$nd/$np"; then
+      refuse "$p differs between the two packages"
+      return 1
+    fi
+  done <"$od_keep"
+
+  # The adapter host's files: the one tar of the old package, the adapter
+  # folder of the new, and the pin all say the same thing, or neither
+  # package carries any.
+  if [ -n "$pin" ]; then
+    if [ ! -f "$od/industry-adapter-files" ]; then
+      refuse "$old holds no industry-adapter-files, which the pack adds with a pin"
+      return 1
+    fi
+    local td f hash got
+    td=$(mktemp -d)
+    cleanup+=("$td")
+    tar -xf "$od/industry-adapter-files" -C "$td"
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      hash=$(sed -n "s#^file \([0-9a-f]*\) libexec/$f\$#\1#p" "$pin")
+      if [ -z "$hash" ]; then
+        refuse "the pin names no file line for libexec/$f"
+        return 1
+      fi
+      if [ ! -f "$td/$f" ]; then
+        refuse "$old: the tar holds no $f, which the pin names"
+        return 1
+      fi
+      if [ ! -f "$nd/$top/adapter/$f" ]; then
+        refuse "$new: the adapter folder holds no $f, which the pin names"
+        return 1
+      fi
+      if ! cmp -s "$td/$f" "$nd/$top/adapter/$f"; then
+        refuse "$f differs between the old package's tar and the new package's adapter folder"
+        return 1
+      fi
+      got=$(sha256sum "$td/$f" | cut -d' ' -f1)
+      if [ "$got" != "$hash" ]; then
+        refuse "$old: the tar's $f is $got, the pin says $hash"
+        return 1
+      fi
+    done < <(sed -n 's#^file [0-9a-f]* libexec/##p' "$pin")
+    # Nothing else in either place: the tar holds no member the pin does
+    # not name, and the adapter folder no file the tar lacks.
+    while IFS= read -r f; do
+      case $f in */) continue ;; esac
+      if ! sed -n 's#^file [0-9a-f]* libexec/##p' "$pin" | grep -qxF "$f"; then
+        refuse "$old: the tar holds $f, which the pin names no file line for"
+        return 1
+      fi
+    done < <(tar -tf "$od/industry-adapter-files")
+    while IFS= read -r f; do
+      case $f in */) continue ;; esac
+      rel=${f#"$top/adapter/"}
+      if [ ! -f "$td/$rel" ]; then
+        refuse "$new: the adapter folder holds $rel, which the tar lacks"
+        return 1
+      fi
+    done < <(tar -tzf "$new" | sed -n "\#^$top/adapter/#p")
+  else
+    if [ -e "$od/industry-adapter-files" ]; then
+      refuse "$old holds an industry-adapter-files although no pin was given"
+      return 1
+    fi
+    if [ -d "$nd/$top/adapter" ]; then
+      refuse "$new holds an adapter folder although no pin was given"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# The release job's own check of a pair, for scripts/pack-release_test.sh
+# to run on a pair the pack itself would never write.
+if [ "${1:-}" = "--check" ]; then
+  LC_ALL=C
+  if [ $# -eq 4 ]; then
+    checked_pair "$2" "$3" "$4" ""
+    exit 0
+  fi
+  if [ $# -eq 5 ]; then
+    checked_pair "$2" "$3" "$4" "$5"
+    exit 0
+  fi
+  echo "usage: scripts/pack-release.sh --check TOP OLD NEW [PIN]" >&2
+  exit 64
+fi
+
+[ $# -eq 10 ] || {
+  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS" >&2
+  exit 64
+}
 tag=$1 dist=$2 arch=$3
 # A release or a pre-release, the shape release.yml takes.
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
-root=$(cd "$(dirname "$0")/.." && pwd)
 # std4's R13, as the written departure of tehas-app/tehas-industry#2438
 # says: a release candidate and a final ride the property tests of the
 # page models run at their larger numbers, a step of the gate. A step that
@@ -47,9 +258,10 @@ case $tag in
     }
     ;;
 esac
+LC_ALL=C
 
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+cleanup+=("$stage")
 install -m 0755 "$4" "$stage/industry"
 install -m 0755 "$5" "$stage/industry-gateway"
 install -m 0755 "$6" "$stage/industry-workshop"
@@ -70,11 +282,16 @@ grep -v '^#' "$root/crates/industry/src/workshop-skills" | grep . | while read -
   [ -f "$root/skills/$s/SKILL.md" ] || { echo "skills/$s: no SKILL.md" >&2; exit 1; }
   cp -R "$root/skills/$s" "$stage/skills/"
 done
+# The rows of the kind gone go into the old package alone: an older
+# industry's upgrade installs them by name, the new shape runs without
+# them.
+gone_rows=$(sed -n 's/^\([^ ]*\) gone$/\1/p' "$root/crates/industry/src/release-programs")
 # The adapter host's program and component, from the factory's tarball the
-# pin names. The tar is the release's one copy, uncompressed; the same
-# members stand beside it in the package's adapter folder, where a host
-# reads them without a tar. Each member is compared with the pin here, so
+# pin names. The tar is the old package's one copy, uncompressed; the same
+# members stand in the new package's adapter folder, where a host reads
+# them without a tar. Each member is compared with the pin here, so
 # a tarball that is not the pinned one stops the pack.
+pin=
 if [ "${10}" != "-" ]; then
   members=$(sed -n 's#^file [0-9a-f]* libexec/##p' "$root/vendor/tehas-adapter.pin")
   [ -n "$members" ] || { echo "vendor/tehas-adapter.pin names no files" >&2; exit 1; }
@@ -88,7 +305,7 @@ if [ "${10}" != "-" ]; then
   [ "$got" = "$want" ] || { echo "$release: sha256 $got is not the pin's $want" >&2; exit 1; }
   top=${release%.tar.gz}
   unpack=$(mktemp -d)
-  trap 'rm -rf "$stage" "$unpack"' EXIT
+  cleanup+=("$unpack")
   tar -xzf "${10}" -C "$unpack"
   [ -d "$unpack/$top" ] || { echo "$release: no $top inside it" >&2; exit 1; }
   # Each member against its pin line, and no member of the pin missing.
@@ -99,8 +316,8 @@ if [ "${10}" != "-" ]; then
     got=$(sha256sum "$unpack/$top/libexec/$f" | cut -d' ' -f1)
     [ "$got" = "$hash" ] || { echo "$release: libexec/$f is $got, the pin says $hash" >&2; exit 1; }
   done
-  # The package's adapter folder: the same members, laid out as the host
-  # keeps them, beside the one tar.
+  # The new package's adapter folder: the same members, laid out as the
+  # host keeps them, beside the one tar of the old package.
   cp -R "$unpack/$top/libexec" "$stage/adapter"
   tarmembers=()
   tarroot=$unpack/tarroot
@@ -111,22 +328,55 @@ if [ "${10}" != "-" ]; then
     cp "$unpack/$top/libexec/$f" "$tarroot/$f"
     tarmembers+=("$f")
   done
-  # The one uncompressed tar the release carries: no compression, so the
-  # bytes of each member read back as they were packed. The members in a
-  # sorted order, so the pack of a commit is the bytes of that commit.
+  # The one uncompressed tar the old package carries: no compression, so
+  # the bytes of each member read back as they were packed. The members in
+  # a sorted order, so the pack of a commit is the bytes of that commit.
   order=$(printf '%s\n' "${tarmembers[@]}" | LC_ALL=C sort)
   tar --owner=0 --group=0 --numeric-owner --format=ustar --no-recursion \
     -cf "$stage/industry-adapter-files" -C "$tarroot" $order
+  pin=$root/vendor/tehas-adapter.pin
 fi
 # Which skills these are, so a shift can say so.
 git -C "$root" rev-parse HEAD >"$stage/skills/COMMIT"
 mkdir -p "$dist"
-name=industry-$tag-linux-$arch.tar.gz
+
+# The old package, flat as 2.0 and 2.1 read it: every row of
+# release-programs at the root, the skills beside them, and the one
+# adapter tar when there is one. The adapter folder is not its shape.
+old_name=industry-$tag-linux-$arch.tar.gz
 packed=$programs
-[ -f "$stage/industry-adapter-files" ] && packed="$packed industry-adapter-files adapter"
+[ -f "$stage/industry-adapter-files" ] && packed="$packed industry-adapter-files"
 # Owned by root and not writable by others whatever the checkout's umask,
 # as they land on the host.
 tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
-  -czf "$dist/$name" -C "$stage" $packed skills
-(cd "$dist" && sha256sum "$name" >"$name.sha256")
-echo "$dist/$name"
+  -czf "$dist/$old_name" -C "$stage" $packed skills
+
+# The new package, of the repository's name and one top folder of it: the
+# programs in bin/, the gone rows left out, VERSION, COMMIT and LICENSE at
+# the top, the skills, and the adapter folder in place of the one tar.
+top=tehas-industry-$tag
+new_name=$top-linux-$arch.tar.gz
+newstage=$(mktemp -d)
+cleanup+=("$newstage")
+mkdir -p "$newstage/$top/bin"
+printf '%s\n' "$tag" >"$newstage/$top/VERSION"
+cp "$stage/skills/COMMIT" "$newstage/$top/COMMIT"
+install -m 0644 "$root/LICENSE" "$newstage/$top/LICENSE"
+for p in $programs; do
+  printf '%s\n' $gone_rows | grep -qxF "$p" && continue
+  cp "$stage/$p" "$newstage/$top/bin/$p"
+done
+cp -R "$stage/skills" "$newstage/$top/skills"
+[ -d "$stage/adapter" ] && cp -R "$stage/adapter" "$newstage/$top/adapter"
+tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
+  -czf "$dist/$new_name" -C "$newstage" "$top"
+
+# Read both back as the signing will see them, and leave neither when the
+# pair does not hold what it must.
+if ! checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin"; then
+  rm -f "$dist/$old_name" "$dist/$new_name"
+  exit 1
+fi
+(cd "$dist" && sha256sum "$old_name" >"$old_name.sha256" && sha256sum "$new_name" >"$new_name.sha256")
+echo "$dist/$old_name"
+echo "$dist/$new_name"
