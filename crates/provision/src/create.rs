@@ -3154,7 +3154,15 @@ fn apply<R: Runner>(
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
-        return Err(put_back(runner, m, ids, &restore, &kept, made, e, say));
+        return Err(put_back(
+            runner,
+            m,
+            &restore,
+            &kept,
+            made.then_some(ids),
+            e,
+            say,
+        ));
     }
     // The create's plugins part stands here: the pushes above have made
     // the instance directory and put its pointer where the release's
@@ -3165,12 +3173,28 @@ fn apply<R: Runner>(
     // (tehas-app/tehas-industry#2803).
     if let Some(p) = &plugins {
         if let Err(e) = plugins_step(runner, m, p, say) {
-            return Err(put_back(runner, m, ids, &restore, &kept, made, e, say));
+            return Err(put_back(
+                runner,
+                m,
+                &restore,
+                &kept,
+                made.then_some(ids),
+                e,
+                say,
+            ));
         }
         p.ran.set(true);
     }
     if let Err(e) = run_steps(runner, &parts.setup, say) {
-        return Err(put_back(runner, m, ids, &restore, &kept, made, e, say));
+        return Err(put_back(
+            runner,
+            m,
+            &restore,
+            &kept,
+            made.then_some(ids),
+            e,
+            say,
+        ));
     }
     run_steps(runner, &forget, say)?;
     // Before the timers start: a slice behind the size gives each cycle
@@ -3185,26 +3209,21 @@ fn apply<R: Runner>(
 /// place, or the removal of what was pushed is said, with the machine's
 /// own words when the putting back fails too. An instance home the run
 /// `made` is removed with the files, and a listing shows it gone.
-#[allow(clippy::too_many_arguments)]
 fn put_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    ids: Ids,
     restore: &[Step],
     kept: &[String],
-    made: bool,
+    made: Option<Ids>,
     e: String,
     say: &mut impl FnMut(&str),
 ) -> String {
-    let undone = run_steps(runner, restore, say).and_then(|()| {
-        if made {
-            home_gone(runner, m, ids)
-        } else {
-            Ok(())
-        }
+    let undone = run_steps(runner, restore, say).and_then(|()| match made {
+        Some(ids) => home_gone(runner, m, ids),
+        None => Ok(()),
     });
     match (undone, kept.is_empty()) {
-        (Ok(()), true) if made => format!(
+        (Ok(()), true) if made.is_some() => format!(
             "{e}; nothing was there before, so the files pushed and ~/.config/tehas are removed"
         ),
         (Ok(()), false) => format!(
