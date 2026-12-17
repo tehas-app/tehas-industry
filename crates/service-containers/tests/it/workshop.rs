@@ -13,7 +13,7 @@ use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, T
 use service_containers::toolchain;
 use service_containers::workshop::{self, Stop};
 
-const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
 const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
 const GATE_PUBLIC: &str =

@@ -72,7 +72,7 @@ pub fn frame_path(origin: &str, challenge: &str) -> String {
 pub fn app_key_pem() -> String {
     std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../github-client/tests/fixtures/test-app-key.pem"),
+            .join("fixtures/test-app-key.pem"),
     )
     .unwrap()
 }

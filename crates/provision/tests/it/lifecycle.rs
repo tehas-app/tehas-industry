@@ -1251,7 +1251,7 @@ fn destroy_deletes_only_a_stopped_machine() {
 /// env line takes.
 fn key_b64() -> String {
     use base64::Engine;
-    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let pem = include_str!("../../fixtures/test-app-key.pem");
     base64::engine::general_purpose::STANDARD.encode(pem)
 }
 
@@ -1264,7 +1264,7 @@ fn key_line() -> String {
 /// takes: for a law that tells two Apps' keys apart.
 fn other_key_b64() -> String {
     use base64::Engine;
-    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem");
+    let pem = include_str!("../../fixtures/test-app-key-pkcs8.pem");
     base64::engine::general_purpose::STANDARD.encode(pem)
 }
 
@@ -4004,7 +4004,7 @@ async fn the_push_before_the_update_writes_a_decoded_app_key() {
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
-    let pem = include_bytes!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let pem = include_bytes!("../../fixtures/test-app-key.pem");
     let at = |path: &str| {
         u.pushed
             .iter()
@@ -4062,7 +4062,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         .expect("the push before the update writes the key file");
     assert_eq!(
         key,
-        include_bytes!("../../../github-client/tests/fixtures/test-app-key-pkcs8.pem"),
+        include_bytes!("../../fixtures/test-app-key-pkcs8.pem"),
         "the machine is given the key of the App its settings name"
     );
     assert!(
@@ -4071,7 +4071,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         u.envs[0]
     );
     let other = String::from_utf8_lossy(include_bytes!(
-        "../../../github-client/tests/fixtures/test-app-key.pem"
+        "../../fixtures/test-app-key.pem"
     ))
     .to_string();
     let other_b64 = key_b64();
