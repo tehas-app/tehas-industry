@@ -1823,9 +1823,9 @@ fn gate_allows_a_question_of_a_factory_of_workshop_only() {
 #[test]
 fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit() {
     use factory_api::factory::{Choice, QuestionOutcome};
-    const PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+    let plan = factory_api::question_plan();
     let asked = "factory question acme-web 12";
-    let ((code, out, err), ran) = gate_on_incus(asked, PLAN, 0);
+    let ((code, out, err), ran) = gate_on_incus(asked, plan, 0);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
@@ -1851,11 +1851,11 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
         serde_json::from_str::<QuestionOutcome>(out.trim()).unwrap(),
         QuestionOutcome::NothingWaits
     );
-    let other = PLAN.replace(r#""issue": 12"#, r#""issue": 13"#);
+    let other = plan.replace(r#""issue": 12"#, r#""issue": 13"#);
     for (stdout, status) in [
-        (PLAN, 1),
-        (PLAN, 64),
-        (PLAN, 78),
+        (plan, 1),
+        (plan, 64),
+        (plan, 78),
         ("", 0),
         ("{}", 0),
         (other.as_str(), 0),
@@ -1873,8 +1873,7 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
 #[test]
 fn gate_answer_in_words_passes_them_on_standard_input() {
     use factory_api::factory::{AnswerOutcome, TEXT_MAX};
-    const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
-    let printed = OPTION
+    let printed = factory_api::answer_option()
         .replace(r#""choice": "option""#, r#""choice": "text""#)
         .replace(r#""option": 2"#, r#""option": null"#);
     let asked = "factory answer acme-web 12 --text - --by alice";
@@ -1918,9 +1917,9 @@ fn gate_answer_in_words_passes_them_on_standard_input() {
 #[test]
 fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
     use factory_api::factory::AnswerOutcome;
-    const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+    let sample = factory_api::answer_sample();
     let asked = "factory answer acme-web 12 retry --by alice";
-    let ((code, out, err), ran) = gate_on_incus(asked, SAMPLE, 0);
+    let ((code, out, err), ran) = gate_on_incus(asked, sample, 0);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
@@ -1949,10 +1948,10 @@ fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
             want
         );
     }
-    let other = SAMPLE.replace(r#""issue": 12"#, r#""issue": 13"#);
+    let other = sample.replace(r#""issue": 12"#, r#""issue": 13"#);
     for (stdout, status) in [
-        (SAMPLE, 2),
-        (SAMPLE, 77),
+        (sample, 2),
+        (sample, 77),
         ("", 0),
         ("{}", 0),
         (other.as_str(), 0),
