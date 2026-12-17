@@ -183,6 +183,23 @@ fi
 grep -q '100 bytes' "$tmp/check-err" ||
   fail "the long path was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 rm -rf "$ndir/$top/skills/deep"
+# The archive lister's own status: both member-listing loops of the pair
+# check read a listing the pack weighed, and a listing read through a
+# process substitution hides the lister's death from errexit and
+# pipefail. A corrupt package that makes the lister die must stop the
+# check by name, not read as zero members the walks and the comparison
+# pass on.
+printf 'this is no gzip stream at all\n' >"$tmp/corrupt.tar.gz"
+if check "$top" "$tmp/corrupt.tar.gz" "$newtarball"; then
+  fail "a corrupt old package passed the pair check with zero members"
+fi
+grep -q 'the archive lister failed' "$tmp/check-err" ||
+  fail "the corrupt old package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+if check "$top" "$tarball" "$tmp/corrupt.tar.gz"; then
+  fail "a corrupt new package passed the pair check with zero members"
+fi
+grep -q 'the archive lister failed' "$tmp/check-err" ||
+  fail "the corrupt new package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 
 for tag in v0.0.1-alpha.1 v0.0.1-beta.1 v0.0.1-rc.12; do
   "$root/scripts/pack-release.sh" "$tag" "$tmp/pre" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" - >/dev/null ||
@@ -425,6 +442,39 @@ sh "$tmp/install-tagged" >/dev/null 2>&1 || st=$?
 st=0
 sh "$tmp/install-tagged" --version v9.9.9 >/dev/null 2>&1 || st=$?
 [ "$st" = 77 ] || fail "the tagged install script did not reach the root check for its own tag: $st"
+# The adapter swap moves the previous version aside whole into a kept
+# copy with the process number in its name, so an install killed between
+# the moves leaves a copy the next run does not know by name. The sweep
+# block of deploy/install removes those stale copies at install start,
+# before the swap begins, and touches nothing else. It stands between
+# its markers and runs as a block of its own, the way the adapter swap
+# does in crates/provision/tests/it/release.rs.
+st=0
+grep -q '# kept-sweep begin' "$root/deploy/install" || st=$?
+[ "$st" = 0 ] || fail "deploy/install holds no kept sweep"
+st=0
+grep -qF 'mv "$ADAPTER/$version" "$kept"' "$root/deploy/install" || st=$?
+[ "$st" = 0 ] || fail "deploy/install holds no kept swap for the sweep to precede"
+sweep_at=$(grep -n '# kept-sweep begin' "$root/deploy/install" | head -1 | cut -d: -f1) || true
+swap_at=$(grep -nF 'mv "$ADAPTER/$version" "$kept"' "$root/deploy/install" | head -1 | cut -d: -f1) || true
+[ -n "$sweep_at" ] && [ -n "$swap_at" ] || fail "the kept sweep or the kept swap cannot be found"
+[ "$sweep_at" -lt "$swap_at" ] || fail "the kept sweep does not stand before the swap begins"
+sweep=$(sed -n '/# kept-sweep begin/,/# kept-sweep end/p' "$root/deploy/install")
+printf '%s\n' "$sweep" | grep -qF '"$ADAPTER"/.kept-' ||
+  fail "the sweep is no sweep of kept copies under the adapter home"
+printf '%s\n' "$sweep" >"$tmp/sweep.sh"
+ahome=$tmp/adapter-home
+rm -rf "$ahome"
+mkdir -p "$ahome/.kept-v9.9.9.4242" "$ahome/v9.9.9" "$ahome/.new-v9.9.9.4242" "$ahome/.keep-me"
+printf 'kept\n' >"$ahome/.kept-v9.9.9.4242/tehas-adapter"
+ADAPTER="$ahome" sh "$tmp/sweep.sh" || fail "the kept sweep refused a run"
+[ ! -e "$ahome/.kept-v9.9.9.4242" ] || fail "a stale kept copy stayed through the sweep"
+[ -d "$ahome/v9.9.9" ] || fail "the sweep took the live version with it"
+[ -d "$ahome/.new-v9.9.9.4242" ] || fail "the sweep took a hold name, which is not its to sweep"
+[ -d "$ahome/.keep-me" ] || fail "the sweep took something that is no kept copy"
+# A home with no stale copy is no reason to refuse: the sweep runs again
+# clean, refusing nothing.
+ADAPTER="$ahome" sh "$tmp/sweep.sh" || fail "the kept sweep refused a home holding no kept copy"
 
 # The fetch of the factory's tarball the pin names: the release run gives
 # the pack only bytes the pin hashes and tehas signs. The laws run on

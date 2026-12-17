@@ -301,6 +301,8 @@ factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
 factory-api field store::StoreCheck::rows
 factory-api field store::StoreCheck::schema
+factory-api fn answer_option
+factory-api fn answer_sample
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
 factory-api fn factory::api_read_ok
@@ -310,6 +312,7 @@ factory-api fn host_message_link_ok
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
+factory-api fn question_plan
 factory-api fn refresh_pr_args
 factory-api fn settings_rules::valid_answers
 factory-api fn settings_rules::valid_input
