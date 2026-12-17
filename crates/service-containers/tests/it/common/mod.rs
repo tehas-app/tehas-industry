@@ -96,7 +96,7 @@ impl Runner for Host {
 }
 
 /// The App key each suite's host keeps in its secrets.
-pub const APP_KEY: &str = include_str!("../../../../github-client/tests/fixtures/test-app-key.pem");
+pub const APP_KEY: &str = include_str!("../../../fixtures/test-app-key.pem");
 
 /// The millwright gateway key each suite's host keeps in its secrets.
 pub const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
