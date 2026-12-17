@@ -928,12 +928,13 @@ mod adapter_hosts {
         );
         let flow = repo_file(".github/workflows/release.yml");
         assert!(
-            flow.contains("vendor/tehas/host/release/minisign.pub"),
-            "the workflow signs nothing of the factory's"
+            flow.contains("scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub"),
+            "the workflow does not fetch the factory's files through the script"
         );
+        let fetch = repo_file("scripts/fetch-factory-tarball.sh");
         assert!(
-            flow.contains("Trusted comment: tehas"),
-            "the workflow does not check what tehas signed"
+            fetch.contains("Trusted comment: tehas"),
+            "the fetch does not check what tehas signed"
         );
     }
 

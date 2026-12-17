@@ -160,23 +160,10 @@ jobs:
       - name: the factory's tarball the adapter pin names
         # The adapter host's program and component come from this tarball.
         # Its hash is the pin's, and its signature is tehas's own, so the
-        # pack only ever holds bytes tehas signed.
-        run: |
-          tag=$(sed -n 's/^tag //p' vendor/tehas-adapter.pin)
-          file=$(sed -n 's/^release [^ ]* //p' vendor/tehas-adapter.pin)
-          want=$(sed -n 's/^release \([^ ]*\) .*/\1/p' vendor/tehas-adapter.pin)
-          [ -n "$tag" ] && [ -n "$file" ] && [ -n "$want" ] ||
-            { echo "vendor/tehas-adapter.pin names no release" >&2; exit 1; }
-          url=https://github.com/tehas-app/tehas-factory/releases/download/$tag/$file
-          curl -fsSL -o "$RUNNER_TEMP/$file" "$url"
-          curl -fsSL -o "$RUNNER_TEMP/$file.minisig" "$url.minisig"
-          printf '%s  %s\n' "$want" "$RUNNER_TEMP/$file" | sha256sum -c --quiet --status ||
-            { echo "$file: its hash is not the pin's" >&2; exit 1; }
-          minisign -V -p vendor/tehas/host/release/minisign.pub -m "$RUNNER_TEMP/$file" \
-            -x "$RUNNER_TEMP/$file.minisig" |
-            grep -qx "Trusted comment: tehas $tag $file" ||
-            { echo "$file: tehas did not sign it as $tag's" >&2; exit 1; }
-          echo "TEHAS_TARBALL=$RUNNER_TEMP/$file" >>"$GITHUB_ENV"
+        # pack only ever holds bytes tehas signed. The script of that name
+        # holds the fetch and the checks and names the file to the pack
+        # through the environment; its laws ride the release's own checks.
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP"
       - name: build both architectures, static
         run: |
           # 0.23.4 on drops -Wl,--fix-cortex-a53-843419, which Rust 1.99 passes

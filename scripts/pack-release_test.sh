@@ -205,4 +205,45 @@ tar -tzf "$tmp/nodist/industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" >"$tmp/nolis
 if grep -qE '^(adapter|industry-adapter-files)' "$tmp/nolist"; then
   fail "the pack without a factory tarball carries adapter files"
 fi
+
+# The fetch of the factory's tarball the pin names: the release run gives
+# the pack only bytes the pin hashes and tehas signs. The laws run on
+# fixture bytes with a fixture signature over a folder of this test's own:
+# the good signature passes and names the file to the pack, a trusted
+# comment naming another file fails, a hash that is not the pin's fails,
+# and a pin that names no release is refused.
+command -v minisign >/dev/null ||
+  fail "minisign is not on PATH: the release workflow installs it before this step"
+fx=$root/scripts/fixtures
+fbase=$tmp/fetch/base
+mkdir -p "$fbase/v9.9.9"
+cp "$fx/factory-tarball" "$fbase/v9.9.9/factory-tarball"
+cp "$fx/factory-tarball.good.minisig" "$fbase/v9.9.9/factory-tarball.minisig"
+hash=$(sha "$fx/factory-tarball")
+run_fetch() { # the fetch of the pin in hand, into the folder it names
+  GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+    "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$1" "file://$fbase"
+}
+printf 'tag v9.9.9\nrelease %s factory-tarball\n' "$hash" >"$tmp/fetch/pin"
+: >"$tmp/fetch/env"
+run_fetch "$tmp/fetch/out" || fail "a factory tarball the pin names was refused"
+grep -qx "TEHAS_TARBALL=$tmp/fetch/out/factory-tarball" "$tmp/fetch/env" ||
+  fail "the fetch did not name the tarball to the pack"
+cmp -s "$fx/factory-tarball" "$tmp/fetch/out/factory-tarball" ||
+  fail "the fetched bytes are not the pinned ones"
+cp "$fx/factory-tarball.wrong-comment.minisig" "$fbase/v9.9.9/factory-tarball.minisig"
+if run_fetch "$tmp/fetch/bad" 2>/dev/null; then
+  fail "a signature whose trusted comment names another file was accepted"
+fi
+cp "$fx/factory-tarball.good.minisig" "$fbase/v9.9.9/factory-tarball.minisig"
+printf 'tag v9.9.9\nrelease %s factory-tarball\n' \
+  1111111111111111111111111111111111111111111111111111111111111111 >"$tmp/fetch/pin"
+if run_fetch "$tmp/fetch/bad" 2>/dev/null; then
+  fail "bytes whose hash is not the pin's were accepted"
+fi
+printf 'tag v9.9.9\nfile %s libexec/tehas-adapter\n' "$hash" >"$tmp/fetch/pin"
+if run_fetch "$tmp/fetch/bad" 2>/dev/null; then
+  fail "a pin that names no release was fetched from"
+fi
+
 echo "pack-release: ok"
