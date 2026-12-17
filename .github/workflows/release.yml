@@ -167,12 +167,12 @@ jobs:
           want=$(sed -n 's/^release \([^ ]*\) .*/\1/p' vendor/tehas-adapter.pin)
           [ -n "$tag" ] && [ -n "$file" ] && [ -n "$want" ] ||
             { echo "vendor/tehas-adapter.pin names no release" >&2; exit 1; }
-          url=https://github.com/tehas-app/tehas/releases/download/$tag/$file
+          url=https://github.com/tehas-app/tehas-factory/releases/download/$tag/$file
           curl -fsSL -o "$RUNNER_TEMP/$file" "$url"
           curl -fsSL -o "$RUNNER_TEMP/$file.minisig" "$url.minisig"
           printf '%s  %s\n' "$want" "$RUNNER_TEMP/$file" | sha256sum -c --quiet --status ||
             { echo "$file: its hash is not the pin's" >&2; exit 1; }
-          minisign -V -P vendor/tehas/host/release/minisign.pub -m "$RUNNER_TEMP/$file" \
+          minisign -V -p vendor/tehas/host/release/minisign.pub -m "$RUNNER_TEMP/$file" \
             -x "$RUNNER_TEMP/$file.minisig" |
             grep -qx "Trusted comment: tehas $tag $file" ||
             { echo "$file: tehas did not sign it as $tag's" >&2; exit 1; }
