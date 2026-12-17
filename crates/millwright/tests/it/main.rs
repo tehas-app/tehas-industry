@@ -15,6 +15,7 @@ mod file_issue;
 mod hold;
 mod industry;
 mod item;
+mod item_verbs;
 mod mcp_client;
 mod mcp_records;
 mod mcp_verbs;
