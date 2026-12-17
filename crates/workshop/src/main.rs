@@ -62,7 +62,8 @@ const USAGE: &str =
           --relay    the relay's URL on this machine, for the assistant in
                      the ticket chats; without it the chats answer nothing
           --github-api  GitHub's API root (https://api.github.com), for a
-                     stand-in in tests
+                     stand-in in tests; the App's reads are not made yet
+                     (I-P26a), so it stands in for nothing until they are
           --github-web  GitHub's sign-in root (https://github.com), for a
                      stand-in in tests; the sign-in is not served yet
                      (I-P15a), so it stands in for nothing until it is
@@ -98,9 +99,6 @@ const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 4 << 20;
-/// The user agent the ticket pages' site sends.
-const TICKETS_AGENT: &str = "tehas-industry-workshop";
-
 struct Serve {
     repo: PathBuf,
     state: PathBuf,
@@ -115,7 +113,6 @@ struct Serve {
     pi: PathBuf,
     gate: String,
     relay: Option<String>,
-    github_api: Option<String>,
 }
 
 struct RelayArgs {
@@ -161,6 +158,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     .map(PathBuf::from)
                     .ok_or_else(|| format!("serve needs {n}"))
             };
+            // The App's reads are cut (I-P26a): the flag stays so a start
+            // that names its stand-in still starts, and the URL is read for
+            // its shape alone until the credential port returns them.
             if let Some(api) = flags.get("--github-api")
                 && !(api.starts_with("https://") || api.starts_with("http://"))
             {
@@ -190,7 +190,6 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
-                github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
             }))
         }
         [verb, rest @ ..] if verb == "relay" => {
@@ -412,17 +411,6 @@ struct ReadyFactory {
     own_login: Option<String>,
 }
 
-/// The App's login, `<slug>[bot]`, as github-client's App setup reads it
-/// (`GET /app` as the App), off the runtime. Which account is the factory's
-/// own is decided by its numeric id and type in the ports, never by this.
-async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result<String, String> {
-    let app = app.clone();
-    let api = api.unwrap_or_else(|| github_client::API.to_owned());
-    tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
-        .await
-        .map_err(|e| format!("who the App is: {e}"))?
-}
-
 /// The numeric id of the App's bot account, read with `Identity::me` on
 /// `home`'s site (`port_site::pass::bot_id`): what the workshop gives every
 /// row's host, so the factory's own account is told by GitHub's type and
@@ -441,10 +429,6 @@ struct Ready {
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
-    /// The App, for the ticket pages' sites (tehas's ports), and the API
-    /// root they reach when the command line names one.
-    app: github_client::app::App,
-    github_api: Option<String>,
     gate: Gate,
     /// Whether industry.toml has `[archive]`: the gate's `factory history
     /// <p>` refuses without one, so the achievements history is read only
@@ -502,7 +486,10 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    let app_id = settings::app_id(&settings).unwrap_or_else(|e| {
+    // The App's reads are cut with the built-in client, so nothing mints
+    // with the ID; the setting is still read, and a start that lost it
+    // stops here as it did (fail closed).
+    let _app_id = settings::app_id(&settings).unwrap_or_else(|e| {
         problems.push(e);
         0
     });
@@ -511,18 +498,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         kept(&scrub, workshop::secret(&s.secrets.join(name)), problems)
     };
     // The App's key is handed, not read here: as root from the keys folder
-    // before the drop, or as the user from the secrets folder.
-    let pem = kept(&scrub, sign_in.app_key, &mut problems);
+    // before the drop, or as the user from the secrets folder. It is read
+    // so its bytes join the redaction and a missing one stops the start;
+    // the client that minted with it is cut, so nothing checks or uses the
+    // key until the credential port returns it (I-P15b, I-P17b, I-P18b).
+    let _ = kept(&scrub, sign_in.app_key, &mut problems);
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: the landing page and the chats answer under it"
                 .to_owned(),
         );
-    }
-    if let Some(pem) = &pem
-        && let Err(e) = github_client::app::jwt(app_id, pem, u64::try_from(net::now()).unwrap_or(0))
-    {
-        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -704,10 +689,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         return Err(problems);
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
-    let app = github_client::app::App {
-        id: app_id,
-        pem: pem.unwrap_or_default(),
-    };
     let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let sites = auth::Sites {
         origin: workshop.url.clone().unwrap_or_default(),
@@ -719,8 +700,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         obeya,
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
-        app,
-        github_api: s.github_api.clone(),
         shift,
         workshop,
         known,
@@ -838,14 +817,12 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             }
         }
     }
-    // The workshop acts as the App, whose login is what GitHub says it is.
-    let login = match app_login(&r.app, r.github_api.clone()).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("industry-workshop: who the App is: {e}");
-            return ExitCode::from(1);
-        }
-    };
+    // The workshop acted as the App, whose login was what GitHub said it
+    // is: the ask went with the built-in client, so the sign-in exchange
+    // stops working in the alpha and returns on the credential port
+    // (I-P15b). The empty login marks no account: no touch counts as ours
+    // until the ask returns.
+    let login = String::new();
     tokio::spawn(workshop_sync::keep_token(
         Arc::clone(&sites_of),
         s.state.join("gh"),
