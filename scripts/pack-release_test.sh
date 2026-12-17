@@ -261,17 +261,22 @@ done
 # the new one.
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 tb=$tmp/tehas-build
-tbtop=tehas-v9.9.9-linux-x86_64
+# The factory's real shape, read from the published packages themselves:
+# the file carries the architecture ending, its one top folder does not.
+# A pack that names the folder after the file reaches for a folder the
+# release never carries, which is the failure this law keeps dead.
+tbtop=tehas-v9.9.9
+tbfile=tehas-v9.9.9-linux-x86_64
 mkdir -p "$fake/vendor" "$tb/$tbtop/libexec/adapter/dist"
 printf 'the adapter program\n' >"$tb/$tbtop/libexec/tehas-adapter"
 printf 'the adapter component\n' >"$tb/$tbtop/libexec/adapter/adapter.wasm"
 printf '{"routes":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
 printf '{"operations":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/operations.json"
 make_tehas() { # rebuild the tarball and its pin from the build folder
-  tar -czf "$tmp/$tbtop.tar.gz" -C "$tb" "$tbtop"
+  tar -czf "$tmp/$tbfile.tar.gz" -C "$tb" "$tbtop"
   {
     printf 'tag v9.9.9\n'
-    printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbtop.tar.gz")" "$tbtop"
+    printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbfile.tar.gz")" "$tbfile"
     for f in tehas-adapter adapter/adapter.wasm adapter/dist/routes.json adapter/dist/operations.json; do
       printf 'file %s libexec/%s\n' "$(sha "$tb/$tbtop/libexec/$f")" "$f"
     done
@@ -280,7 +285,7 @@ make_tehas() { # rebuild the tarball and its pin from the build folder
 }
 pack_adapter() {
   "$fake/scripts/pack-release.sh" v9.9.9-alpha.1 "$1" x86_64 \
-    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/$tbtop.tar.gz" >/dev/null
+    "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/$tbfile.tar.gz" >/dev/null
 }
 make_tehas
 pack_adapter "$tmp/adist"
@@ -338,10 +343,10 @@ grep -q "differs between the old package's tar" "$tmp/check-err" ||
 # A member whose bytes are not the pin's stops the pack, even when the
 # tarball itself is the pinned one.
 printf 'tampered\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
-tar -czf "$tmp/$tbtop.tar.gz" -C "$tb" "$tbtop"
+tar -czf "$tmp/$tbfile.tar.gz" -C "$tb" "$tbtop"
 {
   printf 'tag v9.9.9\n'
-  printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbtop.tar.gz")" "$tbtop"
+  printf 'release %s %s.tar.gz\n' "$(sha "$tmp/$tbfile.tar.gz")" "$tbfile"
   printf 'file %s libexec/tehas-adapter\n' "$(sha "$tb/$tbtop/libexec/tehas-adapter")"
   printf 'file %s libexec/adapter/adapter.wasm\n' "$(sha "$tb/$tbtop/libexec/adapter/adapter.wasm")"
   printf 'file %s libexec/adapter/dist/routes.json\n' \
@@ -370,6 +375,24 @@ fi
 check "$atop" "$tmp/nodist/industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" \
   "$tmp/nodist/tehas-industry-v9.9.9-alpha.1-linux-aarch64.tar.gz" ||
   fail "the pair without adapter files was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+# A pinned factory package with no single top folder is refused: a file
+# written beside the one folder stops the pack before any member is read,
+# and no package is written.
+printf 'stray\n' >"$tb/STRAY"
+tar -czf "$tmp/$tbfile.tar.gz" -C "$tb" "$tbtop" STRAY
+sed -i "s#^release [^ ]* #release $(sha "$tmp/$tbfile.tar.gz") #" \
+  "$fake/vendor/tehas-adapter.pin"
+st=0
+pack_adapter "$tmp/stray" 2>"$tmp/stray-err" || st=$?
+[ "$st" = 1 ] || fail "a pinned factory package with no single top folder was packed: $st"
+grep -q 'holds no one top folder' "$tmp/stray-err" ||
+  fail "the stray entry was refused for another reason: $(tr '\n' ' ' <"$tmp/stray-err")"
+[ ! -e "$tmp/stray/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" ] ||
+  fail "a package with no single top folder left a pack"
+[ ! -e "$tmp/stray/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" ] ||
+  fail "a package with no single top folder left the new pack too"
+rm -f "$tb/STRAY"
+make_tehas
 
 # The install script takes its own release alone. The copy in the tree
 # carries no tag written in, so it stops and installs nothing; a published

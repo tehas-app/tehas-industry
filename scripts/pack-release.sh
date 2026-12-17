@@ -303,11 +303,18 @@ if [ "${10}" != "-" ]; then
   want=$(sed -n 's/^release \([^ ]*\) .*/\1/p' "$root/vendor/tehas-adapter.pin")
   got=$(sha256sum "${10}" | cut -d' ' -f1)
   [ "$got" = "$want" ] || { echo "$release: sha256 $got is not the pin's $want" >&2; exit 1; }
-  top=${release%.tar.gz}
   unpack=$(mktemp -d)
   cleanup+=("$unpack")
   tar -xzf "${10}" -C "$unpack"
-  [ -d "$unpack/$top" ] || { echo "$release: no $top inside it" >&2; exit 1; }
+  # The factory names the package's one top folder after the release,
+  # without the file's architecture ending, so the pack reads the folder
+  # from the package itself, the way the vendoring pull reads these
+  # tarballs: one top folder of its own name, the pinned members under
+  # it. A package with no single top folder is refused here.
+  top=$(ls -A "$unpack")
+  [ -n "$top" ] && [ "$(printf '%s\n' "$top" | wc -l)" -eq 1 ] &&
+    [ -d "$unpack/$top" ] ||
+    { echo "$release: its package holds no one top folder" >&2; exit 1; }
   # Each member against its pin line, and no member of the pin missing.
   for f in $members; do
     hash=$(sed -n "s#^file \([0-9a-f]*\) libexec/$f\$#\1#p" "$root/vendor/tehas-adapter.pin")
