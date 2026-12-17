@@ -4,6 +4,27 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.5 (2026-12-17)
+
+The fifth alpha of the 2.2 line: the millwright's last fixture readers ride the ports and its ten neutral verbs arrive, its skills name those verbs for every plain code host line, the hold fixtures ride the fake's marker objects, the adapter hosts of a machine and of the workshop's container stand up, and the release ships as one package with a single top folder. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.5`), since `latest` never points at a pre-release.
+
+### Changes since v2.2.0-alpha.4
+
+- The last fixture readers of the millwright ride the ports (tehas-app/tehas-industry#3031)
+- The hold fixtures ride the fake's marker objects (tehas-app/tehas-industry#3033)
+- The millwright's ten neutral verbs (tehas-app/tehas-industry#3036)
+- The adapter hosts of an industry machine (tehas-app/tehas-industry#3039)
+- The adapter hosts of the workshop's container (tehas-app/tehas-industry#3044)
+- The industry release gains a package with one top folder (tehas-app/tehas-industry#3047)
+- The plain code host lines of the millwright skills ride its ten neutral verbs (tehas-app/tehas-industry#3051)
+- The machine's adapter host and the workshop's container call one shared copy of their rules in the provision crate (tehas-app/tehas-industry#3043)
+- The release packing and the installer proofs tighten, with new laws over the shape they name and the signature check reading the fixed string (tehas-app/tehas-industry#3045)
+
+### Known in this alpha
+
+- The workshop sign in answers with one plain refusal until it returns with the credential host's exchange.
+- The cut red list stands until its cures land: the person's credential cut leaves the obeya routes red, the millwright's marker rules wait for the marker text read of DS5, and the two om laws wait for their cure (tehas-app/tehas-industry#3019); count only.
+
 ## v2.2.0-alpha.4 (2026-12-16)
 
 The fourth alpha of the 2.2 line: the seam crate holds its rows, its sites and a host for tests, the caller half is vendored with the adapter pinned, the release fetches leave the host and the provision side, and the package token minting leaves the industry end onto the seam. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.4`), since `latest` never points at a pre-release.
