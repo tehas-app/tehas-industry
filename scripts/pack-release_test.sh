@@ -140,6 +140,20 @@ for side in o n; do
   grep -q 'differs between the two packages' "$tmp/check-err" ||
     fail "the pair check refused for another reason on the $side side: $(tr '\n' ' ' <"$tmp/check-err")"
 done
+# A member stored with another mode than its twin is refused by the
+# listing of kinds and modes, before any byte is read. The repack here
+# keeps the modes of the tree, since the pack's own flag would set them
+# equal again.
+rm -rf "$tmp/tamper-m"
+cp -R "$odir" "$tmp/tamper-m"
+chmod 700 "$tmp/tamper-m/industry-gateway"
+( cd "$tmp/tamper-m" && tar --owner=0 --group=0 --numeric-owner --sort=name \
+  -czf "$tmp/moded-old.tar.gz" $(ls) )
+if check "$top" "$tmp/moded-old.tar.gz" "$newtarball"; then
+  fail "a member stored with another mode than its twin was accepted"
+fi
+grep -q 'kinds and modes' "$tmp/check-err" ||
+  fail "the other mode was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 # A member of the new package outside the top folder is refused by the
 # strict walk.
 printf 'stray\n' >"$ndir/stray"
