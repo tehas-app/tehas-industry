@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use github_client::ports::label_of;
 use port_site::{callers::WORKSHOP_SYNC, pass::blocking, targets::milestone_of};
 use queue::Mark as PullMark;
 use queue::epoch_of;
@@ -288,7 +287,7 @@ pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
         .digest
         .marks
         .iter()
-        .map(label_of)
+        .map(ticket::label_of)
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -859,7 +858,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
-            let label = label_of(mark);
+            let label = ticket::label_of(mark);
             if label.is_empty() {
                 return None;
             }

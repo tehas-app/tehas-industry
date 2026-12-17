@@ -13,10 +13,9 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
-use github_client::ports::mark_of;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
-use queue::ticket::Ticket;
+use queue::ticket::{Ticket, mark_of};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;

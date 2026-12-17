@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use queue::ticket;
-use tehas_ports::{Act, Mark, MarkName, laws};
+use tehas_ports::{Act, Choice, Mark, MarkName, State, laws};
 
 /// Every tehas label const of `queue::ticket`.
 const ALL: [&str; 20] = [
@@ -61,6 +61,69 @@ fn industry_labels_are_project_marks() {
         );
     }
     assert_eq!(ticket::mark(""), Mark::Unknown);
+}
+
+/// The words beside the consts read a label as its mark and back, as the
+/// vendored table pairs them: each const gives its mark and comes back
+/// from it, whatever the ASCII case of the name put in, and a name the
+/// table does not know is a project's own mark or no mark. The adapter's
+/// law `the_queues_labels_are_the_adapters_words` holds each pair here to
+/// the table; `PAUSE` is no pair, its label is no row of it since rc.1.
+#[test]
+fn the_mark_words_answer_for_every_const() {
+    let pairs = [
+        (ticket::READY, Mark::Act(Act::Approve)),
+        (ticket::RUNNING, Mark::State(State::Running)),
+        (ticket::AWAITING_MERGE, Mark::State(State::AwaitingMerge)),
+        (ticket::SHIPPED, Mark::State(State::Shipped)),
+        (ticket::NEEDS_PERSON, Mark::State(State::NeedsPerson)),
+        (ticket::QUESTION, Mark::State(State::Question)),
+        (ticket::PLAN, Mark::Act(Act::Plan)),
+        (ticket::REFINE, Mark::Act(Act::Refine)),
+        (ticket::PLANNING, Mark::State(State::Planning)),
+        (ticket::REPLACED, Mark::State(State::Replaced)),
+        (ticket::REFINED, Mark::State(State::Refined)),
+        (ticket::ESCALATED, Mark::State(State::Escalated)),
+        (ticket::LEAN, Mark::Choice(Choice::Lean)),
+        (ticket::CLASSIC, Mark::Choice(Choice::Classic)),
+        (ticket::BLOCKED, Mark::Act(Act::Block)),
+        (ticket::REFRESHING, Mark::State(State::Refreshing)),
+        (ticket::EPIC, Mark::Epic),
+        (ticket::FINISH, Mark::Act(Act::Finish)),
+        (ticket::IMPROVEMENT, Mark::State(State::Proposal)),
+    ];
+    for (l, m) in &pairs {
+        assert_eq!(ticket::mark_of(l), *m, "{l}");
+        let folded = l.to_uppercase();
+        assert_eq!(ticket::mark_of(&folded), *m, "{folded}");
+        assert_eq!(&ticket::label_of(m), l, "{l}");
+    }
+    assert_eq!(pairs.len(), 19, "a const came or went beside the consts");
+    // The pause label left the table: its name is a project's own mark,
+    // and its mark has no label.
+    assert_eq!(
+        ticket::mark_of(ticket::PAUSE),
+        Mark::Project(MarkName::new(ticket::PAUSE).unwrap())
+    );
+    assert_eq!(ticket::label_of(&Mark::Act(Act::Pause)), "");
+    // A name the consts do not name: a project's own mark when the ports
+    // can carry it, no mark when they cannot; a mark no label is has none.
+    assert_eq!(
+        ticket::mark_of("area: docs"),
+        Mark::Project(MarkName::new("area: docs").unwrap())
+    );
+    for bad in [
+        "won't fix",
+        "good first issue \u{1f680}",
+        "p(1)",
+        &"x".repeat(51),
+    ] {
+        assert_eq!(ticket::mark_of(bad), Mark::Unknown, "{bad}");
+    }
+    assert_eq!(ticket::label_of(&Mark::Unknown), "");
+    assert_eq!(ticket::label_of(&Mark::Act(Act::Unknown)), "");
+    let own = Mark::Project(MarkName::new("area: docs").unwrap());
+    assert_eq!(ticket::label_of(&own), "area: docs");
 }
 
 #[test]
