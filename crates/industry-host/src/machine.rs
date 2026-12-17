@@ -157,6 +157,37 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         out.push(dir("a state directory", &l.state(part), USER, "0750"));
     }
     out.push(dir("the credentials", &l.credstore(), "root", "0700"));
+    // The adapter hosts' base folders; the rows' folders go with the rows.
+    out.push(dir(
+        "the adapter's certificates",
+        &crate::adapter::etc(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the factories' client pairs",
+        &crate::adapter::upstream_base(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter's programs",
+        &crate::adapter::lib(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter hosts' sockets",
+        &crate::adapter::tehas_home(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter hosts' records",
+        &crate::adapter::instances_base(l),
+        "root",
+        "0755",
+    ));
     if let Some(parent) = l.answers().parent() {
         out.push(dir("init's answers", parent, "root", "0755"));
     }

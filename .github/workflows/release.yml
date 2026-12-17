@@ -157,6 +157,13 @@ jobs:
           esac
       - name: the release's own checks
         run: scripts/pack-release_test.sh
+      - name: the factory's tarball the adapter pin names
+        # The adapter host's program and component come from this tarball.
+        # Its hash is the pin's, and its signature is tehas's own, so the
+        # pack only ever holds bytes tehas signed. The script of that name
+        # holds the fetch and the checks and names the file to the pack
+        # through the environment; its laws ride the release's own checks.
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP"
       - name: build both architectures, static
         run: |
           # 0.23.4 on drops -Wl,--fix-cortex-a53-843419, which Rust 1.99 passes
@@ -169,9 +176,15 @@ jobs:
             cargo zigbuild --release --locked --target-dir "$target" \
               --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet
             bin=$target/$arch-unknown-linux-musl/release
+            # The factory's tarball is x86_64's: the pin names one file, and
+            # aarch64 hosts are built without the adapter files.
+            case $arch in
+              x86_64) tehas=$TEHAS_TARBALL ;;
+              *) tehas=- ;;
+            esac
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-fleet"
+              "$bin/industry-fleet" "$tehas"
           done
           cp deploy/install "$DIST/install"
       - name: sign, and check each signature with the key in the tree

@@ -47,6 +47,12 @@ pub fn install_steps(
     let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
     // Named one by one: a bare tar would unpack the laptop's program too.
     programs.extend(release::host_programs()?);
+    // The adapter's files travel as one uncompressed tar of their own,
+    // kept where the programs are; the release carries none for a machine
+    // of another kind.
+    if arch == "x86_64" {
+        programs.push(super::adapter::ADAPTER_FILES);
+    }
     let mut steps = vec![
         Step::new(
             "copy the release",

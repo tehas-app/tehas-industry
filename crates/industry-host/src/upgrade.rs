@@ -704,6 +704,16 @@ fn finish<R: HostRunner>(
     let mut enabled = Vec::new();
     match settle(r, l, s, Some(&mut enabled), say) {
         Ok(()) => {
+            // The check passed on the program folder the new release's
+            // adapter files made: the release's copy beside the programs
+            // has nothing left to do.
+            let _ = r.ask(
+                "rm",
+                &[
+                    "-f".to_owned(),
+                    path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
+                ],
+            );
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
             if s.skills.is_empty() && !skill_repos::installed(&l.skills()).is_empty() {
