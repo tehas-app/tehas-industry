@@ -47,4 +47,4 @@ in a bubblewrap sandbox with none of the pass's credentials; the host needs
 bubblewrap 0.8 or newer able to make user namespaces, or no audit runs (78).
 The agent prints its findings; the pass files them. The skill's "One audit" says what the command leaves out. An
 idle-slot audit once closed the very pull request it audited, from a shell
-that held the session's `gh` (#1159).
+that held the session's credential for the code host (#1159).

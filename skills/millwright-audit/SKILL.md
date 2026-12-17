@@ -67,7 +67,7 @@ the newer code.
 ## One audit
 
 An audit's agent writes nothing to any forge: no close, reopen, merge,
-comment, label, edit or push, and no `gh api` write. That is not left to its
+comment, label, edit or push, and no write of any other kind. That is not left to its
 brief. The pass clones the target (the newest release tag, or the default
 branch) into a scratch folder of its own, writes the brief to a file, and
 starts the agent there with
@@ -89,12 +89,12 @@ credential of the pass exists:
 - only the system's folders (`/usr`, `/etc`, `/opt` and the like),
   read-only. The home is an empty tmpfs at the same path, and `/tmp` is one
   too. `/home`, `/var/lib`, `/run` and `/mnt` are not there, so neither is
-  the pass's `gh` hosts.yml, `~/.ssh`, `~/.config`, its state or a host's
+  the pass's code host credential, `~/.ssh`, `~/.config`, its state or a host's
   secrets folder;
 - the clone, the one place it writes, with its `.git` read-only, so it
   leaves no hook for the pass to run;
 - the network, for its model, but no `GH_` or `GITHUB_` variable, an empty
-  `gh` configuration, a git configuration that pushes nowhere, no SSH agent,
+  code host configuration, a git configuration that pushes nowhere, no SSH agent,
   and `MW_AUDIT=1`, under which `file-issue new` and `comment` exit 77.
 
 The agent's own install and model login are shown to it only when
@@ -115,7 +115,8 @@ passed variable it refuses, with a descriptor left open, with an agent whose pro
 where bubblewrap cannot make the sandbox (the message names what to install
 or allow): report it, and the owner fixes it. It never runs the agent
 without the sandbox. Never audit in the pass's own shell, or through a
-subagent that shares it: that agent holds the pass's `gh`. Read only what the
+subagent that shares it: that agent holds the pass's credential for the code
+host. Read only what the
 agent printed, and remove the clone after: never run anything in it.
 
 The agent does steps 1 to 3 and prints its checked findings as text. The pass
