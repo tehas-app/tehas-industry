@@ -63,6 +63,72 @@ die() {
   exit "${2:-1}"
 }
 
+# The tag grammar of the release rule in
+# crates/provision/src/layout/release.rs: v, three dot-separated numbers,
+# and an optional -alpha.N, -beta.N or -rc.N. A number is digits alone,
+# no leading zero save a 0 alone, and short enough for the rule to
+# parse. The installer reads exactly what the rule reads and nothing
+# more: a grammar wider than the rule could name a file no reader
+# answers for, and nothing is ever signed under such a name.
+# driven by crates/provision/tests/it/release.rs
+# tag-grammar begin
+number_ok() { # <text>: 0 when the rule's tag_number reads it as a number
+  case $1 in
+    "" | *[!0-9]*) return 1 ;;
+    0) return 0 ;;
+    [1-9]*) : ;;
+    *) return 1 ;;
+  esac
+  # The rule parses the digits into a number it can compare; a run of
+  # twenty cannot come from any tag it reads, so the walk of digits
+  # that long is refused rather than weighed two ways.
+  case $1 in
+    ?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*) return 1 ;;
+  esac
+  return 0
+}
+
+tag_ok() { # <candidate>: 0 when the release rule reads it as a tag
+  case $1 in
+    v*) : ;;
+    *) return 1 ;;
+  esac
+  t_rest=${1#v}
+  t_core=$t_rest
+  t_pre=
+  t_has_pre=0
+  case $t_rest in
+    *-*)
+      t_core=${t_rest%%-*}
+      t_pre=${t_rest#*-}
+      t_has_pre=1
+      ;;
+  esac
+  # Three dot-separated numbers, with no fourth field beside them.
+  case $t_core in
+    *.*.*) : ;;
+    *) return 1 ;;
+  esac
+  case $t_core in
+    *.*.*.*) return 1 ;;
+  esac
+  t_a=${t_core%%.*}
+  t_r=${t_core#*.}
+  number_ok "$t_a" || return 1
+  number_ok "${t_r%%.*}" || return 1
+  number_ok "${t_r#*.}" || return 1
+  if [ "$t_has_pre" = 1 ]; then
+    case $t_pre in
+      alpha.*) number_ok "${t_pre#alpha.}" || return 1 ;;
+      beta.*) number_ok "${t_pre#beta.}" || return 1 ;;
+      rc.*) number_ok "${t_pre#rc.}" || return 1 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+# tag-grammar end
+
 version=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -80,11 +146,7 @@ if [ -n "$version" ] && [ "$version" != "$TAG" ]; then
 fi
 version=$TAG
 
-case $version in
-  v[0-9]*.[0-9]*.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-alpha.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-beta.[0-9]* | v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;;
-  *) die "not a release tag: $version" 64 ;;
-esac
-case $version in *[!0-9A-Za-z.-]*) die "not a release tag: $version" 64 ;; esac
+tag_ok "$version" || die "not a release tag: $version" 64
 
 # The rule of the tag, as a list of patterns and comparing nothing, for
 # the script that runs before any program is there: these tags have the
@@ -163,12 +225,18 @@ if [ "$shape" = old ]; then
 else
   # The list, first, and nothing written before it holds: every member a
   # plain file or a folder under the one top folder, with no .. part, no
-  # name the readers' walk would refuse, and no link.
+  # name the readers' walk would refuse, and no link. The mode is the
+  # listing's first field and the name the rest of the line after its
+  # five fixed fields, so a name holding a space is still read whole.
+  # driven by crates/provision/tests/it/release.rs
   list=
   list=$(LC_ALL=C tar -tzvf "$dir/$name" |
     LC_ALL=C awk -v top="$top" -v exec="$dir/exec" '
+      # list-guard begin
       {
-        mode = $1; path = $6; kind = substr(mode, 1, 1)
+        mode = $1; kind = substr(mode, 1, 1)
+        path = $0
+        sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, "", path)
         if (kind != "-" && kind != "d") { print "an entry that is no plain file or folder: " path; exit 1 }
         if (path != top && index(path, top "/") != 1) { print "an entry outside the top folder: " path; exit 1 }
         if (path ~ /^\// || path ~ /(^|\/)\.($|\/)/ || path ~ /(^|\/)\.\.($|\/)/ || path ~ /\/\//)
@@ -177,6 +245,7 @@ else
         if (kind == "-" && mode ~ /x/) print path >> exec
       }
       END { if (NR < 2) { print "a package with nothing under its top folder"; exit 1 } }
+      # list-guard end
     ') || die "$name: $list"
   # Owner and permissions are not the archive's to keep: the modes are
   # set here, and no link survives the check.
@@ -203,9 +272,13 @@ else
   # host's: made anew whole beside its place and renamed in, never
   # filled in, root's alone to write. industry init checks it against
   # the pins it carries before it stands the host up.
+  # driven by crates/provision/tests/it/release.rs
+  # adapter-install begin
   if [ -d "$src/adapter" ]; then
     hold=$ADAPTER/.new-$version.$$
-    mkdir -p -m 0755 "$ADAPTER"
+    kept=$ADAPTER/.kept-$version.$$
+    mkdir -p "$ADAPTER"
+    chmod 0755 "$ADAPTER"
     rm -rf "$hold"
     cp -R "$src/adapter" "$hold"
     find "$hold" -type d -exec chmod 0755 {} +
@@ -214,11 +287,21 @@ else
       rm -rf "$hold"
       die "$name holds a link in its adapter folder"
     fi
-    rm -rf "$ADAPTER/$version"
+    # The swap leaves no gap: the kept version moves aside whole under a
+    # hold name, the new copy moves in beside its place, and only then
+    # is the held old copy dropped. A run broken between the moves
+    # loses nothing: the version stays where it was, or stands under
+    # the hold name with all its bytes.
+    rm -rf "$kept"
+    if [ -e "$ADAPTER/$version" ]; then
+      mv "$ADAPTER/$version" "$kept"
+    fi
     mv "$hold" "$ADAPTER/$version"
+    rm -rf "$kept"
   elif [ "$arch" = x86_64 ]; then
     die "$name has no $top/adapter"
   fi
+  # adapter-install end
 fi
 # Replaced, not merged, so a skill or file the release dropped does not stay.
 install -d -m 0755 "$(dirname "$SKILLS")"

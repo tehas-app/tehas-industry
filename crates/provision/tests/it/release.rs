@@ -4234,12 +4234,23 @@ fn the_installer_holds_the_shape_list_to_the_rule() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let pats = line.split(')').next().unwrap().trim();
+        // The patterns are what stands before the arm's closing
+        // parenthesis: past it lies the shape word, to the case
+        // delimiter, and no pattern. The law reads no further, so a
+        // word past the delimiter can never join the list as the
+        // list grows.
+        let (pats, arm_over) = match line.split_once(')') {
+            Some((pats, _)) => (pats, true),
+            None => (line, false),
+        };
         for p in pats.split('|') {
             let p = p.trim();
             if !p.is_empty() {
                 patterns.push(p.to_owned());
             }
+        }
+        if arm_over {
+            break;
         }
     }
     assert!(patterns.len() >= 9, "the list lost patterns: {patterns:?}");
@@ -4278,4 +4289,474 @@ fn the_installer_holds_the_shape_list_to_the_rule() {
             "{tag} is read differently by the installer's list and by the rule",
         );
     }
+}
+
+// --- the installer's new shape: laws that drive deploy/install ---------------------------
+
+/// The text of `deploy/install`, the copy the laws here read.
+fn install_text() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"))
+        .unwrap()
+}
+
+/// The block of `install` between two whole-line comment markers. The
+/// laws of this section run what the installer itself runs, never a
+/// copy kept beside it: the markers stand alone on their lines, so the
+/// text between them is exactly what the script's shell or awk reads.
+fn install_block<'a>(install: &'a str, begin: &str, end: &str) -> &'a str {
+    install
+        .split_once(begin)
+        .unwrap_or_else(|| panic!("deploy/install holds no {begin} marker"))
+        .1
+        .split_once(end)
+        .unwrap_or_else(|| panic!("deploy/install holds no {end} marker"))
+        .0
+        .trim()
+}
+
+/// Run a script through the host's `sh`, with `args` as its own, and
+/// answer with its exit code, its output and its errors.
+fn run_sh(script: &str, args: &[&str]) -> (i32, String, String) {
+    let dir = testing::TestDir::new("industry-provision-install-law");
+    let file = dir.join("law.sh");
+    std::fs::write(&file, script).unwrap();
+    let out = std::process::Command::new("sh")
+        .arg(&file)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("the law cannot run sh: {e}"));
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The installer picks the shape by the rule of the tag, and this law
+/// drives that choice: the shape case statement of `deploy/install`,
+/// its list and its default whole, runs under the host's `sh` on tags
+/// about the first new tag, and must answer for every one of them as
+/// the rule of the release layout does. The new package stands at the
+/// first new tag and past it; before it, and on the named pre-releases
+/// past it, the old flat package (design record DS10, section 3.1).
+#[test]
+fn the_installer_picks_the_shape_by_the_rule_of_the_tag() {
+    let install = install_text();
+    let begin = install
+        .find("# rule-of-the-tag begin")
+        .expect("the rule of the tag in deploy/install");
+    let statement_at = install[..begin]
+        .rfind("case $version in")
+        .expect("the case statement of the rule of the tag in deploy/install");
+    let end = begin
+        + install[begin..]
+            .find("# rule-of-the-tag end")
+            .expect("the end of the rule-of-the-tag list in deploy/install");
+    let esac = end
+        + install[end..]
+            .find("esac")
+            .expect("the esac of the shape case");
+    let statement = &install[statement_at..esac + "esac".len()];
+    let script = format!("set -eu\nversion=$1\nshape=\n{statement}\nprintf '%s\\n' \"$shape\"\n");
+    for tag in [
+        "v0.0.1",
+        "v1.9.9",
+        "v2.0.0",
+        "v2.0.0-rc.1",
+        "v2.1.0",
+        "v2.1.9",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.4",
+        "v2.2.0-alpha.5",
+        "v2.2.0-alpha.6",
+        "v2.2.0-beta.1",
+        "v2.2.0",
+        "v2.3.0-alpha.1",
+        "v2.3.0-alpha.2",
+        "v3.0.0",
+    ] {
+        let (rc, out, err) = run_sh(&script, &[tag]);
+        assert_eq!(
+            rc, 0,
+            "{tag}: the shape statement of the installer failed: {err}"
+        );
+        let want = if tarball(tag, "x86_64") == old_file(tag, "x86_64") {
+            "old"
+        } else {
+            "new"
+        };
+        assert_eq!(
+            out.trim(),
+            want,
+            "{tag}: the installer's shape choice and the rule of the tag disagree"
+        );
+    }
+}
+
+/// The installer's tag grammar is the release rule's grammar: the two
+/// functions of `deploy/install` between the grammar markers run under
+/// the host's `sh`, and accept exactly the strings the rule reads as a
+/// release tag. Words trailing the digits and zeros leading them are no
+/// tags: nothing is ever signed under such a name, and the installer
+/// must accept what the rule accepts and nothing more, so the two
+/// grammars cannot drift apart (design record DS10, section 3.1).
+#[test]
+fn the_installer_accepts_exactly_the_tags_the_rule_accepts() {
+    let install = install_text();
+    let grammar = install_block(&install, "# tag-grammar begin", "# tag-grammar end");
+    let script = format!("set -eu\n{grammar}\ntag_ok \"$1\"\n");
+    for tag in [
+        "v0.0.0",
+        "v0.0.1",
+        "v1.2.3",
+        "v2.2.0-alpha.5",
+        "v2.3.0-rc.101",
+        "v10.20.30",
+        "v1.2.3-rc.0",
+        "v0.0.0-beta.0",
+        "v9999999999999999999.0.0",
+        // The words that trail the digits and the zeros that lead them,
+        // which the pattern grammar of the installer let through: the
+        // rule refuses both, and so must the installer.
+        "v1.2.3foo",
+        "v1.2.3-rc.1extra",
+        "v01.2.3",
+        "v1.02.3",
+        "v1.2.03",
+        "v1.2.3-rc.01",
+        "v0.0.0-rc.007",
+        "v1.2",
+        "v1.2.3.4",
+        "v1.2.3.",
+        "v1..2.3",
+        "v",
+        "v-",
+        "v1.2.3-",
+        "v1.2.3-alpha",
+        "v1.2.3-rc",
+        "v1.2.3-rc.",
+        "v1.2.3-rc.1.1",
+        "v1.2.3-rc.1-2",
+        "v1.2.3-dev.1",
+        "v1.2.3-Alpha.1",
+        "v1.2.3+build",
+        "v 1.2.3",
+        "v1.2.3 -rc.1",
+        "1.2.3",
+        "latest",
+        "",
+        // A run of digits the rule cannot parse into its number is no
+        // number to it, and no tag either.
+        "v1.2.3-rc.111111111111111111111",
+    ] {
+        let accepts = run_sh(&script, &[tag]).0 == 0;
+        let refused = verify_industry(
+            &fixture("test-key.pub"),
+            b"release bytes",
+            "not a signature",
+            tag,
+            "whatever",
+        )
+        .err()
+        .is_some_and(|e| e.contains("not a release tag"));
+        assert_eq!(
+            accepts, !refused,
+            "{tag:?}: the installer's grammar and the release rule read different strings"
+        );
+    }
+}
+
+/// The list guard of the installer's new shape: the awk program between
+/// the guard markers of `deploy/install` weighs the listing a host's tar
+/// gives for a real archive, as the installer weighs it. A package of
+/// plain files and folders under the one top folder passes, and each
+/// executable among them is named whole to the mode list, a name
+/// holding a space and all. An entry that is no plain file or folder,
+/// and an entry outside the top folder, are refused, each named by its
+/// whole name.
+#[test]
+fn the_list_guard_refuses_anything_but_plain_entries_under_the_one_top() {
+    let install = install_text();
+    let program = install_block(&install, "# list-guard begin", "# list-guard end");
+    let dir = testing::TestDir::new("industry-provision-list-guard");
+    let awk = dir.join("guard.awk");
+    std::fs::write(&awk, format!("{program}\n")).unwrap();
+    let top = "tehas-industry-v9.9.9";
+
+    // The guard as the installer runs it: the listing of the archive
+    // through a host's tar, into the program with the top folder and
+    // the mode list beside it.
+    let run_guard = |name: &str, archive: &Path| -> (i32, String, String) {
+        let exec = dir.join(format!("exec-{name}"));
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("LC_ALL=C tar -tzvf \"$1\" | LC_ALL=C awk -f \"$2\" -v top=\"$3\" -v exec=\"$4\"")
+            .arg("law")
+            .arg(archive)
+            .arg(&awk)
+            .arg(top)
+            .arg(&exec)
+            .output()
+            .unwrap_or_else(|e| panic!("the law cannot run the guard: {e}"));
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    use std::os::unix::fs::PermissionsExt;
+    let pkg = dir.join("pkg");
+    std::fs::create_dir_all(pkg.join(top).join("bin")).unwrap();
+    std::fs::create_dir_all(pkg.join(top).join("skills")).unwrap();
+    std::fs::write(pkg.join(top).join("bin/industry"), b"program\n").unwrap();
+    std::fs::write(pkg.join(top).join("skills/SKILL.md"), b"skill\n").unwrap();
+    std::fs::set_permissions(
+        pkg.join(top).join("bin/industry"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(pkg.join(top).join("a b"), b"executable with a space\n").unwrap();
+    std::fs::set_permissions(
+        pkg.join(top).join("a b"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let pack = |out: &Path, members: &[&str]| {
+        let made = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(out)
+            .arg("--owner=0")
+            .arg("--group=0")
+            .arg("--numeric-owner")
+            .arg("--sort=name")
+            .arg("-C")
+            .arg(&pkg)
+            .args(members)
+            .output()
+            .unwrap_or_else(|e| panic!("the law cannot run tar: {e}"));
+        assert!(
+            made.status.success(),
+            "the law cannot pack: {}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    };
+
+    // The plain package passes, and its executables stand on the mode
+    // list by their whole names: the guard reads the name from the rest
+    // of the listing line, not from a field counted between blanks, so
+    // the spaced name reaches the mode list in one piece.
+    let good = dir.join("good.tar.gz");
+    pack(&good, &[top]);
+    let (rc, out, err) = run_guard("good", &good);
+    assert_eq!(rc, 0, "the guard refused a plain package: {out} {err}");
+    assert_eq!(out, "", "the guard spoke of a package it let through");
+    let mut modes: Vec<String> = std::fs::read_to_string(dir.join("exec-good"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    modes.sort();
+    assert_eq!(
+        modes,
+        vec![format!("{top}/a b"), format!("{top}/bin/industry")],
+        "the mode list lost or mangled a whole name"
+    );
+
+    // A link is no plain file nor folder, and is refused by its name.
+    std::os::unix::fs::symlink("/etc/hosts", pkg.join(top).join("link")).unwrap();
+    let linked = dir.join("link.tar.gz");
+    pack(&linked, &[top]);
+    let (rc, out, _err) = run_guard("link", &linked);
+    assert_eq!(rc, 1, "the guard read a link as a plain member");
+    assert!(
+        out.contains("an entry that is no plain file or folder:") && out.contains("link"),
+        "{out}"
+    );
+    std::fs::remove_file(pkg.join(top).join("link")).unwrap();
+
+    // An entry outside the one top folder is refused, named whole with
+    // its space: a guard that weighed only the first blank-cut field
+    // would name it by half its name and let the other half pass for
+    // something else.
+    std::fs::create_dir_all(pkg.join("stray dir")).unwrap();
+    std::fs::write(pkg.join("stray dir/file"), b"x\n").unwrap();
+    let stray = dir.join("stray.tar.gz");
+    pack(&stray, &[top, "stray dir"]);
+    let (rc, out, _err) = run_guard("stray", &stray);
+    assert_eq!(
+        rc, 1,
+        "the guard let a member outside the top folder through"
+    );
+    assert!(
+        out.contains("an entry outside the top folder: stray dir/"),
+        "{out}"
+    );
+}
+
+/// The adapter install of the installer's new shape: the block between
+/// the adapter markers of `deploy/install` runs under the host's `sh`
+/// as the installer runs it, and moves the package's adapter folder to
+/// the host's place for the tag with the modes the script sets: folders
+/// 0755 and files 0644 whatever the package held. A link is refused
+/// before the standing version is touched, a standing version is
+/// replaced whole with no hold left beside it, an x86_64 package
+/// without its adapter folder is refused, and an aarch64 one is
+/// content without it.
+#[test]
+fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
+    let install = install_text();
+    let block = install_block(&install, "# adapter-install begin", "# adapter-install end");
+    let harness = format!(
+        "set -eu\ndie() {{ echo \"install: $1\" >&2; exit \"${{2:-1}}\"; }}\n\
+         ADAPTER=$1\nname=$2\ntop=$3\nversion=$4\nsrc=$5\narch=$6\n{block}\n"
+    );
+    fn make_adapter(src: &Path, program: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(src.join("adapter/dist")).unwrap();
+        std::fs::write(src.join("adapter/tehas-adapter"), program).unwrap();
+        std::fs::write(src.join("adapter/dist/routes.json"), b"{}\n").unwrap();
+        // The package's own modes, which the script must overwrite.
+        std::fs::set_permissions(src.join("adapter"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::set_permissions(
+            src.join("adapter/tehas-adapter"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            src.join("adapter/dist"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+    }
+    let holds = |adapter: &Path| -> Vec<String> {
+        std::fs::read_dir(adapter)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect()
+    };
+
+    let dir = testing::TestDir::new("industry-provision-adapter-install");
+    let adapter = dir.join("adapter-root");
+    std::fs::create_dir_all(&adapter).unwrap();
+    let top = "tehas-industry-v9.9.9";
+    let version = "v9.9.9";
+    let name = format!("{top}-linux-x86_64.tar.gz");
+    let src = dir.join("x").join(top);
+    make_adapter(&src, b"the new program\n");
+    // The version stood here before, from the release before.
+    let standing = adapter.join(version);
+    std::fs::create_dir_all(&standing).unwrap();
+    std::fs::write(standing.join("tehas-adapter"), b"the old program\n").unwrap();
+
+    let (rc, out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            src.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(rc, 0, "the adapter install failed: {out}{err}");
+    assert_eq!(
+        std::fs::read(standing.join("tehas-adapter")).unwrap(),
+        b"the new program\n",
+        "the adapter folder of the new shape did not move into place"
+    );
+    assert!(standing.join("dist/routes.json").is_file());
+    // The modes are the script's, not the package's.
+    use std::os::unix::fs::PermissionsExt;
+    let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode_of(&standing), 0o755, "the adapter folder's mode");
+    assert_eq!(
+        mode_of(&standing.join("dist")),
+        0o755,
+        "a kept folder's mode"
+    );
+    assert_eq!(
+        mode_of(&standing.join("tehas-adapter")),
+        0o644,
+        "the adapter program's mode"
+    );
+    assert_eq!(
+        mode_of(&standing.join("dist/routes.json")),
+        0o644,
+        "a kept file's mode"
+    );
+    // The swap left nothing held back: the old copy went with the new
+    // one's arrival, and no hold name stands beside the version.
+    assert!(
+        holds(&adapter).is_empty(),
+        "the adapter install left holds behind: {:?}",
+        holds(&adapter)
+    );
+
+    // A link in the package's adapter folder is refused before the
+    // standing version is touched: the refusal leaves it whole.
+    std::os::unix::fs::symlink("/etc/hosts", src.join("adapter/sneaky")).unwrap();
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            src.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(rc, 1, "a link in the adapter folder was installed");
+    assert!(err.contains("holds a link"), "{err}");
+    assert_eq!(
+        std::fs::read(standing.join("tehas-adapter")).unwrap(),
+        b"the new program\n",
+        "the refused install moved the standing version away"
+    );
+    assert!(
+        holds(&adapter).is_empty(),
+        "the refused install left holds behind: {:?}",
+        holds(&adapter)
+    );
+    std::fs::remove_file(src.join("adapter/sneaky")).unwrap();
+
+    // No adapter folder in the package: x86_64 is refused its adapter
+    // files, and an aarch64 package is content without them.
+    let bare = dir.join("bare").join(top);
+    std::fs::create_dir_all(&bare).unwrap();
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            bare.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(
+        rc, 1,
+        "an x86_64 package without an adapter folder installed"
+    );
+    assert!(err.contains(&format!("has no {top}/adapter")), "{err}");
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            bare.to_str().unwrap(),
+            "aarch64",
+        ],
+    );
+    assert_eq!(
+        rc, 0,
+        "an aarch64 package was refused although it holds no adapter files: {err}"
+    );
 }
