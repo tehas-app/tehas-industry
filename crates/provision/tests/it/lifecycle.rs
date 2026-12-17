@@ -24,8 +24,7 @@ use provision::{
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
-use tehas_ports::Site;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::World;
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -217,26 +216,12 @@ impl Runner for Fake {
         Ok(self.reply(format!("input: {program} {}", args.join(" "))))
     }
 
-    fn github_api(&self) -> String {
-        // Nothing listens there: no test reaches GitHub.
-        "http://127.0.0.1:9".to_owned()
-    }
-
     fn kit_words(&self) -> Vec<&'static str> {
         self.words
             .lock()
             .unwrap()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
-    }
-
-    fn code_host_site(
-        &self,
-        repo: &str,
-        _reach: provision::github::Reach,
-    ) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, "tehas-app/tehas-factory");
-        Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
 }
 

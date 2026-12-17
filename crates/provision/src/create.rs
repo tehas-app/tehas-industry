@@ -365,11 +365,6 @@ pub trait Runner {
     fn pause(&self, time: Duration) {
         let _ = time;
     }
-    /// The root of GitHub's API that [`crate::github`] asks. A fake points
-    /// it at a fake GitHub.
-    fn github_api(&self) -> String {
-        github_client::API.to_owned()
-    }
     /// Where industry's releases are downloaded from with no credential:
     /// [`crate::downloads::ROOT`]. A test gives its own.
     fn downloads_root(&self) -> String {
@@ -384,17 +379,6 @@ pub trait Runner {
         within: std::time::Duration,
     ) -> Result<Option<Vec<u8>>, String> {
         crate::downloads::fetch(url, limit, within)
-    }
-    /// The code host's site of `repo` (`owner/name`) acting as `reach`,
-    /// which [`crate::github`] reads releases, tags and tarballs through:
-    /// the adapter's, on [`Runner::github_api`]. A fake gives tehas's fake
-    /// site over a `World` instead.
-    fn code_host_site(
-        &self,
-        repo: &str,
-        reach: crate::github::Reach,
-    ) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
-        crate::github::site(self, repo, reach)
     }
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
@@ -1725,69 +1709,47 @@ pub struct Setup {
     pub app_id: Option<u64>,
 }
 
+/// The App an actor acts as on GitHub: its numeric ID and the key's text
+/// as the tokens file holds it. The built-in client's App decoded the
+/// base64 and checked the PEM before its crate went; nothing here decodes
+/// it, so [`FactoryApp::of`] refuses a path that would hand a key on. The
+/// ID and the text stay typed as the pushes' fields take them.
+#[derive(Clone)]
+pub struct App {
+    pub id: u64,
+    pub pem: String,
+}
+
 /// The app a factory acts as and industry's app. The millwright's login,
 /// which the factory with an app of its own trusts as industry's app, was
 /// looked up as an App fact through the built-in client: the lookup is cut,
 /// so the field is set by no path until the credential port answers it.
 pub struct FactoryApp {
-    pub app: crate::github::App,
-    pub industry: crate::github::App,
+    pub app: App,
+    pub industry: App,
     pub millwright: Option<String>,
 }
 
 impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
-    /// [`settings::FACTORY_APP_KEY`], else industry's app. The ID it acts
-    /// as is [`settings::view::acting_app_id`]'s. No App fact is asked of
-    /// GitHub here: the Apps are read from the settings and the tokens
-    /// alone.
+    /// [`settings::FACTORY_APP_KEY`], else industry's app. The Apps were
+    /// read from the settings and the tokens, and the built-in client
+    /// decoded and checked each key: with the client gone nothing here
+    /// decodes, and a key that cannot be checked must not reach a machine
+    /// (AGENTS.md rule 2). So every path that needs an App's key stops
+    /// here, before anything is touched, and returns when the credential
+    /// port reads the key (I-P17b, I-P18b).
     pub fn of<R: Runner>(
         _r: &R,
-        s: &settings::Settings,
+        _s: &settings::Settings,
         f: &settings::Factory,
-        tokens: &str,
+        _tokens: &str,
     ) -> Result<FactoryApp, String> {
-        let industry = crate::github::App::from(settings::app_id(s)?, &settings::app_key(tokens)?)?;
-        if f.app.is_none() {
-            return Ok(FactoryApp {
-                app: industry.clone(),
-                industry,
-                millwright: None,
-            });
-        }
-        let app = crate::github::App::from(
-            settings::view::acting_app_id(s, f)?,
-            &settings::factory_app_key(tokens, &f.name)?,
-        )?;
-        // Whose key a factory's secrets hold was settled by asking GitHub
-        // to answer as it and comparing the login: the ask is cut, and no
-        // offline source records which key belongs to which app. What can
-        // be said without GitHub is said here, before the bump and the
-        // drain, so a factory that copied a block instead of naming its
-        // own pair still stops where the ask stopped it: a key that is
-        // industry's key, or an app that is industry's app, answers no
-        // mint. A key of some other app cannot be told apart here; it
-        // fails at the mint, as a wrong token always has.
-        if app.pem == industry.pem {
-            return Err(format!(
-                "{}: the key of the factory's app in its secrets is industry's key: put the \
-                 key of the app its settings name, the two of one app",
-                f.name
-            ));
-        }
-        if app.id == industry.id {
-            return Err(format!(
-                "{}: the factory names industry's app (ID {}) beside a key of its own: put \
-                 the slug and the key of one app of its own, or name no app and run as \
-                 industry",
-                f.name, app.id
-            ));
-        }
-        Ok(FactoryApp {
-            app,
-            industry,
-            millwright: None,
-        })
+        Err(format!(
+            "{}: the App's key is not read in the alpha: the decoder went with the built-in \
+             GitHub client; the create and the upgrade return on the credential port",
+            f.name
+        ))
     }
 }
 
