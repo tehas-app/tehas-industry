@@ -159,12 +159,14 @@ async fn changes_prints_the_changes_whose_head_is_the_branch_in_every_state() {
         .named(REPO)
         .change(12, "feature", |c| c.title("open on the branch"))
         .change(9, "feature", |c| {
-            c.title("merged one")
-                .state(ChangeState::Merged { at, by: None, commit: None })
+            c.title("merged one").state(ChangeState::Merged {
+                at,
+                by: None,
+                commit: None,
+            })
         })
         .change(30, "feature", |c| {
-            c.title("closed one")
-                .state(ChangeState::Closed { at })
+            c.title("closed one").state(ChangeState::Closed { at })
         })
         .change(41, "other", |c| c.title("another branch"));
     let (code, out, err) = run(&w, &["changes", "feature"]).await;
@@ -182,13 +184,18 @@ async fn changes_prints_the_changes_whose_head_is_the_branch_in_every_state() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn changes_not_read_print_no_line_and_exit_2() {
-    let w = World::new().named(REPO).change(12, "feature", |c| c.title("a"));
+    let w = World::new()
+        .named(REPO)
+        .change(12, "feature", |c| c.title("a"));
     let faulty: Arc<dyn Site> = Arc::new(
         Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Changes), Fault::Timeout),
     );
     let (code, out, _err) = run_at(&faulty, &["changes", "feature"]).await;
     assert_eq!(code, 2);
-    assert_eq!(out, "", "a read not answered is never a branch with no change");
+    assert_eq!(
+        out, "",
+        "a read not answered is never a branch with no change"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -285,9 +292,8 @@ async fn a_search_not_read_is_never_an_empty_backlog() {
     let w = World::new()
         .named(REPO)
         .blueprint(7, |b| b.title("Skill review: one"));
-    let faulty: Arc<dyn Site> = Arc::new(
-        Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Search), Fault::Timeout),
-    );
+    let faulty: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Search), Fault::Timeout));
     let (code, out, _err) = run_at(&faulty, &["search", "o/backlog", "Skill", "review"]).await;
     assert_eq!(code, 2);
     assert_eq!(out, "", "a search not answered prints no lines");
@@ -586,7 +592,10 @@ fn the_searched_backlog_is_held_to_no_setting() {
     );
     let refused = |args: &[&str]| {
         let rest: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        assert!(item_parse("search", &rest).is_err(), "{args:?} must not parse");
+        assert!(
+            item_parse("search", &rest).is_err(),
+            "{args:?} must not parse"
+        );
     };
     refused(&["o/r", "--repo", "o/a", "words"]);
     refused(&["o/r", "sk-abcdefghijklmnopqrstuvwxyz"]);

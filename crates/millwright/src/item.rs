@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tehas_ports::{
     Act, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
     CloseReason, Depth, Filter, Got, Happened, HappenedKind, Mark, MarkerEdit, Marks, NewBlueprint,
-    Outcome, Review, Site, TicketKey, TicketState, Verdict, Within, Window,
+    Outcome, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
 };
 
 use crate::file_issue::BAD_USAGE;
