@@ -855,6 +855,62 @@ fn the_previous_files_are_listed_as_at_c22f742a() {
     );
 }
 
+/// The instance home a create made goes with its rollback, after the
+/// question asked before it was made (tehas-app/tehas-industry#2797). These
+/// lines are newer than c22f742a: they are held here beside the rest.
+#[test]
+fn the_instance_home_is_asked_for_removed_and_listed() {
+    let ask = "incus exec a -- test -e /home/tehas/.config/tehas".to_owned();
+    let there = Rec::answering(&[(&ask, 0, "")]);
+    assert!(create::home_there(&there, &m()).unwrap());
+    assert_eq!(there.take(), owned(&[("ask", ask.clone())]));
+    let gone = Rec::default().with(&ask, 1, "", "");
+    assert!(!create::home_there(&gone, &m()).unwrap());
+    let odd = Rec::default().with(&ask, 2, "", BOOM);
+    assert_eq!(
+        create::home_there(&odd, &m()).unwrap_err(),
+        format!("ask whether ~/.config/tehas is there: exit 2: {BOOM}")
+    );
+
+    assert!(
+        create::home_removal_steps(&m(), IDS, false)
+            .unwrap()
+            .is_empty()
+    );
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &create::home_removal_steps(&m(), IDS, true).unwrap());
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        owned(&[(
+            S_RUN,
+            user(
+                HOME,
+                &format!("timeout --kill-after=30s 1710 rm -rf -- {CONFIG}")
+            )
+        )])
+    );
+    assert_eq!(said, ["remove ~/.config/tehas, which this run made"]);
+
+    let list = user(
+        HOME,
+        "find /home/tehas/.config -mindepth 1 -maxdepth 1 -printf %P\n",
+    );
+    let r = Rec::answering(&[(&list, 0, "systemd\n")]);
+    create::home_gone(&r, &m(), IDS).unwrap();
+    assert_eq!(r.take(), owned(&[("ask", list.clone())]));
+    let left = Rec::answering(&[(&list, 0, "systemd\ntehas\n")]);
+    assert_eq!(
+        create::home_gone(&left, &m(), IDS).unwrap_err(),
+        format!("{CONFIG} on a is still there after its removal")
+    );
+    let failed = Rec::default().with(&list, 1, "", BOOM);
+    assert_eq!(
+        create::home_gone(&failed, &m(), IDS).unwrap_err(),
+        format!("list ~/.config after the removal: exit 1: {BOOM}")
+    );
+}
+
 const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
 {"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#;
 
