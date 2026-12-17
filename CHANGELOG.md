@@ -4,6 +4,25 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.6 (2026-12-18)
+
+The sixth alpha of the 2.2 line: the millwright gains the verbs its skills were missing, the gateway adapter lays down its mint and its sign-in exchange until the credential port returns, the gate tests read the factory api through the factory api crate itself, the release path stops when its own checks fail, the release packaging closes its pin gates before unpack and keeps its member laws biting, and the last uses of the GitHub client outside the gateway are ended. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.6`), since `latest` never points at a pre-release.
+
+### Changes since v2.2.0-alpha.5
+
+- The millwright gains the verbs its skills were missing (tehas-app/tehas-industry#3066)
+- The gateway adapter lays down its mint and its sign-in exchange until the credential port returns (tehas-app/tehas-industry#3067)
+- The gate tests read the factory api through the factory api crate, and the release path stops when its own checks fail (tehas-app/tehas-industry#3070)
+- The release packaging closes its pin gates before unpack and keeps its member laws biting (tehas-app/tehas-industry#3073)
+- The last uses of the GitHub client outside the gateway are ended (tehas-app/tehas-industry#3076)
+
+### Known in this alpha
+
+- No credential runs under an industry until the sign-in and the open calls return with the credential port work.
+- Factory create, install and upgrade stop at the App key.
+- The App touch de-duplication by login has stopped.
+- v2.2.0-alpha.5 published no release.
+
 ## v2.2.0-alpha.5 (2026-12-17)
 
 The fifth alpha of the 2.2 line: the millwright's last fixture readers ride the ports and its ten neutral verbs arrive, its skills name those verbs for every plain code host line, the hold fixtures ride the fake's marker objects, the adapter hosts of a machine and of the workshop's container stand up, and the release ships as one package with a single top folder. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.5`), since `latest` never points at a pre-release.
