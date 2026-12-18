@@ -522,7 +522,7 @@ async fn an_odd_state_changes_nothing() {
     let e = start(&f, "a", &mut quiet()).unwrap_err();
     assert!(e.contains("Thawing"), "{e}");
     assert!(stop(&f, &f, "a", asked(None), &mut quiet()).await.is_err());
-    assert!(destroy(&f, "a", true, &mut quiet()).is_err());
+    assert!(destroy(&f, &f, "a", true, &mut quiet()).await.is_err());
     assert!(
         f.port().calls().iter().all(Call::is_read),
         "{:?}",
@@ -1215,34 +1215,314 @@ async fn a_stopped_machine_is_left_as_it_is() {
 
 // --- Destroy ----------------------------------------------------------------
 
-#[test]
-fn destroy_needs_the_disk_named() {
+#[tokio::test]
+async fn destroy_needs_the_disk_named() {
     let f = Fake::default();
     f.at(Presence::Stopped);
-    let e = destroy(&f, "a", false, &mut quiet()).unwrap_err();
+    let e = destroy(&f, &f, "a", false, &mut quiet()).await.unwrap_err();
     assert!(e.contains("--delete-disk"), "{e}");
     assert!(f.calls().is_empty(), "refused before asking anything");
 }
 
-#[test]
-fn destroy_deletes_only_a_stopped_machine() {
+#[tokio::test]
+async fn destroy_deletes_only_a_stopped_machine() {
+    // A running machine whose factory answers normally is refused: the
+    // everyday path of a healthy machine is unchanged.
     let f = Fake::default();
-    let e = destroy(&f, "a", true, &mut quiet()).unwrap_err();
+    let e = destroy(&f, &f, "a", true, &mut quiet()).await.unwrap_err();
     assert!(e.contains("industry factory stop a"), "{e}");
     assert!(f.port().never(|c| matches!(c, Call::Delete(..))));
 
     let f = Fake::default();
     f.at(Presence::Stopped);
-    destroy(&f, "a", true, &mut quiet()).unwrap();
+    destroy(&f, &f, "a", true, &mut quiet()).await.unwrap();
     assert_eq!(f.port().calls().last(), Some(&Call::Delete(a(), Force::No)));
     assert_eq!(f.port().presence(&a()), Presence::Missing);
 
     let f = Fake::default();
     f.at(Presence::Missing);
-    destroy(&f, "a", true, &mut quiet()).unwrap();
+    destroy(&f, &f, "a", true, &mut quiet()).await.unwrap();
     assert!(f.port().never(|c| matches!(c, Call::Delete(..))));
     // Gone by the state and by the strict read alike, and no delete.
     assert_eq!(f.port().calls(), [Call::State(a()), Call::Exists(a())]);
+}
+
+/// The machine's own words for a create that stopped before the instance
+/// was pushed: `tehas limit` cannot source its `instance.env`.
+fn no_instance_limit() -> Output {
+    out(
+        78,
+        "",
+        "/home/tehas/.config/tehas/instance.env: line 3: \
+         /home/tehas/.config/tehas/instance.env: No such file or directory",
+    )
+}
+
+/// The machine's own words for a create that stopped before the first
+/// boot came up: `tehas status` has no health file, the dispatcher never
+/// ran.
+fn no_health_status() -> Output {
+    out(
+        3,
+        "",
+        "no health file at /home/tehas/tehas/live/health.json yet: \
+         the dispatcher has not run",
+    )
+}
+
+/// A machine whose create stopped early has nothing to drain: the drain
+/// says drained in one plain line, names the next step, and runs no
+/// drain and keeps no hold note.
+#[tokio::test]
+async fn drain_passes_on_a_machine_that_holds_no_instance() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_instance_limit()]);
+    let mut said = Vec::new();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("first boot broke")),
+        DRAIN_FOR,
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(said.len(), 1, "one plain line: {said:?}");
+    assert!(said[0].starts_with("drained"), "{said:?}");
+    assert!(said[0].contains("no instance"), "{said:?}");
+    assert!(said[0].contains("create"), "{said:?}");
+    assert!(!f.ran("tehas@a drain"), "nothing to drain runs no drain");
+    assert!(
+        f.held("a").is_none(),
+        "a machine that never ran keeps no hold note"
+    );
+}
+
+/// A real read failure of an instance that is there still stops the
+/// drain: only the factory's own words for a machine with no instance
+/// pass, and they are told apart from a failure that is not their shape.
+#[tokio::test]
+async fn a_real_read_failure_of_an_instance_that_is_there_still_stops_a_drain() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[out(1, "", "cannot reach tehas")]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("exit 1"), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+}
+
+/// The stop of a half-created machine is idempotent: the status read's
+/// own words for a machine whose dispatcher never ran stop it through
+/// the port and exit as done.
+#[tokio::test]
+async fn stop_stops_a_machine_whose_factory_never_came_up() {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_health_status()]);
+    let mut said = Vec::new();
+    stop(&f, &f, "a", asked(None), &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(f.did(&Call::Stop(a())), "the half-created machine stops");
+    assert!(said.iter().any(|l| l.starts_with("stopped")), "{said:?}");
+    assert!(
+        f.held("a").is_some_and(|h| h.stopped),
+        "a stop on purpose is noted"
+    );
+    assert!(
+        !f.ran("tehas@a drain"),
+        "no drain is placed on a factory with no instance"
+    );
+}
+
+/// The two shapes belong to their own commands and their own exits. A
+/// half-created word from the wrong command or at the wrong exit is a
+/// real failure: it keeps stopping the drain and the stop, and nothing
+/// runs or is stopped on the machine.
+#[tokio::test]
+async fn a_half_created_word_from_the_wrong_command_or_exit_is_a_real_failure() {
+    // The instance words at the wrong exit are refused by the drain.
+    let f = Fake::default();
+    f.answer(
+        "tehas@a limit --json",
+        &[out(
+            1,
+            "",
+            "/home/tehas/.config/tehas/instance.env: line 3: \
+             /home/tehas/.config/tehas/instance.env: No such file or directory",
+        )],
+    );
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("exit 1"), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+
+    // The health words belong to the status command only: the drain
+    // meets them at the limit read and refuses them whatever the exit.
+    let f = Fake::default();
+    f.answer(
+        "tehas@a limit --json",
+        &[out(
+            3,
+            "",
+            "no health file at /home/tehas/tehas/live/health.json yet: \
+             the dispatcher has not run",
+        )],
+    );
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("exit 3"), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+
+    // The instance words belong to the limit command only: the stop
+    // meets them at the status read and keeps the machine stopped or
+    // running as it is.
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_instance_limit()]);
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert!(e.contains("exit 78"), "{e}");
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+
+    // The health words at the wrong exit keep the stop too.
+    let f = Fake::default();
+    f.answer(
+        "tehas@a status --json",
+        &[out(
+            1,
+            "",
+            "no health file at /home/tehas/tehas/live/health.json yet: \
+             the dispatcher has not run",
+        )],
+    );
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert!(e.contains("exit 1"), "{e}");
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+}
+
+/// A create that stopped before the launch leaves no machine at all: the
+/// stop says so and is done, without a note and without asking the
+/// factory anything.
+#[tokio::test]
+async fn stop_says_nothing_to_stop_when_the_machine_was_never_made() {
+    let f = Fake::default();
+    f.at(Presence::Missing);
+    let mut said = Vec::new();
+    stop(&f, &f, "a", asked(None), &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("nothing to stop")),
+        "{said:?}"
+    );
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+    assert!(f.port().never(|c| matches!(c, Call::SetNote(..))));
+    assert!(
+        f.held("a").is_none(),
+        "nothing holds a machine that is not there"
+    );
+    assert!(!f.ran("tehas@"));
+}
+
+/// A running machine is forced away only when both factory reads answer
+/// their own shape: the status read for the dispatcher that never ran,
+/// and the limit read for the instance that was never pushed. Together
+/// they prove no cycle ran, so the forced delete stops nothing (rule 3
+/// holds) and the machine goes with its disk without a stop first.
+#[tokio::test]
+async fn destroy_takes_a_running_machine_whose_factory_never_came_up() {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_health_status()]);
+    f.answer("tehas@a limit --json", &[no_instance_limit()]);
+    let mut said = Vec::new();
+    destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.port().calls().last(),
+        Some(&Call::Delete(a(), Force::Yes))
+    );
+    assert_eq!(f.port().presence(&a()), Presence::Missing);
+    assert!(said.iter().any(|l| l.starts_with("destroyed")), "{said:?}");
+    assert!(
+        !f.ran("tehas@a drain"),
+        "no drain is placed on a dead factory"
+    );
+}
+
+/// The status words alone do not prove the machine holds no instance: a
+/// dispatcher can stay down on a machine that ran. Only when the limit
+/// read answers its own shape too is the machine forced away. When the
+/// limit read answers a limit of its own, the destroy asks the no-force
+/// delete, the port refuses the running machine, and the person is sent
+/// the usual way. Nothing forceful is asked and the machine survives.
+#[tokio::test]
+async fn destroy_never_forces_on_the_status_words_alone() {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_health_status()]);
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    let e = destroy(&f, &f, "a", true, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("industry factory stop a"), "{e}");
+    assert!(
+        f.port().never(|c| matches!(c, Call::Delete(_, Force::Yes))),
+        "the force is never asked without the limit's own shape"
+    );
+    assert!(f.did(&Call::Delete(a(), Force::No)), "the delete is asked");
+    assert_eq!(f.port().presence(&a()), Presence::Running);
+    assert!(!f.ran("tehas@a drain"));
+}
+
+/// A machine whose state will not read is not cleanly stopped either way:
+/// the destroy asks the port to delete it, and a machine that the port
+/// finds stopped or gone is destroyed or told done.
+#[tokio::test]
+async fn destroy_takes_a_machine_whose_state_will_not_read() {
+    // The state cannot be read, and the port's delete finds it stopped.
+    let f = Fake::default();
+    f.at(Presence::Stopped);
+    f.port().fail(
+        Op::State,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    destroy(&f, &f, "a", true, &mut quiet()).await.unwrap();
+    assert_eq!(f.port().calls().last(), Some(&Call::Delete(a(), Force::No)));
+    assert_eq!(f.port().presence(&a()), Presence::Missing);
+
+    // The state says it is gone and the host's list says it is there, and
+    // the delete finds it gone after all: the destroy is done.
+    let f = Fake::default();
+    f.at(Presence::Missing);
+    f.port().exists_as(&a(), Ok(true));
+    let mut said = Vec::new();
+    destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("nothing to destroy")),
+        "{said:?}"
+    );
+}
+
+/// The machine that really runs stays refused when its state will not
+/// read: the delete without force answers its refusal, and the person is
+/// sent the usual way.
+#[tokio::test]
+async fn a_machine_that_really_runs_is_still_refused_when_its_state_will_not_read() {
+    let f = Fake::default();
+    f.port().fail(
+        Op::State,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let e = destroy(&f, &f, "a", true, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("industry factory stop a"), "{e}");
+    assert!(f.port().never(|c| matches!(c, Call::Delete(_, Force::Yes))));
+    assert_eq!(f.port().presence(&a()), Presence::Running);
 }
 
 // --- Upgrade ----------------------------------------------------------------

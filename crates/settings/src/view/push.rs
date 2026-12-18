@@ -163,6 +163,17 @@ const ACTING_APP: &str = "TEHAS_GITHUB_APP_ID";
 /// ([`apps_in_env`]).
 const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
+/// The setting of tehas that names the address its dashboard and edge
+/// router listen on. Industry writes it when the factory's own
+/// `instance.env` does not set it ([`instance_env`]), with [`HOST_ADDR_ANY`].
+pub(crate) const HOST_ADDR: &str = "TEHAS_HOST_ADDR";
+
+/// The value of [`HOST_ADDR`] a factory gets when its own `instance.env`
+/// sets none: every address of its machine. The machine's address is
+/// Incus's to give and may change, and tehas's own default listens only
+/// inside the machine, where the host's front proxy cannot reach it.
+pub(crate) const HOST_ADDR_ANY: &str = "0.0.0.0";
+
 /// What industry adds to a factory's own `instance.env` when it pushes it.
 /// Each is a name or a number, never a secret: a secret reaches the factory
 /// in its tokens file, by its own variable.
@@ -207,7 +218,8 @@ pub struct Pushed<'a> {
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
-/// `[models]` ([`with_lines`]), then the app it acts as, then the plugin
+/// `[models]` ([`with_lines`]), then [`HOST_ADDR`] when the factory's own
+/// text sets none, then the app it acts as, then the plugin
 /// block and the adapter upstream's ([`Pushed::upstream`]) when given,
 /// the upstream's block with its fifth line when a login was given
 /// beside it ([`Pushed::bot_login`]), then the size's
@@ -229,6 +241,14 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
         return Err(refused.join("\n"));
     }
     let mut out = own_lines(&with_lines(text, add.models));
+    // A value the factory sets is its own and stays as it is, whatever it
+    // holds: industry writes the line only where the factory has none, so
+    // the push of a factory that has one adds nothing for it.
+    if !own_host_addr(text) {
+        out.push_str(&format!(
+            "# Set by industry: the dashboard listens on every address of the machine.\n{HOST_ADDR}={HOST_ADDR_ANY}\n"
+        ));
+    }
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
         add.app_id
@@ -280,6 +300,18 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
         add.concurrency
     ));
     Ok(out)
+}
+
+/// Whether a factory's own `instance.env`, `text`, has a hand in
+/// [`HOST_ADDR`]: an assignment as the shell reads it, or any line outside
+/// a comment that names it, such as a here document or an `eval`. Then
+/// [`instance_env`] writes no line of its own, since a later line would win
+/// over the factory's value. A comment that names it sets nothing.
+fn own_host_addr(text: &str) -> bool {
+    crate::env_value(text, HOST_ADDR).is_some()
+        || text
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(HOST_ADDR))
 }
 
 /// The lines of `text` as [`instance_env`] writes them, before its own

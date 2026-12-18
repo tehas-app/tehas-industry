@@ -200,7 +200,7 @@ mod tests {
     /// writes it.
     const OBEYA: &str = settings::view::annex::NAME;
 
-    /// The table industry serves today, `api/versions.toml`'s.
+    /// The table industry v2.1.0 served, `api/versions.toml` at that tag.
     const SERVED: &[(&str, &str)] = &[
         (OBEYA, "2.0"),
         ("view-list", "2.0"),

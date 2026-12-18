@@ -207,7 +207,7 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [annex.obeya.release]          # needed by industry annex apply
-//! tag = "v2.0.0-rc.4"            # the release of tehas-obeya to run: one whose
+//! tag = "v2.0.0"                 # the release of tehas-obeya to run: one whose
 //!                                # declaration fits this industry
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
@@ -387,7 +387,7 @@ pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, copy, copy_carried, is_instance, rewrite, unused_secrets};
+pub use rewrite::{Change, Rewrite, copy, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7238,16 +7238,14 @@ pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec
         )),
     }
     // The machine's address is Incus's to give, and may change; only a
-    // dashboard on every address of the machine is sure to be reached.
-    match env_value(text, "TEHAS_HOST_ADDR") {
-        Some(a) if a == "0.0.0.0" => {}
-        Some(a) => problems.push(format!(
-            "TEHAS_HOST_ADDR is {a:?}; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-        )),
-        None => problems.push(
-            "TEHAS_HOST_ADDR is not set; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-                .into(),
-        ),
+    // dashboard on every address of the machine is sure to be reached. A
+    // file that does not set it gets that value from industry's push
+    // (`view::instance_env`), so only a value of the factory's own can miss.
+    use view::{HOST_ADDR, HOST_ADDR_ANY};
+    if let Some(a) = env_value(text, HOST_ADDR).filter(|a| a != HOST_ADDR_ANY) {
+        problems.push(format!(
+            "{HOST_ADDR} is {a:?}; set it to {HOST_ADDR_ANY} so the front proxy reaches the dashboard and the edge router"
+        ));
     }
     problems
 }

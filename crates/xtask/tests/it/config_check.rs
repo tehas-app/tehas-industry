@@ -327,6 +327,8 @@ fn the_render_writes_what_provision_pushes() {
          # Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
          PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
          PI_ENSEMBLE_PROVIDER_OPS=local\n\
+         # Set by industry: the dashboard listens on every address of the machine.\n\
+         TEHAS_HOST_ADDR=0.0.0.0\n\
          # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=2\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
         "the size's line stays last"

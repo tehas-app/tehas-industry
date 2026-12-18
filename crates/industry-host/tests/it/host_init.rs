@@ -707,7 +707,7 @@ fn elevate_loads_the_factory_layer() {
     assert!(line.contains("-p LoadCredentialEncrypted=acme-web.env"));
     assert!(
         line.ends_with(
-            "-- /usr/local/bin/industry factory create acme-web --repo /var/lib/industry/settings"
+            "industry-elevated /usr/local/bin/industry factory create acme-web --repo /var/lib/industry/settings"
         ),
         "{line}"
     );
@@ -725,7 +725,7 @@ fn elevate_workshop_loads_millwrights_layer_when_there() {
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
     assert!(
         line.ends_with(
-            "-- /usr/local/bin/industry workshop create --repo /var/lib/industry/settings"
+            "industry-elevated /usr/local/bin/industry workshop create --repo /var/lib/industry/settings"
         ),
         "{line}"
     );
@@ -751,16 +751,122 @@ fn elevate_annex_runs_as_root_with_millwrights_layer_when_there() {
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
     assert!(
         line.ends_with(
-            "-- /usr/local/bin/industry annex apply obeya --repo /var/lib/industry/settings"
+            "industry-elevated /usr/local/bin/industry annex apply obeya --repo /var/lib/industry/settings"
         ),
         "{line}"
     );
     let every = elevate_annex(&l, &l.settings(), false, None).join(" ");
     assert!(
-        every.ends_with("-- /usr/local/bin/industry annex apply --repo /var/lib/industry/settings"),
+        every.ends_with("industry-elevated /usr/local/bin/industry annex apply --repo /var/lib/industry/settings"),
         "{every}"
     );
     assert!(!every.contains("millwright.env"), "{every}");
+}
+
+/// The unit must not take a stop for a clean end: systemd counts a command
+/// ended by SIGTERM or a like signal as a clean end and reports it as exit
+/// 0, so the elevated line runs its command under a supervisor that reports
+/// such an end as stopped instead (tehas-app/tehas-industry#2942).
+#[test]
+fn elevate_runs_the_command_under_a_stop_supervisor() {
+    let l = Layout::system();
+    let line = elevate(&l, &l.settings(), &["upgrade".into(), "acme-web".into()]).join(" ");
+    assert!(line.contains("-- /bin/sh -c"), "{line}");
+    assert!(
+        line.contains("trap 'exit 143' HUP INT PIPE TERM"),
+        "a stop signal must end the run as stopped: {line}"
+    );
+    assert!(
+        line.contains("\"$@\""),
+        "the command stays quoted as given: {line}"
+    );
+    assert!(
+        line.contains("industry-elevated /usr/local/bin/industry factory upgrade acme-web --repo"),
+        "the command runs guarded, not replaced: {line}"
+    );
+}
+
+/// The end of an elevated run, read from the code its client gave: only
+/// the stopped code is stopped. A normal success and every failure code
+/// say what they said before: the run ended on its own with that code.
+#[test]
+fn a_stopped_run_is_told_apart_from_its_exit_codes() {
+    use industry_host::creds::{End, end};
+    assert!(
+        matches!(end(Some(0)), End::Code(0)),
+        "the done path stays done"
+    );
+    assert!(matches!(end(Some(1)), End::Code(1)));
+    assert!(
+        matches!(end(Some(78)), End::Code(78)),
+        "a setting's refusal is its own"
+    );
+    assert!(matches!(end(Some(143)), End::Stopped));
+    assert!(
+        matches!(end(None), End::Stopped),
+        "a client ended by a signal is a stopped run"
+    );
+}
+
+/// A stopped factory upgrade says the factory stays drained and names the
+/// command that finishes it; other factory ops name theirs. A stopped root
+/// command names its own.
+#[test]
+fn a_stopped_run_says_it_was_stopped_and_how_to_continue() {
+    use industry_host::creds::{stopped_factory, stopped_host};
+    assert_eq!(
+        stopped_factory(&["upgrade".into(), "acme-web".into()]),
+        "the run was stopped by a termination signal: the factory stays drained; \
+         run sudo industry factory upgrade acme-web again"
+    );
+    let drain = stopped_factory(&["drain".into(), "acme-web".into()]);
+    assert_eq!(
+        drain,
+        "the run was stopped by a termination signal: run sudo industry factory drain acme-web again"
+    );
+    assert!(
+        !drain.contains("drained"),
+        "only an upgrade leaves a drained factory: {drain}"
+    );
+    assert_eq!(
+        stopped_host("workshop create"),
+        "the run was stopped by a termination signal: run sudo industry workshop create again"
+    );
+    let tagged = stopped_factory(&[
+        "upgrade".into(),
+        "acme".into(),
+        "--tag".into(),
+        "v9.0.0".into(),
+    ]);
+    assert_eq!(
+        tagged,
+        "the run was stopped by a termination signal: the factory stays drained; \
+         run sudo industry factory upgrade acme --tag v9.0.0 again",
+        "the hint names the whole command the person ran, flags and all: {tagged}"
+    );
+}
+
+/// The guarded line keeps the option terminator before the guard: without
+/// it, words of the unit could be taken for the guarded command, and the
+/// guard would guard the wrong thing (tehas-app/tehas-industry#2942).
+#[test]
+fn the_guarded_line_keeps_its_option_terminator() {
+    let l = Layout::system();
+    let factory = elevate(&l, &l.settings(), &["upgrade".into(), "acme-web".into()]).join(" ");
+    assert!(
+        factory.contains("-- /bin/sh -c"),
+        "the terminator sits before the guard: {factory}"
+    );
+    let workshop = elevate_workshop(&l, &l.settings(), false).join(" ");
+    assert!(
+        workshop.contains("-- /bin/sh -c"),
+        "the root line keeps it too: {workshop}"
+    );
+    let annex = elevate_annex(&l, &l.settings(), true, Some("obeya")).join(" ");
+    assert!(
+        annex.contains("-- /bin/sh -c"),
+        "as does the annex line: {annex}"
+    );
 }
 
 #[test]

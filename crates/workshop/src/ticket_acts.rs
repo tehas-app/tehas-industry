@@ -31,7 +31,7 @@ pub const SHAPED: &str = "Shaped with the ticket wizard.";
 /// A filing pressed again while GitHub may still be making the first one.
 pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
-const KEEP: i64 = 5 * 60;
+pub(crate) const KEEP: i64 = 5 * 60;
 const TITLE_MAX: usize = 256;
 const BODY_MAX: usize = 60_000;
 /// Who the workshop reads as: the factory's App, for reading. A person's
@@ -240,6 +240,11 @@ struct Standing {
 #[derive(Default)]
 pub struct Kept {
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
+    /// Whether GitHub said each factory's repository is public, kept
+    /// [`KEEP`]: the read gate's one word on answering a page without a
+    /// sign-in (tehas-app/tehas-industry#2943). Only a read that reached
+    /// GitHub is kept: no answer is no page, never a guess.
+    pub(crate) public: Mutex<HashMap<String, (i64, bool)>>,
 }
 
 /// What a request is served with.
@@ -321,8 +326,10 @@ fn parse(body: &[u8]) -> Result<Value, Reply> {
         .ok_or_else(|| fail(400, "the body is not a JSON object"))
 }
 
-/// The repository of a factory the program is on for.
-fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
+/// The repository of a factory the program is on for. The workshop's read
+/// gate asks it too (#2943), so the rule of a nameable repository stays
+/// here alone.
+pub(crate) fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
     if !env.access.serves(factory) {
         return Err(fail(404, env.access.not_on()));
     }
@@ -333,8 +340,9 @@ fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
         .ok_or_else(|| fail(404, env.access.not_on()))
 }
 
-/// The factory's site, through which every call for it goes.
-fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Reply> {
+/// The factory's site, through which every call for it goes. The read
+/// gate asks it for the same reason as [`repo_of`].
+pub(crate) fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Reply> {
     env.sites
         .and_then(|s| s.get(factory))
         .cloned()

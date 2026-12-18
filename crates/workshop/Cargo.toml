@@ -7,9 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# tests/it is the one dead binary the line holds since its GitHub client
+# crate was deleted; tehas-app/tehas-industry#2921 brings it and the rest
+# back, with tehas-app/tehas-industry#2919 for the discovery.
+autotests = false
 [[bin]]
 name = "industry-workshop"
 path = "src/main.rs"
+
+[[test]]
+name = "page_readers"
+path = "tests/page_readers.rs"
 
 [dependencies]
 # The settings clone's git words, from their owner (#1978).

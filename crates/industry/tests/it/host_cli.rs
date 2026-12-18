@@ -9,8 +9,8 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    check_carries, check_scratch, check_settings_on, factory_ops, host_secrets_refused_on, is_root,
-    upgrade_gated, want_project,
+    check_scratch, check_settings_on, factory_ops, host_secrets_refused_on, is_root, upgrade_gated,
+    want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -409,34 +409,6 @@ fn obeya_host(name: &str) -> Layout {
     l
 }
 
-/// The check carries only the copy the upgrade made in root's folder: not
-/// another user's run of it, not the checkout, not a folder beside the
-/// copy. A 1.0.x upgrade points the check at the checkout itself, where
-/// nothing is ever carried (#2335).
-#[test]
-fn the_check_carries_only_the_upgrades_own_copy() {
-    let d = TestDir::new("industry-check-carries");
-    let l = Layout::under(&d);
-    let copy = l.upgrade().join("settings");
-    assert!(check_carries(ROOT, &l, &copy));
-    assert!(!check_carries(OTHER, &l, &copy));
-    assert!(!check_carries(ROOT, &l, &l.settings()));
-    assert!(!check_carries(
-        ROOT,
-        &l,
-        &l.upgrade().join("settings-read-1-2")
-    ));
-    assert!(!check_carries(
-        ROOT,
-        &l,
-        std::path::Path::new("/var/lib/industry-upgrade/settings")
-    ));
-    // A released 2.0 program's upgrade stages its copy in the industry
-    // home: never carried here, so 2.0's names are judged strictly there
-    // (decision 478).
-    assert!(!check_carries(ROOT, &l, &l.home().join("upgrade-settings")));
-}
-
 /// Every file under `root`, by its path through it and its bytes: the
 /// whole tree, so a test can say that nothing under it was written.
 fn tree_bytes(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
@@ -458,52 +430,37 @@ fn tree_bytes(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out
 }
 
-/// The one carrier rule (#2335, decision 478): the check of the upgrade's
-/// copy judges and writes nothing. The checkout keeps 2.0's names byte for
-/// byte even when the copy passes every gate, and still refuses to load:
-/// the upgrade alone carries it, on its own rewrite of that checkout, once
-/// its gates have passed. A copy whose carried form loads nothing is
-/// refused with 78, again with the checkout as it was.
+/// The copy 2.1's own upgrade makes in root's folder holds 2.0's names
+/// for Obeya as the checkout does: nothing takes them out. The new
+/// release's check refuses it with 78, from root and from another user
+/// alike, and the checkout is byte for byte what the host's 2.0 program
+/// left, still no tree this release loads: the person takes the names out
+/// by hand (deploy/README.md, "Obeya from 2.0").
 #[test]
-fn the_check_of_the_upgrades_copy_writes_the_checkout_nothing() {
+fn the_check_of_the_upgrades_copy_refuses_the_obeya_names() {
     let l = obeya_host("industry-check-writes-nothing");
     let before = tree_bytes(&l.settings());
-    // The copy 2.1's upgrade makes in root's folder, in the carried form.
     let copy = l.upgrade().join("settings");
     let _ = std::fs::remove_dir_all(&copy);
-    settings::copy_carried(&l.settings(), &copy).unwrap();
-    let got = check_settings_on(ROOT, &l, &copy, None);
-    assert_eq!(got, Some(ExitCode::SUCCESS));
-    // The check read that copy and wrote nothing back: the checkout is
-    // byte for byte what the host's 2.0 program left, still no tree this
-    // release loads.
-    assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
+    settings::copy(&l.settings(), &copy, true).unwrap();
+    for status in [ROOT, OTHER] {
+        let got = check_settings_on(status, &l, &copy, None);
+        assert_eq!(got, Some(ExitCode::from(78)), "{status}");
+        assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
+    }
     assert!(settings::load(&l.settings()).is_err());
-    // Another user's run judges the same copy and writes nothing either.
-    let got = check_settings_on(OTHER, &l, &copy, None);
-    assert_eq!(got, Some(ExitCode::SUCCESS));
-    assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
-    // A copy whose carried form loads nothing is refused before anything
-    // is judged good: here, a factory file that is no TOML, in the copy
-    // alone. The checkout is again untouched.
-    let broken = "tag = \"v2.0.0\"\n[workshop\nobeya = false\n";
-    std::fs::write(copy.join("factories/acme-web/factory.toml"), broken).unwrap();
-    let got = check_settings_on(ROOT, &l, &copy, None);
-    assert_eq!(got, Some(ExitCode::from(78)));
-    assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
 }
 
 /// A released 2.0 program's upgrade stages its copy in the industry home,
-/// not in root's folder. This release's check judges that copy strictly
-/// (decision 478): 2.0's names for Obeya are refused there, nothing is
-/// carried, nothing is written, and the deploy guide's manual path stands.
+/// not in root's folder. This release's check judges that copy as it
+/// judges every other: 2.0's names for Obeya are refused there, nothing
+/// is written, and the deploy guide's hand path stands.
 #[test]
 fn the_check_of_a_2_0_programs_copy_refuses_the_obeya_names() {
     let l = obeya_host("industry-check-2-0-staging");
     let staged = l.home().join("upgrade-settings");
     let _ = std::fs::remove_dir_all(&staged);
     copy_tree(&l.settings(), &staged);
-    assert!(!check_carries(ROOT, &l, &staged));
     let before = tree_bytes(&l.settings());
     let got = check_settings_on(ROOT, &l, &staged, None);
     assert_eq!(got, Some(ExitCode::from(78)));

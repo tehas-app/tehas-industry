@@ -686,6 +686,11 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
                 .and_then(|(_, r)| r.split_once("</title>"))
                 .map(|(t, _)| t.to_owned())
                 .unwrap_or_else(|| "<no title>".to_owned());
+            // The foot names the release (assets/shell-foot.html), so the
+            // length is taken with it at one stand-in: a page that changes
+            // still fails here, a new version alone does not.
+            let foot = format!("tehas industry v{}", workshop::pages::VERSION);
+            let text = text.replace(&foot, "tehas industry v<version>");
             format!("<html title={title} len={}>", text.len())
         } else {
             text
@@ -1308,7 +1313,8 @@ fn cases() -> Vec<Case> {
         ),
         // The gate's own answers for the landing routes, signed out
         // (#2090, the middleware step): what the gate returns before the
-        // arm, and the releases routes it exempts.
+        // arm, and the releases routes, which the read gate of #2943 hands
+        // to the sign-in's gate when the repository is private.
         case("landing page gate", "GET", INDUSTRY, "/", &[], None),
         case(
             "landing usage.json gate",

@@ -30,16 +30,12 @@
 //!   a part's layer that held another value, or a value only outside the
 //!   shared layer, stops the upgrade: 2.0 acts as one app.
 //!
-//! The upgrade also carries ([`copy_carried`]): 2.1 refuses 2.0's names for
-//! Obeya's settings and 2.0 refuses 2.1's, so a host running Obeya on 2.0
-//! loads nothing under either release while both are written (#2335). The
-//! carry takes 2.0's names out of the copy the upgrade makes, and of the
-//! checkout through [`Rewrite::write_in`], quoting the lines it took so the
-//! person writes them in 2.1's names afterwards: the carried settings are
-//! ones 2.0 reads and 2.1 reads, which is the doctrine above, since nothing
-//! reads the old form once the swap is done. The plain [`copy`] and
-//! [`rewrite`] carry nothing: a check of settings someone was given judges
-//! them as they are.
+//! 2.0's names for Obeya's settings are none of the rewrite's: 2.1 refuses
+//! them and 2.0 refuses 2.1's, so no form of them is read by both. The
+//! load refuses a tree that holds one, and so does the new release's
+//! check of the copy, before anything changes; the person takes them out
+//! by hand and writes them in 2.1's names after the upgrade
+//! (deploy/README.md, "Obeya from 2.0").
 //!
 //! The secrets 2.0 reads none of are unset from every layer of industry's
 //! secrets ([`unused_secrets`]):
@@ -441,92 +437,6 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
 /// writes it, and each layer's unset of [`OLD_APP_ID`].
 type AppIdMoved = (Option<u64>, Vec<Option<(String, String)>>);
 
-/// 2.0's names for Obeya's settings taken out of `text`, and what each
-/// taking says ([`copy_carried`], #2335): the `[obeya]` table with its
-/// tables, and the `obeya` line under `[workshop]`, whose value the saying
-/// quotes so the person knows what to write in 2.1's names. `top_level` is
-/// as the refusals have it: industry.toml may hold `[obeya]`, a
-/// factory.toml may not, and its line is left where a factory's own list
-/// belongs. None when the file holds neither name, and for a file that is
-/// no TOML: the loader judges what it cannot parse. A carried file is a
-/// fixed point: it holds no 2.0 name for Obeya after the carry.
-pub(crate) fn carry_obeya_out(text: &str, top_level: bool) -> Option<(String, Vec<String>)> {
-    use crate::view::annex::{GUIDE_FROM_2_0, NAME, PLANT, section};
-    let mut doc = text.parse::<DocumentMut>().ok()?;
-    let guide = format!("deploy/README.md, {GUIDE_FROM_2_0:?}");
-    let mut said: Vec<String> = Vec::new();
-    if top_level && doc.get(NAME).is_some() {
-        let held = doc
-            .remove(NAME)
-            .map_or(String::new(), |item| quote_obeya(text, &item));
-        said.push(format!(
-            "[{NAME}] taken out: 2.1 reads none of it, and 2.0 reads none of 2.1's names, so \
-             what is left is what both releases read. Write these lines in 2.1's names in a \
-             pull request on the settings repository ({guide}): the entry as {}, the plant's \
-             settings under {}, the limits under {} and the release under {}. The lines \
-             were:\n{held}",
-            section(NAME, None),
-            section(NAME, Some(PLANT)),
-            section(NAME, Some("limits")),
-            section(NAME, Some("release")),
-        ));
-    }
-    let mut workshop = false;
-    if let Some(w) = doc.get_mut("workshop").and_then(Item::as_table_mut)
-        && let Some(v) = w.remove(NAME)
-    {
-        workshop = true;
-        let on = v.as_bool().unwrap_or(false);
-        let write = match (on, top_level) {
-            (true, _) => format!("write annexes = [{NAME:?}] under [workshop]"),
-            (false, true) => "nothing to write in its place".to_owned(),
-            (false, false) => "write annexes = [] under [workshop], as without a list the \
-                 factory takes industry.toml's"
-                .to_owned(),
-        };
-        let was = v
-            .as_bool()
-            .map_or_else(|| v.to_string().trim().to_owned(), |b| b.to_string());
-        said.push(format!(
-            "[workshop] {NAME} = {was} taken out: 2.1 reads none of it. {write}, in the \
-             same pull request ({guide})."
-        ));
-    }
-    if workshop
-        && doc
-            .get("workshop")
-            .and_then(Item::as_table)
-            .is_some_and(|w| w.is_empty() && !w.is_dotted())
-    {
-        doc.remove("workshop");
-    }
-    (!said.is_empty()).then(|| (doc.to_string(), said))
-}
-
-/// The lines of the file that held 2.0's `[obeya]`, as the person wrote
-/// them: from its header to the next header that is not one of its tables.
-/// The item's own rendering, when the section was written another way
-/// (dotted keys, an inline table) and no header names it.
-fn quote_obeya(text: &str, item: &Item) -> String {
-    use crate::view::annex::NAME;
-    let mut held: Vec<&str> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let header = line.trim_start();
-        let mine = header == format!("[{NAME}]") || header.starts_with(&format!("[{NAME}."));
-        if header.starts_with('[') {
-            inside = mine;
-        }
-        if inside {
-            held.push(line);
-        }
-    }
-    if held.is_empty() {
-        return format!("[{NAME}]\n{item}");
-    }
-    held.join("\n")
-}
-
 /// A settings tree rewritten to the 2.0 form, read but not written.
 #[derive(Debug)]
 pub struct Rewrite {
@@ -718,12 +628,6 @@ fn write_files(
 /// read, or is not TOML, or a factory directory the loader would refuse,
 /// stops it with the reason. It writes nothing.
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
-    rewrite_with(root, false)
-}
-
-/// [`rewrite`], and, when `carry`, 2.0's names for Obeya taken out of the
-/// tree's files too ([`carry_obeya_out`], #2335).
-fn rewrite_with(root: &Path, carry: bool) -> Result<Rewrite, String> {
     let file = "industry.toml";
     let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
     let doc = text
@@ -741,21 +645,7 @@ fn rewrite_with(root: &Path, carry: bool) -> Result<Rewrite, String> {
         changes: Vec::new(),
         copied: None,
     };
-    if carry && let Some((new, said)) = carry_obeya_out(&out.industry.1, true) {
-        out.add(file.to_owned(), root.join(file), new.clone(), said);
-        out.industry.1 = new;
-    }
     for (name, dir) in dirs {
-        if carry {
-            let file = format!("factories/{name}/factory.toml");
-            let path = dir.join("factory.toml");
-            // A factory.toml that cannot be read, or is no TOML, is the loader's to judge.
-            if let Ok(text) = std::fs::read_to_string(&path)
-                && let Some((new, said)) = carry_obeya_out(&text, false)
-            {
-                out.add(file, path, new, said);
-            }
-        }
         let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");
         // A factory with no instance.env of its own is the loader's to judge.
@@ -834,24 +724,6 @@ pub fn copy(root: &Path, copy: &Path, rewritten: bool) -> Result<Option<Rewrite>
     rewrite.copied = Some(copied);
     rewrite.write()?;
     Ok(Some(rewrite))
-}
-
-/// The tree under `root` copied to `copy`, a folder that must not be there
-/// yet, all but `.git`, and carried to the form 2.0 and 2.1 both read: the
-/// [`copy`] rewrite, and 2.0's names for Obeya taken out of the copy
-/// ([`carry_obeya_out`], #2335). `industry upgrade` is the one carrier of
-/// the host's settings: the returned rewrite, applied with
-/// [`Rewrite::write_in`] once the upgrade's gates have passed, is what
-/// takes 2.0's names out of the checkout before the swap, and the same
-/// carried tree is what the new release's check judges. As [`copy`]
-/// otherwise: the tree under `root` is only read, and the copy's rewrite
-/// says every change.
-pub fn copy_carried(root: &Path, copy: &Path) -> Result<Rewrite, String> {
-    let copied = copied(root, copy)?;
-    let mut rewrite = rewrite_with(copy, true)?;
-    rewrite.copied = Some(copied);
-    rewrite.write()?;
-    Ok(rewrite)
 }
 
 /// The copy [`copy`] makes, and what it read.
@@ -1336,130 +1208,6 @@ mod tests {
             let (again, more) = rewrite_instance_env(&text);
             assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
         }
-    }
-
-    /// 2.0's industry.toml with Obeya on: its own `[obeya]` with the
-    /// tables, and the `obeya` line under `[workshop]`, beside names both
-    /// releases read.
-    const ON_2_0: &str = "\
-timezone = \"Europe/Berlin\"
-
-[obeya]
-url = \"http://obeya.tehas\"
-listen = \"127.0.0.1:9090\"
-model = \"vipassin\"
-
-[obeya.limits]
-tokens = 100
-
-[obeya.release]
-tag = \"v1.0.0\"
-key = \"obeya-minisign.pub\"
-
-[workshop]
-listen = \"127.0.0.1:9091\"
-url = \"http://workshop.tehas\"
-obeya = true
-";
-
-    /// The carry takes 2.0's Obeya names out of industry.toml, quotes the
-    /// lines it took with their headers, and says the 2.1 names to write,
-    /// beside the guide that holds the way.
-    #[test]
-    fn the_carry_takes_obeya_out_of_industry_toml_and_says_the_lines() {
-        let (text, said) = carry_obeya_out(ON_2_0, true).expect("the names are there");
-        let doc: toml::Table = text.parse().expect("the carried file is TOML");
-        assert!(!doc.contains_key("obeya"), "{text}");
-        let workshop = doc["workshop"].as_table().expect("kept");
-        assert!(!workshop.contains_key("obeya"), "{text}");
-        assert!(workshop.contains_key("listen"), "{text}");
-        assert_eq!(said.len(), 2, "{said:#?}");
-        assert!(
-            said[0].contains("url = \"http://obeya.tehas\""),
-            "{}",
-            said[0]
-        );
-        assert!(said[0].contains("[obeya.limits]"), "{}", said[0]);
-        assert!(
-            said[0].contains("key = \"obeya-minisign.pub\""),
-            "{}",
-            said[0]
-        );
-        assert!(said[0].contains("[annex.obeya]"), "{}", said[0]);
-        assert!(said[0].contains("[annex.obeya.plant]"), "{}", said[0]);
-        assert!(said[0].contains("Obeya from 2.0"), "{}", said[0]);
-        assert!(said[1].contains("[workshop] obeya = true"), "{}", said[1]);
-        assert!(said[1].contains("annexes = [\"obeya\"]"), "{}", said[1]);
-        // What the carry left holds no 2.0 name: a fixed point.
-        assert!(carry_obeya_out(&text, true).is_none());
-        // The tree's other names and the lines before [obeya] stay.
-        assert!(text.contains("timezone"), "{text}");
-        assert!(text.contains("listen = \"127.0.0.1:9091\""), "{text}");
-    }
-
-    /// A factory's `obeya = false` becomes `annexes = []` in what the carry
-    /// says, as the refusal says it too: without a list the factory takes
-    /// industry.toml's. An emptied `[workshop]` goes with the line.
-    #[test]
-    fn the_carry_takes_the_factory_line_out_and_the_empty_table_with_it() {
-        let (text, said) =
-            carry_obeya_out("name = \"acme/api\"\n\n[workshop]\nobeya = false\n", false)
-                .expect("the line is there");
-        let doc: toml::Table = text.parse().expect("the carried file is TOML");
-        assert!(!doc.contains_key("workshop"), "{text}");
-        assert!(doc.contains_key("name"), "{text}");
-        assert_eq!(said.len(), 1, "{said:#?}");
-        assert!(said[0].contains("[workshop] obeya = false"), "{}", said[0]);
-        assert!(said[0].contains("annexes = []"), "{}", said[0]);
-        // A [workshop] with other names keeps them and the table.
-        let (text, _) =
-            carry_obeya_out("[workshop]\nobeya = true\nlabel = \"acme\"\n", false).expect("there");
-        let doc: toml::Table = text.parse().expect("TOML");
-        assert_eq!(
-            doc["workshop"].as_table().expect("kept")["label"].as_str(),
-            Some("acme")
-        );
-        // A factory holds no [obeya] of its own: the carry leaves one for the loader.
-        let factory = "[obeya]\nurl = \"http://obeya.tehas\"\n";
-        assert!(carry_obeya_out(factory, false).is_none());
-    }
-
-    /// A file that holds neither name is no change, and a file that is no
-    /// TOML is the loader's to judge, not the carry's.
-    #[test]
-    fn the_carry_changes_nothing_it_holds_nothing_to_take() {
-        assert!(carry_obeya_out("[mcp]\nport = 1\n", true).is_none());
-        assert!(carry_obeya_out("[annex.obeya]\nurl = \"http://obeya.tehas\"\n", true).is_none());
-        assert!(carry_obeya_out("this is = = no toml", true).is_none());
-    }
-
-    /// The carry of a whole tree: industry.toml and each factory file that
-    /// holds a name, the tree itself untouched, and the changes said per
-    /// file.
-    #[test]
-    fn the_carry_of_a_tree_changes_its_files_and_leaves_the_tree() {
-        let dir = testing::TestDir::new("settings-carry");
-        std::fs::write(dir.join("industry.toml"), ON_2_0).unwrap();
-        let api = dir.join("factories/acme-api");
-        let web = dir.join("factories/acme-web");
-        std::fs::create_dir_all(&api).unwrap();
-        std::fs::create_dir_all(&web).unwrap();
-        std::fs::write(api.join("factory.toml"), "[workshop]\nobeya = true\n").unwrap();
-        std::fs::write(web.join("factory.toml"), "name = \"acme/web\"\n").unwrap();
-        let out = rewrite_with(&dir, true).expect("the tree reads");
-        assert_eq!(
-            out.files(),
-            ["industry.toml", "factories/acme-api/factory.toml"]
-        );
-        assert_eq!(out.changes.len(), 3, "{:#?}", out.changes);
-        assert!(
-            std::fs::read_to_string(dir.join("industry.toml"))
-                .unwrap()
-                .contains("[obeya]")
-        );
-        // The plain rewrite carries nothing.
-        let plain = rewrite_with(&dir, false).expect("the tree reads");
-        assert!(plain.files().is_empty(), "{:?}", plain.files());
     }
 
     /// The file is read as the shell reads it: a line of a here document

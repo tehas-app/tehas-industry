@@ -247,8 +247,11 @@ import { Kit } from "./kit.js";
     } catch (e) {
       return;
     }
-    if (v.error) {
-      say(v.error, true);
+    // A failed answer says why in one of two shapes: a refusal in the one
+    // problem shape (#2093), whose reason is its `title`, or the older
+    // `error` field. The page always says why it is empty.
+    if (v.error || v.title || typeof v.status === "number") {
+      say(v.title || v.error || "The server answered " + v.status + ".", true);
       return;
     }
     const view = v.view;
