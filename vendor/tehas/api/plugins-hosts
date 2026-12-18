@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "git": [
+    {
+      "host": "github.com",
+      "file": "https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}"
+    }
+  ]
+}

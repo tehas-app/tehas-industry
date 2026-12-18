@@ -26,23 +26,42 @@ use tehas_ports::RepoName;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// The folder of a law: it removes the folder when the value drops, as
+/// `TestDir` of tehas-core does, so a law that stops early takes it too.
+struct Law {
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Law {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Law {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 /// A short temporary directory of a law, 700, removed when it lets go.
-fn temp() -> PathBuf {
+fn temp() -> Law {
     let root = if std::env::temp_dir().as_os_str().len() + 40 < 107 {
         std::env::temp_dir()
     } else {
         PathBuf::from("/tmp")
     };
-    let dir = root.join(format!(
+    let path = root.join(format!(
         "cl-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::DirBuilder::new()
         .mode(0o700)
-        .create(&dir)
+        .create(&path)
         .expect("a directory");
-    dir
+    Law { path }
 }
 
 fn repo(text: &str) -> RepoName {
@@ -257,5 +276,4 @@ fn the_child_is_started_with_the_four_names_alone() {
         "the child stands in {seen:?}: the starter gives only the four names"
     );
     drop(child);
-    let _ = fs::remove_dir_all(&dir);
 }

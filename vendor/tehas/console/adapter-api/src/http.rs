@@ -753,6 +753,48 @@ fn order_holds(search: &Search, key: &str, v: &str) -> bool {
         .is_some_and(|o| o.get(key).is_some_and(|w| w.iter().any(|x| x == v)))
 }
 
+/// Whether the variables of a route and of the entry's row are the
+/// same: the same names, each of the same source, and, where the route
+/// types a variable, the kind word the row wears is that type's own
+/// word, the pairing the gate's kind law keeps
+/// (`the_gate_and_the_fill_take_the_same_values_by_kind`). The vetted
+/// arm reads the two templates as equal; this asks the braces that
+/// fill them, and closes a door nobody uses
+/// (tehas-app/tehas-factory#5515).
+fn route_vars_are_the_rows(route: &Route, row: &tehas_ports::Exact) -> bool {
+    let source = |v: &Var| match v {
+        Var::Instance(_) => tehas_ports::Source::Instance,
+        Var::Intent(_) => tehas_ports::Source::Intent,
+        Var::Adapter(_) | Var::Adapters(_) => tehas_ports::Source::Adapter,
+        Var::Argument(..) | Var::Arguments(..) => tehas_ports::Source::Argument,
+    };
+    let kind = |v: &Var| {
+        let ty = match v {
+            Var::Adapter(t) | Var::Adapters(t) | Var::Argument(t, _) | Var::Arguments(t, _) => *t,
+            Var::Instance(_) | Var::Intent(_) => return None,
+        };
+        Some(match ty {
+            Type::Number => "number".to_string(),
+            Type::BigId => "bigid".to_string(),
+            Type::Sha => "sha".to_string(),
+            Type::Ref => "ref".to_string(),
+            Type::Tag => "tag".to_string(),
+            Type::Label => "label".to_string(),
+            Type::Login => "login".to_string(),
+            Type::Datetime => "datetime".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::Cursor => "cursor".to_string(),
+            Type::Text(n) => format!("text({n})"),
+        })
+    };
+    route.vars.len() == row.vars.len()
+        && route.vars.iter().all(|(name, v)| {
+            row.vars
+                .get(name)
+                .is_some_and(|rv| rv.source == source(v) && kind(v).is_none_or(|k| k == rv.ty))
+        })
+}
+
 /// Why a request on `route`, at its filled `path` with `query`, would
 /// carry a document or a search past the search rule: `Route` for the
 /// GraphQL endpoint on a route of no persisted operation; `Query` for a
@@ -1308,6 +1350,39 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             let origin_id = origin.id.clone();
             let attach = origin.credential && origin_id == first;
+            // The token rides an origin of no credential on the first
+            // hop alone, on the exact row of the entry that names this
+            // origin and the calling method and says factory
+            // (tehas-app/tehas-factory#5515). It answers one question
+            // and takes nothing from the credential call: a call of its
+            // own stands above this arm and its rows are decided there.
+            // A redirect never rides it: the arm is of the first hop,
+            // not of the first origin.
+            let vetted = !origin.credential
+                && hops == 0
+                && f.credential.is_none()
+                // The call itself signs for its class: the host bares a
+                // stranger's call to none before the gate sees it, and
+                // a person's call rides their own token alone. The
+                // factory's token answers the factory's call only.
+                && f.call.credential == Credential::Factory
+                && method == "GET"
+                && req.query.is_empty()
+                && req.body.is_none()
+                && self.grant.reach().is_some_and(|reach| {
+                    reach.exact.iter().any(|r| {
+                        r.origin == origin_id
+                            && r.method == method
+                            && r.path == req.path
+                            && r.keys.is_empty()
+                            && r.body.is_none()
+                            && r.credential == tehas_ports::Class::Factory
+                            && r.methods.iter().any(|m| m == &f.call.method)
+                            && hit.routes.iter().all(|i| {
+                                route_vars_are_the_rows(&f.call.routes[*i], r)
+                            })
+                    })
+                });
             // The exact row of the credential call in flight, named by
             // its template: the row's class signs, not the call's, the
             // row is recorded by its template, and the row is rendered
@@ -1358,6 +1433,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     Some(tehas_ports::Class::None) => Credential::None,
                     _ => f.call.credential,
                 }
+            } else if vetted {
+                Credential::Factory
             } else {
                 Credential::None
             };
@@ -1678,7 +1755,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     }
                 }
             }
-            let credentialed = attach.then_some(origin_id.as_str());
+            let credentialed = (attach || vetted).then_some(origin_id.as_str());
             self.note_author(&url, &method, incoming.status, &incoming.body, credentialed);
             let headers = incoming
                 .headers

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugins-signers.schema.json",
   "title": "The signing identities the reader accepts for the vetted list",
-  "description": "api/plugins-signers, the gate file tehas reads to decide who may have signed the vetted list (plugin spec 2.0.0 part 4; tehas-app/tehas-factory#3302). The reader trusts the list only through its signature (plugins.json.sig), never through where it fetched the list from: the certificate the bundle carries must chain to the pinned root and must name, field by field, one of the entries in signers, or the list is refused and the accepted state is unchanged (4.1). Each entry is one signing identity of the producer repository: the OIDC issuer, the repository by name and by the numeric repository id, the workflow ref (the Build Signer URI), the source ref, and the triggers that may sign, from a closed set that holds no pull request trigger. The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field tehas adds is added here first. An empty signers list allows nobody, and the reader with no file reads it as that empty list: no list is accepted. The release's own file arrives in a later prerelease; its repository id is set from the repository itself by a person, and the sample beside this schema names a fixture id. A gate file: it changes through a pull request with the reviewing account's code owner approval, and the repo-settings check reads its code owner back in CI and fails when the line is missing. The reader parse_signers in console/core/src/plugin/vetted.rs is held to this schema and its sample by that module's tests; the reader is the stricter: the workflow must be the named repository's own vet.yml at refs/heads/main, where the pattern takes any branch.",
+  "description": "api/plugins-signers, the gate file tehas reads to decide who may have signed the vetted list (plugin spec 2.0.0 part 4; tehas-app/tehas-factory#3302). The reader trusts the list only through its signature (plugins.json.sig), never through where it fetched the list from: the certificate the bundle carries must chain to the pinned root and must name, field by field, one of the entries in signers, or the list is refused and the accepted state is unchanged (4.1). Each entry is one signing identity of the producer repository: the OIDC issuer, the web address the certificate writes before the repository, the repository by name and by the numeric repository id, the workflow ref (the Build Signer URI), the source ref, and the triggers that may sign, from a closed set that holds no pull request trigger. The address is one https address of one host, ending with a slash, the same host rule as api/plugins-hosts; the reader strips it from the certificate's repository and workflow answers before it compares, so a certificate under another address, or under an address that is only the prefix of the true host or has it as a prefix, is refused. The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it; 2.2 adds the address, and the file ships with the release, so no older file meets this reader. Every object is closed, so a field tehas adds is added here first. An empty signers list allows nobody, and the reader with no file reads it as that empty list: no list is accepted. The release's own file arrives in a later prerelease; its repository id is set from the repository itself by a person, and the sample beside this schema names a fixture id. A gate file: it changes through a pull request with the reviewing account's code owner approval, and the repo-settings check reads its code owner back in CI and fails when the line is missing. The reader parse_signers in console/core/src/plugin/vetted.rs is held to this schema and its sample by that module's tests; the reader is the stricter: the workflow must be the named repository's own vet.yml at refs/heads/main, where the pattern takes any branch.",
   "type": "object",
   "required": [
     "api",
@@ -19,6 +19,7 @@
         "type": "object",
         "required": [
           "issuer",
+          "address",
           "repository",
           "workflow",
           "source_ref",
@@ -29,6 +30,11 @@
           "issuer": {
             "description": "The OIDC issuer the certificate must name. For GitHub this is the token issuer; the release names it so a ceremony cannot quietly widen it.",
             "const": "https://token.actions.githubusercontent.com"
+          },
+          "address": {
+            "description": "The web address the certificate writes before the repository: one https address of one host, ending with a slash, a lower case domain whose last label begins with a letter, the same host rule as api/plugins-hosts. A signer without it is refused by the reader, never read as a default.",
+            "type": "string",
+            "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z]([a-z0-9-]*[a-z0-9])?/$"
           },
           "repository": {
             "type": "object",
