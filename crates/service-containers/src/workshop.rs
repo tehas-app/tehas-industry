@@ -102,13 +102,13 @@ const SIGN_IN: [(&str, &str); 3] = [
 fn sign_in_names() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     for (what, name) in SIGN_IN {
-        match settings::APP_SECRET_PAIRS
-            .iter()
-            .find(|(old, _)| *old == name)
-        {
-            Some((_, new)) => out.extend([(*new, name)].map(|n| (what, n))),
-            None => out.push((what, name)),
+        let mut spellings = [name, name];
+        for (old, new) in settings::APP_SECRET_PAIRS {
+            if old == name {
+                spellings = [new, name];
+            }
         }
+        out.extend(spellings.map(|n| (what, n)));
     }
     out
 }
