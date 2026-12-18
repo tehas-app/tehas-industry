@@ -289,6 +289,9 @@ printf 'the adapter program\n' >"$tb/$tbtop/libexec/tehas-adapter"
 printf 'the adapter component\n' >"$tb/$tbtop/libexec/adapter/adapter.wasm"
 printf '{"routes":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/routes.json"
 printf '{"operations":[]}\n' >"$tb/$tbtop/libexec/adapter/dist/operations.json"
+# A program of the factory alone, standing in the same libexec beside the
+# pinned members: the pack must not carry it into the adapter folder.
+printf 'a program of the factory alone\n' >"$tb/$tbtop/libexec/tehas-analytics"
 make_tehas() { # rebuild the tarball and its pin from the build folder
   tar -czf "$tmp/$tbfile.tar.gz" -C "$tb" "$tbtop"
   {
@@ -321,6 +324,11 @@ for want in adapter/tehas-adapter adapter/adapter/adapter.wasm \
   adapter/adapter/dist/routes.json adapter/adapter/dist/operations.json; do
   grep -qx "$atop/$want" "$tmp/anlist" || fail "the new package has no $want"
 done
+# The same folder carries the pinned members and no other file of the
+# factory's libexec, which holds programs of its own beside them.
+if grep -qxF "$atop/adapter/tehas-analytics" "$tmp/anlist"; then
+  fail "the new package's adapter folder carries tehas-analytics, which the pin does not name"
+fi
 mkdir -p "$tmp/ax" "$tmp/anx"
 tar -xzf "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/ax"
 tar -xzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/anx"
