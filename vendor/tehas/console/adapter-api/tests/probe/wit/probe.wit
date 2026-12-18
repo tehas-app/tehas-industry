@@ -3,6 +3,7 @@
 package probe:adapter;
 
 world probe {
-  import tehas:adapter/site@2.0.0;
-  export tehas:adapter/site@2.0.0;
+  import tehas:adapter/site@3.0.0;
+  export tehas:adapter/site@3.0.0;
+  export tehas:adapter/credential@3.0.0;
 }

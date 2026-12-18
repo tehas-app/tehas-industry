@@ -21,14 +21,18 @@ interface http {
     path: string,
     /// The value of each template variable the adapter fills, unencoded:
     /// the host checks its type and encodes it as one segment. A variable
-    /// the host fills is refused here.
+    /// the host fills is refused here. On a row of the credential ports,
+    /// which the host fills whole, `args` is empty: a value there is
+    /// refused, of `path`.
     args: list<tuple<string, string>>,
     /// The query's keys and values, unencoded; the host encodes them. A
     /// key the route does not list is refused.
     query: list<tuple<string, string>>,
     /// Headers on the allow-list only. Never a credential.
     headers: list<tuple<string, string>>,
-    /// None for a request with no body.
+    /// None for a request with no body. On a row of the credential ports,
+    /// which the host fills whole, `body` is none: a body there is
+    /// refused, of `body`.
     body: option<list<u8>>,
   }
 

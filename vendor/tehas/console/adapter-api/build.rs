@@ -63,9 +63,15 @@ const EXPORT: &str = concat!(
 /// spells it.
 const USE: &str = "instance-words, ";
 
-/// The wit files of the world, all four: only the first declares the
+/// The wit files of the world, all five: only the first declares the
 /// package, so bindgen needs the whole directory.
-const WIT: [&str; 4] = ["adapter.wit", "blobs.wit", "http.wit", "log.wit"];
+const WIT: [&str; 5] = [
+    "adapter.wit",
+    "blobs.wit",
+    "credential.wit",
+    "http.wit",
+    "log.wit",
+];
 
 /// The `site` interface as a component names its export: the world's
 /// package line, `tehas:adapter@2.0.0`, spells the interface there as

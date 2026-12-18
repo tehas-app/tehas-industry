@@ -7,8 +7,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::{
-    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Join, Links, Mark, Marker, Outcome, Pool, PortName, Realm, Refusal, TicketWrites, Tickets,
+    Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    GitRemote, Got, Identity, Join, Links, Mark, Marker, Named, Outcome, Pool, PortName,
+    ProjectName, Realm, Refusal, SitePage, TicketWrites, Tickets, WebLink,
 };
 
 /// One realm's supplier for one project. A port it does not serve answers
@@ -77,6 +78,38 @@ pub trait Site: Send + Sync {
         let _ = marker;
         String::new()
     }
+    /// The items `text` names, in the order they stand: by whole address,
+    /// or in this site's own short form. The text is read whole or not at
+    /// all, and nothing of a named item is asked of the supplier: a name
+    /// may name nothing. A text inside code names nothing.
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        let _ = text;
+        Vec::new()
+    }
+    /// The project a git remote names on this site's host; None for a
+    /// remote of any other host.
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        let _ = remote;
+        None
+    }
+    /// The address of a page; None for a page the site has not, or a
+    /// filter its page cannot say.
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        let _ = page;
+        None
+    }
+    /// Whether `text` holds a marker of ours in any form, so it may not
+    /// be written out as it stands. True where the site cannot tell.
+    fn holds_marker(&self, text: &str) -> bool {
+        let _ = text;
+        true
+    }
+    /// The address git records for this account's commits; None where the
+    /// site has no rule for one.
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        let _ = who;
+        None
+    }
     /// The same site, with the same meter, kept reads, tokens and
     /// sign-in, whose handles have a deadline: at or past `until`, every
     /// call answers `Unavailable { why: Timeout, sent: No }` without
@@ -127,6 +160,21 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     }
     fn marker_text(&self, marker: &Marker) -> String {
         (**self).marker_text(marker)
+    }
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        (**self).names_in(text)
+    }
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        (**self).project_of(remote)
+    }
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        (**self).page(page)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        (**self).holds_marker(text)
+    }
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        (**self).commit_email(who)
     }
     fn configure_instance(&self, words: &InstanceWords) {
         (**self).configure_instance(words)

@@ -10,6 +10,8 @@
 # this list to the commands tehas knows and to the synopsis lines of each
 # command's text, so a row or a flag added or taken out without this file
 # fails the gate. `--help` is every command's and is not listed.
+adapter
+adapter check
 analytics
 analytics copy --json --to
 answer --by --json --text
@@ -26,9 +28,6 @@ drain --json --wait
 epics --json
 export --after --json
 freeze --json --reason
-github
-github check
-github writes
 help
 history --after --issue --json
 host-message --json

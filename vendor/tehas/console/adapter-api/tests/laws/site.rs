@@ -151,7 +151,6 @@ fn a_call_past_until_answers_timeout_without_a_request() {
     assert_eq!(several, vec![(key, Err(TIMEOUT))], "each key times out");
     let mut i = view.identity(&full(), C).unwrap();
     assert_eq!(i.me().map(|_| ()), Err(TIMEOUT));
-    assert_eq!(i.token(Scope::Full).map(|_| ()), Err(TIMEOUT));
     assert_eq!(calls(&fake), sent, "nothing reached the fake");
     assert!(
         before.count(&Filter::default()).is_ok(),

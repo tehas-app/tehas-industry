@@ -377,6 +377,69 @@ fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     }
 }
 
+/// The five pure answers cross the socket whole: what the fake reads from
+/// a text, a remote, a page and an account, the site over the socket
+/// answers the same.
+#[test]
+fn the_site_answers_its_pure_questions_as_the_fake_does() {
+    let w = World::same_item().ticket(7, |t| t.title("seven"));
+    let direct = FakeSite::new(&w);
+    let (_served, site) = served(&w, Socket::Console);
+    for text in [
+        "read https://fake.test/fake/project/t/7 here",
+        "read ticket 7 here",
+        "a change 9 of acme/b and code `ticket 7`",
+    ] {
+        assert_eq!(site.names_in(text), direct.names_in(text), "{text:?}");
+    }
+    let remote = direct
+        .code_host(&full(), C)
+        .unwrap()
+        .remote(Access::Fetch)
+        .unwrap()
+        .url;
+    assert_eq!(site.project_of(&remote), direct.project_of(&remote));
+    let other = GitRemote::new("https://other.test/a/b.git").unwrap();
+    assert_eq!(site.project_of(&other), None);
+    assert_eq!(
+        site.page(&SitePage::Project),
+        direct.page(&SitePage::Project)
+    );
+    let filter = Filter {
+        open: Some(true),
+        carrying: vec![Mark::Act(Act::Approve)],
+        ..Default::default()
+    };
+    assert_eq!(
+        site.page(&SitePage::Tickets(filter.clone())),
+        direct.page(&SitePage::Tickets(filter))
+    );
+    assert_eq!(site.page(&SitePage::Unknown), None);
+    let text = direct.marker_text(&Marker::HoldCleared);
+    assert!(!text.is_empty());
+    assert_eq!(site.holds_marker(&text), direct.holds_marker(&text));
+    // Prose with no marker form in it is not held: the fake reads the
+    // text, and the safe true is the shim's, not this fake's.
+    assert!(!site.holds_marker("plain prose about nothing"));
+    let account = w.account("alice", Realm::Tickets);
+    assert_eq!(site.commit_email(&account), direct.commit_email(&account));
+}
+
+/// A site that cannot be reached cannot tell, and cannot tell is the
+/// safe side of each answer: no names, no project, no page, no email,
+/// and every text holds a marker.
+#[test]
+fn an_unreached_site_tells_the_safe_side_of_every_answer() {
+    let site = operator::site_with(&|_| None, Socket::Dispatch, Ok(None));
+    assert!(site.names_in("read ticket 7 here").is_empty());
+    let remote = GitRemote::new("https://fake.test/fake/project.git").unwrap();
+    assert_eq!(site.project_of(&remote), None);
+    assert_eq!(site.page(&SitePage::Project), None);
+    assert!(site.holds_marker("any text at all"));
+    let who = Account::new(Realm::Tickets, Login::new("alice"), AccountKind::Person);
+    assert_eq!(site.commit_email(&who), None);
+}
+
 #[test]
 fn an_outcome_of_the_fake_crosses_whole() {
     let w = World::same_item();
@@ -670,7 +733,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             reason: CloseReason::Done,
         },
-        Write::Reopen { ticket: t.clone() },
         Write::TicketNote {
             ticket: t.clone(),
             body: text("note"),
@@ -697,10 +759,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             kind: None,
         },
-        Write::SetPriority {
-            ticket: t.clone(),
-            priority: Priority::Urgent,
-        },
         Write::WaitOn {
             ticket: t.clone(),
             on: item.clone(),
@@ -714,10 +772,6 @@ fn every_write(w: &World) -> Vec<Write> {
             who: AccountId::new("42"),
         },
         Write::AddPart {
-            parent: t.clone(),
-            child: w.key(3),
-        },
-        Write::RemovePart {
             parent: t.clone(),
             child: w.key(3),
         },
@@ -762,10 +816,6 @@ fn every_write(w: &World) -> Vec<Write> {
             markers: edit.clone(),
             since: rev,
         },
-        Write::CloseBlueprint {
-            no: blueprint,
-            done: true,
-        },
         Write::OpenChange(new_change.clone()),
         Write::EditChange {
             no: change,
@@ -803,30 +853,6 @@ fn every_write(w: &World) -> Vec<Write> {
         Write::Tag {
             name: tag.clone(),
             at: commit.clone(),
-        },
-        Write::SetStatus {
-            at: commit,
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::NewRelease(NewRelease {
-            tag,
-            title: "2.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        Write::Upload {
-            release: ReleaseId::new("r"),
-            name: FileName::new("tehas.tar.gz").unwrap(),
-            file: file_sum(),
-        },
-        Write::PublishRelease {
-            release: ReleaseId::new("r"),
         },
     ]
 }

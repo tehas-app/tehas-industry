@@ -1,0 +1,245 @@
+// serve-fake: the fake provider of the shell tests, served over the real
+// caller sockets (docs/specs/2026-12-riphub-test-moves.md 3.7). It answers
+// the ports from the fakes of tehas-ports, so a shell test proves the bash
+// around a program while the program settles its reads on the operator's
+// site as it does on a host. It is a program for tests alone: it is in no
+// package, no install list and no unit, and the packed list of
+// console/xtask/src/pack.rs names none of it.
+//
+// Usage:
+//   serve_fake <world.json> <dir>   bind the five caller sockets in dir,
+//                                   answer them from the world read from
+//                                   the file, and when the caller's end of
+//                                   standard input ends write asked.json
+//                                   and writes.json into dir and stop
+//
+// The world file seeds the fake with the pieces a shell test asks for:
+// "tickets" (numbered items with a title, a text and, for a closed one,
+// the reason), "changes" (numbered items with a title, which the items'
+// question answers as changes) and "faults" (each one a method of the
+// tickets port, "what_is" or "ticket", answered with "server",
+// "timed_out" or "unreachable"). A number it names nowhere is no item,
+// as a site answers a missing issue.
+//
+// The evidence: asked.json holds one line per call the fake was handed,
+// its method named, the item it named where it named one, the actor it
+// acted as, whether it went out, and what it would have written; it is
+// what proves a read asked and a refusal asked nothing. writes.json holds
+// the writes of the world, which a read-only law keeps empty.
+//
+// Exit statuses: 0 when both files are written; 64 for an argument that
+// is not the two named paths; 1 when a file cannot be read or written,
+// when the world names a method or a fault that is none of ours, or when
+// the sockets cannot bind.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{Call, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{Actor, CloseReason, Item, Write};
+
+/// A ticket as the world file seeds it.
+#[derive(Deserialize)]
+struct Ticket {
+    /// Its title.
+    title: String,
+    /// Its text, as the site holds it.
+    text: String,
+    /// Why it is closed: "done". Absent means open.
+    #[serde(default)]
+    closed: Option<String>,
+}
+
+/// A change as the world file seeds it.
+#[derive(Deserialize)]
+struct Change {
+    /// Its title.
+    title: String,
+}
+
+/// One fault of the world file: a method of the tickets port answered
+/// with a fault, in place of the world's own answer.
+#[derive(Deserialize)]
+struct FaultSpec {
+    /// The method: "what_is" or "ticket".
+    op: String,
+    /// The fault: "server", "timed_out" or "unreachable", the three a
+    /// read answers with its own words (console/src/start.rs not_read).
+    fault: String,
+}
+
+/// The world a test seeds.
+#[derive(Deserialize)]
+struct Given {
+    /// The tickets, by number.
+    #[serde(default)]
+    tickets: BTreeMap<u64, Ticket>,
+    /// The changes, by number.
+    #[serde(default)]
+    changes: BTreeMap<u64, Change>,
+    /// The faults to arm on the way to the fake; none when absent.
+    #[serde(default)]
+    faults: Vec<FaultSpec>,
+}
+
+/// The world file read and parsed, or the line naming what it is not.
+fn read_world(path: &str) -> Result<Given, String> {
+    let text = std::fs::read_to_string(path).map_err(|why| format!("{path}: {why}"))?;
+    serde_json::from_str::<Given>(&text).map_err(|why| format!("{path}: {why}"))
+}
+
+/// The world the fake answers from, or the line naming the piece of the
+/// file that is none of ours.
+fn build(given: &Given) -> Result<World, String> {
+    let mut world = World::new();
+    for (n, ticket) in &given.tickets {
+        let (title, text) = (ticket.title.clone(), ticket.text.clone());
+        let reason = match ticket.closed.as_deref() {
+            None => None,
+            Some("done") => Some(()),
+            Some(other) => return Err(format!("no such close reason: {other}")),
+        };
+        world = world.ticket(*n, move |spec| {
+            let spec = spec.title(&title).text(&text);
+            match reason {
+                None => spec,
+                Some(()) => spec.closed(CloseReason::Done),
+            }
+        });
+    }
+    for (n, change) in &given.changes {
+        let title = change.title.clone();
+        world = world.change(*n, "main", move |spec| spec.title(&title));
+    }
+    Ok(world)
+}
+
+/// The fake of `world`, with the file's faults armed on the way to it.
+fn site(given: &Given, world: &World) -> Result<Arc<Faulty<FakeSite>>, String> {
+    let mut site = Faulty::new(FakeSite::new(world));
+    for spec in &given.faults {
+        let op = match spec.op.as_str() {
+            "what_is" => TicketsOp::WhatIs,
+            "ticket" => TicketsOp::Ticket,
+            other => return Err(format!("no such method: {other}")),
+        };
+        let fault = match spec.fault.as_str() {
+            "server" => Fault::Server { applied: false },
+            "timed_out" => Fault::TimeoutMaybe { applied: false },
+            "unreachable" => Fault::Unreachable,
+            other => return Err(format!("no such fault: {other}")),
+        };
+        site = site.on(Op::Tickets(op), fault);
+    }
+    Ok(Arc::new(site))
+}
+
+/// The method of a call, as asked.json names it: the port, lower case,
+/// the method, as its enum names it: "tickets:WhatIs".
+fn said(op: &Op) -> String {
+    let given = serde_json::to_value(op).expect("a method is a word");
+    match &given {
+        Value::Object(one) => match one.iter().next() {
+            Some((port, Value::String(method))) => format!("{}:{method}", port.to_lowercase()),
+            _ => given.to_string(),
+        },
+        _ => given.to_string(),
+    }
+}
+
+/// What a call was: its method, its item, its actor, its going out, and
+/// the write it carried, as the fakes give each.
+#[derive(Serialize)]
+struct Asked<'a> {
+    op: String,
+    item: &'a Option<Item>,
+    by: &'a Actor,
+    sent: bool,
+    write: &'a Option<Write>,
+}
+
+impl<'a> From<&'a Call> for Asked<'a> {
+    fn from(call: &'a Call) -> Self {
+        Asked {
+            op: said(&call.op),
+            item: &call.item,
+            by: &call.by,
+            sent: call.sent,
+            write: &call.write,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() != 3 {
+        eprintln!("usage: serve_fake <world.json> <dir>");
+        return ExitCode::from(64);
+    }
+    let given = match read_world(&words[1]) {
+        Ok(given) => given,
+        Err(why) => {
+            eprintln!("serve-fake: {why}");
+            return ExitCode::from(1);
+        }
+    };
+    let world = match build(&given) {
+        Ok(world) => world,
+        Err(why) => {
+            eprintln!("serve-fake: {why}");
+            return ExitCode::from(1);
+        }
+    };
+    let site = match site(&given, &world) {
+        Ok(site) => site,
+        Err(why) => {
+            eprintln!("serve-fake: {why}");
+            return ExitCode::from(1);
+        }
+    };
+    let dir = Path::new(&words[2]);
+    let served = match Served::start(dir, Arc::clone(&site) as Arc<dyn tehas_ports::Site>) {
+        Ok(served) => served,
+        Err(why) => {
+            eprintln!("serve-fake: {}: {why}", dir.display());
+            return ExitCode::from(1);
+        }
+    };
+    // The sockets stand: the suite may start its programs against them.
+    if let Err(why) = std::fs::write(dir.join("ready"), "ready\n") {
+        eprintln!("serve-fake: {}: {why}", dir.display());
+        return ExitCode::from(1);
+    }
+    // Hold until the caller ends the run: the evidence is of the whole
+    // case, so it is written when its standard input ends.
+    let mut given_away = Vec::new();
+    if let Err(why) = std::io::stdin().read_to_end(&mut given_away) {
+        eprintln!("serve-fake: standard input: {why}");
+        return ExitCode::from(1);
+    }
+    let calls = site.asked();
+    let asked: Vec<Asked> = calls.iter().map(Asked::from).collect();
+    let evidence = [
+        ("asked.json", serde_json::to_vec_pretty(&asked)),
+        ("writes.json", serde_json::to_vec_pretty(&world.wrote())),
+    ];
+    for (name, bytes) in evidence {
+        let bytes = bytes.expect("evidence writes itself");
+        if let Err(why) = std::fs::write(dir.join(name), bytes) {
+            eprintln!("serve-fake: {}: {why}", dir.display());
+            return ExitCode::from(1);
+        }
+    }
+    // The guard of the sockets would take the directory, its evidence
+    // files with it, the moment it is dropped: the files outlive the
+    // serving here, and the suite clears the directory with its scratch.
+    std::mem::forget(served);
+    ExitCode::SUCCESS
+}

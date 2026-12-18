@@ -68,6 +68,35 @@ pub struct Down {
 /// alone; any other handle, and a caller with no lender, is refused.
 pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
 
+/// What answers the host's holder questions of a credential call: `app`
+/// for the App's signed assertion, `client` for its client, each
+/// answered from the caller's holder or refused (tehas-app/
+/// tehas-factory#5179). A caller with no holder answers nothing, and
+/// the host sends nothing that needs it.
+pub type Holder<'a> = &'a mut dyn FnMut(&str) -> Option<Item>;
+
+/// What a stream call owes while it runs: its clock keys, its renewals,
+/// the holder's answers where the call is one of the credential port,
+/// and the stream's own bound where it named one.
+pub(crate) struct Lend<'a, 'b> {
+    pub at: (Option<At>, Option<At>),
+    pub renew: Renewer<'a>,
+    pub hold: Option<Holder<'b>>,
+    pub bound: Option<StreamBound<'b>>,
+}
+
+/// What a streamed call named for its own bytes: the most it can hold,
+/// and where they go as they come. The caller enforces it beside the
+/// host (10.5), so a stream that runs past the bound ends there and
+/// never fills the caller with what it cannot hold.
+pub(crate) struct StreamBound<'a> {
+    /// The most bytes the call can take.
+    pub max_bytes: u64,
+    /// Where the bytes go as they are read; the call's own file. None
+    /// gathers them beside the end instead, still held to `max_bytes`.
+    pub into: Option<&'a mut dyn io::Write>,
+}
+
 /// One connection to the host's socket for one caller: the frames in
 /// flight in both directions, and the clock `until` and `deadline` are
 /// read against.
@@ -178,10 +207,41 @@ impl Connection {
         self.stream(port, method, args, (until, deadline), renew, None)
     }
 
-    /// The call with the stream's own limit added: gathered bytes past
-    /// `max_bytes`, when the call named one, answer `Unread(TooLarge)`
-    /// and leave the connection broken, never gathered on without end
-    /// (10.5: the caller holds the limit too, not only the host).
+    /// The call with the stream's own bound added: where the call named
+    /// one, bytes past it end the read there; where the call gave a
+    /// destination writer, each `chunk` frame's bytes are written through
+    /// it as the frame is read and nothing is gathered here, and where it
+    /// gave none they are gathered. Gathered past the bound, the call
+    /// answers `Unread(TooLarge)`; written past it, the file cut short,
+    /// `Unavailable { Broken, Maybe }`, what was written staying written.
+    /// Either way the connection is left broken, never read on out of
+    /// step (10.5: the caller holds the limit too, not only the host).
+    /// One call of the credential port: the frames of [`Connection::call`]
+    /// with the holder questions answered on the way, and the `for`
+    /// entry among the arguments where the caller names a project the
+    /// settings row's host takes.
+    pub fn call_credential(
+        &mut self,
+        method: &str,
+        args: Vec<(String, Item)>,
+        until: Option<At>,
+        renew: Renewer<'_>,
+        hold: Holder<'_>,
+    ) -> Result<End, Outcome> {
+        self.stream_of(
+            Port::Credential,
+            method,
+            args,
+            Lend {
+                at: (until, None),
+                renew,
+                hold: Some(hold),
+                bound: None,
+            },
+        )
+        .map(|(end, _)| end)
+    }
+
     pub(crate) fn stream(
         &mut self,
         port: Port,
@@ -189,9 +249,29 @@ impl Connection {
         args: Vec<(String, Item)>,
         at: (Option<At>, Option<At>),
         renew: Renewer<'_>,
-        max_bytes: Option<u64>,
+        bound: Option<StreamBound<'_>>,
     ) -> Result<(End, Vec<u8>), Outcome> {
-        let (until, deadline) = at;
+        self.stream_of(
+            port,
+            method,
+            args,
+            Lend {
+                at,
+                renew,
+                hold: None,
+                bound,
+            },
+        )
+    }
+
+    pub(crate) fn stream_of(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        mut lend: Lend<'_, '_>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
+        let (until, deadline) = lend.at;
         if self.broken {
             // An earlier call left the connection out of step: nothing
             // more goes out on it, and nothing more is read from it.
@@ -232,7 +312,7 @@ impl Connection {
         }
         let answer = self
             .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, renew, max_bytes));
+            .and_then(|()| self.answer(call, &mut lend));
         if answer.is_err() {
             self.broken = true;
         }
@@ -282,15 +362,17 @@ impl Connection {
 
     /// The frames of call `call` after its `call` frame went out, up to its
     /// `end`: any error leaves the connection out of step. The stream's
-    /// bytes are gathered only to `max_bytes`: past it the call answers
-    /// the ports' too large, and what went unsaid stays unread.
-    fn answer(
-        &mut self,
-        call: u64,
-        renew: Renewer<'_>,
-        max_bytes: Option<u64>,
-    ) -> Result<(End, Vec<u8>), Outcome> {
+    /// bytes go to `into` as they come where one is given, and are
+    /// gathered where none is; either way only `max_bytes` of them are
+    /// taken: past it the call answers the ports' too large, or, of a
+    /// writer, the file cut short, and what went unsaid stays unread.
+    fn answer(&mut self, call: u64, lend: &mut Lend<'_, '_>) -> Result<(End, Vec<u8>), Outcome> {
+        let (max_bytes, mut into) = match &mut lend.bound {
+            None => (None, None),
+            Some(b) => (Some(b.max_bytes), b.into.as_deref_mut()),
+        };
         let mut bytes = Vec::new();
+        let mut seen: u64 = 0;
         loop {
             let frame = self.recv()?;
             if frame.kind == Kind::End && self.dropped.remove(&frame.call) {
@@ -303,18 +385,28 @@ impl Connection {
             match frame.kind {
                 Kind::End => return Ok((read_end(&frame.body), bytes)),
                 Kind::Callback => {
-                    // Today the host's only question is a token renewal
-                    // (10.2); a refusal leaves the call with no token, and
-                    // the host sends nothing that needs one.
+                    // The host's questions: a token renewal (10.2), and,
+                    // inside a credential call alone, the App's assertion
+                    // and its client (tehas-app/tehas-factory#5179). A
+                    // refusal leaves the call without what it needs, and
+                    // the host then sends nothing that needs it.
                     let asked = frame
                         .body
                         .get("id")
                         .and_then(|i| i.int())
                         .and_then(|id| u64::try_from(id).ok());
+                    let refused = Body::map(vec![("refused".to_string(), Item::Bool(true))]);
                     let answer = match (frame.body.text("why"), asked) {
-                        (Some("token"), Some(id)) => match renew(id) {
+                        (Some("token"), Some(id)) => match (lend.renew)(id) {
                             Some(handle) => Body::item(handle),
-                            None => Body::map(vec![("refused".to_string(), Item::Bool(true))]),
+                            None => refused,
+                        },
+                        (Some(why @ ("app" | "client")), None) => match &mut lend.hold {
+                            Some(h) => match h(why) {
+                                Some(item) => Body::item(item),
+                                None => refused,
+                            },
+                            None => refused,
                         },
                         _ => {
                             return Err(broken("the host asked a question this end cannot answer"));
@@ -324,20 +416,35 @@ impl Connection {
                 }
                 Kind::Chunk => {
                     // The credit is owed for every chunk (10.2); the bytes
-                    // are the stream's, handed back beside the end, and
-                    // held to the limit the call itself named: a host
-                    // that sends past it is answered too large here,
-                    // unread on, never gathered without end.
+                    // are the stream's, written through the call's writer
+                    // as they come or gathered beside the end, and held to
+                    // the limit the call itself named: a host that sends
+                    // past it is cut at the limit here, the rest unread,
+                    // never gathered or written without end.
                     if let Some(chunk) = frame.body.item_of().bytes() {
                         let past = max_bytes.is_some_and(|max| {
-                            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-                                + u64::try_from(chunk.len()).unwrap_or(u64::MAX)
+                            seen.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX))
                                 > max
                         });
                         if past {
-                            return Err(Outcome::Unread(Unread::TooLarge));
+                            return Err(match into {
+                                Some(_) => Outcome::Unavailable {
+                                    why: Passing::Broken,
+                                    sent: Sent::Maybe,
+                                },
+                                None => Outcome::Unread(Unread::TooLarge),
+                            });
                         }
-                        bytes.extend_from_slice(chunk);
+                        match &mut into {
+                            Some(w) => w.write_all(chunk).map_err(|_| {
+                                // The writer refused its bytes: the file
+                                // is not whole, which is the ports'
+                                // malformed, and the call ends.
+                                Outcome::Unread(Unread::Malformed)
+                            })?,
+                            None => bytes.extend_from_slice(chunk),
+                        }
+                        seen = seen.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                     }
                     self.send(Kind::Ack, call, Body::empty())?;
                 }

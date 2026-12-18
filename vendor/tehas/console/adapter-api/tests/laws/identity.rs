@@ -109,7 +109,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
     assert_eq!(through.me(), direct.me());
     for who in [&id, &nobody] {
         assert_eq!(through.standing(who), direct.standing(who));
-        assert_eq!(through.account(who), direct.account(who));
         assert_eq!(through.assignable(who), direct.assignable(who));
     }
     for login in [Login::new("alice"), Login::new("no-such-login")] {
@@ -117,13 +116,7 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             through.account_by_login(&login),
             direct.account_by_login(&login)
         );
-        assert_eq!(
-            through.is_organisation(&login),
-            direct.is_organisation(&login)
-        );
     }
-    let state = SignInState::new("state-1");
-    assert_eq!(through.sign_in_link(&state), direct.sign_in_link(&state));
     assert_eq!(through.take_reports(), direct.take_reports());
 }
 
@@ -208,33 +201,6 @@ fn every_outcome_crosses_as_itself() {
 }
 
 #[test]
-fn an_answer_that_does_not_read_is_unread_never_a_value() {
-    let w = World::new();
-    for text in [
-        "http://example.test/sign-in",
-        "https://user@example.test/",
-        "not a link",
-    ] {
-        let adapter = probe::adapter(FakeSite::new(&w), Lie::WebLink(text.to_string()));
-        let h = adapter.identity(&full(), C).unwrap();
-        assert_eq!(
-            h.sign_in_link(&SignInState::new("s")),
-            Err(Outcome::Unread(Unread::Malformed)),
-            "{text}"
-        );
-    }
-    let adapter = probe::adapter(
-        FakeSite::new(&w),
-        Lie::WebLink("https://example.test/sign-in".to_string()),
-    );
-    let h = adapter.identity(&full(), C).unwrap();
-    assert_eq!(
-        h.sign_in_link(&SignInState::new("s")),
-        Ok(WebLink::new("https://example.test/sign-in").unwrap())
-    );
-}
-
-#[test]
 fn a_trap_is_the_ports_failure_and_its_report() {
     let w = World::new().with_account("alice", AccountKind::Person, Standing::Write);
     let id = w.account("alice", Realm::CodeHost).id.unwrap();
@@ -256,17 +222,6 @@ fn what_core_answers_never_crosses() {
     let w = World::new();
     let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
     let mut h = adapter.identity(&full(), C).unwrap();
-    let unsupported = Outcome::Refused(Refusal::Unsupported);
-    assert_eq!(h.token(Scope::Full).map(|_| ()), Err(unsupported.clone()));
-    assert_eq!(
-        h.token_over(Scope::Read, &[ProjectName::new("a/b")])
-            .map(|_| ()),
-        Err(unsupported.clone())
-    );
-    assert_eq!(
-        h.signed_in(&SignInCode::new("code")).map(|_| ()),
-        Err(unsupported)
-    );
     // The host traps on every call it is asked: none of these was asked.
     assert_eq!(h.take_reports(), Vec::new());
 }

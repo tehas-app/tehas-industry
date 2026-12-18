@@ -6,7 +6,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime};
 
-use tehas_ports::Token;
+use tehas_ports::{Sent, Token};
 use url::Url;
 
 use super::grant::Credential;
@@ -66,6 +66,35 @@ pub trait Wire {
     /// connection (see `Fault::Upstream`), and returns every answer as it
     /// came, its headers whole: the gate reads the upstream's error.
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault>;
+    /// As `send`, the body of a 200 answer streamed into `into` as it
+    /// comes: at most `limit` bytes, and the returned `Incoming` then
+    /// carries an empty body, its bytes being the ones that reached
+    /// `into`. Every other answer is read as `send` reads it and writes
+    /// nothing into `into`. A body past `limit` answers `Fault::TooLarge`,
+    /// and what reached `into` stays written: the caller holds the file
+    /// only where the answer says it is whole, so a stream cut short is
+    /// never read as a file. A wire whose connection reads the answer as
+    /// it comes streams it; the default reads it whole first, which is
+    /// what a wire without a streaming connection can do. A writer that
+    /// will not take the bytes is `Fault::Unavailable` with the call
+    /// maybe sent: the gate keeps the refusal of the writer itself.
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let mut answer = self.send(out)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
+            return Err(Fault::TooLarge);
+        }
+        let body = std::mem::take(&mut answer.body);
+        std::io::Write::write_all(into, &body).map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+        Ok(answer)
+    }
     /// Whether the wire sends through an upstream (spec 10.4) rather than
     /// to the supplier directly. Every wire says which.
     fn upstream(&self) -> bool;

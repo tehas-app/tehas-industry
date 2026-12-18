@@ -77,17 +77,17 @@ use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
-    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
-    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
-    HappenedKind, Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority,
-    ProjectId, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId,
-    Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent,
-    SignInCode, SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target,
-    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
-    Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite, Cites,
+    CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
+    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
+    Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, ProjectId, ProjectName,
+    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
+    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
+    TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
+    Within, WorkItem,
 };
 use url::Url;
 use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
@@ -102,6 +102,8 @@ use crate::cross::{from, to};
 use crate::http::grant;
 
 mod words;
+
+pub use words::spelled_kind_words;
 
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
@@ -240,6 +242,46 @@ fn cap(until: Option<At>) -> At {
     until.map_or(host, |a| a.min(host))
 }
 
+/// The cap of one sink call, in seconds: the served call's bound in the
+/// sink's place, so a release file can stream while the port's own
+/// `limit` bounds its bytes (tehas-app/tehas-factory#5174). The handle's
+/// deadline still holds: the call runs to the earlier of the two.
+const SINK_CALL_CAP: i64 = 600;
+
+/// The latest time the sink call now entering may run to: the earlier of
+/// the deadline it carries and the sink's own bound.
+fn sink_cap(until: Option<At>) -> At {
+    let host = At::new(secs().saturating_add(SINK_CALL_CAP));
+    until.map_or(host, |a| a.min(host))
+}
+
+/// The store's data that answers a sink's request: the world's host, and
+/// the streaming variant a sink call is answered with. Data without a
+/// gate of its own (a fake's, a test store's) takes the default: the
+/// answer is read whole, held to `limit` there, and written into `into`
+/// at once. The host's own data overrides it and streams its gate's 200
+/// answer through the secret check as the bytes come off the wire.
+pub trait Sinks: Http {
+    fn request_sink(
+        &mut self,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<wh::Answer, wh::Error> {
+        let mut answer = Http::request(self, req)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
+            return Err(wh::Error::TooLarge);
+        }
+        let body = std::mem::take(&mut answer.body);
+        into.write_all(&body)
+            .map_err(|_| wh::Error::Unavailable(w::Sent::Maybe))?;
+        Ok(answer)
+    }
+}
+
 /// The engine strides left till `end`: wasm is cut at the first stride
 /// past it, and two are given over the count so a deadline that falls
 /// inside one is not read as passed before it is.
@@ -324,8 +366,9 @@ fn refused_status(status: u16) -> Outcome {
 
 /// What a sink's request that came back with no answer is: the gate's
 /// error, in the ports' words. A refused request broke a rule of the
-/// host, as an input that does not keep its rule does; a host's limit on
-/// requests is the read cut short.
+/// host, as an input that does not keep its rule does. A body past the
+/// `limit` is a file cut short, not a read that got nothing: the bytes
+/// already passed on stay written and the answer says so.
 fn sink_error(e: wh::Error) -> Outcome {
     match e {
         wh::Error::Refused(_) | wh::Error::RefusedAfterSend(_) => {
@@ -339,7 +382,10 @@ fn sink_error(e: wh::Error) -> Outcome {
             why: Passing::Unreachable,
             sent: sent_of(sent),
         },
-        wh::Error::TooLarge => Outcome::Unread(Unread::TooLarge),
+        wh::Error::TooLarge => Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        },
         wh::Error::Cut | wh::Error::Spent => CUT,
     }
 }
@@ -372,6 +418,122 @@ include!(concat!(env!("OUT_DIR"), "/site_name.rs"));
 /// there, beside the site's own name (`name_repository`).
 const NAMING: &str = "configure-instance";
 
+/// The credential interface the host calls raw on the component, by the
+/// name `api/adapter/credential.wit` gives it: the five credential
+/// exports answer off the instance, untyped, as the naming does
+/// (tehas-app/tehas-factory#5179).
+const CREDENTIAL: &str = "credential";
+
+/// The result one credential export gave, read off the variant: `ok`
+/// is the unit answer, and the ports' outcome the `err` variant carries
+/// reads back from the world's words. A variant this copy does not know
+/// is the ports' unread: nothing unreadable reads as an answer.
+fn decode_credential_result(val: &wasmtime::component::Val) -> Result<(), tehas_ports::Outcome> {
+    let wasmtime::component::Val::Variant(tag, payload) = val else {
+        return Err(tehas_ports::Outcome::Unread(
+            tehas_ports::Unread::Inconsistent,
+        ));
+    };
+    match tag.as_str() {
+        "ok" => Ok(()),
+        "not-found" => Err(tehas_ports::Outcome::NotFound),
+        "forbidden" => Err(tehas_ports::Outcome::Forbidden),
+        "signed-out" => Err(tehas_ports::Outcome::SignedOut),
+        "conflict" => Err(tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed)),
+        "refused" => Err(tehas_ports::Outcome::Refused(refusal_of(word(
+            payload.as_deref(),
+        )))),
+        "unread" => Err(tehas_ports::Outcome::Unread(unread_of(word(
+            payload.as_deref(),
+        )))),
+        "spent" => Err(tehas_ports::Outcome::Spent {
+            pool: tehas_ports::Pool::Unknown,
+            until: tehas_ports::At::new(num(payload.as_deref(), "until")),
+        }),
+        "unavailable" => Err(tehas_ports::Outcome::Unavailable {
+            why: passing_of(word_of(payload.as_deref(), "why")),
+            sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
+        }),
+        _ => Err(tehas_ports::Outcome::Unread(
+            tehas_ports::Unread::Inconsistent,
+        )),
+    }
+}
+
+/// The first enum word of a payload: a payload that is itself an enum,
+/// or the named field of a record that is.
+fn word(payload: Option<&wasmtime::component::Val>) -> Option<&str> {
+    match payload? {
+        wasmtime::component::Val::Enum(tag) => Some(tag.as_str()),
+        wasmtime::component::Val::Record(entries) => match entries.first() {
+            Some((_, wasmtime::component::Val::Enum(tag))) => Some(tag.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn word_of<'a>(payload: Option<&'a wasmtime::component::Val>, key: &str) -> Option<&'a str> {
+    match payload? {
+        wasmtime::component::Val::Record(entries) => match entries.iter().find(|(k, _)| k == key) {
+            Some((_, wasmtime::component::Val::Enum(tag))) => Some(tag.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn num(payload: Option<&wasmtime::component::Val>, key: &str) -> i64 {
+    match payload {
+        Some(wasmtime::component::Val::Record(entries)) => entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| match v {
+                wasmtime::component::Val::U64(n) => i64::try_from(*n).ok(),
+                wasmtime::component::Val::S64(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => 0,
+    }
+}
+
+fn refusal_of(word: Option<&str>) -> tehas_ports::Refusal {
+    match word {
+        Some("invalid") => tehas_ports::Refusal::Invalid,
+        Some("cycle") => tehas_ports::Refusal::Cycle,
+        Some(w) if w == crate::caller::HOST_NOT_MERGEABLE => tehas_ports::Refusal::NotMergeable,
+        Some("exists") => tehas_ports::Refusal::Exists,
+        Some("read-only") => tehas_ports::Refusal::ReadOnly,
+        _ => tehas_ports::Refusal::Unsupported,
+    }
+}
+
+fn unread_of(word: Option<&str>) -> tehas_ports::Unread {
+    match word {
+        Some("cut") => tehas_ports::Unread::Cut,
+        Some("too-large") => tehas_ports::Unread::TooLarge,
+        Some("malformed") => tehas_ports::Unread::Malformed,
+        _ => tehas_ports::Unread::Inconsistent,
+    }
+}
+
+fn passing_of(word: Option<&str>) -> tehas_ports::Passing {
+    match word {
+        Some("timeout") => tehas_ports::Passing::Timeout,
+        Some("unreachable") => tehas_ports::Passing::Unreachable,
+        Some("server") => tehas_ports::Passing::Server,
+        _ => tehas_ports::Passing::Broken,
+    }
+}
+
+fn cred_sent_of(word: Option<&str>) -> tehas_ports::Sent {
+    match word {
+        Some("no") => tehas_ports::Sent::No,
+        _ => tehas_ports::Sent::Maybe,
+    }
+}
+
 /// The pass now entering a call of the adapter: its store is bounded to
 /// the earlier of the deadline the call carries and the host's bound of
 /// one call (10.9), both for the `http` gate the call runs under and for
@@ -390,13 +552,26 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 /// None where the entry is no port method's call.
 fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
     let end = cap(until);
+    bound_end(data, end, entry)
+}
+
+/// `bound_data` with the end already chosen: a sink call arms the gate
+/// to `sink_cap` instead of the served call's bound.
+fn bound_end<T: Given>(data: &mut T, end: At, entry: Option<&Entry>) -> At {
     match entry {
         Some(e) if !e.held => {
             data.owner(e.bot);
+            data.stranger(e.bare);
             data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
         }
-        _ => {
+        Some(e) => {
             data.owner(None);
+            data.stranger(e.bare);
+            data.bounded(end, None);
+        }
+        None => {
+            data.owner(None);
+            data.stranger(false);
             data.bounded(end, None);
         }
     }
@@ -413,7 +588,11 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
 /// one it makes none of (a window, a depth, a mark, an intent, a rev)
 /// gives no value, so a route that needs one is left out of
 /// the call and its request is refused, as one off the call's routes is.
-/// A held entry names no method: the call begins with no route.
+/// A held entry names no method: the call begins with no route. An entry
+/// of a stranger's handle is bare: its call begins with no credential
+/// and no writes (`Given::stranger`), whatever the port method named;
+/// the handle stamps it so as its calls enter.
+#[derive(Clone)]
 struct Entry {
     method: &'static str,
     values: Vec<(&'static str, Vec<String>)>,
@@ -422,6 +601,8 @@ struct Entry {
     /// the gate holds that call's write to the author GitHub named for
     /// the comment the entry names (`Given::owner`).
     bot: Option<NonZeroU64>,
+    /// The handle the entry enters on was opened by a stranger.
+    bare: bool,
 }
 
 impl Entry {
@@ -431,6 +612,7 @@ impl Entry {
             values,
             held: false,
             bot: None,
+            bare: false,
         }
     }
 
@@ -523,6 +705,11 @@ pub struct Adapter<T: 'static> {
     pin: Option<ProjectId>,
     /// Where each handle reads the factory's own account id as it opens.
     bot: Arc<dyn BotId>,
+    /// The naming the host gave this instance: the project's owner and
+    /// name, exactly the words the instance's setting carries. A code
+    /// host remote's path is held to them. None until the host names the
+    /// instance, or where it names none, which holds no path.
+    project: Arc<Mutex<Option<InstanceWords>>>,
 }
 
 pub use crate::lend::BotId;
@@ -601,6 +788,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             links,
             pin,
             bot,
+            project: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -643,6 +831,43 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             ("name".to_string(), Val::String(name.to_string())),
         ])];
         func.call(&mut *store, &words, &mut []).is_ok()
+    }
+
+    /// The pass's data, read from outside the store: the adapter host
+    /// reads its own data's gate state through this.
+    pub fn with_data<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let pass = lock(&self.pass);
+        f(pass.store.data())
+    }
+
+    /// The pass's data, written from outside the store: the adapter host
+    /// arms its own data for a credential call through this.
+    pub fn with_data_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut pass = lock(&self.pass);
+        f(pass.store.data_mut())
+    }
+
+    /// One call of the component's `credential` export, named by its
+    /// function word. The call is raw and untyped as the naming is: the
+    /// host's own view of the world is written without the export, and
+    /// the component that answers the credential calls carries it (the
+    /// socket's pass). None where the component has no such export, or
+    /// the call trapped; else the export's result: the unit answer, or
+    /// the ports' outcome read off the variant the component gave.
+    pub fn credential_call(&self, name: &str) -> Option<Result<(), tehas_ports::Outcome>> {
+        let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, None);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        let iface = instance.get_export_index(&mut *store, None, CREDENTIAL)?;
+        let fun = instance.get_export_index(&mut *store, Some(&iface), name)?;
+        let func = instance.get_func(&mut *store, fun)?;
+        let mut results = [Val::Record(Vec::new())];
+        if func.call(&mut *store, &[], &mut results).is_err() {
+            return None;
+        }
+        Some(decode_credential_result(&results[0]))
     }
 
     /// A call of the site's own exports, or None where it gave no answer:
@@ -698,6 +923,12 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 refused: Cell::new(0),
                 bot: self.bot.bot_id(),
                 ours: matches!(by, Actor::Ours(_)),
+                bare: matches!(by, Actor::Anonymous),
+                project: self
+                    .project
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -756,7 +987,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
 /// call in flight, and the shim sends a sink's request through it too; it
 /// holds the files a write call is given, which the adapter's `blobs`
 /// import reads.
-impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Adapter<T> {
+impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site for Adapter<T> {
     /// The naming of the instance, spoken once by the host before the
     /// instance's first call. It goes raw, not through the bindings:
     /// the host's own view of the world is written without the export
@@ -764,6 +995,10 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
     /// (`name_repository`, the build recipe); a copy that has no export
     /// to hear it hears nothing and serves as it did.
     fn configure_instance(&self, words: &InstanceWords) {
+        // The words stand beside the pass for the rest of the instance's
+        // life: each handle opened after the naming carries them, and a
+        // code host remote is held to the project they name.
+        *self.project.lock().unwrap_or_else(|p| p.into_inner()) = Some(words.clone());
         self.name_repository(&words.owner, &words.name);
     }
 
@@ -897,6 +1132,48 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             .unwrap_or_default()
     }
 
+    /// The names the adapter answers are held to the text it was given:
+    /// each `at + len` inside it, on a character's edge, in order, none
+    /// over the next. One name past the rule is no names, and so is a
+    /// call that gave no answer.
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        self.site_call(|g, s| g.call_names_in(s, text))
+            .map(|names| crate::cross::kept_names(names, text))
+            .unwrap_or_default()
+    }
+
+    /// None where the adapter named no project for the remote, or gave no
+    /// answer.
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        self.site_call(|g, s| g.call_project_of(s, &remote.as_str().to_string()))
+            .flatten()
+            .map(ProjectName::new)
+    }
+
+    /// None where the adapter has no such page, its link breaks the
+    /// ports' rule, or it gave no answer.
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        let page = to::site_page(page);
+        self.site_call(|g, s| g.call_page(s, &page))
+            .flatten()
+            .and_then(|link| from::web_link(link).ok())
+    }
+
+    /// A call that gave no answer is true: where the site cannot tell,
+    /// the safe side is to hold that the text carries a marker.
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site_call(|g, s| g.call_holds_marker(s, text))
+            .unwrap_or(true)
+    }
+
+    /// None where the adapter has no rule for a commit email, or gave no
+    /// answer.
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        let who = to::account(who);
+        self.site_call(|g, s| g.call_commit_email(s, &who))
+            .flatten()
+    }
+
     /// The same pass, its meter and its realms, whose handles stop at
     /// `until`: answered here, never asked of the adapter. A view of a
     /// view keeps the earlier deadline; a handle made before keeps its own.
@@ -912,6 +1189,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             links: Arc::clone(&self.links),
             pin: self.pin.clone(),
             bot: Arc::clone(&self.bot),
+            project: Arc::clone(&self.project),
         })
     }
 }
@@ -947,6 +1225,12 @@ struct Handle<T: 'static> {
     bot: Option<NonZeroU64>,
     /// The handle was opened by the factory's own actor.
     ours: bool,
+    /// The handle was opened by no one: a stranger's calls enter bare,
+    /// with no credential and no writes (`Given::stranger`).
+    bare: bool,
+    /// The naming the site carried when the handle opened: the project
+    /// its code host remotes are held to. None where the host named none.
+    project: Option<InstanceWords>,
 }
 
 /// What a pinned write handle compares: the project's id the instance has
@@ -1077,8 +1361,14 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        // The handle's actor decides the entry as it enters: a
+        // stranger's calls are bare, whatever the port method named.
+        let stamped = entry.map(|e| Entry {
+            bare: self.bare,
+            ..e.clone()
+        });
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, entry);
+        bound_pass(&mut pass, self.until, stamped.as_ref());
         let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -1174,17 +1464,21 @@ impl<T: Given + Send + 'static> Handle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Handle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
     /// A sink's request, sent through the store's `http`, the gate of the
-    /// call in flight, on its routes, caps and deadline, and its answer
-    /// written into `into` (10.2: the component never holds the bytes).
-    /// Only a 200 answer is the whole file; any other status is read by
-    /// `refused_status` and writes nothing. A body past `limit` is
-    /// `Unread(TooLarge)` and writes nothing, as is one the gate cut at its
-    /// cap; a writer that will not take the bytes is `Unread(Malformed)`,
-    /// as the ports' fake answers. At or past the handle's deadline it is
-    /// not sent. The store's data is told the handle's bound first, as at
-    /// every entry, so the request is held to it and counted on its own.
+    /// call in flight, on its routes, caps and deadline, and its 200
+    /// answer streamed into `into` as it comes (10.2: the component never
+    /// holds the bytes, and now neither does the host). Only a 200 answer
+    /// carries the file; any other status is read by `refused_status` and
+    /// writes nothing. A stream the `limit` or a fault cuts short answers
+    /// `Unavailable { Broken, Maybe }` and leaves what was written
+    /// written: the caller sees a file cut short, not a whole one and not
+    /// a lie of one. A writer that will not take the bytes is
+    /// `Unread(Malformed)`, as the ports' fake answers. At or past the
+    /// handle's deadline it is not sent. The store's data is told the
+    /// sink's bound first, as at every entry: the earlier of the
+    /// handle's deadline and the sink's own cap, so the stream is held to
+    /// it and counted on its own.
     fn sink(
         &self,
         entry: &Entry,
@@ -1193,21 +1487,48 @@ impl<T: Http + Given + Send + 'static> Handle<T> {
         into: &mut dyn std::io::Write,
     ) -> Did {
         past(self.until)?;
+        let mut rec = Recorder { into, broke: false };
         let answer = {
             let mut pass = lock(&self.pass);
             let data = pass.store.data_mut();
-            bound_data(data, self.until, Some(entry));
-            data.request(req)
+            let end = sink_cap(self.until);
+            bound_end(data, end, Some(entry));
+            data.request_sink(req, limit, &mut rec)
         };
+        if rec.broke {
+            // The writer refused its bytes: whatever the data says the
+            // call's end was, the file the caller holds is not whole.
+            return Err(Outcome::Unread(Unread::Malformed));
+        }
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
             return Err(refused_status(answer.status));
         }
-        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
-            return Err(Outcome::Unread(Unread::TooLarge));
+        Ok(())
+    }
+}
+
+/// The caller's writer a sink's bytes are written through, remembering
+/// that it refused: a writer that will not take the bytes is the ports'
+/// `Unread(Malformed)`, read after the call from this recorder alone.
+struct Recorder<'a> {
+    into: &'a mut dyn std::io::Write,
+    broke: bool,
+}
+
+impl std::io::Write for Recorder<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self.into.write(data) {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                self.broke = true;
+                Err(e)
+            }
         }
-        into.write_all(&answer.body)
-            .map_err(|_| Outcome::Unread(Unread::Malformed))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.into.flush()
     }
 }
 
@@ -1270,16 +1591,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         )
     }
 
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        let entry = Entry::of("identity.account", vec![("who", as_text(who.as_str()))]);
-        let who = who.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
-            from::account,
-        )
-    }
-
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         let entry = Entry::of(
             "identity.account_by_login",
@@ -1293,19 +1604,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         )
     }
 
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        let entry = Entry::of(
-            "identity.is_organisation",
-            vec![("name", as_text(name.as_str()))],
-        );
-        let name = name.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.identity().call_is_organisation(s, h, &name)),
-            Ok,
-        )
-    }
-
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         let entry = Entry::of("identity.assignable", vec![("who", as_text(who.as_str()))]);
         let who = who.as_str().to_string();
@@ -1314,44 +1612,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
             Box::new(move |g, s, h| g.identity().call_assignable(s, h, &who)),
             Ok,
         )
-    }
-
-    /// Core mints the factory's tokens (10.2). Past the deadline, a token
-    /// is not answered either.
-    fn token(&mut self, _scope: Scope) -> Got<Token> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
-
-    /// Core mints the factory's tokens (10.2). Past the deadline, a token
-    /// is not answered either.
-    fn token_over(&mut self, _scope: Scope, _projects: &[ProjectName]) -> Got<Token> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
-
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        let entry = Entry::of(
-            "identity.sign_in_link",
-            vec![("state", as_text(state.as_str()))],
-        );
-        let state = state.as_str().to_string();
-        // `&self`: the trap is not counted, as the trait gives no handle
-        // to count it on.
-        match self.0.raw(
-            Some(&entry),
-            Box::new(move |g, s, h| g.identity().call_sign_in_link(s, h, &state)),
-        ) {
-            Ok(Ok(text)) => from::web_link(text),
-            Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.0.failed_at(&fault)),
-        }
-    }
-
-    /// Core keeps a person's sign-in (10.2, 10.10).
-    fn signed_in(&mut self, _code: &SignInCode) -> Got<(Account, Secret)> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
     }
 }
 
@@ -1434,7 +1694,7 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         let entry = Entry::of("tickets.list", vec![("bound", as_number(bound.get()))])
-            .with(words::filter(filter));
+            .with(words::list_filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1447,8 +1707,9 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))])
-            .with(words::filter(filter));
+        // The search asks the filter itself, as the call's typed argument:
+        // the shim gives no filter word of its own, and holds nothing.
+        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))]);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1460,23 +1721,10 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
         )
     }
 
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        let entry = Entry::of(
-            "tickets.recently_closed",
-            vec![("first", as_number(first.get()))],
-        );
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_recently_closed(s, h, first.get())),
-            |t| {
-                at_most(t.items.len(), first.get())?;
-                from::took_closed_ticket(t)
-            },
-        )
-    }
-
     fn count(&mut self, filter: &Filter) -> Got<u64> {
-        let entry = Entry::of("tickets.count", vec![]).with(words::filter(filter));
+        // The search asks the filter itself, as `recent` does: no word,
+        // no hold, on the count's read.
+        let entry = Entry::of("tickets.count", vec![]);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1744,41 +1992,6 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
         )
     }
 
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        let entry = Entry::of(
-            "tickets.members",
-            vec![
-                ("target", as_text(target.as_str())),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let target = target.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_members(s, h, &target, bound.get())),
-            |l| {
-                at_most(l.len(), bound.get())?;
-                from::whole(l, from::ticket_digest)
-            },
-        )
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "tickets.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         let entry = Entry::of(
             "tickets.delta",
@@ -1899,10 +2112,6 @@ impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
         self.reads.recent(filter, first)
     }
 
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.reads.recently_closed(first)
-    }
-
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.reads.count(filter)
     }
@@ -1983,14 +2192,6 @@ impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
 
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.reads.targets(bound)
-    }
-
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.reads.members(target, bound)
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
@@ -2189,15 +2390,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         )
     }
 
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]).issue(key);
-        let key = to::ticket_key(key);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_reopen(s, h, &key)),
-        )
-    }
-
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
@@ -2205,16 +2397,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         self.did(
             &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())),
-        )
-    }
-
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]).issue(key);
-        let key = to::ticket_key(key);
-        let p = to::priority(&p);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_set_priority(s, h, &key, p)),
         )
     }
 
@@ -2262,19 +2444,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         self.did(
             &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_add_part(s, h, &parent, &child)),
-        )
-    }
-
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        let entry = Entry::of(
-            "ticket-writes.remove_part",
-            vec![("parent", as_key(parent)), ("child", as_key(child))],
-        );
-        let parent = to::ticket_key(parent);
-        let child = to::ticket_key(child);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_remove_part(s, h, &parent, &child)),
         )
     }
 
@@ -2370,7 +2539,7 @@ impl<T: Given + Send + 'static> Cites for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let entry = Entry::of("blueprints.blueprint", vec![("no", as_number(no.get()))]);
         let asked = depth.notes();
@@ -2466,22 +2635,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
         )
     }
 
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        let entry = Entry::of(
-            "blueprints.comment_edits",
-            vec![
-                ("id", as_text(id.as_str())),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let id = id.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprints().call_comment_edits(s, h, &id, bound.get())),
-            |l| edits(Ok(l), bound),
-        )
-    }
-
     fn body_edits_of(
         &mut self,
         nos_: &[BlueprintNo],
@@ -2533,31 +2686,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
                     Ok((from::blueprint_no(&n)?, edits(l, bound)))
                 }))
             },
-        )
-    }
-
-    fn comment_edits_of(
-        &mut self,
-        ids_: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        let entry = Entry::of(
-            "blueprints.comment_edits_of",
-            vec![
-                ("ids", ids_.iter().map(|c| c.as_str().to_string()).collect()),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let asked = ids(ids_);
-        self.0.each(
-            &entry,
-            ids_,
-            Box::new(move |g, s, h| {
-                g.blueprints()
-                    .call_comment_edits_of(s, h, &asked, bound.get())
-                    .map(Ok)
-            }),
-            |(id, l)| Ok((CommentId::new(id), edits(l, bound))),
         )
     }
 
@@ -2638,22 +2766,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
         self.0.sink(&entry, req, limit, into)
     }
 
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "blueprints.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprints().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         let entry = Entry::of(
             "blueprints.delta",
@@ -2728,7 +2840,7 @@ impl<T: Given + Send + 'static> Cites for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.reads.blueprint(no, depth)
     }
@@ -2749,10 +2861,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
         self.reads.body_edits(no, bound)
     }
 
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        self.reads.comment_edits(id, bound)
-    }
-
     fn body_edits_of(
         &mut self,
         nos: &[BlueprintNo],
@@ -2767,14 +2875,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
         bound: Bound,
     ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
         self.reads.body_edits_together(nos, bound)
-    }
-
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        self.reads.comment_edits_of(ids, bound)
     }
 
     fn search(
@@ -2799,16 +2899,12 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
         self.reads.fetch(a, limit, into)
     }
 
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         self.reads.delta(from_, bound)
     }
 }
 
-impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
         let entry = Entry::of("blueprint-writes.open", vec![]);
         let new = to::new_blueprint(new);
@@ -2922,22 +3018,6 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
             from::web_link,
         )
     }
-
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-        let entry = Entry::of(
-            "blueprint-writes.close",
-            vec![
-                ("no", as_number(no.get())),
-                ("done", vec![done.to_string()]),
-            ],
-        );
-        let no = to::blueprint_no(no);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprint_writes().call_close(s, h, &no, done)),
-            Ok,
-        )
-    }
 }
 
 /// A code host read handle over the adapter's `code-host` resource, and
@@ -2986,7 +3066,9 @@ fn commit(text: String) -> Got<CommitId> {
 /// percent escape in the path moves the host), so only a text that leaves
 /// them nothing to read another way is judged. That leaves one `@` at
 /// most, and only before the host.
-fn remote_authority(text: &str) -> Option<String> {
+/// The remote's authority and its path, read by the grammar over the
+/// whole text, or `None` where the grammar reads no remote.
+fn remote_form(text: &str) -> Option<(String, &str)> {
     let (authority, path) = if let Some(rest) = text.strip_prefix("https://") {
         let (authority, path) = rest.split_once('/')?;
         (host_port(authority)?, path)
@@ -3006,7 +3088,11 @@ fn remote_authority(text: &str) -> Option<String> {
         }
         (host.to_ascii_lowercase(), path)
     };
-    remote_path(path).then_some(authority)
+    remote_path(path).then_some((authority, path))
+}
+
+fn remote_authority(text: &str) -> Option<String> {
+    remote_form(text).map(|(authority, _)| authority)
 }
 
 /// Whether a part of a remote is one or more letters, digits and `more`,
@@ -3065,7 +3151,24 @@ fn remote_holds(hosts: &[String], text: &str) -> bool {
     })
 }
 
-impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
+/// Whether a remote's path is the instance's project: whole, in any
+/// case, with one last `.git` and one last `/` let go of. The words are
+/// the naming's, exactly as the instance carries them. Where the host
+/// named no project the path is held to nothing, as an unnamed site
+/// serves as it did.
+fn project_holds(project: Option<&InstanceWords>, text: &str) -> bool {
+    let Some(project) = project else {
+        return true;
+    };
+    let Some((_, path)) = remote_form(text) else {
+        return false;
+    };
+    let want = format!("{}/{}", project.owner, project.name).to_ascii_lowercase();
+    let path = path.strip_suffix('/').unwrap_or(path).to_ascii_lowercase();
+    path.strip_suffix(".git").unwrap_or(&path) == want
+}
+
+impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         let entry = Entry::of("code-host.facts", vec![]);
         self.0.ask(
@@ -3083,22 +3186,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
             &entry,
             Box::new(move |g, s, h| g.code_host().call_branch(s, h, &name)),
             |c| c.map(commit).transpose(),
-        )
-    }
-
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        let entry = Entry::of(
-            "code-host.compare",
-            vec![
-                ("base", as_text(base.as_str())),
-                ("head", as_text(head.as_str())),
-            ],
-        );
-        let (base, head) = (base.as_str().to_string(), head.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host().call_compare(s, h, &base, &head)),
-            from::compared,
         )
     }
 
@@ -3447,22 +3534,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         self.0.sink(&entry, req, limit, into)
     }
 
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "code-host.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         let entry = Entry::of(
             "code-host.delta",
@@ -3493,7 +3564,10 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     /// answered here holds none. The host of the URL must be one the site
     /// names before the answer leaves the host: the credential is the
     /// site's, and the remote is read with it, so a URL of another host
-    /// answers the refusal outcome and crosses nowhere. A push remote of a
+    /// answers the refusal outcome and crosses nowhere. Its path must be
+    /// the instance's project, the naming's words, fetched or pushed
+    /// alike: a URL of another project answers the same refusal, on the
+    /// spot, before anything is fetched or cloned. A push remote of a
     /// pinned handle confirms the project's id first, once, as a write
     /// handle's first write does.
     fn remote(&mut self, access: Access) -> Got<Remote> {
@@ -3517,6 +3591,9 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
                 remote.url.as_str(),
                 &mut std::io::stderr(),
             ));
+        }
+        if !project_holds(self.0.project.as_ref(), remote.url.as_str()) {
+            return Err(Outcome::Refused(Refusal::Invalid));
         }
         Ok(remote)
     }
@@ -3571,17 +3648,13 @@ impl<T: Given + Send + 'static> Cites for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.reads.facts()
     }
 
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
         self.reads.branch(name)
-    }
-
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        self.reads.compare(base, head)
     }
 
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
@@ -3674,10 +3747,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
         self.reads.archive(at, limit, into)
     }
 
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         self.reads.delta(from_, bound)
     }
@@ -3691,7 +3760,7 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
     fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
         let entry = Entry::of("code-host-writes.open_change", vec![]);
         let new = to::new_change(new);
@@ -3872,76 +3941,6 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         self.writes.ask(
             &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
-            Ok,
-        )
-    }
-
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.set_status",
-            vec![("at", as_text(at.as_str()))],
-        );
-        let at = at.as_str().to_string();
-        let status = to::status(status);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_set_status(s, h, &at, &status)),
-            Ok,
-        )
-    }
-
-    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
-        let entry = Entry::of("code-host-writes.new_release", vec![]);
-        let new = to::new_release(new);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_new_release(s, h, &new)),
-            from::posted_release_id,
-        )
-    }
-
-    /// The file is given for the call alone (`Handle::given`); one not
-    /// given whole is refused before the adapter is asked.
-    fn upload(
-        &mut self,
-        release: &ReleaseId,
-        name: &FileName,
-        file: &Sum,
-        files: &dyn Blobs,
-    ) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.upload",
-            vec![
-                ("release", as_text(release.as_str())),
-                ("name", as_text(name.as_str())),
-            ],
-        );
-        past(self.writes.until)?;
-        self.writes.confirm()?;
-        let id = release.as_str().to_string();
-        let name = name.as_str().to_string();
-        let sum = to::sum(file);
-        match self.writes.given(
-            &entry,
-            &[file],
-            files,
-            Box::new(move |g, s, h| g.code_host_writes().call_upload(s, h, &id, &name, &sum)),
-        )? {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.writes.failed_at(&fault)),
-        }
-    }
-
-    fn publish_release(&mut self, release: &ReleaseId) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.publish_release",
-            vec![("release", as_text(release.as_str()))],
-        );
-        let id = release.as_str().to_string();
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_publish_release(s, h, &id)),
             Ok,
         )
     }
@@ -4220,8 +4219,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal,
-        MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+        bound_data, cap, own_comment, project_holds, refuse_remote, remote_authority, remote_holds,
+        secs, Entry, Outcome, Refusal, MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
     };
     use std::num::NonZeroU64;
     use tehas_ports as p;
@@ -4394,6 +4393,64 @@ mod laws {
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
         }
+    }
+
+    /// The naming the laws hold a remote to.
+    fn project(owner: &str, name: &str) -> Option<p::InstanceWords> {
+        Some(p::InstanceWords {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
+    }
+
+    /// The instance's project holds the path whole, in any case, with one
+    /// last `.git` or one last `/` let go of.
+    #[test]
+    fn a_remote_of_the_instance_project_holds() {
+        let named = project("tehas-app", "tehas-factory");
+        for text in [
+            "https://good.example/tehas-app/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factory",
+            "https://good.example/tehas-app/tehas-factory/",
+            "https://good.example/tehas-app/tehas-factory.git/",
+            "https://good.example/Tehas-App/Tehas-Factory.GIT",
+            "ssh://git@good.example/TEHAS-APP/tehas-factory.git",
+            "git@good.example:tehas-app/Tehas-Factory",
+        ] {
+            assert!(
+                project_holds(named.as_ref(), text),
+                "the rule refused {text}"
+            );
+        }
+    }
+
+    /// Another project does not hold, with or without a last `.git`, and
+    /// a path of a third segment past the project name is no whole match.
+    /// An unnamed site holds its paths to nothing, as it web-words
+    /// unwired.
+    #[test]
+    fn a_remote_of_another_project_does_not_hold() {
+        let named = project("tehas-app", "tehas-factory");
+        for text in [
+            "https://good.example/other/repo.git",
+            "https://good.example/other/repo",
+            "git@good.example:other/repo.git",
+            "ssh://git@good.example/tehas-app/other.git",
+            "ssh://git@good.example/other/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factory/extra.git",
+            "https://good.example/tehas-app.git",
+            "https://good.example/tehas-appx/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factoryx.git",
+        ] {
+            assert!(
+                !project_holds(named.as_ref(), text),
+                "the rule let {text} through"
+            );
+        }
+        assert!(
+            project_holds(None, "https://good.example/other/repo.git"),
+            "an unnamed site holds no path"
+        );
     }
 
     fn refused(hosts: &[String], text: &str) -> String {
@@ -4580,6 +4637,108 @@ mod laws {
                 "git@good.example:o/%40%5Bevil.example%5D",
                 "git@good.example:o/p%",
             ],
+        );
+    }
+
+    /// The data that keeps what the shim told it, in the order it was
+    /// told: the laws of the entry's arming read the record.
+    #[derive(Default)]
+    struct Told {
+        files: crate::blobs::Files,
+        record: Vec<(&'static str, String)>,
+    }
+
+    impl crate::blobs::Given for Told {
+        fn files(&mut self) -> &mut crate::blobs::Files {
+            &mut self.files
+        }
+        fn bounded(
+            &mut self,
+            _end: p::At,
+            call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>,
+        ) {
+            self.record.push((
+                "bounded",
+                call.map(|(m, _)| m).unwrap_or("<none>").to_string(),
+            ));
+        }
+        fn owner(&mut self, bot: Option<NonZeroU64>) {
+            self.record.push(("owner", format!("{bot:?}")));
+        }
+        fn stranger(&mut self, bare: bool) {
+            self.record.push(("stranger", bare.to_string()));
+        }
+    }
+
+    /// The shim, which knows the actor, says to the data whether the
+    /// entry comes on a stranger's handle, before it names the call:
+    /// true for a stranger's entry, false for a known one, and false
+    /// again where no entry enters, so no mark outlives its handle.
+    #[test]
+    fn a_strangers_entry_is_told_to_the_data_before_the_call_is_named() {
+        let mut d = Told::default();
+        let entry = Entry {
+            bare: true,
+            ..Entry::of("tickets.read", Vec::new())
+        };
+        bound_data(&mut d, None, Some(&entry));
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(
+            told,
+            [
+                ("owner", "None"),
+                ("stranger", "true"),
+                ("bounded", "tickets.read")
+            ],
+            "a stranger's entry is told before the call is named"
+        );
+        let mut d = Told::default();
+        bound_data(&mut d, None, Some(&Entry::of("tickets.read", Vec::new())));
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(
+            told,
+            [
+                ("owner", "None"),
+                ("stranger", "false"),
+                ("bounded", "tickets.read")
+            ],
+            "a known handle's entry says false"
+        );
+        let mut d = Told::default();
+        bound_data(&mut d, None, None);
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(
+            told,
+            [
+                ("owner", "None"),
+                ("stranger", "false"),
+                ("bounded", "<none>")
+            ],
+            "no entry resets the mark, so none outlives its handle"
+        );
+    }
+
+    /// A stranger's calls are bare, whatever the port method named: a
+    /// held call entering on a stranger's handle carries the stranger's
+    /// mark too, though it names no method.
+    #[test]
+    fn a_strangers_held_call_keeps_the_strangers_mark() {
+        let mut d = Told::default();
+        let entry = Entry {
+            held: true,
+            bare: true,
+            ..Entry::of("tickets.read", Vec::new())
+        };
+        bound_data(&mut d, None, Some(&entry));
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(
+            told,
+            [
+                ("owner", "None"),
+                ("stranger", "true"),
+                ("bounded", "<none>")
+            ],
+            "a stranger's held call is bare, whatever the method named"
         );
     }
 }

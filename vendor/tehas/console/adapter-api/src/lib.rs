@@ -6,8 +6,13 @@
 //! - `bindings`: what wasmtime generates from the WIT.
 //! - `blobs`: `blobs.read`, the files the write call in flight was given,
 //!   each checked against its sum before the adapter reads it.
+//! - `child`: the caller's starter of a child host, `tehas-adapter
+//!   --child`, for the moments no adapter host runs (DS4 3.2).
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
+//! - `direct`: the lender of a caller on the direct path: it lends what
+//!   the caller's lender lends and names the entry's hosts, asked of
+//!   the system's resolver per call.
 //! - `imports`: the check the host's loader runs on a component's imports
 //!   before it is instantiated; the loader joins with the adapter host
 //!   (#3339).
@@ -52,12 +57,15 @@ pub mod bindings;
 #[cfg(feature = "component")]
 pub mod blobs;
 pub mod caller;
+pub mod child;
 #[cfg(feature = "component")]
 pub mod cross;
+pub mod direct;
 pub mod frame;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
+pub mod credential;
 #[cfg(all(feature = "component", any(feature = "fuzzing", test)))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -66,7 +74,6 @@ pub mod http;
 #[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
-pub mod mint;
 pub mod operator;
 pub mod serve;
 #[cfg(feature = "component")]
@@ -80,11 +87,36 @@ pub mod words;
 #[cfg(feature = "component")]
 pub use shim::Adapter;
 
-use tehas_ports::{Facts, Got, Outcome, ProjectId, Unread};
+use tehas_ports::{Facts, Got, Named, Outcome, ProjectId, Unread};
 
 /// The refusal of a write whose project's id is not the one on record
 /// (#3437), as the ports' `laws::pin` name it.
 const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
+
+/// What an answer of names a reader keeps: each name's `at + len` stands
+/// inside `text`, at a byte the text splits at, at or after the last
+/// name's end, so the batch is in order and none overlaps the next. One
+/// name past the rule makes the whole answer no names: an answer that
+/// miscounts its own text is trusted nowhere in it. The shim and the
+/// caller's site hold it alike, so it stands outside the component half.
+pub(crate) fn kept(names: Vec<Named>, text: &str) -> Vec<Named> {
+    let mut last = 0usize;
+    for n in &names {
+        let at = usize::try_from(n.at).unwrap_or(usize::MAX);
+        let Some(end) = at.checked_add(usize::try_from(n.len).unwrap_or(usize::MAX)) else {
+            return Vec::new();
+        };
+        if end > text.len()
+            || at < last
+            || !text.is_char_boundary(at)
+            || !text.is_char_boundary(end)
+        {
+            return Vec::new();
+        }
+        last = end;
+    }
+    names
+}
 
 /// The pin's one rule, held by the shim and by the caller's site alike: a
 /// write, or a push remote, goes only where the project's id `facts` give

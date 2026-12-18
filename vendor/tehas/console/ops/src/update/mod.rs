@@ -24,7 +24,7 @@
 //!   console update retired
 //!   console update report <root> <instance> <options>
 //!   console update notes <root> <options>
-//!   console update sandbox <host versions> <checkout versions> <dockerfile> <recorded>
+//!   console update sandbox <host versions> <checkout versions> <dockerfile> <recorded> <installed kit.json> <offered kit.json>
 //!   console update sources <workspace> <package>...
 //!   console update steps ids|units|valid <line>|owed|for <source>...|record <source>...
 //!   console update tree <root>

@@ -25,6 +25,10 @@ const LABELS: &str = "query Labels($owner: String!, $name: String!) { repository
 
 const LABEL_ADD: &str = "mutation LabelAdd($labelable: ID!, $labels: [ID!]!) { addLabelsToLabelable(input: {labelableId: $labelable, labelIds: $labels}) { clientMutationId } }";
 
+/// The path of the reach's persisted document: the endpoint word the gate
+/// reads, named once so no law writes it whole again.
+const GQL: &str = "/graphql";
+
 #[derive(Default)]
 struct FakeWire {
     seen: Vec<Vec<u8>>,
@@ -77,12 +81,99 @@ fn sum(text: &str) -> String {
         .collect()
 }
 
+fn op_new(name: &str, kind: Kind, sha: &str, text: &str) -> Result<Operation, String> {
+    Operation::new(name, kind, sha, text, &search())
+}
+
 fn op(name: &str, kind: Kind, text: &str) -> Operation {
-    Operation::new(name, kind, &sum(text), text).unwrap()
+    op_new(name, kind, &sum(text), text).unwrap()
+}
+
+/// The search the operations and routes are judged against: one
+/// repository's issues, its words and key named once, here and nowhere
+/// else. The gate reads the same words the reach holds.
+fn search() -> tehas_ports::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    tehas_ports::Search {
+        scope: s("repo"),
+        plain: words(&["is", "label", "in", "state", "no", "sort"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some(s("search")),
+        argument: Some(s("query")),
+        key: Some(s("q")),
+        order: Some(
+            [
+                (
+                    s("sort"),
+                    words(&["created", "updated", "created-asc", "updated-desc"]),
+                ),
+                (s("order"), words(&["asc", "desc"])),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    }
+}
+
+/// How an answer is taken apart: the fields the host reads by name, so
+/// that a persisted document may be reached at all.
+fn answers() -> tehas_ports::Answers {
+    use std::collections::BTreeMap;
+    use tehas_ports::{AnswerIdentity, AnswerRoot, Answers};
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    Answers {
+        data: s("data"),
+        roots: [
+            (s("nodes"), AnswerRoot::Own),
+            (s("edges"), AnswerRoot::Found),
+        ]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>(),
+        identity: AnswerIdentity {
+            at: words(&["id"]),
+            number: s("number"),
+            name: s("name"),
+        },
+        references: words(&["repository"]),
+        accounts: words(&["login"]),
+        account_keys: words(&["user"]),
+        self_keys: words(&["viewer"]),
+        stub_keys: vec![],
+        bare_keys: vec![],
+        connection: words(&["pager"]),
+        items: s("nodes"),
+        linked: words(&["label"]),
+        cut: Some(s("truncated")),
+    }
+}
+
+/// The reach the gate judges on: the repository's root, the persisted
+/// document at the endpoint, the search beside them, and the answers.
+/// The laws and the gate read this one table.
+fn reach() -> tehas_ports::Reach {
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: s("api"),
+            path: s("/workspaces/{owner}/{name}"),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![],
+        chosen: vec![],
+        persisted: Some(tehas_ports::Persisted {
+            origin: s("api"),
+            path: s(GQL),
+        }),
+        search: Some(search()),
+        authored: None,
+        answers: Some(answers()),
+        headers: Default::default(),
+    }
 }
 
 fn grant() -> Grant {
-    Grant::new(
+    Grant::with_reach(
         vec![Origin::new(
             "api",
             "https://api.example.com",
@@ -93,6 +184,7 @@ fn grant() -> Grant {
         .unwrap()],
         &[],
         &[],
+        reach(),
     )
     .unwrap()
 }
@@ -278,10 +370,10 @@ fn an_unknown_operation_is_refused() {
 /// one byte longer is another document.
 #[test]
 fn an_operation_whose_text_differs_from_its_hash_is_never_made() {
-    assert!(Operation::new("TicketExtras", Kind::Query, &sum(EXTRAS), EXTRAS).is_ok());
+    assert!(op_new("TicketExtras", Kind::Query, &sum(EXTRAS), EXTRAS).is_ok());
     let longer = format!("{EXTRAS} ");
-    assert!(Operation::new("TicketExtras", Kind::Query, &sum(EXTRAS), &longer).is_err());
-    assert!(Operation::new("Other", Kind::Query, &sum(EXTRAS), EXTRAS).is_err());
+    assert!(op_new("TicketExtras", Kind::Query, &sum(EXTRAS), &longer).is_err());
+    assert!(op_new("Other", Kind::Query, &sum(EXTRAS), EXTRAS).is_err());
 }
 
 /// A mutation is no read: a read call may not hold one, a write call may
@@ -289,8 +381,8 @@ fn an_operation_whose_text_differs_from_its_hash_is_never_made() {
 /// an operation the call does not have.
 #[test]
 fn a_mutation_in_a_read_call_is_refused() {
-    assert!(Operation::new("LabelAdd", Kind::Query, &sum(LABEL_ADD), LABEL_ADD).is_err());
-    assert!(Operation::new("TicketExtras", Kind::Mutation, &sum(EXTRAS), EXTRAS).is_err());
+    assert!(op_new("LabelAdd", Kind::Query, &sum(LABEL_ADD), LABEL_ADD).is_err());
+    assert!(op_new("TicketExtras", Kind::Mutation, &sum(EXTRAS), EXTRAS).is_err());
     let mut g = gate();
     let read = call(vec![label_add(true)], 0);
     assert!(matches!(
@@ -408,9 +500,9 @@ fn a_variable_the_host_fills_is_never_the_adapters() {
 #[test]
 fn a_document_of_two_operations_is_refused() {
     let two = format!("{EXTRAS} query Other {{ viewer {{ login }} }}");
-    assert!(Operation::new("TicketExtras", Kind::Query, &sum(&two), &two).is_err());
+    assert!(op_new("TicketExtras", Kind::Query, &sum(&two), &two).is_err());
     let with_a_mutation = format!("{EXTRAS} {LABEL_ADD}");
-    assert!(Operation::new(
+    assert!(op_new(
         "TicketExtras",
         Kind::Query,
         &sum(&with_a_mutation),
@@ -418,7 +510,7 @@ fn a_document_of_two_operations_is_refused() {
     )
     .is_err());
     let anonymous = "{ viewer { login } }";
-    assert!(Operation::new("Viewer", Kind::Query, &sum(anonymous), anonymous).is_err());
+    assert!(op_new("Viewer", Kind::Query, &sum(anonymous), anonymous).is_err());
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
     for body in [
@@ -466,10 +558,10 @@ fn a_batched_body_is_refused() {
 fn a_subscription_is_refused() {
     let sub = "subscription Events($owner: String!) { events(owner: $owner) { id } }";
     for kind in [Kind::Query, Kind::Mutation] {
-        assert!(Operation::new("Events", kind, &sum(sub), sub).is_err());
+        assert!(op_new("Events", kind, &sum(sub), sub).is_err());
     }
     let hidden = format!("{EXTRAS} {sub}");
-    assert!(Operation::new("TicketExtras", Kind::Query, &sum(&hidden), &hidden).is_err());
+    assert!(op_new("TicketExtras", Kind::Query, &sum(&hidden), &hidden).is_err());
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
     assert_eq!(refused(g.request(post(&named("Events")))), Rule::Route);
@@ -499,7 +591,7 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
         ("A", "query A($x: [String!] = [\"a\"]) { a(x: $x) { c } }"),
     ] {
         assert!(
-            Operation::new(name, Kind::Query, &sum(text), text).is_ok(),
+            op_new(name, Kind::Query, &sum(text), text).is_ok(),
             "{text}"
         );
     }
@@ -528,7 +620,7 @@ fn aliases_fragments_and_strings_pass_and_broken_text_does_not() {
         "",
     ] {
         assert!(
-            Operation::new("A", Kind::Query, &sum(text), text).is_err(),
+            op_new("A", Kind::Query, &sum(text), text).is_err(),
             "{text}"
         );
     }
@@ -586,7 +678,7 @@ fn search_by(q: Var) -> Result<(), Rule> {
 
 /// The search strings that ask another repository's issues, or more than
 /// this one's, or that the host cannot read as one repository's.
-const WIDER: [&str; 65] = [
+const WIDER: [&str; 64] = [
     "repo:evil/secrets is:issue",
     "is:issue repo:evil/secrets",
     "repo:acme/widgets-evil is:issue",
@@ -596,7 +688,6 @@ const WIDER: [&str; 65] = [
     "repo:\"evil/secrets\" is:issue",
     "-repo:acme/widgets is:issue",
     "REPO:evil/secrets repo:acme/widgets",
-    "Repo:acme/widgets is:issue",
     "repo:acme/widgets OR is:open",
     "repo:acme/widgets or label:x",
     "repo:acme/widgets NOT is:open",
@@ -658,7 +749,7 @@ const WIDER: [&str; 65] = [
 /// `search`: a string in the text, a block string, a `search` or a
 /// `query` split by a character GraphQL ignores, no `query`, two, or a
 /// variable with a default, its `$` spaced from its name or not. The
-/// tehas-github gate's laws run the same.
+/// adapter host's own gate laws run the same.
 const HIDDEN: [&str; 10] = [
     "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
     "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",
@@ -681,7 +772,7 @@ const HIDDEN: [&str; 10] = [
 fn a_search_given_any_way_but_one_variable_is_refused() {
     for text in HIDDEN {
         assert!(
-            Operation::new("S", Kind::Query, &sum(text), text).is_err(),
+            op_new("S", Kind::Query, &sum(text), text).is_err(),
             "{text:?}"
         );
     }
@@ -691,7 +782,7 @@ fn a_search_given_any_way_but_one_variable_is_refused() {
         "query A\u{2028}{ a }",
     ] {
         assert_eq!(
-            Operation::new("A", Kind::Query, &sum(text), text),
+            op_new("A", Kind::Query, &sum(text), text),
             Err(s("A: a character GraphQL skips or does not take")),
             "{text:?}"
         );
@@ -703,7 +794,7 @@ fn a_search_given_any_way_but_one_variable_is_refused() {
     ] {
         let name = if text == SEARCH { "SearchIssues" } else { "S" };
         assert!(
-            Operation::new(name, Kind::Query, &sum(text), text).is_ok(),
+            op_new(name, Kind::Query, &sum(text), text).is_ok(),
             "{text:?}"
         );
     }
@@ -783,6 +874,7 @@ fn an_org_or_user_qualifier_in_a_search_string_is_refused() {
 fn our_own_repository_in_a_search_string_passes() {
     for q in [
         "repo:acme/widgets is:issue",
+        "Repo:acme/widgets is:issue",
         "repo:Acme/Widgets is:issue is:open",
         " repo:acme/widgets  is:issue label:\"kind:bug\" sort:updated-desc ",
         "repo:acme/widgets is:issue is:closed closed:>=2026-12-01T00:00:00Z sort:created-asc",
@@ -856,7 +948,7 @@ fn an_oversized_adapter_body_is_refused_before_it_is_read() {
     g.begin(call(vec![wide], 0), soon(), None).unwrap();
     let padded = format!(
         r#"{{"operation":"TicketExtras",{}"variables":{{}}}}"#,
-        " ".repeat(300)
+        " ".repeat(4100)
     );
     assert_eq!(refused(g.request(post(&padded))), Rule::Body);
     nothing_sent(&g, Rule::Body);
@@ -973,7 +1065,6 @@ fn a_route_that_leaves_a_variable_unfilled_never_begins() {
         vec![(s("owner"), Var::Instance(s("acme"))), num()],
         [repo(), vec![num(), arg("extra", Type::Number, "1")]].concat(),
         [repo(), vec![num(), num()]].concat(),
-        [repo(), vec![(s("number"), Var::Adapter(Type::Number))]].concat(),
         [repo(), vec![(s("number"), Var::Intent(s("7")))]].concat(),
         vec![
             arg("owner", Type::Text(100), "evil"),
@@ -1121,9 +1212,9 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
 }
 
 /// A persisted operation is made of the text the adapter's release holds
-/// and the sha256 the signed vetted entry or the host's corpus gives,
-/// never of the release file's own: an entry whose text and sha256 were
-/// both changed together is no operation.
+/// and the sha256 the signed vetted entry gives, never of the release
+/// file's own: an entry whose text and sha256 were both changed together
+/// is no operation.
 #[test]
 fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
     let list: serde_json::Value =
@@ -1134,33 +1225,11 @@ fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
         entry["text"].as_str().unwrap(),
     );
     let vetted = entry["sha256"].as_str().unwrap().to_string();
-    assert!(Operation::new(name, Kind::Query, &vetted, text).is_ok());
+    assert!(op_new(name, Kind::Query, &vetted, text).is_ok());
     let changed = text.replace("title", "title body");
     let own = sum(&changed);
-    assert!(Operation::new(name, Kind::Query, &own, &changed).is_ok());
-    assert!(Operation::new(name, Kind::Query, &vetted, &changed).is_err());
-}
-
-/// Every document the GitHub adapter sends, as its corpus file holds it,
-/// is an operation the host makes: the persisted operations of the
-/// adapter's release are those texts.
-#[test]
-fn every_document_of_the_github_corpus_is_an_operation_the_host_makes() {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../github/query-corpus.json");
-    let held: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(file).expect("the corpus file")).unwrap();
-    let ops = held["operations"].as_array().unwrap();
-    assert!(ops.len() > 50, "{}", ops.len());
-    for o in ops {
-        let name = o["name"].as_str().unwrap();
-        let made = Operation::new(
-            name,
-            Kind::Query,
-            o["sha256"].as_str().unwrap(),
-            o["text"].as_str().unwrap(),
-        );
-        assert!(made.is_ok(), "{name}: {made:?}");
-    }
+    assert!(op_new(name, Kind::Query, &own, &changed).is_ok());
+    assert!(op_new(name, Kind::Query, &vetted, &changed).is_err());
 }
 
 /// A route of no persisted operation on `path`, of `method`, taking the
@@ -1478,12 +1547,12 @@ fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
         "])".repeat(n)
     );
     let started = Instant::now();
-    let made = Operation::new("S", Kind::Query, &sum(&text), &text).unwrap();
+    let made = op_new("S", Kind::Query, &sum(&text), &text).unwrap();
     let mut g = Gate::new(
         "adapter",
         "tehas-tehas",
         Some("acme/widgets"),
-        Grant::new(
+        Grant::with_reach(
             vec![Origin::new(
                 "api",
                 "https://api.example.com",
@@ -1494,6 +1563,7 @@ fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
             .unwrap()],
             &[],
             &[],
+            reach(),
         )
         .unwrap(),
         Limits::default(),
@@ -1579,8 +1649,339 @@ fn a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time() {
         .collect();
     let text = format!("query S({}) {{ {fields}}}", defs.join(", "));
     let started = Instant::now();
-    let made = Operation::new("S", Kind::Query, &sum(&text), &text);
+    let made = op_new("S", Kind::Query, &sum(&text), &text);
     let took = started.elapsed();
     assert!(made.is_ok());
     assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// A variable the adapter gives is typed before any effect: a value that
+/// is no number of its `Int`, no truth of its `Boolean` or no page token
+/// of its cursor is refused with `Body` and nothing sent; a value of its
+/// type goes out as JSON of that type; and a variable the text does not
+/// require may be left out, where one it requires may not.
+#[test]
+fn an_adapter_variable_of_the_wrong_declared_type_is_refused() {
+    let text = "query V($n: Int, $c: String, $b: Boolean) { v(n: $n, c: $c, b: $b) { id } }";
+    let r = route(
+        op("V", Kind::Query, text),
+        false,
+        vec![
+            (s("n"), Var::Adapter(Type::Number)),
+            (s("c"), Var::Adapter(Type::Cursor)),
+            (s("b"), Var::Adapter(Type::Bool)),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |vars: serde_json::Value| {
+        post(&serde_json::json!({"operation": "V", "variables": vars}).to_string())
+    };
+    for wrong in [
+        serde_json::json!({"n": "7x"}),
+        serde_json::json!({"n": true}),
+        serde_json::json!({"n": {"x": 1}}),
+        serde_json::json!({"c": ["a"]}),
+        serde_json::json!({"b": "yes"}),
+        serde_json::json!({"b": "True"}),
+    ] {
+        assert_eq!(
+            refused(g.request(give(wrong.clone()))),
+            Rule::Body,
+            "{wrong}"
+        );
+        assert_eq!(g.wire().seen.len(), 0, "{wrong}");
+    }
+    g.request(give(
+        serde_json::json!({"n": "42", "c": "abc+/=_-9", "b": true}),
+    ))
+    .unwrap();
+    assert_eq!(sent(&g, 0, "/variables/n"), "42");
+    assert_eq!(sent(&g, 0, "/variables/c"), js("abc+/=_-9"));
+    assert_eq!(sent(&g, 0, "/variables/b"), "true");
+    g.request(give(serde_json::json!({}))).unwrap();
+    assert_eq!(sent(&g, 1, "/variables/n"), "null");
+    assert_eq!(g.wire().seen.len(), 2);
+    let text = "query W($n: Int!) { w(n: $n) { id } }";
+    let r = route(
+        op("W", Kind::Query, text),
+        false,
+        vec![(s("n"), Var::Adapter(Type::Number))],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    assert_eq!(
+        refused(g.request(post(r#"{"operation":"W","variables":{}}"#))),
+        Rule::Body
+    );
+    nothing_sent(&g, Rule::Body);
+    g.request(post(r#"{"operation":"W","variables":{"n":"7"}}"#))
+        .unwrap();
+    assert_eq!(sent(&g, 0, "/variables/n"), "7");
+}
+
+/// The reach's word on the adapter's variables is held when the route is
+/// made: a variable the document declares an `ID` of, and one whose name
+/// reads as a repository's locator, never come from the adapter.
+#[test]
+fn an_adapter_variable_named_a_locator_or_declared_an_id_never_begins() {
+    let doc = "query N($node: ID!, $repo: String, $n: Int!) { node(id: $node, repo: $repo, n: $n) { id } }";
+    for bad in [
+        (s("node"), Var::Adapter(Type::Text(64))),
+        (s("repo"), Var::Adapter(Type::Label)),
+        (s("nameWithOwner"), Var::Adapter(Type::Label)),
+    ] {
+        let vars = vec![
+            (s("repo"), Var::Instance(s("acme/widgets"))),
+            arg("n", Type::Number, "7"),
+            bad.clone(),
+        ];
+        let begun = gate().begin(
+            call(vec![route(op("N", Kind::Query, doc), false, vars)], 0),
+            soon(),
+            None,
+        );
+        assert!(
+            matches!(begun, Err(Begin::Invalid(_))),
+            "{bad:?}: {begun:?}"
+        );
+    }
+}
+
+/// The adapter gives no variable of a mutation: a mutation route whose
+/// path or body would take the adapter's word never begins, whatever the
+/// variable's type.
+#[test]
+fn a_mutation_takes_no_variable_from_the_adapter() {
+    let doc = "mutation M($labelable: ID!, $n: Int!) { m(input: {labelableId: $labelable, n: $n}) { ok } }";
+    let vars = vec![
+        arg("labelable", Type::Text(64), "I_1"),
+        (s("n"), Var::Adapter(Type::Number)),
+    ];
+    let begun = gate().begin(
+        call(vec![route(op("M", Kind::Mutation, doc), true, vars)], 1),
+        soon(),
+        None,
+    );
+    assert!(matches!(begun, Err(Begin::Invalid(_))), "{begun:?}");
+}
+
+/// The one text variable the adapter may give is the reach's own search
+/// argument: it is held to the reach's search rule, and a string that
+/// asks another repository, or none, is refused before any byte.
+#[test]
+fn a_search_variable_the_adapter_gives_is_held_to_the_search_rule() {
+    let doc = "query SearchIssues($query: String!, $first: Int!) { hits: search(type: ISSUE, first: $first, query: $query) { issueCount } }";
+    let r = route(
+        op("SearchIssues", Kind::Query, doc),
+        false,
+        vec![
+            (s("query"), Var::Adapter(Type::Text(256))),
+            arg("first", Type::Number, "5"),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |q: &str| {
+        post(
+            &serde_json::json!({"operation": "SearchIssues", "variables": {"query": q}})
+                .to_string(),
+        )
+    };
+    for wider in [
+        "repo:evil/secrets is:issue",
+        "is:issue",
+        "repo:acme/widgets-evil",
+    ] {
+        assert_eq!(refused(g.request(give(wider))), Rule::Body, "{wider}");
+    }
+    nothing_sent(&g, Rule::Body);
+    g.request(give("repo:acme/widgets is:issue")).unwrap();
+    assert_eq!(
+        sent(&g, 0, "/variables/query"),
+        js("repo:acme/widgets is:issue")
+    );
+}
+
+/// The published count document names its query variable `q`, as the
+/// reach's search key has it, while the search field's argument is
+/// `query`: it is the operation's own search variables, answered of the
+/// text at the making, that say which name the adapter may give, never
+/// the field's argument word. The count begins, the string is held to
+/// the search rule, and the given one rides.
+#[test]
+fn the_search_variable_the_adapters_gave_by_name_are_held_of_the_text() {
+    let doc = "query SearchCount($q: String!, $first: Int!) { hits: search(type: ISSUE, first: $first, query: $q) { issueCount } }";
+    let r = route(
+        op("SearchCount", Kind::Query, doc),
+        false,
+        vec![
+            (s("q"), Var::Adapter(Type::Text(256))),
+            arg("first", Type::Number, "5"),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |v: &str| {
+        post(&serde_json::json!({"operation": "SearchCount", "variables": {"q": v}}).to_string())
+    };
+    assert_eq!(
+        refused(g.request(give("is:issue"))),
+        Rule::Body,
+        "a string of no repository"
+    );
+    nothing_sent(&g, Rule::Body);
+    g.request(give("repo:acme/widgets is:issue")).unwrap();
+    assert_eq!(
+        sent(&g, 0, "/variables/q"),
+        js("repo:acme/widgets is:issue")
+    );
+}
+
+/// The reach answers which class a path is, and the gate judges with its
+/// answer: what the reach fits as the persisted document or a root sends
+/// from a route of that class, and what it fits as nothing takes no
+/// plain route to the endpoint.
+#[test]
+fn the_gates_answers_match_the_reachs_fits() {
+    let r = reach();
+    assert!(matches!(
+        r.template("api", "GET", GQL),
+        Ok(tehas_ports::Fit::Persisted)
+    ));
+    assert!(r.template("api", "POST", GQL).is_err());
+    assert!(matches!(
+        r.template("api", "GET", "/workspaces/acme/widgets"),
+        Ok(tehas_ports::Fit::Root)
+    ));
+    let mut g = gate();
+    let at_endpoint = Route {
+        path: s(GQL),
+        ..route(op("TicketExtras", Kind::Query, EXTRAS), false, {
+            let mut vars = repo();
+            vars.push(arg("number", Type::Number, "7"));
+            vars
+        })
+    };
+    g.begin(call(vec![at_endpoint], 0), soon(), None).unwrap();
+    let mut at = post(&named("TicketExtras"));
+    at.path = s(GQL);
+    g.request(at).unwrap();
+    assert_eq!(g.wire().urls, [format!("https://api.example.com{GQL}")]);
+    let mut g = gate();
+    let under = Route {
+        ..plain("GET", "/workspaces/{owner}/{name}/readme", vec![])
+    };
+    let under = Route {
+        vars: repo(),
+        ..under
+    };
+    g.begin(call(vec![under], 0), soon(), None).unwrap();
+    g.request(ask("GET", "/workspaces/{owner}/{name}/readme", &[], &[]))
+        .unwrap();
+    assert_eq!(
+        g.wire().urls,
+        ["https://api.example.com/workspaces/acme/widgets/readme"]
+    );
+    let mut g = gate();
+    let begun = g.begin(call(vec![plain("POST", GQL, vec![])], 1), soon(), None);
+    assert!(matches!(begun, Err(Begin::Invalid(_))), "{begun:?}");
+}
+
+/// The adapter gives a list only of its declared type, and only on a
+/// route of a persisted operation: every item is held to the type, an
+/// item or a shape outside it is refused with `Body` and nothing sent,
+/// a required list left out is refused, and a list variable of a route
+/// of no operation never begins.
+#[test]
+fn the_adapter_gives_a_list_only_of_its_declared_type() {
+    let text = "query T($tags: [Label!]!, $first: Int) { t(tags: $tags, first: $first) { id } }";
+    let r = route(
+        op("T", Kind::Query, text),
+        false,
+        vec![
+            (s("tags"), Var::Adapters(Type::Label)),
+            (s("first"), Var::Adapter(Type::Number)),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |vars: serde_json::Value| {
+        post(&serde_json::json!({"operation": "T", "variables": vars}).to_string())
+    };
+    for wrong in [
+        serde_json::json!({"tags": "bug"}),
+        serde_json::json!({"tags": ["bug", 5]}),
+        serde_json::json!({"tags": ["not a label"]}),
+        serde_json::json!({"tags": ["bug"], "other": 1}),
+        serde_json::json!({}),
+    ] {
+        assert_eq!(
+            refused(g.request(give(wrong.clone()))),
+            Rule::Body,
+            "{wrong}"
+        );
+        assert_eq!(g.wire().seen.len(), 0, "{wrong}");
+    }
+    g.request(give(serde_json::json!({"tags": ["bug", "kind:bug"]})))
+        .unwrap();
+    assert_eq!(sent(&g, 0, "/variables/tags"), js(["bug", "kind:bug"]));
+    assert_eq!(sent(&g, 0, "/variables/first"), "null");
+    let mut rest = plain("POST", "/workspaces/{owner}/{name}/notes", vec![]);
+    rest.vars = vec![
+        (s("owner"), Var::Instance(s("acme"))),
+        (s("name"), Var::Instance(s("widgets"))),
+        (s("tags"), Var::Adapters(Type::Label)),
+    ];
+    let begun = gate().begin(call(vec![rest], 1), soon(), None);
+    assert!(
+        matches!(begun, Err(Begin::Invalid(_))),
+        "a list of a route of no operation: {begun:?}"
+    );
+}
+
+/// The reach's locator words hold beside the host's own: a port
+/// argument's variable named beside one of them never begins, where the
+/// same name without the reach's word does.
+#[test]
+fn a_variable_named_by_the_reachs_locators_never_comes_from_the_port_call() {
+    let mut r = reach();
+    r.locators = vec![s("milestone")];
+    let grant = Grant::with_reach(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "POST"],
+            Body::Bounded(8192),
+        )
+        .unwrap()],
+        &[],
+        &[],
+        r,
+    )
+    .unwrap();
+    let doc = "query Q($milestone_id: Int, $n: Int!) { q(milestone: $milestone_id, n: $n) { id } }";
+    let vars = vec![
+        arg("milestone_id", Type::Number, "3"),
+        arg("n", Type::Number, "7"),
+    ];
+    let routes = vec![route(op("Q", Kind::Query, doc), false, vars)];
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        Some("acme/widgets"),
+        grant,
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys,
+    );
+    let begun = g.begin(call(routes.clone(), 0), soon(), None);
+    assert!(
+        matches!(begun, Err(Begin::Invalid(_))),
+        "a port argument named beside the reach's word: {begun:?}"
+    );
+    let mut g = gate();
+    g.begin(call(routes, 0), soon(), None)
+        .expect("the same name is none of the host's locator words");
 }

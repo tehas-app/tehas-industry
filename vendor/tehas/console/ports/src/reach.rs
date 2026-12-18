@@ -16,9 +16,17 @@
 //! goes with it. [`Reach::template`] answers the host's question, which
 //! class a path is of; [`Reach::filled`] answers the gateway's, which
 //! fits the request on the instance's repository may stand.
+//!
+//! The rows of the credential ports are read at the last trusted hop:
+//! [`edge`] renders a row's path and body, takes the named fields out
+//! of an answer before the component sees it, and shows what is left.
+//! The links and the form of the entry are the entry's, never the
+//! plugin's: [`pages`] renders them.
 
+pub mod edge;
 #[cfg(test)]
 mod laws;
+pub mod pages;
 mod search;
 
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
@@ -52,6 +60,12 @@ pub enum Class {
     Person,
     /// No credential at all.
     None,
+    /// The App's own credential: the last trusted hop signs the request
+    /// with the holder's assertion. The component never holds it.
+    App,
+    /// A credential taken from an earlier answer of the same call: the
+    /// row is reached only after the row that took it.
+    Taken,
 }
 
 /// Where a variable's value comes from.
@@ -67,6 +81,14 @@ pub enum Source {
     Intent,
     /// The adapter names it. Never on a write.
     Adapter,
+    /// The holder gives it: the App's client id and secret, into the
+    /// body of a write alone, and only to the origin its vetted row
+    /// names (H19). It never reaches the component.
+    Holder,
+    /// The call took it from an earlier answer of the same call. It
+    /// never reaches the component either: the host reads the answer
+    /// before the component does.
+    Taken,
 }
 
 /// A value a row holds in its body, plain JSON at rest: no numbers with
@@ -185,6 +207,135 @@ pub struct Var {
     pub ty: String,
     /// Where the value comes from.
     pub source: Source,
+    /// A literal of at most eight characters put behind the value: the
+    /// one string rule the rows need, for the bot account's `[bot]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// One member of a take path: a word of the answer, or `0` as the only
+/// element of a list of one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Member {
+    /// A member by its name.
+    Word(String),
+    /// The only element of a list of one.
+    Zero(u8),
+}
+
+/// The level of a standing, as the site words it (DS7 3.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StandingLevel {
+    /// No standing at all.
+    None,
+    /// Read.
+    Read,
+    /// Triage.
+    Triage,
+    /// Write.
+    Write,
+    /// Maintain.
+    Maintain,
+    /// Admin.
+    Admin,
+}
+
+/// How a credential row reads its answer: what to take out, what must
+/// hold, and what the component may see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    /// Each word the host takes, by the path to it. At least one.
+    pub take: BTreeMap<String, Vec<Member>>,
+    /// Top members that must hold this text, or the answer is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub equal: BTreeMap<String, String>,
+    /// Only with `level`: each word of the site and the port's word for
+    /// it. A word not here is none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub standings: BTreeMap<String, StandingLevel>,
+    /// Top members the component sees, scalars of 200 bytes at most, a
+    /// longer one left out; may be empty. Only for a row that takes a
+    /// secret; another row shows its answer whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<Vec<String>>,
+}
+
+/// The App's own credential shape: the one assertion the hop signs, the
+/// levels the mint may ask, and the permissions beside them at one
+/// level exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppSpec {
+    /// The assertion: `jwt-rs256`, the one the holder signs.
+    pub assertion: String,
+    /// The levels, lowest first. The first word is `read` (H22).
+    pub levels: Vec<String>,
+    /// Permissions taken beside the asked ones, each at one level
+    /// exactly, such as `metadata: read`.
+    pub beside: BTreeMap<String, String>,
+}
+
+/// One page of the entry: an origin, a path and a query, each holding
+/// only the five page variables (H21). The plugin makes no page: these
+/// are the entry's, and core renders them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    /// The host of the page: a lowercase domain. That it is the
+    /// entry's own is held where the entry's origins are read.
+    pub origin: String,
+    /// The path, whole segments.
+    pub path: String,
+    /// The query, each value text; a value may hold a page variable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub query: BTreeMap<String, String>,
+}
+
+/// The links of the entry: the sign-in, the new App's form, the
+/// installation, the App's own pages and the home page. Optional as a
+/// whole; a provider that needs none fills none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Pages {
+    /// Where a person signs in (3.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<Page>,
+    /// Where the wizard posts a new App's manifest, a user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_app: Option<Page>,
+    /// The same for an organisation's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_app_group: Option<Page>,
+    /// Where the owner installs the App.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<Page>,
+    /// The App's own settings page, a user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<Page>,
+    /// The same for an organisation's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_group: Option<Page>,
+    /// The owner's home page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Page>,
+}
+
+/// The wizard's form: the field that carries the manifest, the field
+/// that carries the state, and the body the core renders with
+/// `grants.full`, so the App asks exactly what the mint will need.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Form {
+    /// The field that carries the manifest.
+    pub field: String,
+    /// The field that carries the state.
+    pub state: String,
+    /// The body, a value of the reach's own shape: a `{scope}` string
+    /// becomes the object of the scope's permissions.
+    pub body: Shape,
 }
 
 /// One row read by its shape alone. The row is the route: an origin, a
@@ -204,7 +355,9 @@ pub struct Exact {
     /// Each query key the row takes, with its kind. Free text is the
     /// search key's and the order keys' alone, and on a search row.
     pub keys: BTreeMap<String, String>,
-    /// The body the row holds whole, or none. A write carries none.
+    /// The body the row holds whole, or none. A write carries none,
+    /// except a row of the credential ports, whose body the host fills
+    /// and sends (3.2).
     pub body: Option<Shape>,
     /// The class of the calls this row serves.
     pub credential: Class,
@@ -213,9 +366,42 @@ pub struct Exact {
     pub search: Option<bool>,
     /// The ports this row answers, each a contract port.
     pub methods: Vec<String>,
+    /// Member by member; `0` is the only element of a list of one: the
+    /// shape the row reads its answer by, beside the words of `answer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec<Member>>,
+    /// How the host takes the answer apart. Only on the rows of the
+    /// credential ports (H15); a row with nothing to take has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+    /// The App's credential shape, on the row that mints or asserts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppSpec>,
+    /// Each scope the row can ask, with the permissions of that scope
+    /// and their levels, in the site's words. With no `grants` a mint
+    /// is `Refused(Unsupported)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    /// What the scope `full` cannot do without (3.8). There exactly
+    /// when `full` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<BTreeMap<String, String>>,
+    /// The links and forms of the entry, the pages of the provider (3.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Pages>,
+    /// The wizard's form. With no `form` the wizard takes an existing
+    /// App only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Form>,
 }
 
-/// One write a person makes, the body with it.
+/// One write a person makes, the body with it. A chosen row may hold a
+/// carrier: the figure the write takes from the answer of a read this
+/// very call made. The carrier is a field of the chosen row, one place,
+/// the bytes the host already trusts: the row names the write, and the
+/// carrier names the figure's variable, the read the figure comes from,
+/// the field of that read's answer, and the argument pair that names the
+/// same item in read and write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chosen {
@@ -223,6 +409,33 @@ pub struct Chosen {
     pub method: String,
     /// The path, whole segments.
     pub path: String,
+    /// The carrier of the figure this write takes from the answer of the
+    /// read it names. At most one carrier stands in a reach, as at most
+    /// one path row stands in the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<Carrier>,
+}
+
+/// The carrier of the chosen row: the write of the row carries, as the
+/// figure of its path, the number the answer of `read` holds under
+/// `field`. `variable` is the carrier's name, the variable of the
+/// write's path the figure fills; `read_arg` names the read's argument
+/// that names its item, and `write_arg` the write's own argument that
+/// binds the item it acts on, so the pair names the same item on each
+/// side. The host trusts these bytes and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carrier {
+    /// The variable of the write's path the figure fills.
+    pub variable: String,
+    /// The operation of the read the figure must come from.
+    pub read: String,
+    /// The field of that read's answer that holds the figure.
+    pub field: String,
+    /// The name of the read's argument that names its item.
+    pub read_arg: String,
+    /// The name of the write's argument that binds the item it acts on.
+    pub write_arg: String,
 }
 
 /// The one document the origin keeps for the instance.
@@ -434,6 +647,82 @@ const WRITES: [&str; 4] = ["POST", "PATCH", "PUT", "DELETE"];
 /// The methods the reach admits at all.
 const METHODS: [&str; 5] = ["GET", "POST", "PATCH", "PUT", "DELETE"];
 
+/// The words an answer may take out, and no other (3.2).
+const TAKEN_WORDS: [&str; 16] = [
+    "grant",
+    "granted",
+    "token",
+    "until",
+    "lasts",
+    "project",
+    "project-id",
+    "permissions",
+    "key",
+    "client-id",
+    "client-secret",
+    "app",
+    "login",
+    "account-id",
+    "account-login",
+    "level",
+];
+
+/// The words whose value is a secret (H16).
+const SECRET_WORDS: [&str; 3] = ["token", "key", "client-secret"];
+
+/// The scope words a row may name in `grants`. `cycle` and
+/// `cycle-merge` stay listed because the port names them; a scope with
+/// no row is refused.
+const SCOPES: [&str; 7] = [
+    "full",
+    "cycle",
+    "cycle-merge",
+    "session",
+    "read",
+    "files",
+    "agent",
+];
+
+/// The variables a page may hold, and no other (H21).
+const PAGE_VARS: [&str; 5] = ["owner", "login", "client-id", "back", "state"];
+
+/// The secret no page and no form may name (H21).
+const NO_PAGE_SECRET: &str = "{client-secret}";
+
+/// The one method of the H15 exception, and the words its two rows may
+/// take (DS7 3.4).
+const STANDING: &str = "identity.standing";
+const STANDING_TAKES: [&str; 4] = ["login", "level", "account-id", "account-login"];
+
+/// Whether a port name is one of the credential ports.
+fn is_credentials(m: &str) -> bool {
+    m.starts_with("credentials.")
+}
+
+/// Whether a row is one of the credential rows: of credential `app` or
+/// `taken`, holding a `holder` or `taken` variable, or reading an
+/// answer (H15). A row of credential `none` that answers the credential
+/// ports and nothing else is one too, as the question whether a name is
+/// a group: it asks no credential, and it takes no value of the
+/// component's, as none of these rows does.
+fn is_credential_row(row: &Exact) -> bool {
+    row.credential == Class::App
+        || row.credential == Class::Taken
+        || (row.credential == Class::None
+            && !row.methods.is_empty()
+            && row.methods.iter().all(|m| is_credentials(m)))
+        || row
+            .vars
+            .values()
+            .any(|v| matches!(v.source, Source::Holder | Source::Taken))
+        || row.answer.is_some()
+}
+
+/// Where a level stands in `levels`: none for a word it does not hold.
+fn level_rank(levels: &[String], word: &str) -> Option<usize> {
+    levels.iter().position(|l| l == word)
+}
+
 impl Reach {
     /// The laws the reach must keep, named at the first that breaks. A
     /// reach that breaks one is refused whole: no host reads half of it.
@@ -498,11 +787,29 @@ impl Reach {
         }
         for (a, x) in self.exact.iter().enumerate() {
             for b in self.exact.iter().skip(a + 1) {
-                if x.method == b.method && x.path == b.path {
-                    return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                if x.origin == b.origin && x.method == b.method && x.path == b.path {
+                    // Rows of one place stand side by side when their
+                    // methods are apart, the read of the standing beside
+                    // the read of the assignable, and the same place under
+                    // another credential. A call finds its row by its
+                    // method, so one method rides one row of a place
+                    // alone, whatever the credentials of the two.
+                    if let Some(m) = x.methods.iter().find(|m| b.methods.contains(m)) {
+                        return Err(format!(
+                            "{m}: two rows of one place name it, and one method rides one row alone: {} {}",
+                            x.method, x.path
+                        ));
+                    }
+                    // Two rows that name no method and are equal in all
+                    // else are one row written twice.
+                    if x == b {
+                        return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                    }
                 }
             }
         }
+        self.check_credential()?;
+        let mut carriers = 0;
         for (n, row) in self.chosen.iter().enumerate() {
             if !WRITES.contains(&row.method.as_str()) {
                 return Err(format!(
@@ -514,6 +821,25 @@ impl Reach {
                 return Err(format!("chosen row {n} has no path it is: {}", row.path));
             }
             check_free_of_roots(self, &row.path, &format!("chosen row {n}"))?;
+            if let Some(c) = &row.carried {
+                carriers += 1;
+                for w in [&c.variable, &c.field, &c.read_arg, &c.write_arg] {
+                    if !is_word(w) {
+                        return Err(format!("chosen row {n} carries with no named word: {w}"));
+                    }
+                }
+                if !is_operation(&c.read) {
+                    return Err(format!(
+                        "chosen row {n} reads no named operation: {}",
+                        c.read
+                    ));
+                }
+            }
+        }
+        if carriers > 1 {
+            return Err(format!(
+                "the reach holds {carriers} carriers, and at most one stands"
+            ));
         }
         if let Some(p) = &self.persisted {
             if !is_origin(&p.origin) {
@@ -755,7 +1081,12 @@ impl Reach {
             return Err(format!("{at} names no port of its own"));
         }
         if WRITES.contains(&row.method.as_str()) {
-            if row.body.is_some() {
+            // A write the host fills carries the body the host renders:
+            // the rows of the credential ports alone. Any other write
+            // carries none.
+            let host_fills =
+                !row.methods.is_empty() && row.methods.iter().all(|m| is_credentials(m));
+            if row.body.is_some() && !host_fills {
                 return Err(format!("{at} writes with a body it holds"));
             }
             if row.vars.values().any(|v| v.source == Source::Adapter) {
@@ -798,6 +1129,11 @@ impl Reach {
             if v.source == Source::Instance && !matches!(name.as_str(), "owner" | "name" | "repo") {
                 return Err(format!("{at} fills {name} from the instance alone"));
             }
+            if v.after.as_ref().is_some_and(|a| {
+                a.is_empty() || a.len() > 8 || !a.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            }) {
+                return Err(format!("{at} puts no literal of eight behind {name}"));
+            }
         }
         for (k, ty) in &row.keys {
             if !is_word(k) {
@@ -819,6 +1155,475 @@ impl Reach {
             }
         }
         check_free_of_roots(self, &row.path, &at)
+    }
+
+    /// The credential laws, H15 to H23: a row that reads an answer,
+    /// holds a holder secret or takes one is in the `credentials.*`
+    /// methods alone, and those methods hold no other rows; a row that
+    /// takes a secret names what is shown, and no shown word is the
+    /// first member of a taken secret; the row that mints proves its
+    /// token and reads the grant before it; a holder secret goes into
+    /// the body of a write alone; `full` holds every other scope and
+    /// the levels keep their words; `needs` is within `full` and holds
+    /// the rest; a page holds the five variables and names no secret.
+    fn check_credential(&self) -> Result<(), String> {
+        for (n, row) in self.exact.iter().enumerate() {
+            let at = format!("row {n}");
+            if let Some(a) = &row.answer {
+                self.check_answer(&at, a)?;
+            }
+            if let Some(a) = &row.app {
+                self.check_app(&at, a)?;
+            }
+            let has_full = row.grants.as_ref().is_some_and(|g| g.contains_key("full"));
+            if row.needs.is_some() != has_full {
+                return Err(format!("{at} has needs exactly when full is there"));
+            }
+            if let Some(g) = &row.grants {
+                self.check_grants(&at, row, g)?;
+            }
+            if let Some(p) = &row.pages {
+                self.check_pages(&at, p)?;
+            }
+            if let Some(f) = &row.form {
+                self.check_form(&at, f)?;
+            }
+            if let Some(a) = &row.at {
+                self.check_at(&at, a)?;
+            }
+            if row.methods.iter().any(|m| m == "credentials.mint")
+                && (row.grants.is_none() || row.app.is_none() || row.needs.is_none())
+            {
+                return Err(format!("{at} mints with no grants, needs or app"));
+            }
+            // H19: a holder secret goes into the body of a write alone.
+            for (name, v) in &row.vars {
+                if v.source != Source::Holder {
+                    continue;
+                }
+                if !WRITES.contains(&row.method.as_str()) {
+                    return Err(format!(
+                        "{at} puts the holder secret {name} in no write (H19)"
+                    ));
+                }
+                let holder = row
+                    .body
+                    .as_ref()
+                    .is_some_and(|b| shape_holds(b, &format!("{{{name}}}")));
+                if !holder {
+                    return Err(format!("{at} holds no {name} in its body (H19)"));
+                }
+            }
+            let standing = row.methods.iter().any(|m| m == STANDING);
+            if standing {
+                // H15's one exception: the rows of identity.standing are
+                // of credential factory, answer that method alone, and
+                // take login, level and account-id.
+                if row.credential != Class::Factory || !row.methods.iter().all(|m| m == STANDING) {
+                    return Err(format!(
+                        "{at} answers {STANDING} as no factory row of it alone"
+                    ));
+                }
+                let Some(a) = &row.answer else {
+                    return Err(format!("{at} answers {STANDING} with no answer to read"));
+                };
+                for w in a.take.keys() {
+                    if !STANDING_TAKES.contains(&w.as_str()) {
+                        return Err(format!(
+                            "{at} answers {STANDING} and takes no standing word: {w}"
+                        ));
+                    }
+                }
+            } else if is_credential_row(row) {
+                if row.vars.values().any(|v| v.source == Source::Adapter) {
+                    return Err(format!(
+                        "{at} is a credential row and holds an adapter variable (H15)"
+                    ));
+                }
+                for m in &row.methods {
+                    if !is_credentials(m) {
+                        return Err(format!(
+                            "{at} is a credential row and answers no credential port: {m} (H15)"
+                        ));
+                    }
+                }
+            } else {
+                for m in &row.methods {
+                    if is_credentials(m) {
+                        return Err(format!(
+                            "{at} answers {m} with no credential of its own (H15)"
+                        ));
+                    }
+                }
+            }
+            // H17: a row of credential app that takes a token proves it.
+            if row.credential == Class::App {
+                if let Some(a) = &row.answer {
+                    if a.take.contains_key("token") {
+                        for w in ["project", "project-id", "permissions"] {
+                            if !a.take.contains_key(w) {
+                                return Err(format!("{at} takes a token and not {w} (H17)"));
+                            }
+                        }
+                        if !a.take.contains_key("until") && !a.take.contains_key("lasts") {
+                            return Err(format!("{at} takes a token with no end (H17)"));
+                        }
+                    }
+                }
+            }
+        }
+        // H17: the method that mints has one row that takes granted, of
+        // credential app, whose path names the instance, sent before the
+        // token row. Rows keep their order in the reach: earlier is sent
+        // before.
+        let minting: Vec<usize> = self
+            .exact
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.methods.iter().any(|m| m == "credentials.mint"))
+            .map(|(i, _)| i)
+            .collect();
+        if minting.is_empty() {
+            return Ok(());
+        }
+        let granted: Vec<usize> = minting
+            .iter()
+            .copied()
+            .filter(|i| {
+                self.exact[*i]
+                    .answer
+                    .as_ref()
+                    .is_some_and(|a| a.take.contains_key("granted"))
+            })
+            .collect();
+        if granted.len() != 1 {
+            return Err(format!(
+                "the mint has {} rows that take granted, and it has one (H17)",
+                granted.len()
+            ));
+        }
+        let g = &self.exact[granted[0]];
+        if g.credential != Class::App {
+            return Err("the row that takes granted is no row of credential app (H17)".to_string());
+        }
+        if !path_names_instance(g) {
+            return Err(format!(
+                "the row that takes granted names no instance: {} (H17)",
+                g.path
+            ));
+        }
+        let token: Vec<usize> = minting
+            .iter()
+            .copied()
+            .filter(|i| {
+                self.exact[*i]
+                    .answer
+                    .as_ref()
+                    .is_some_and(|a| a.take.contains_key("token"))
+            })
+            .collect();
+        let Some(first_token) = token.iter().copied().min() else {
+            return Err("the mint has no row that takes a token (H17)".to_string());
+        };
+        if granted[0] >= first_token {
+            return Err(
+                "the row that takes granted is not sent before the token row (H17)".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The laws of one answer (H16, H17's words, 3.2's shape).
+    fn check_answer(&self, at: &str, a: &Answer) -> Result<(), String> {
+        if a.take.is_empty() {
+            return Err(format!("{at} has an answer with nothing to take"));
+        }
+        for (word, path) in &a.take {
+            if !TAKEN_WORDS.contains(&word.as_str()) {
+                return Err(format!("{at} takes no named word: {word}"));
+            }
+            if path.is_empty() || path.len() > 4 {
+                return Err(format!("{at} takes {word} by no path of one to four"));
+            }
+            for s in path {
+                match s {
+                    Member::Word(w) => {
+                        if !is_word(w) {
+                            return Err(format!("{at} takes {word} by no word: {w}"));
+                        }
+                    }
+                    Member::Zero(z) => {
+                        if *z != 0 || path.len() != 1 {
+                            return Err(format!(
+                                "{at} takes {word} with a 0 that is no single element"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for w in a.equal.keys() {
+            if !is_word(w) {
+                return Err(format!("{at} holds equal by no word: {w}"));
+            }
+        }
+        if !a.standings.is_empty() && !a.take.contains_key("level") {
+            return Err(format!("{at} holds standings with no level to take"));
+        }
+        for w in a.standings.keys() {
+            if !is_word(w) {
+                return Err(format!("{at} standings names no word: {w}"));
+            }
+        }
+        let secret = a.take.keys().any(|w| SECRET_WORDS.contains(&w.as_str()));
+        if secret {
+            // H16: a row that takes a secret names what is shown.
+            let Some(show) = &a.show else {
+                return Err(format!("{at} takes a secret and names no show (H16)"));
+            };
+            for w in show {
+                if !is_word(w) {
+                    return Err(format!("{at} shows no word: {w}"));
+                }
+            }
+            // H16: no shown word is the first member of a taken secret.
+            for word in a.take.keys().filter(|w| SECRET_WORDS.contains(&w.as_str())) {
+                if let Some(Member::Word(first)) = a.take[word].first() {
+                    if show.iter().any(|s| s == first) {
+                        return Err(format!(
+                            "{at} shows the first member of the secret {word} (H16)"
+                        ));
+                    }
+                }
+            }
+        }
+        let has_id = a.take.contains_key("account-id");
+        let has_login = a.take.contains_key("account-login");
+        if has_id != has_login {
+            return Err(format!(
+                "{at} takes half an account: an account has an id and a login"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The laws of the App's credential shape (H22's first word).
+    fn check_app(&self, at: &str, a: &AppSpec) -> Result<(), String> {
+        if a.assertion != "jwt-rs256" {
+            return Err(format!(
+                "{at} asserts with no assertion the holder signs: {}",
+                a.assertion
+            ));
+        }
+        if a.levels.is_empty() || a.levels.len() > WORDS_MAX || a.levels.iter().any(|l| !is_word(l))
+        {
+            return Err(format!("{at} names no levels of its own"));
+        }
+        if a.levels[0] != "read" {
+            return Err(format!(
+                "{at} has no read as the first word of levels (H22)"
+            ));
+        }
+        for (name, level) in &a.beside {
+            if !is_word(name) || !is_word(level) {
+                return Err(format!("{at} beside names no words: {name}={level}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The laws of the grant tables: H20, H22 and H23.
+    fn check_grants(
+        &self,
+        at: &str,
+        row: &Exact,
+        g: &BTreeMap<String, BTreeMap<String, String>>,
+    ) -> Result<(), String> {
+        let Some(app) = &row.app else {
+            return Err(format!(
+                "{at} holds grants with no app to rank their levels"
+            ));
+        };
+        for (scope, perms) in g {
+            if !SCOPES.contains(&scope.as_str()) {
+                return Err(format!("{at} grants no named scope: {scope}"));
+            }
+            if perms.is_empty() || perms.len() > 16 {
+                return Err(format!(
+                    "{at} scope {scope} holds no permissions of one to sixteen"
+                ));
+            }
+            for (name, level) in perms {
+                if !is_word(name) || !is_word(level) {
+                    return Err(format!("{at} {scope} names no words: {name}={level}"));
+                }
+            }
+        }
+        // H22: read and files hold the first level alone; session and
+        // agent hold none above the second. The rank is the app's own
+        // word, so the cap holds with or without a `full`.
+        let second = if app.levels.len() >= 2 { 1 } else { 0 };
+        for (scope, perms) in g {
+            let cap = match scope.as_str() {
+                "read" | "files" => Some(0),
+                "session" | "agent" => Some(second),
+                _ => None,
+            };
+            if let Some(cap) = cap {
+                for (name, level) in perms {
+                    if !level_rank(&app.levels, level).is_some_and(|r| r <= cap) {
+                        return Err(format!(
+                            "{at} scope {scope} writes with {name} at {level} (H22)"
+                        ));
+                    }
+                }
+            }
+        }
+        let Some(full) = g.get("full") else {
+            // With no `full` there is nothing for the other scopes or
+            // for needs to be within, so H20 and H23's fit rest. The
+            // mint's own check above names full a part of any mint.
+            return Ok(());
+        };
+        // H20: full holds every other scope, each name at the same
+        // level or higher.
+        for (scope, perms) in g {
+            if scope == "full" {
+                continue;
+            }
+            for (name, level) in perms {
+                let got = level_rank(&app.levels, level);
+                let held = full.get(name).and_then(|l| level_rank(&app.levels, l));
+                match (got, held) {
+                    (Some(g), Some(h)) if g <= h => {}
+                    _ => {
+                        return Err(format!(
+                            "{at} scope {scope} holds {name} at {level}, which full does not (H20)"
+                        ))
+                    }
+                }
+            }
+        }
+        // H23: needs is within full, and every other scope is within
+        // needs and beside.
+        if let Some(needs) = &row.needs {
+            for (name, level) in needs {
+                let asked = level_rank(&app.levels, level);
+                let held = full.get(name).and_then(|l| level_rank(&app.levels, l));
+                if !(matches!((asked, held), (Some(a), Some(h)) if a <= h)) {
+                    return Err(format!(
+                        "{at} needs {name} at {level}, which full does not hold (H23)"
+                    ));
+                }
+            }
+            for (scope, perms) in g {
+                if scope == "full" {
+                    continue;
+                }
+                for (name, level) in perms {
+                    let r = level_rank(&app.levels, level);
+                    let in_needs = needs
+                        .get(name)
+                        .and_then(|l| level_rank(&app.levels, l))
+                        .is_some_and(|h| r.is_some_and(|x| x <= h));
+                    let in_beside = app
+                        .beside
+                        .get(name)
+                        .and_then(|l| level_rank(&app.levels, l))
+                        .is_some_and(|h| r.is_some_and(|x| x <= h));
+                    if !in_needs && !in_beside {
+                        return Err(format!(
+                            "{at} scope {scope} asks {name} at {level}, beyond needs and beside (H23)"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The laws of the pages (H21): a host of its own, the five
+    /// variables alone, and no word of the client secret. That the host
+    /// is the entry's own is held where the entry's origins are: in the
+    /// manifest's reader.
+    fn check_pages(&self, at: &str, p: &Pages) -> Result<(), String> {
+        for (name, page) in [
+            ("sign-in", &p.sign_in),
+            ("new-app", &p.new_app),
+            ("new-app-group", &p.new_app_group),
+            ("install", &p.install),
+            ("app", &p.app),
+            ("app-group", &p.app_group),
+            ("home", &p.home),
+        ] {
+            let Some(page) = page else { continue };
+            if !is_page_host(&page.origin) {
+                return Err(format!("{at} page {name} names no host: {}", page.origin));
+            }
+            if !is_path(&page.path) || page.path.contains('%') {
+                return Err(format!("{at} page {name} has no path it is: {}", page.path));
+            }
+            for s in [&page.path].into_iter().chain(page.query.values()) {
+                if s.contains(NO_PAGE_SECRET) {
+                    return Err(format!("{at} page {name} names the client secret (H21)"));
+                }
+                for v in page_braces(s).ok_or_else(|| {
+                    format!("{at} page {name} holds braces it does not close: {s}")
+                })? {
+                    if !PAGE_VARS.contains(&v) {
+                        return Err(format!(
+                            "{at} page {name} holds no page variable: {v} (H21)"
+                        ));
+                    }
+                }
+            }
+            for k in page.query.keys() {
+                if k.contains('{') || k.contains('}') {
+                    return Err(format!("{at} page {name} binds a key with a variable: {k}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The laws of the wizard's form (H21 beside it).
+    fn check_form(&self, at: &str, f: &Form) -> Result<(), String> {
+        if !is_word(&f.field) {
+            return Err(format!("{at} form names no field word: {}", f.field));
+        }
+        if !is_word(&f.state) {
+            return Err(format!("{at} form names no state word: {}", f.state));
+        }
+        if !matches!(f.body, Shape::Map(_)) {
+            return Err(format!("{at} form holds no body of names"));
+        }
+        if shape_holds(&f.body, NO_PAGE_SECRET) {
+            return Err(format!("{at} form names the client secret (H21)"));
+        }
+        Ok(())
+    }
+
+    /// The laws of the row's own `at`: one to four members, each a word
+    /// or a lone zero.
+    fn check_at(&self, at: &str, a: &[Member]) -> Result<(), String> {
+        if a.is_empty() || a.len() > 4 {
+            return Err(format!("{at} is no at of one to four members"));
+        }
+        for s in a {
+            match s {
+                Member::Word(w) => {
+                    if !is_word(w) {
+                        return Err(format!("{at} is no at of words: {w}"));
+                    }
+                }
+                Member::Zero(z) => {
+                    if *z != 0 || a.len() != 1 {
+                        return Err(format!("{at} is an at whose 0 is no single element"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The laws of the search: its scope is the instance's and its
@@ -1031,6 +1836,94 @@ fn query_keys(query: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// A code (3.2's `code`): one to two hundred and fifty-six of letters,
+/// digits, dash and underscore. The setup code and the sign-in code are
+/// of this shape before anything dials out.
+pub fn is_code(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// A link (3.2's `link`): an https address of visible characters, body
+/// only. No user info, no space, no fragment a browser would keep.
+pub fn is_link(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && s.bytes().all(|b| (0x21..=0x7e).contains(&b)))
+}
+
+/// A value of the App's client (3.2's `client`): one to two hundred and
+/// fifty-five visible ASCII, body only.
+pub fn is_client_value(s: &str) -> bool {
+    (1..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// A page's host: the shape of an origin's name, lower case letters,
+/// digits, dots and hyphens, from a letter or digit and to one of them,
+/// to two hundred and fifty-three of them. The entry's origins name the
+/// hosts its pages may use; the manifest's reader holds that pairing.
+fn is_page_host(s: &str) -> bool {
+    let mut chars = s.chars();
+    !s.is_empty()
+        && s.len() <= 253
+        && !s.contains("..")
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+}
+
+/// A scope marker (3.2's `scope`): a string that is exactly `{word}`,
+/// body only; it becomes the object of the scope's permissions.
+pub fn is_scope(s: &str) -> bool {
+    s.starts_with('{') && s.ends_with('}') && s.len() > 2 && is_word(&s[1..s.len() - 1])
+}
+
+/// Whether a body's text holds `needle` whole: the whole value, not a
+/// piece of one.
+fn shape_holds(shape: &Shape, needle: &str) -> bool {
+    match shape {
+        Shape::Text(t) => t == needle,
+        Shape::List(list) => list.iter().any(|x| shape_holds(x, needle)),
+        Shape::Map(map) => map.iter().any(|(_, v)| shape_holds(v, needle)),
+        _ => false,
+    }
+}
+
+/// The braces of a page's path or query value, each's word between
+/// them; None when a brace opens and does not close, or closes without
+/// opening.
+fn page_braces(s: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('{') {
+        let inside = rest[a + 1..].find('}')?;
+        out.push(&rest[a + 1..a + 1 + inside]);
+        rest = &rest[a + 1 + inside + 1..];
+    }
+    (!rest.contains('}')).then_some(out)
+}
+
+/// Whether the row's path names the instance: the owner and the name,
+/// or the repository alone, each filled from the instance.
+fn path_names_instance(row: &Exact) -> bool {
+    let segs = segments(&row.path);
+    let from_instance = |name: &str| {
+        row.vars
+            .get(name)
+            .is_some_and(|v| v.source == Source::Instance)
+    };
+    (segs.contains(&"{owner}")
+        && segs.contains(&"{name}")
+        && from_instance("owner")
+        && from_instance("name"))
+        || (segs.contains(&"{repo}") && from_instance("repo"))
+}
+
 /// A word of the reach: a letter or underscore, then words' characters,
 /// to sixty-four of them.
 fn is_word(s: &str) -> bool {
@@ -1039,6 +1932,12 @@ fn is_word(s: &str) -> bool {
         && s.len() <= WORDS_MAX
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// An operation's name: two or more words joined by dots, as the
+/// plugin's routes name their operations.
+fn is_operation(s: &str) -> bool {
+    !s.is_empty() && s.len() <= WORDS_MAX && s.split('.').count() > 1 && s.split('.').all(is_word)
 }
 
 /// An origin's name: a lowercase word of letters, digits and hyphens.

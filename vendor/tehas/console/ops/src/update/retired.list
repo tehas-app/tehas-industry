@@ -35,7 +35,7 @@ libexec/check-product
 libexec/clean
 libexec/dev
 libexec/dispatch
-libexec/github-token
+libexec/adapter-token
 libexec/improve
 libexec/plan
 libexec/review
