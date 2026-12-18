@@ -815,6 +815,7 @@ name = "gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "bytes",
  "chrono",
  "decision",
@@ -826,6 +827,7 @@ dependencies = [
  "hyper-util",
  "net",
  "redact",
+ "ring",
  "rustls",
  "rustls-webpki",
  "serde",
@@ -833,6 +835,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-ports",
  "testing",
  "tokio",
  "tokio-rustls",
