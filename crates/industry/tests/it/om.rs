@@ -308,6 +308,66 @@ fn a_text_that_still_holds_a_marker_is_refused() {
     assert!(om::text(&d, REPO).is_err());
 }
 
+/// A plain comment kept in a fence is text of the report, not a marker:
+/// the draft is filed.
+#[test]
+fn a_fenced_plain_comment_is_filed() {
+    assert!(
+        om::text(
+            &draft_with(
+                "shop: a title",
+                "```\n<!-- a plain note from the log -->\n```\n"
+            ),
+            REPO
+        )
+        .is_ok()
+    );
+}
+
+/// A marker of industry's, kept in a fence as written, is refused too.
+#[test]
+fn a_fenced_industry_marker_is_refused() {
+    assert!(
+        om::text(
+            &draft_with("shop: a title", "```\n<!-- industry:planning -->\n```\n"),
+            REPO
+        )
+        .is_err()
+    );
+}
+
+/// White space between the opener and the word keeps a marker a marker.
+#[test]
+fn a_marker_with_white_space_after_the_opener_is_refused() {
+    assert!(
+        om::text(
+            &draft_with("shop: a title", "```\n<!--   tehas:blocked by=7 -->\n```\n"),
+            REPO
+        )
+        .is_err()
+    );
+}
+
+/// Capitals hide nothing: the words of either case and a colon are a
+/// marker.
+#[test]
+fn a_marker_in_capitals_is_refused() {
+    assert!(
+        om::text(
+            &draft_with("shop: a title", "```\n<!-- TEHAS:ready -->\n```\n"),
+            REPO
+        )
+        .is_err()
+    );
+    assert!(
+        om::text(
+            &draft_with("shop: a title", "```\n<!-- Industry:running -->\n```\n"),
+            REPO
+        )
+        .is_err()
+    );
+}
+
 fn draft_with(title: &str, body: &str) -> om::Draft {
     om::Draft {
         kind: om::Kind::File,

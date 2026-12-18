@@ -71,9 +71,6 @@ class PublicItemForms(unittest.TestCase):
             self.assertEqual(counted(entry), [1, 2, 3, 4, 5], name)
 
 
-PLACE = "crates/gateway/src/adapter/mod.rs"
-
-
 def check(name):
     """This repository's check of that id."""
     with open(CONFIG, "rb") as f:
@@ -93,18 +90,25 @@ def places(entry, files):
     return [(p, n) for p, n, _ in architecture.count(entry, sorted(files), files.get)]
 
 
-class GithubPathsPlace(unittest.TestCase):
-    """The gateway adapter's one named place for GitHub paths is its
-    classification module, which the mint and sign-in cut left holding none:
-    the place holds no GitHub path, the paths check reads it like any other
-    file, and a path written into it is a rise the ratchet refuses
-    (tehas-app/tehas-industry#2618; the place moved to this file at the cut
-    tehas-app/tehas-industry#2819)."""
+PLACE = "crates/gateway/src/adapter/app.rs"
 
-    def test_the_place_holds_no_github_path_and_both_checks_read_none_there(self):
-        text = place_text()
-        self.assertEqual(places(check("github-rest-paths"), {PLACE: text}), [])
-        self.assertEqual(places(check("github-rest-paths-place"), {PLACE: text}), [])
+
+class GithubPathsPlace(unittest.TestCase):
+    """The gateway adapter's one named place for its own GitHub paths is
+    its App module, which holds the four the listener makes of its own:
+    the paths check lets that file go by its `allowed` entry, the companion
+    check counts it at those four alone, and a fifth path written into it
+    is a rise the ratchet refuses (tehas-app/tehas-industry#2618; the place
+    moved to this file when the GitHub client crate left the tree with its
+    seventh alpha's trains)."""
+
+    def test_the_named_place_is_allowed_and_counted_by_the_companion(self):
+        self.assertIn(PLACE, check("github-rest-paths")["allowed"])
+        self.assertEqual(check("github-rest-paths-place")["files"], [PLACE])
+
+    def test_the_place_holds_its_four_named_paths_alone(self):
+        entry = check("github-rest-paths-place")
+        self.assertEqual(len(places(entry, {PLACE: place_text()})), entry["max"])
 
     def test_a_github_path_outside_the_place_is_still_counted(self):
         files = {PLACE: place_text(),
@@ -116,10 +120,8 @@ class GithubPathsPlace(unittest.TestCase):
     def test_a_github_path_added_to_the_place_is_counted_as_a_rise(self):
         files = {PLACE: place_text() + 'const R: &str = "/repos/x/y";\n'}
         entry = check("github-rest-paths-place")
-        self.assertEqual([p for p, _ in places(entry, files)], [PLACE])
+        self.assertEqual(len(places(entry, files)), entry["max"] + 1)
         self.assertGreater(len(places(entry, files)), entry["max"])
-        self.assertEqual([p for p, _ in places(check("github-rest-paths"), files)],
-                         [PLACE])
 
 
 if __name__ == "__main__":

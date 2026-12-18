@@ -328,12 +328,6 @@ crates/service-containers obeya::whatever_is_at_bin_is_cleared_and_the_install_g
 crates/service-containers obeya::when_the_workshop_cannot_be_asked_the_run_fails
 crates/service-containers obeya::with_the_workshop_not_running_no_view_copy_is_pushed
 
-# The om marker refusal cut, tehas-app/tehas-industry#2900 unit I-P8: om
-# reads its text with the adapter's marker reader, which is cut with the
-# adapter; the two tests wait for the marker check the seam will answer.
-# I-P4b brings the refusal back.
-crates/industry om::a_refused_draft_is_said_once
-crates/industry om::a_text_that_still_holds_a_marker_is_refused
 # The file-issue writes onto the seam, unit I-P4 (tehas-app/tehas-industry
 # #2898): file_issue, 2 red. The refusal of a body holding a marker is cut
 # here and comes back with unit I-P4b.

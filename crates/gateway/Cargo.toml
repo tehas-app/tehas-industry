@@ -35,6 +35,11 @@ serde.workspace = true
 settings = { path = "../settings" }
 serde_json.workspace = true
 sha2.workspace = true
+# The holder signs the App's token with the App's RSA key (#1773 part c).
+base64.workspace = true
+ring.workspace = true
+# The adapter listener fences its forwarded classes by the reach (#2091).
+tehas-ports.workspace = true
 tokio.workspace = true
 toml.workspace = true
 site = { path = "../site" }

@@ -1,6 +1,9 @@
-//! The request gate of the adapter listener: version 1 of "What an upstream
-//! must do" (tehas-factory `docs/specs/2026-11-25-plugins-2.0.0-operator.md`,
-//! revision 14, part 10.4, with 10.3's path rules). It reads a request's
+//! The request gate of the adapter listener: versions 1 and 2 of "What an
+//! upstream must do" (tehas-factory
+//! `docs/specs/2026-11-25-plugins-2.0.0-operator.md`, revision 14, part
+//! 10.4, with 10.3's path rules). Version 2 is what a 2.2 factory speaks;
+//! version 1 is served for a 2.1 factory by the same code, one step after
+//! the gate: the fixed table of [`super::mint`]. It reads a request's
 //! method, target and headers and answers either the parsed request or the
 //! refusal, with its status. It reads no body and holds no state, so each
 //! rule is a plain function a test can call.
@@ -34,10 +37,21 @@
 //! methods of a REST call alone, [`ORIGIN_METHODS`].
 
 use chrono::{DateTime, Utc};
-use hyper::header::{AUTHORIZATION, CONNECTION, COOKIE, HeaderMap, UPGRADE};
+use hyper::header::{
+    AUTHORIZATION, CONNECTION, CONTENT_LENGTH, COOKIE, HeaderMap, TRANSFER_ENCODING, UPGRADE,
+};
 use hyper::{Method, StatusCode, Uri};
 
-/// The credential class of a request, `/v1/<class>/`.
+/// The protocol of a request, by the version word of its target. Version 2
+/// is what a 2.2 factory speaks; version 1 is served for a 2.1 factory by
+/// the same code after one step, the fixed table of [`super::mint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Version {
+    One,
+    Two,
+}
+
+/// The credential class of a request, `/<version>/<class>/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     /// Attach the factory's installation credential.
@@ -46,6 +60,9 @@ pub(crate) enum Class {
     Person,
     /// Attach nothing.
     None,
+    /// The credential host's way back for one row of a call under way:
+    /// version 2 alone.
+    Open,
 }
 
 impl Class {
@@ -54,6 +71,7 @@ impl Class {
             Class::Adapter => "adapter",
             Class::Person => "person",
             Class::None => "none",
+            Class::Open => "open",
         }
     }
 }
@@ -61,23 +79,49 @@ impl Class {
 /// What a request asks for, once it is of the protocol's form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// `/v1/<class>/<host><path>`, with the query kept apart.
+    /// `/<version>/<class>/<host><path>`, with the query kept apart.
     Origin {
+        version: Version,
         class: Class,
         host: String,
         path: String,
         query: Option<String>,
     },
-    /// One of the core-only routes: `fetch/<form>`, by its first word.
-    Core(&'static str),
+    /// One of the core-only routes.
+    Core(Version, Core),
+}
+
+/// A core-only route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Core {
+    /// `/v1/fetch/<form>`, by its first word.
+    Fetch,
+    /// `/v1/mint/cycle`: the cycle's credential, bounded by
+    /// `Tehas-Permissions`.
+    MintCycle,
+    /// `/v2/mint/<scope>`: one scope, asked raw.
+    MintScope(String),
+    /// `/v2/app`: what the site says of the App.
+    App,
+    /// `/v1/signin/exchange` and `/v2/signin/exchange`.
+    Signin,
 }
 
 impl Route {
+    pub(crate) fn version(&self) -> Version {
+        match self {
+            Route::Origin { version, .. } | Route::Core(version, _) => *version,
+        }
+    }
+
     /// The class word a record names: the class, or the core route's word.
     pub(crate) fn class_word(&self) -> &'static str {
         match self {
             Route::Origin { class, .. } => class.word(),
-            Route::Core(word) => word,
+            Route::Core(_, Core::Fetch) => "fetch",
+            Route::Core(_, Core::MintCycle | Core::MintScope(_)) => "mint",
+            Route::Core(_, Core::App) => "app",
+            Route::Core(_, Core::Signin) => "signin",
         }
     }
 }
@@ -89,6 +133,70 @@ pub(crate) struct Passed {
     pub(crate) request_id: String,
     /// `Tehas-Deadline`, still ahead when the gate read it.
     pub(crate) deadline: DateTime<Utc>,
+    /// `Tehas-Permissions` as parsed, version 1 alone: the `adapter` class
+    /// and `mint/cycle` carry it, and what reads it reads this, never the
+    /// header.
+    pub(crate) permissions: Option<Permissions>,
+    /// `Tehas-Scope`, version 2 alone: the `adapter` class carries it. The
+    /// word is the entry's to know; the gate only reads its grammar.
+    pub(crate) scope: Option<String>,
+}
+
+/// The level of one `Tehas-Permissions` pair, `Read` below `Write`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Level {
+    Read,
+    Write,
+}
+
+impl Level {
+    /// The level as GitHub writes it.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Level::Read => "read",
+            Level::Write => "write",
+        }
+    }
+}
+
+/// `Tehas-Permissions`, parsed: one or more `name:level` pairs by single
+/// spaces, in the order sent. A name is one or more of `a` to `z` and `_`,
+/// a level `read` or `write`; each name comes once, and at most
+/// [`PERMISSIONS_MAX`] come. Anything else is refused (#1773). Version 1
+/// alone sends it: version 2 asks one scope word instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Permissions(Vec<(String, Level)>);
+
+/// The most names one `Tehas-Permissions` holds.
+const PERMISSIONS_MAX: usize = 16;
+
+impl Permissions {
+    /// The pairs, in the order sent.
+    pub(crate) fn pairs(&self) -> &[(String, Level)] {
+        &self.0
+    }
+
+    /// The pairs of `value`, or None when it is not of the grammar.
+    pub(crate) fn parse(value: &[u8]) -> Option<Permissions> {
+        let text = std::str::from_utf8(value).ok()?;
+        let mut pairs: Vec<(String, Level)> = Vec::new();
+        for pair in text.split(' ') {
+            let (name, level) = pair.split_once(':')?;
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                return None;
+            }
+            let level = match level {
+                "read" => Level::Read,
+                "write" => Level::Write,
+                _ => return None,
+            };
+            if pairs.len() == PERMISSIONS_MAX || pairs.iter().any(|(n, _)| *n == name) {
+                return None;
+            }
+            pairs.push((name.to_owned(), level));
+        }
+        Some(Permissions(pairs))
+    }
 }
 
 /// A request the gate refuses: the status, the `Tehas-Upstream-Error` word
@@ -110,9 +218,12 @@ pub(crate) const REQUEST_ID: &str = "tehas-request-id";
 pub(crate) const DEADLINE: &str = "tehas-deadline";
 pub(crate) const PORT_METHOD: &str = "tehas-port-method";
 pub(crate) const PERMISSIONS: &str = "tehas-permissions";
+/// The scope the `adapter` class asks of a version 2 request, where
+/// version 1 sends `Tehas-Permissions`.
+pub(crate) const SCOPE: &str = "tehas-scope";
 /// The headers of the protocol's own the gate reads. Every other
 /// `Tehas-*` is refused.
-const TEHAS_READ: [&str; 4] = [REQUEST_ID, DEADLINE, PORT_METHOD, PERMISSIONS];
+const TEHAS_READ: [&str; 5] = [REQUEST_ID, DEADLINE, PORT_METHOD, PERMISSIONS, SCOPE];
 /// h2c's settings header, which comes with its upgrade.
 const HTTP2_SETTINGS: &str = "http2-settings";
 /// Reserved in version 1: the upstream keeps no idempotency store.
@@ -186,41 +297,146 @@ pub(crate) fn gate(
     let route = route.map_err(|r| keep(r, None))?;
     let class = match &route {
         Route::Origin { class, .. } => Some(*class),
-        Route::Core(_) => None,
+        Route::Core(_, _) => None,
     };
     if class.is_some() && !ORIGIN_METHODS.contains(method) {
         return Err(keep(bad("the method is not taken"), Some(&route)));
     }
-    headers_allowed(headers, class).map_err(|r| keep(r, Some(&route)))?;
+    headers_allowed(headers, route.version(), class).map_err(|r| keep(r, Some(&route)))?;
+    // Version 1 carries the permissions bound in the header; version 2
+    // asks one scope word, in the `adapter` class alone.
+    let permissions = match route.version() {
+        Version::One => permissions(headers).map_err(|r| keep(r, Some(&route)))?,
+        Version::Two => None,
+    };
+    let scope = match &route {
+        Route::Origin {
+            version: Version::Two,
+            class: Class::Adapter,
+            ..
+        } => Some(scope_word(headers).map_err(|r| keep(r, Some(&route)))?),
+        _ => None,
+    };
     let request_id = id.map_err(|why| keep(bad(why), Some(&route)))?;
     let deadline = deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
     // A core-only route refuses what its own rules refuse before it is
     // answered anything else (#2486).
-    if let Route::Core(word) = &route {
-        core_rules(word, method, uri).map_err(|r| keep(r, Some(&route)))?;
+    if let Route::Core(_, core) = &route {
+        core_rules(core, method, uri, headers).map_err(|r| keep(r, Some(&route)))?;
     }
     Ok(Passed {
         route,
         request_id,
         deadline,
+        permissions,
+        scope,
     })
 }
 
-/// What the rules of the core-only routes say, all of 10.4 (part 3 brings
-/// the credentials these routes serve): the method each takes, and the
-/// form prefix `fetch` takes.
-/// Nothing here is served yet, so the rules land before the routes do, and
-/// each route already refuses what it will not take.
-fn core_rules(word: &'static str, method: &Method, uri: &Uri) -> Result<(), Refused> {
-    if word == "fetch" {
-        if method != Method::GET && method != Method::POST {
-            return Err(bad("fetch is taken as GET or POST"));
+/// `Tehas-Permissions` by its grammar, wherever it comes: parsed, or None
+/// without it. A second one is already refused. Version 2 alone is refused
+/// the header, so it is only asked here of a version 1 request.
+fn permissions(headers: &HeaderMap) -> Result<Option<Permissions>, Refused> {
+    let Some(v) = headers.get(PERMISSIONS) else {
+        return Ok(None);
+    };
+    Permissions::parse(v.as_bytes())
+        .map(Some)
+        .ok_or_else(|| bad("Tehas-Permissions is not of its grammar"))
+}
+
+/// `Tehas-Scope` of a request that must carry it: one word, a lowercase
+/// letter then letters, digits and hyphens, of at most [`SCOPE_MAX`]. The
+/// word itself is the entry's to know; the gate judges its grammar only.
+fn scope_word(headers: &HeaderMap) -> Result<String, Refused> {
+    let refused = || bad("the scope is not a word");
+    let v = headers.get(SCOPE).ok_or_else(refused)?;
+    let word = v.to_str().map_err(|_| refused())?;
+    if !is_scope(word) {
+        return Err(refused());
+    }
+    Ok(word.to_owned())
+}
+
+/// The longest scope word taken.
+const SCOPE_MAX: usize = 32;
+
+/// Whether `word` is a scope word of the grammar: a lowercase letter then
+/// letters, digits and hyphens, of at most [`SCOPE_MAX`]. The word itself
+/// names no permission; [`super::mint`]'s table judges what a word may
+/// mint.
+pub(crate) fn is_scope(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= SCOPE_MAX
+        && word.as_bytes()[0].is_ascii_lowercase()
+        && !word.as_bytes()[word.len() - 1].is_ascii_punctuation()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// What the rules of the core-only routes say, all of 10.4: the method
+/// each takes, whether a body comes, the headers each needs, and the form
+/// prefix `fetch` takes.
+fn core_rules(core: &Core, method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<(), Refused> {
+    match core {
+        // The push credential mint: the cycle's bound comes in the header,
+        // so no body comes.
+        Core::MintCycle => {
+            if method != Method::POST {
+                return Err(bad("mint/cycle is taken as POST alone"));
+            }
+            if has_body(headers) {
+                return Err(bad("mint/cycle takes no body"));
+            }
+            if !headers.contains_key(PERMISSIONS) {
+                return Err(bad("mint/cycle needs Tehas-Permissions"));
+            }
         }
-        if fetch_form(uri.path())? == Fetch::Npm && method == Method::POST {
-            return Err(bad("npm fetch is taken as GET alone"));
+        // The raw mint asks its one scope in the path, so no body comes.
+        Core::MintScope(_) => {
+            if method != Method::POST {
+                return Err(bad("mint is taken as POST alone"));
+            }
+            if has_body(headers) {
+                return Err(bad("mint takes no body"));
+            }
+        }
+        Core::App => {
+            if method != Method::GET {
+                return Err(bad("app is taken as GET alone"));
+            }
+        }
+        // The sign-in exchange takes the authorisation code and the
+        // redirect URI: a body.
+        Core::Signin => {
+            if method != Method::POST {
+                return Err(bad("signin/exchange is taken as POST alone"));
+            }
+            if !has_body(headers) {
+                return Err(bad("signin/exchange needs a body"));
+            }
+        }
+        Core::Fetch => {
+            if method != Method::GET && method != Method::POST {
+                return Err(bad("fetch is taken as GET or POST"));
+            }
+            if fetch_form(uri.path())? == Fetch::Npm && method == Method::POST {
+                return Err(bad("npm fetch is taken as GET alone"));
+            }
         }
     }
     Ok(())
+}
+
+/// Whether the head says a body comes: a `Content-Length` other than zero,
+/// or a `Transfer-Encoding`. The gate reads no body; these two are all a
+/// body speaks of before it comes.
+fn has_body(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_LENGTH)
+        .is_some_and(|v| v.as_bytes() != b"0")
+        || headers.contains_key(TRANSFER_ENCODING)
 }
 
 /// The form a `fetch` route takes.
@@ -358,10 +574,17 @@ fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<DateTime<Utc>, Re
     Ok(at)
 }
 
-/// The headers by the protocol's rules: no `Tehas-*` but the four it
-/// reads, each at most once; no `Cookie`; no `Idempotency-Key`; and
-/// `Authorization` in `person` alone, where it is needed, and once.
-fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refused> {
+/// The headers by the protocol's rules: no `Tehas-*` but the five it
+/// reads, each at most once; no `Cookie`; no `Idempotency-Key`;
+/// `Authorization` in `person` alone, where it is needed, and once; and the
+/// bound each version carries: `Tehas-Permissions` on every version 1
+/// `adapter` request, `Tehas-Scope` on every version 2 one, never the
+/// other version's word and never outside `adapter`.
+fn headers_allowed(
+    headers: &HeaderMap,
+    version: Version,
+    class: Option<Class>,
+) -> Result<(), Refused> {
     for name in headers.keys() {
         let n = name.as_str();
         if n.starts_with("tehas-") && !TEHAS_READ.contains(&n) {
@@ -398,7 +621,7 @@ fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refu
         (_, true) => return Err(bad("Authorization is taken in person alone")),
         (_, false) => {}
     }
-    for n in [PORT_METHOD, PERMISSIONS] {
+    for n in [PORT_METHOD, PERMISSIONS, SCOPE] {
         if let Some(v) = headers.get(n)
             && (v.is_empty()
                 || !v
@@ -409,25 +632,80 @@ fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refu
             return Err(bad("a Tehas- header is not visible ASCII"));
         }
     }
+    match version {
+        Version::One => {
+            if headers.contains_key(SCOPE) {
+                return Err(bad("Tehas-Scope is version 2 alone"));
+            }
+            if class == Some(Class::Adapter) && !headers.contains_key(PERMISSIONS) {
+                return Err(bad("adapter needs Tehas-Permissions"));
+            }
+        }
+        Version::Two => {
+            if headers.contains_key(PERMISSIONS) {
+                return Err(bad("Tehas-Permissions is version 1 alone"));
+            }
+            if class == Some(Class::Adapter) {
+                if !headers.contains_key(SCOPE) {
+                    return Err(bad("adapter needs Tehas-Scope"));
+                }
+            } else if headers.contains_key(SCOPE) {
+                return Err(bad("Tehas-Scope is taken in adapter alone"));
+            }
+        }
+    }
     Ok(())
 }
 
-/// The route of the target: `/v1/` and then a class with a host and a
-/// path, or a core-only route.
+/// The route of the target: `/v1/` or `/v2/`, then a class with a host and
+/// a path, or a core-only route. The core routes each exist in one version
+/// alone, save `signin/exchange`, and `open` is a class of version 2 only.
 fn route(uri: &Uri) -> Result<Route, Refused> {
     let raw = uri.path();
-    let rest = raw
-        .strip_prefix("/v1/")
-        .ok_or_else(|| bad("not a /v1/ path"))?;
-    if rest.strip_prefix("fetch/").is_some_and(|f| !f.is_empty()) {
-        // Its two forms are checked with the route itself, a later part.
-        return Ok(Route::Core("fetch"));
+    let (version, rest) = if let Some(rest) = raw.strip_prefix("/v1/") {
+        (Version::One, rest)
+    } else if let Some(rest) = raw.strip_prefix("/v2/") {
+        (Version::Two, rest)
+    } else {
+        return Err(bad("not a /v1/ or /v2/ path"));
+    };
+    match version {
+        Version::One => {
+            if rest == "mint/cycle" {
+                return Ok(Route::Core(Version::One, Core::MintCycle));
+            }
+            if rest == "signin/exchange" {
+                return Ok(Route::Core(Version::One, Core::Signin));
+            }
+            if rest.strip_prefix("fetch/").is_some_and(|f| !f.is_empty()) {
+                // Its two forms are checked with the route itself, a later
+                // part.
+                return Ok(Route::Core(Version::One, Core::Fetch));
+            }
+        }
+        Version::Two => {
+            if rest == "app" {
+                return Ok(Route::Core(Version::Two, Core::App));
+            }
+            if rest == "signin/exchange" {
+                return Ok(Route::Core(Version::Two, Core::Signin));
+            }
+            if let Some(word) = rest.strip_prefix("mint/") {
+                // The one scope is asked in the path; its grammar is judged
+                // here, its meaning in the mint.
+                if !is_scope(word) {
+                    return Err(bad("the scope is not a word"));
+                }
+                return Ok(Route::Core(Version::Two, Core::MintScope(word.to_owned())));
+            }
+        }
     }
     let (word, rest) = rest.split_once('/').ok_or_else(|| bad("no class"))?;
-    let class = match word {
-        "adapter" => Class::Adapter,
-        "person" => Class::Person,
-        "none" => Class::None,
+    let class = match (version, word) {
+        (Version::One | Version::Two, "adapter") => Class::Adapter,
+        (Version::One | Version::Two, "person") => Class::Person,
+        (Version::One | Version::Two, "none") => Class::None,
+        (Version::Two, "open") => Class::Open,
         _ => return Err(bad("an unknown class")),
     };
     let (host, path) = match rest.find('/') {
@@ -441,6 +719,7 @@ fn route(uri: &Uri) -> Result<Route, Refused> {
     let query = uri.query().map(str::to_owned);
     built_again(host, path, query.as_deref())?;
     Ok(Route::Origin {
+        version,
         class,
         host: host.to_owned(),
         path: path.to_owned(),
@@ -563,7 +842,7 @@ mod tests {
         NOW.parse().unwrap()
     }
 
-    /// The headers a good `class` request carries.
+    /// The headers a good version 1 `class` request carries.
     fn good(class: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         h.insert(REQUEST_ID, HeaderValue::from_static("req-1"));
@@ -575,6 +854,35 @@ mod tests {
         if class == "person" {
             h.insert(AUTHORIZATION, HeaderValue::from_static("Bearer person"));
         }
+        h
+    }
+
+    /// The headers a good version 2 `class` request carries.
+    fn good_v2(class: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(REQUEST_ID, HeaderValue::from_static("req-1"));
+        h.insert(DEADLINE, HeaderValue::from_static(LATER));
+        h.insert(PORT_METHOD, HeaderValue::from_static("issues.list"));
+        if class == "adapter" {
+            h.insert(SCOPE, HeaderValue::from_static("session"));
+        }
+        if class == "person" {
+            h.insert(AUTHORIZATION, HeaderValue::from_static("Bearer person"));
+        }
+        h
+    }
+
+    /// The headers a good `mint/cycle` carries.
+    fn mint_headers() -> HeaderMap {
+        let mut h = good("none");
+        h.insert(PERMISSIONS, HeaderValue::from_static("contents:write"));
+        h
+    }
+
+    /// The headers a good `signin/exchange` carries.
+    fn signin_headers() -> HeaderMap {
+        let mut h = good("none");
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("128"));
         h
     }
 
@@ -608,6 +916,7 @@ mod tests {
             let p = run(Method::GET, &target, &good(class)).unwrap();
             assert_eq!(p.request_id, "req-1");
             let Route::Origin {
+                version,
                 class: c,
                 host,
                 path,
@@ -616,10 +925,39 @@ mod tests {
             else {
                 panic!("{p:?}")
             };
+            assert_eq!(version, Version::One);
             assert_eq!(c.word(), class);
             assert_eq!(host, "api.example.com");
             assert_eq!(path, "/items/o/r/issues", "the query kept apart");
             assert_eq!(query.as_deref(), Some("state=open&page=2"));
+            // Version 1 keeps the bound in the header; version 2 has none.
+            assert_eq!(p.permissions.is_some(), class == "adapter");
+            assert_eq!(p.scope, None);
+        }
+        for class in ["adapter", "person", "none", "open"] {
+            let target = format!("/v2/{class}/api.example.com/items/o/r/issues?state=open&page=2");
+            let p = run(Method::GET, &target, &good_v2(class)).unwrap();
+            let Route::Origin {
+                version,
+                class: c,
+                host,
+                path,
+                query,
+            } = p.route
+            else {
+                panic!("{p:?}")
+            };
+            assert_eq!(version, Version::Two);
+            assert_eq!(c.word(), class);
+            assert_eq!(host, "api.example.com");
+            assert_eq!(path, "/items/o/r/issues", "the query kept apart");
+            assert_eq!(query.as_deref(), Some("state=open&page=2"));
+            assert_eq!(p.permissions, None);
+            // The scope word travels with the adapter class alone.
+            assert_eq!(
+                p.scope.as_deref(),
+                (class == "adapter").then_some("session")
+            );
         }
         // A percent escape that decodes to nothing refused is taken.
         run(
@@ -729,7 +1067,7 @@ mod tests {
             (Method::GET, format!("{npm}?format=doc")),
         ] {
             let p = run(method, &target, &good("none")).unwrap();
-            assert_eq!(p.route, Route::Core("fetch"), "{target}");
+            assert_eq!(p.route, Route::Core(Version::One, Core::Fetch), "{target}");
         }
     }
 
@@ -754,8 +1092,64 @@ mod tests {
 
     #[test]
     fn another_version_is_refused() {
-        get("/v2/adapter/api.example.com/items", "not a /v1/ path");
-        get("/adapter/api.example.com/items", "not a /v1/ path");
+        get(
+            "/v3/adapter/api.example.com/items",
+            "not a /v1/ or /v2/ path",
+        );
+        get("/adapter/api.example.com/items", "not a /v1/ or /v2/ path");
+    }
+
+    /// Each core route as its own rules take it, in the version that has
+    /// it: `mint/cycle` and `fetch` are version 1, `mint/<scope>` and `app`
+    /// version 2, `signin/exchange` both.
+    #[test]
+    fn the_core_only_routes_are_recognised() {
+        for (target, route, method, headers) in [
+            (
+                "/v1/mint/cycle",
+                Route::Core(Version::One, Core::MintCycle),
+                Method::POST,
+                mint_headers(),
+            ),
+            (
+                "/v1/signin/exchange",
+                Route::Core(Version::One, Core::Signin),
+                Method::POST,
+                signin_headers(),
+            ),
+            (
+                "/v1/fetch/npm:left-pad@1.3.0",
+                Route::Core(Version::One, Core::Fetch),
+                Method::GET,
+                good("none"),
+            ),
+            (
+                "/v2/mint/session",
+                Route::Core(Version::Two, Core::MintScope("session".into())),
+                Method::POST,
+                good_v2("none"),
+            ),
+            (
+                "/v2/app",
+                Route::Core(Version::Two, Core::App),
+                Method::GET,
+                good_v2("none"),
+            ),
+            (
+                "/v2/signin/exchange",
+                Route::Core(Version::Two, Core::Signin),
+                Method::POST,
+                {
+                    let mut h = good_v2("none");
+                    h.insert(CONTENT_LENGTH, HeaderValue::from_static("128"));
+                    h
+                },
+            ),
+        ] {
+            let p = run(method, target, &headers).unwrap();
+            assert_eq!(p.route, route, "{target}");
+            assert_eq!(p.route.version(), route.version(), "{target}");
+        }
     }
 
     #[test]
@@ -764,6 +1158,315 @@ mod tests {
         get("/v1/Adapter/api.example.com/items", "an unknown class");
         get("/v1/adapter", "no class");
         get("/v1/mint/other", "an unknown class");
+        // The open class is version 2 alone.
+        get("/v1/open/api.example.com/items", "an unknown class");
+        get("/v2/github-read/api.example.com/items", "an unknown class");
+    }
+
+    /// The raw mint takes POST with no body, and the `app` route GET
+    /// alone; the scope word of the mint path is judged by the gate's
+    /// grammar.
+    #[test]
+    fn the_version_two_core_routes_take_their_own_form() {
+        run(Method::POST, "/v2/mint/session", &good_v2("none")).unwrap();
+        run(Method::POST, "/v2/mint/read", &good_v2("none")).unwrap();
+        refused(
+            Method::GET,
+            "/v2/mint/session",
+            &good_v2("none"),
+            400,
+            "mint is taken as POST alone",
+        );
+        let mut h = good_v2("none");
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("42"));
+        refused(
+            Method::POST,
+            "/v2/mint/session",
+            &h,
+            400,
+            "mint takes no body",
+        );
+        run(Method::GET, "/v2/app", &good_v2("none")).unwrap();
+        refused(
+            Method::POST,
+            "/v2/app",
+            &good_v2("none"),
+            400,
+            "app is taken as GET alone",
+        );
+        for word in ["Session", "full-", "-full", "1full", "", &"a".repeat(33)] {
+            refused(
+                Method::POST,
+                &format!("/v2/mint/{word}"),
+                &good_v2("none"),
+                400,
+                "the scope is not a word",
+            );
+        }
+        // The longest word the grammar takes passes.
+        run(
+            Method::POST,
+            &format!("/v2/mint/{}", "a".repeat(32)),
+            &good_v2("none"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mint_takes_post_with_its_bound_and_no_body() {
+        run(Method::POST, "/v1/mint/cycle", &mint_headers()).unwrap();
+        refused(
+            Method::GET,
+            "/v1/mint/cycle",
+            &mint_headers(),
+            400,
+            "mint/cycle is taken as POST alone",
+        );
+        let mut h = mint_headers();
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("42"));
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &h,
+            400,
+            "mint/cycle takes no body",
+        );
+        let mut h = good("none");
+        h.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &h,
+            400,
+            "mint/cycle takes no body",
+        );
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &good("none"),
+            400,
+            "mint/cycle needs Tehas-Permissions",
+        );
+    }
+
+    #[test]
+    fn signin_takes_post_with_a_body() {
+        run(Method::POST, "/v1/signin/exchange", &signin_headers()).unwrap();
+        refused(
+            Method::GET,
+            "/v1/signin/exchange",
+            &signin_headers(),
+            400,
+            "signin/exchange is taken as POST alone",
+        );
+        refused(
+            Method::POST,
+            "/v1/signin/exchange",
+            &good("none"),
+            400,
+            "signin/exchange needs a body",
+        );
+        let mut h = good("none");
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+        refused(
+            Method::POST,
+            "/v1/signin/exchange",
+            &h,
+            400,
+            "signin/exchange needs a body",
+        );
+        // A chunked body is a body.
+        let mut h = good("none");
+        h.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        run(Method::POST, "/v1/signin/exchange", &h).unwrap();
+    }
+
+    #[test]
+    fn adapter_needs_its_permissions() {
+        let mut h = good("adapter");
+        h.remove(PERMISSIONS);
+        refused(
+            Method::GET,
+            "/v1/adapter/api.example.com/x",
+            &h,
+            400,
+            "adapter needs Tehas-Permissions",
+        );
+        // Version 2 asks its one word instead, in the adapter alone, by
+        // its grammar; neither version takes the other's header.
+        let mut h = good_v2("adapter");
+        h.remove(SCOPE);
+        refused(
+            Method::GET,
+            "/v2/adapter/api.example.com/x",
+            &h,
+            400,
+            "adapter needs Tehas-Scope",
+        );
+        let mut h = good_v2("adapter");
+        h.insert(SCOPE, HeaderValue::from_static("Full"));
+        refused(
+            Method::GET,
+            "/v2/adapter/api.example.com/x",
+            &h,
+            400,
+            "the scope is not a word",
+        );
+        for word in ["-a", "a-", "1a", "a b", "a%b", "~", &"a".repeat(33)] {
+            let mut h = good_v2("adapter");
+            h.insert(SCOPE, HeaderValue::from_str(word).unwrap());
+            let r = run(Method::GET, "/v2/adapter/api.example.com/x", &h).unwrap_err();
+            assert_eq!(r.why, "the scope is not a word", "{word:?}");
+        }
+        for class in ["person", "none", "open"] {
+            let mut h = good_v2(class);
+            h.insert(SCOPE, HeaderValue::from_static("session"));
+            refused(
+                Method::GET,
+                &format!("/v2/{class}/api.example.com/x"),
+                &h,
+                400,
+                "Tehas-Scope is taken in adapter alone",
+            );
+        }
+        let mut h = good("none");
+        h.insert(SCOPE, HeaderValue::from_static("session"));
+        refused(
+            Method::GET,
+            "/v1/none/api.example.com/x",
+            &h,
+            400,
+            "Tehas-Scope is version 2 alone",
+        );
+        let mut h = good_v2("none");
+        h.insert(PERMISSIONS, HeaderValue::from_static("issues:read"));
+        refused(
+            Method::GET,
+            "/v2/none/api.example.com/x",
+            &h,
+            400,
+            "Tehas-Permissions is version 1 alone",
+        );
+    }
+
+    /// Sixteen names, `a_` to `p_`, each with a level, as one value.
+    fn pairs(n: u8) -> String {
+        (b'a'..b'a' + n)
+            .map(|c| {
+                format!(
+                    "{}_perm:{}",
+                    c as char,
+                    if c % 2 == 0 { "read" } else { "write" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The routes that read `Tehas-Permissions` (`adapter` and
+    /// `mint/cycle`) and one that carries it beside (`none`), each with
+    /// `value` in it.
+    fn with_permissions(value: &[u8]) -> Vec<(Method, &'static str, HeaderMap)> {
+        let v = HeaderValue::from_bytes(value).unwrap();
+        let mut adapter = good("adapter");
+        adapter.insert(PERMISSIONS, v.clone());
+        let mut mint = mint_headers();
+        mint.insert(PERMISSIONS, v.clone());
+        let mut none = good("none");
+        none.insert(PERMISSIONS, v);
+        vec![
+            (Method::GET, "/v1/adapter/api.example.com/x", adapter),
+            (Method::POST, "/v1/mint/cycle", mint),
+            (Method::GET, "/v1/none/api.example.com/x", none),
+        ]
+    }
+
+    #[test]
+    fn permissions_of_the_grammar_pass() {
+        for value in [
+            "issues:read".to_owned(),
+            "contents:write".to_owned(),
+            "pull_requests:write issues:read".to_owned(),
+            "_:read".to_owned(),
+            "a_b_:write".to_owned(),
+            pairs(16),
+        ] {
+            for (method, target, h) in with_permissions(value.as_bytes()) {
+                if let Err(r) = run(method, target, &h) {
+                    panic!("{target} {value:?}: refused as {r:?}");
+                }
+            }
+        }
+        // The pairs are kept typed, in the order sent.
+        let (method, target, h) =
+            with_permissions(b"pull_requests:write issues:read").swap_remove(0);
+        let p = run(method, target, &h).unwrap();
+        assert_eq!(
+            p.permissions,
+            Some(Permissions(vec![
+                ("pull_requests".into(), Level::Write),
+                ("issues".into(), Level::Read),
+            ]))
+        );
+        let p = run(Method::GET, "/v1/none/api.example.com/x", &good("none")).unwrap();
+        assert_eq!(p.permissions, None);
+        assert_eq!(
+            Permissions::parse(pairs(16).as_bytes()).map(|p| p.0.len()),
+            Some(16)
+        );
+        assert_eq!(Permissions::parse(pairs(17).as_bytes()), None);
+    }
+
+    /// What is not one or more `name:level` pairs by single spaces, names
+    /// of `a` to `z` and `_`, levels `read` or `write`, each name once, at
+    /// most sixteen, is a `400` of the protocol before anything else is
+    /// done with it (#1773).
+    #[test]
+    fn permissions_outside_the_grammar_are_a_protocol_400() {
+        let seventeen = pairs(17);
+        let refused: Vec<&[u8]> = vec![
+            seventeen.as_bytes(),
+            b"issues:read issues:write",
+            b"issues:read issues:read",
+            b"issues:admin",
+            b"issues:Read",
+            b"Issues:read",
+            b"issues:READ",
+            b"",
+            b"issues:read  pulls:read",
+            b" issues:read",
+            b"issues:read ",
+            b"issues:read\tpulls:read",
+            b"issues:read,pulls:read",
+            b"issues:read, pulls:read",
+            b"issues2:read",
+            b"is-sues:read",
+            b"is.sues:read",
+            b"issues",
+            b"issues read",
+            b"issues:read:write",
+            b"issues::read",
+            b":read",
+            b"issues:",
+            b"issues:read ",
+            "issues:r\u{e9}ad".as_bytes(),
+            "iss\u{fc}es:read".as_bytes(),
+        ];
+        for value in refused {
+            for (method, target, h) in with_permissions(value) {
+                match run(method, target, &h) {
+                    Ok(p) => panic!("{target} {value:?}: passed as {p:?}"),
+                    Err(r) => {
+                        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{target} {value:?}");
+                        assert_eq!(
+                            r.upstream_error,
+                            Some("protocol"),
+                            "{target} {value:?}: {r:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1008,6 +1711,7 @@ mod tests {
         assert_eq!(
             r.route.map(|b| *b),
             Some(Route::Origin {
+                version: Version::One,
                 class: Class::None,
                 host: "api.example.com".into(),
                 path: "/x".into(),
@@ -1077,6 +1781,11 @@ mod tests {
             change(&mut h);
             h
         };
+        let with_v2 = |class: &str, change: &dyn Fn(&mut HeaderMap)| {
+            let mut h = good_v2(class);
+            change(&mut h);
+            h
+        };
         let origin = "/v1/none/api.example.com/x";
         let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
         let cases: Vec<(Method, String, HeaderMap, &str)> = vec![
@@ -1094,9 +1803,9 @@ mod tests {
             ),
             (
                 Method::GET,
-                "/v2/none/api.example.com/x".into(),
+                "/v3/none/api.example.com/x".into(),
                 good("none"),
-                "not a /v1/ path",
+                "not a /v1/ or /v2/ path",
             ),
             (Method::GET, "/v1/adapter".into(), good("none"), "no class"),
             (
@@ -1253,6 +1962,115 @@ mod tests {
                 "/v1/fetch/other".into(),
                 good("none"),
                 "the fetch form is not one of the two",
+            ),
+            (
+                Method::GET,
+                "/v1/mint/cycle".into(),
+                mint_headers(),
+                "mint/cycle is taken as POST alone",
+            ),
+            (
+                Method::POST,
+                "/v1/mint/cycle".into(),
+                with("none", &|h| {
+                    h.insert(PERMISSIONS, HeaderValue::from_static("contents:write"));
+                    h.insert(CONTENT_LENGTH, HeaderValue::from_static("42"));
+                }),
+                "mint/cycle takes no body",
+            ),
+            (
+                Method::POST,
+                "/v1/mint/cycle".into(),
+                good("none"),
+                "mint/cycle needs Tehas-Permissions",
+            ),
+            (
+                Method::GET,
+                "/v1/signin/exchange".into(),
+                signin_headers(),
+                "signin/exchange is taken as POST alone",
+            ),
+            (
+                Method::POST,
+                "/v1/signin/exchange".into(),
+                good("none"),
+                "signin/exchange needs a body",
+            ),
+            (
+                Method::GET,
+                "/v1/adapter/api.example.com/x".into(),
+                with("adapter", &|h| {
+                    h.remove(PERMISSIONS);
+                }),
+                "adapter needs Tehas-Permissions",
+            ),
+            (
+                Method::GET,
+                "/v1/adapter/api.example.com/x".into(),
+                with("adapter", &|h| {
+                    h.insert(PERMISSIONS, HeaderValue::from_static("issues:admin"));
+                }),
+                "Tehas-Permissions is not of its grammar",
+            ),
+            (
+                Method::GET,
+                "/v1/none/api.example.com/x".into(),
+                with("none", &|h| {
+                    h.insert(SCOPE, HeaderValue::from_static("session"));
+                }),
+                "Tehas-Scope is version 2 alone",
+            ),
+            (
+                Method::GET,
+                "/v2/none/api.example.com/x".into(),
+                with_v2("none", &|h| {
+                    h.insert(PERMISSIONS, HeaderValue::from_static("issues:read"));
+                }),
+                "Tehas-Permissions is version 1 alone",
+            ),
+            (
+                Method::GET,
+                "/v2/adapter/api.example.com/x".into(),
+                with_v2("adapter", &|h| {
+                    h.remove(SCOPE);
+                }),
+                "adapter needs Tehas-Scope",
+            ),
+            (
+                Method::GET,
+                "/v2/adapter/api.example.com/x".into(),
+                with_v2("adapter", &|h| {
+                    h.insert(SCOPE, HeaderValue::from_static("Full"));
+                }),
+                "the scope is not a word",
+            ),
+            (
+                Method::GET,
+                "/v2/none/api.example.com/x".into(),
+                with_v2("none", &|h| {
+                    h.insert(SCOPE, HeaderValue::from_static("session"));
+                }),
+                "Tehas-Scope is taken in adapter alone",
+            ),
+            (
+                Method::GET,
+                "/v2/mint/session".into(),
+                good_v2("none"),
+                "mint is taken as POST alone",
+            ),
+            (
+                Method::POST,
+                "/v2/mint/session".into(),
+                with_v2("none", &|h| {
+                    h.insert(CONTENT_LENGTH, HeaderValue::from_static("42"));
+                }),
+                "mint takes no body",
+            ),
+            (
+                Method::POST,
+                "/v2/app".into(),
+                good_v2("none"),
+                "app is taken as GET alone",
             ),
         ];
         let mut whys = std::collections::BTreeSet::new();

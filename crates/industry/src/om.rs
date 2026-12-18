@@ -112,10 +112,11 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// The title and body as filed on `repo`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
-/// [`BODY_CHARS`] after the pass is refused. The refusal of a text that
-/// still holds a marker of tehas's or industry's waits for a marker check
-/// the seam can answer (I-P4b); until it stands, the neutral pass's own
-/// escaping is all that keeps a marker out of a filed text.
+/// [`BODY_CHARS`] after the pass is refused. A title or body that still
+/// holds a marker of tehas's or industry's after the neutral pass is
+/// refused too: the pass's own escaping sets every marker free outside
+/// a fence, so one that still stands there hides in code kept as it was
+/// written, and the adapter writes markers alone.
 /// A title or body that holds what looks like a secret is refused too,
 /// naming its shape and never its value: a draft quotes the live product's
 /// logs, and a masked one would file a report with a hole in it, so the
@@ -132,6 +133,11 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
                 "the {part} holds what looks like a secret ({shape:?})"
             ));
         }
+        if holds_marker(passed) {
+            return Err(format!(
+                "the {part} still holds a marker: the adapter writes markers alone"
+            ));
+        }
     }
     let title: String = title.chars().take(ticket_text::TITLE_CHARS).collect();
     if body.chars().count() > BODY_CHARS {
@@ -139,6 +145,30 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
     }
     let body = format!("{HEAD}\n\n{}\n", body.trim_end());
     Ok((title.trim().to_owned(), body))
+}
+
+/// Whether `text` holds a marker of tehas's or industry's: a comment
+/// opener, then any white space, then the word tehas or industry of
+/// either case and a colon. A plain comment is no marker: only these
+/// two houses write them, and the adapter writes markers alone.
+fn holds_marker(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<!--") {
+        let mut j = from + i + "<!--".len();
+        while matches!(bytes.get(j), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            j += 1;
+        }
+        if ["tehas:", "industry:"]
+            .iter()
+            .any(|w| lower[j..].starts_with(w))
+        {
+            return true;
+        }
+        from = j;
+    }
+    false
 }
 
 /// What industry keeps per factory: `<state>/om/<factory>.json`.

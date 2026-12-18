@@ -46,6 +46,19 @@ fn acme() -> Bound {
     }
 }
 
+/// The listener's way beyond the door with nothing behind it: no App, so
+/// nothing mints; no client, so no exchange; no entry reach, so nothing of
+/// the forwarded classes is served.
+fn idle() -> Reach {
+    let holder = Arc::new(Holder::new(None, None));
+    Reach {
+        supplier: Arc::new(Supplier::new().unwrap()),
+        minter: Arc::new(Minter::new(Arc::clone(&holder), api_host())),
+        signin: Arc::new(Exchanger::new(holder, GITHUB_WEB, api_host())),
+        table: None,
+    }
+}
+
 /// The origins of the listeners that answer not served: the host of
 /// [`GOOD`], with the credential `adapter` needs.
 fn listed() -> BTreeMap<String, bool> {
@@ -86,6 +99,9 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
+        table: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -387,6 +403,9 @@ async fn early_data_is_never_taken() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins: Pins::new(),
+        app: None,
+        client: None,
+        table: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -431,6 +450,9 @@ fn ready_names_the_setting_that_cannot_be_read() {
         cert: fixture(cert),
         key: fixture(key),
         pins: Pins::new(),
+        app: None,
+        client: None,
+        table: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -467,7 +489,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .unwrap();
     let now: DateTime<Utc> = "2026-12-08T12:00:00Z".parse().unwrap();
     // A factory with no origins: refused at its destination.
-    let (resp, line) = answer(&acme(), &req, false, now).done().unwrap();
+    let (resp, line) = answer(&acme(), &idle(), &req, false, now).done().unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "destination");
     assert_eq!(
@@ -491,10 +513,15 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .header("tehas-permissions", "contents:write")
         .body(())
         .unwrap();
-    let (resp, line) = answer(&acme(), &core, false, now).done().unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(resp.headers()[UPSTREAM_ERROR], "protocol");
-    assert_eq!((line.class, line.host, line.path), (None, None, None));
+    // The cycle's route passes the gate and is not served: the minter holds
+    // no App, so nothing is minted.
+    let (resp, line) = answer(&acme(), &idle(), &core, false, now).done().unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.headers()[UPSTREAM_ERROR], "not-served");
+    assert_eq!(
+        (line.class, line.host, line.path),
+        (Some("mint"), None, None)
+    );
 }
 
 /// A connection of client a over TLS 1.3, ready for raw bytes.
@@ -868,6 +895,9 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
+        table: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -981,7 +1011,13 @@ enum Script {
     Slow(Duration),
     /// The connection closed once the request came, with nothing answered.
     Close,
+    /// The answer a function of the request gives, after the delay it
+    /// names: the fake GitHub of the minting laws ([`mint_laws`]).
+    Route(Arc<Routed>),
 }
+
+/// A routed answer: the status, headers, body and delay of a request.
+type Routed = dyn Fn(&Got) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) + Send + Sync;
 
 fn ok_json() -> Script {
     Script::Answer(
@@ -1060,6 +1096,11 @@ async fn fake(cert: &str, script: Script) -> Fake {
                                 tokio::time::sleep(d).await;
                                 (200, Vec::new(), b"late".to_vec())
                             }
+                            Script::Route(route) => {
+                                let (s, h, b, d) = route(&got);
+                                tokio::time::sleep(d).await;
+                                (s, h, b)
+                            }
                             Script::Close => unreachable!(),
                         };
                         let mut resp = Response::new(Full::new(Bytes::from(body)));
@@ -1073,6 +1114,69 @@ async fn fake(cert: &str, script: Script) -> Fake {
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), service)
+                    .await;
+            });
+        }
+    });
+    Fake { addr, got }
+}
+
+/// A plain web server on loopback: the GitHub web root of the sign-in
+/// laws, which the exchange asks over http, as the minting fake is asked
+/// over the test CA. It answers as `script` routes and records what it
+/// saw, in the same shape as [`fake`]'s supplier.
+async fn webfake(script: Script) -> Fake {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&got);
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let (seen, script) = (Arc::clone(&seen), script.clone());
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let (seen, script) = (Arc::clone(&seen), script.clone());
+                    async move {
+                        let (head, body) = req.into_parts();
+                        let body = body.collect().await.unwrap().to_bytes().to_vec();
+                        let got = Got {
+                            method: head.method.to_string(),
+                            target: head.uri.to_string(),
+                            headers: head
+                                .headers
+                                .iter()
+                                .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
+                                .collect(),
+                            body,
+                        };
+                        seen.lock().unwrap().push(got.clone());
+                        let (status, headers, body) = match script {
+                            Script::Answer(s, h, b) => (s, h, b),
+                            Script::Slow(d) => {
+                                tokio::time::sleep(d).await;
+                                (200, Vec::new(), b"late".to_vec())
+                            }
+                            Script::Route(route) => {
+                                let (s, h, b, d) = route(&got);
+                                tokio::time::sleep(d).await;
+                                (s, h, b)
+                            }
+                            Script::Close => unreachable!(),
+                        };
+                        let mut resp = Response::new(Full::new(Bytes::from(body)));
+                        *resp.status_mut() = StatusCode::from_u16(status).unwrap();
+                        for (n, v) in headers {
+                            resp.headers_mut()
+                                .append(n, HeaderValue::from_str(&v).unwrap());
+                        }
+                        Ok::<_, Infallible>(resp)
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(tcp), service)
                     .await;
             });
         }
@@ -1126,6 +1230,9 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
+        table: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -2378,3 +2485,7 @@ fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
         ["ed25519", "p256", "p384", "rsa2048", "rsa3072", "rsa4096"]
     );
 }
+
+/// The credential laws of both versions: the mint table, the reach
+/// fence and the two answers.
+mod mint_laws;
