@@ -94,7 +94,7 @@ impl Shaped {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
                 let inner = site.board(by, c)?;
-                if c != github_client::ports::WORKSHOP_REPORT {
+                if c != port_site::callers::WORKSHOP_REPORT {
                     return Ok(inner);
                 }
                 let state = Arc::clone(&state);
@@ -112,7 +112,7 @@ impl Shaped {
         }
         hooks.mark_name = Some(Arc::new(|_site: &dyn Site, mark: &Mark| {
             // A mark by its label, as GitHub's adapter names it.
-            github_client::ports::label_of(mark)
+            queue::ticket::label_of(mark)
         }));
         hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         Shaped {

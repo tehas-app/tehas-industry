@@ -15,7 +15,6 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use github_client::ports;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -173,7 +172,7 @@ fn at(v: &Value) -> Option<At> {
 /// first line, the millwright's decision and the factory's question.
 pub fn read_markers(body: &str) -> (Vec<Marker>, String) {
     let hold = MarkName::new(queue::ticket::HOLD).unwrap();
-    let (mut markers, rest) = ports::read(body, &[&hold]);
+    let (mut markers, rest) = project_first(body, &hold);
     // The blocked markers are the queue's, read from the queue's copy.
     markers.retain(|m| matches!(m, Marker::Project { .. }));
     let mut kept = Vec::new();
@@ -218,6 +217,51 @@ pub fn read_markers(body: &str) -> (Vec<Marker>, String) {
         }
     }
     (markers, kept.join("\n"))
+}
+
+/// The comment's own project marker and the text after it, by 1.0's
+/// first-line rule, carried into this file from the deleted client's
+/// adapter reader: the comment's first line, quote marks and white space
+/// about it aside, opens `<!-- ` with the marker's name and closes the
+/// line with ` -->`, its fields `k=v` apart. A hold quoted in a block
+/// quote reads as held, the safe way. The queue's blocked markers stay in
+/// the text for the reader above, as they did under 1.0's read, which
+/// answered them apart and the queue read them from its own copy.
+fn project_first(text: &str, name: &MarkName) -> (Vec<Marker>, String) {
+    let (first, rest) = match text.find('\n') {
+        Some(nl) => (&text[..nl], &text[nl + 1..]),
+        None => (text, ""),
+    };
+    let none = || (Vec::new(), text.to_owned());
+    let core = first.trim_start_matches([' ', '\t', '>']).trim_end();
+    let Some(inner) = core
+        .strip_prefix("<!-- ")
+        .and_then(|c| c.strip_suffix(" -->"))
+    else {
+        return none();
+    };
+    let mut tokens = inner.split_whitespace();
+    if tokens.next() != Some(name.as_str()) {
+        return none();
+    }
+    let mut fields = Vec::new();
+    for token in tokens {
+        let Some((key, value)) = token.split_once('=') else {
+            return none();
+        };
+        if key.is_empty() || key.contains('=') {
+            return none();
+        }
+        fields.push((key.to_owned(), value.to_owned()));
+    }
+    (
+        vec![Marker::Project {
+            name: name.clone(),
+            key: None,
+            fields,
+        }],
+        rest.to_owned(),
+    )
 }
 
 fn action(word: &str) -> Option<MillwrightAction> {
@@ -291,9 +335,11 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
         .filter_map(|e| {
             let by = e["actor"]["login"].as_str().map(str::to_owned);
             let what = match e["__typename"].as_str()? {
-                "LabeledEvent" => Happened::Marked(ports::mark_of(e["label"]["name"].as_str()?)),
+                "LabeledEvent" => {
+                    Happened::Marked(queue::ticket::mark_of(e["label"]["name"].as_str()?))
+                }
                 "UnlabeledEvent" => {
-                    Happened::Unmarked(ports::mark_of(e["label"]["name"].as_str()?))
+                    Happened::Unmarked(queue::ticket::mark_of(e["label"]["name"].as_str()?))
                 }
                 "ClosedEvent" => Happened::Closed {
                     reason: CloseReason::Done,
@@ -323,7 +369,7 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
             t = t.author(a);
         }
         for l in &labels {
-            t = t.mark(ports::mark_of(l));
+            t = t.mark(queue::ticket::mark_of(l));
         }
         if let Some(m) = &milestone {
             t = t.target(m);
@@ -398,7 +444,7 @@ pub fn set_labels(world: &World, n: u64, labels: &[String]) {
             Vec::new()
         }
     };
-    let want: Vec<Mark> = labels.iter().map(|l| ports::mark_of(l)).collect();
+    let want: Vec<Mark> = labels.iter().map(|l| queue::ticket::mark_of(l)).collect();
     let mut w = site
         .ticket_writes(&Actor::Ours(Scope::Full), caller)
         .unwrap();
@@ -453,7 +499,7 @@ pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
     let mut board = site
         .board(
             &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_SYNC,
+            port_site::callers::WORKSHOP_SYNC,
         )
         .unwrap();
     issues
@@ -511,7 +557,7 @@ pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
     let mut board = site
         .board(
             &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_ACHIEVEMENTS,
+            port_site::callers::WORKSHOP_ACHIEVEMENTS,
         )
         .unwrap();
     issues

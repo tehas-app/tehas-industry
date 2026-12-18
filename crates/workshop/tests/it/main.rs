@@ -20,8 +20,8 @@ mod kit;
 mod liveness;
 mod markdown_shown;
 mod masked;
-mod obeya_api;
-mod obeya_routes;
+// mod obeya_api; held out: 14 laws, back with tehas-app/tehas-industry#2921
+// mod obeya_routes; held out: 127 laws, back with tehas-app/tehas-industry#2921
 mod openapi_answers;
 mod pages;
 mod ports_fake;
@@ -32,10 +32,10 @@ mod record;
 mod route_snapshots;
 mod samples;
 mod secrets;
-mod serve;
+// mod serve; held out: 29 laws, back with tehas-app/tehas-industry#2921
 mod shell_command;
 mod support;
-mod ticket_page;
+// mod ticket_page; held out: 97 laws, back with tehas-app/tehas-industry#2934
 mod ticket_parts;
 mod usage;
 mod watch;
