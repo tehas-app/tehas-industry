@@ -18,8 +18,10 @@
 //! with the certificate industry makes itself. With no `[gateway]` at
 //! all the unit runs the adapter listener alone, on the loopback address,
 //! and `--records` must name the records file. It mints as industry's
-//! App when `[adapter]` names it and the secrets hold its key; a key
-//! there that is not an App's stops the gateway with 78.
+//! App when `[adapter]` names it and the secrets hold its key under
+//! either spelling; a key there that is not an App's stops the gateway
+//! with 78, and a key missing under both lets it start, saying the
+//! missing key and refusing every token ask with that cause.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
@@ -230,6 +232,9 @@ async fn main() -> ExitCode {
         Some(a) => match tokio::net::TcpListener::bind(a.listen).await {
             Ok(l) => {
                 eprintln!("adapter listener: {} on {}", a.name, a.listen);
+                if let Some(missing) = a.key_missing {
+                    eprintln!("adapter listener: {}", missing.why);
+                }
                 Some((a, l))
             }
             Err(e) => {

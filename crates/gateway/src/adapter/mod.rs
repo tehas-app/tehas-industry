@@ -182,6 +182,8 @@ pub(crate) struct Setup {
     rows: Option<PathBuf>,
     app: Option<app::App>,
     client: Option<signin::Client>,
+    /// What token asks are refused with when `[github]` stands without its key.
+    key_missing: Option<Failure>,
     /// The reach the listener fences the forwarded classes by: the entry's,
     /// which the entry reader brings once the entry lands. None until then,
     /// in which case no request of the forwarded classes is served; the
@@ -235,6 +237,10 @@ impl Setup {
         };
         let app = app_of(settings.github, &secret)?;
         let client = client_of(settings.github, &secret)?;
+        let key_missing = match (settings.github, &app) {
+            (Some(_), None) => Some(MISSING_KEY),
+            _ => None,
+        };
         let mut pins = Pins::new();
         let mut by_factory = BTreeMap::new();
         for f in settings.factories.values() {
@@ -260,6 +266,7 @@ impl Setup {
             rows: Some(PathBuf::from(tls::ROWS_PATH)),
             app,
             client,
+            key_missing,
             table: None,
         })
     }
@@ -297,19 +304,20 @@ impl Setup {
             supplier: Arc::new(supplier),
             minter: Arc::new(Minter::new(Arc::clone(&holder), api)),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
+            key_missing: self.key_missing,
             table: self.table,
         })
     }
 }
 
 /// Industry's App, `github` with its key in `secret`
-/// ([`settings::GITHUB_APP_KEY`]): None without either, an error for a key
-/// that is not an App's, said by the secret's name and never its value.
+/// (read under both spellings by [`settings::AppSecret::Key`]): None without
+/// either, an error for a key that is not an App's, said by its name alone.
 fn app_of(
     github: Option<settings::Github>,
     secret: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<app::App>, String> {
-    let key = secret(settings::GITHUB_APP_KEY).filter(|k| !k.trim().is_empty());
+    let key = settings::app_secret_of(settings::AppSecret::Key, &secret);
     match (github, key) {
         (Some(github), Some(b64)) => app::App::from(github.app_id, &b64)
             .map(Some)
@@ -320,17 +328,17 @@ fn app_of(
 
 /// The App's sign-in client, its id and its secret, from `secret`,
 /// industry's secrets, beside the App's key and read the same way
-/// ([`settings::GITHUB_CLIENT_ID`], [`settings::GITHUB_CLIENT_SECRET`]), when
-/// `[github]` names the App: None without `[github]` or without either; an
-/// error, said by the missing secret's name and never a value, with one and
-/// not the other.
+/// ([`settings::AppSecret::ClientId`], [`settings::AppSecret::ClientSecret`]),
+/// when `[github]` names the App:
+/// None without `[github]` or without either; an error, said by the
+/// missing secret's new name and never a value, with one and not the other.
 fn client_of(
     github: Option<settings::Github>,
     secret: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<signin::Client>, String> {
-    let read = |name: &str| secret(name).filter(|v| !v.trim().is_empty());
-    let id = read(settings::GITHUB_CLIENT_ID);
-    let client_secret = read(settings::GITHUB_CLIENT_SECRET);
+    let read = |which| settings::app_secret_of(which, &secret);
+    let id = read(settings::AppSecret::ClientId);
+    let client_secret = read(settings::AppSecret::ClientSecret);
     match (github, id, client_secret) {
         (None, ..) | (_, None, None) => Ok(None),
         (Some(_), Some(id), Some(client_secret)) => Ok(Some(signin::Client::new(
@@ -339,13 +347,13 @@ fn client_of(
         ))),
         (Some(_), None, Some(_)) => Err(format!(
             "{}: missing, beside {}",
-            settings::GITHUB_CLIENT_ID,
-            settings::GITHUB_CLIENT_SECRET
+            settings::ADAPTER_CLIENT_ID,
+            settings::ADAPTER_CLIENT_SECRET
         )),
         (Some(_), Some(_), None) => Err(format!(
             "{}: missing, beside {}",
-            settings::GITHUB_CLIENT_SECRET,
-            settings::GITHUB_CLIENT_ID
+            settings::ADAPTER_CLIENT_SECRET,
+            settings::ADAPTER_CLIENT_ID
         )),
     }
 }
@@ -374,6 +382,7 @@ pub(crate) struct Ready {
     supplier: Arc<Supplier>,
     minter: Arc<Minter>,
     signin: Arc<Exchanger>,
+    pub(crate) key_missing: Option<Failure>,
     table: Option<Arc<ReachTable>>,
 }
 
@@ -425,6 +434,7 @@ async fn serve_with(
             minter: Arc::clone(&ready.minter),
             signin: Arc::clone(&ready.signin),
             table: ready.table.clone(),
+            key_missing: ready.key_missing,
         };
         tokio::spawn(
             async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
@@ -440,6 +450,7 @@ struct Reach {
     minter: Arc<Minter>,
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
+    key_missing: Option<Failure>,
 }
 
 /// The listener's caps on open connections (#2487): the door, and the two
@@ -963,6 +974,12 @@ const NOT_SERVED: Failure = Failure::of(
     gate::NOT_SERVED,
     "not served: this route forwards nothing yet",
 );
+/// The cause when `[github]` names the App and its key is missing under both.
+const MISSING_KEY: Failure = Failure::of(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "missing-key",
+    "INDUSTRY_ADAPTER_APP_KEY is missing from industry's secrets: the gateway holds no App, so it mints nothing and every token ask stands still until the key is set",
+);
 /// A factory that acts as an App of its own: the listener holds no key of
 /// it, so it mints nothing for it and makes no sign-in for it.
 const OWN_APP: Failure = Failure::of(
@@ -1099,6 +1116,10 @@ fn answer<B>(
         )
     };
     let refuse = |f: Failure| Answer::Done(f.response(), line(f.status.as_u16()));
+    let keyless = || match reach.key_missing {
+        Some(failure) => refuse(failure),
+        None => refuse(NOT_SERVED),
+    };
     match &p.route {
         Route::Origin {
             version,
@@ -1193,7 +1214,7 @@ fn answer<B>(
                         refuse(REPOSITORY)
                     }
                 }
-                (Class::Adapter, ..) => refuse(NOT_SERVED),
+                (Class::Adapter, ..) => keyless(),
             }
         }
         Route::Core(version, core)
@@ -1206,11 +1227,12 @@ fn answer<B>(
             Some(permissions) if reach.minter.mints() => {
                 Answer::Work(Work::Cycle(permissions.clone(), p.deadline), line(0))
             }
-            _ => refuse(NOT_SERVED),
+            _ => keyless(),
         },
         Route::Core(Version::Two, Core::MintScope(scope)) if reach.minter.mints() => {
             Answer::Work(Work::Mint(scope.clone(), p.deadline), line(0))
         }
+        Route::Core(Version::Two, Core::MintScope(..)) => keyless(),
         Route::Core(version, Core::Signin) => {
             Answer::Work(Work::Signin(*version, p.deadline), line(0))
         }
