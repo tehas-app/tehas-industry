@@ -1070,11 +1070,7 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
     // A row names its origin by the entry's id; the request carries the
     // host. The entry's list of origins is the one place the two are
     // matched, and a host it does not name stands on no row.
-    let Some(id) = reach
-        .entry_origins
-        .as_ref()
-        .and_then(|o| o.get(ask.host))
-    else {
+    let Some(id) = reach.entry_origins.as_ref().and_then(|o| o.get(ask.host)) else {
         return false;
     };
     let asked = Asked {

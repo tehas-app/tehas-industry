@@ -169,7 +169,10 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         ids.push(origin.id.as_str());
         let host = origin.host.to_lowercase();
         if hosts.contains(&host) {
-            return Err(format!("{name}: two origins carry the host {}", origin.host));
+            return Err(format!(
+                "{name}: two origins carry the host {}",
+                origin.host
+            ));
         }
         hosts.push(host);
         origins.push(Origin {
@@ -329,10 +332,10 @@ mod tests {
     const PLUGIN_1: &str = "tehas:plugin@1.0.0";
     /// The component hash a fixture pin and its adapter entry share.
     const HASH: &str = "1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74";
-    /// A reach that keeps its own laws: one root, one named repository.
+    /// A reach that keeps its own laws: one root of made up depot words.
     const REACH: &str = concat!(
         r#"{"roots":[{"origin":"api","#,
-        r#""path":"/repos/{owner}/{repo}","#,
+        r#""path":"/v9/yards/{owner}/sheds/{repo}","#,
         r#""barred":["repos","networks"]}]}"#,
     );
 
@@ -485,8 +488,9 @@ mod tests {
     /// no default.
     #[test]
     fn an_entry_without_its_label_is_held() {
-        let fields =
-            format!(r#""docs":"https://docs.test/adapter","reach":{REACH},"tests":"passed","state":"vetted""#);
+        let fields = format!(
+            r#""docs":"https://docs.test/adapter","reach":{REACH},"tests":"passed","state":"vetted""#
+        );
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");

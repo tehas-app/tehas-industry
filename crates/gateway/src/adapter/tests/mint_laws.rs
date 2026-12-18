@@ -2343,8 +2343,74 @@ async fn the_version_two_signin_takes_its_own_form_alone() {
 // The vetted entry as the product ships it: the reader's table and its
 // origins, which the listener's Setup now reads at start (tehas-app/tehas-industry#3094).
 
+/// The entry the product ships, read whole as its listener reads it.
+fn shipped() -> port_site::entry::Adapter {
+    port_site::entry::adapter(
+        port_site::entry::SHIPPED_LIST,
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+    .expect("the shipped entry reads")
+}
+
 /// The api host of the shipped entry: the rows' origin `api`, by host.
-const SHIPPED_API: &str = "api.github.com";
+fn shipped_api() -> String {
+    shipped()
+        .origins
+        .iter()
+        .find(|o| o.id == "api")
+        .expect("the api origin the rows name")
+        .host
+        .clone()
+}
+
+/// The shipped root filled for the instance acme/web: the own project.
+fn own_project() -> String {
+    shipped()
+        .reach
+        .roots
+        .first()
+        .expect("the shipped root")
+        .path
+        .replace("{owner}", "acme")
+        .replace("{repo}", "web")
+        .replace("{name}", "web")
+}
+
+/// The first word the shipped root bars: the word a folder may bear.
+fn shipped_barred_word() -> String {
+    shipped()
+        .reach
+        .roots
+        .first()
+        .and_then(|r| r.barred.first())
+        .cloned()
+        .expect("the shipped root bars a word")
+}
+
+/// The path of the shipped row that answers the contract port `port`.
+fn shipped_row_path(port: &str) -> String {
+    shipped()
+        .reach
+        .exact
+        .iter()
+        .find(|r| r.methods.iter().any(|m| m == port))
+        .unwrap_or_else(|| panic!("no shipped row answers the port {port}"))
+        .path
+        .clone()
+}
+
+/// The path of the shipped row whose path ends in `tail`.
+fn shipped_path_ending_in(tail: &str) -> String {
+    shipped()
+        .reach
+        .exact
+        .iter()
+        .find(|r| r.path.ends_with(tail))
+        .unwrap_or_else(|| panic!("no shipped row path ends in {tail}"))
+        .path
+        .clone()
+}
 
 /// The shipped list with the entry's state written down to revoked.
 fn revoked_list() -> String {
@@ -2374,13 +2440,12 @@ async fn start_shipped(addr: SocketAddr) -> Running {
         Bound {
             factory: "acme-web".into(),
             repo: "acme/web".into(),
-            origins: BTreeMap::from([
-                (SHIPPED_API.to_owned(), true),
-                ("assets.githubusercontent.com".to_owned(), false),
-                ("objects.githubusercontent.com".to_owned(), false),
-                ("github.com".to_owned(), false),
-                (ELSEWHERE.to_owned(), false),
-            ]),
+            origins: vetted
+                .origins
+                .iter()
+                .map(|o| (o.host.clone(), o.credential))
+                .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
+                .collect(),
             own_app: false,
             row: false,
         },
@@ -2401,8 +2466,15 @@ async fn start_shipped(addr: SocketAddr) -> Running {
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
     let holder = Arc::new(Holder::new(Some(app()), None));
-    ready.minter = Arc::new(Minter::new(Arc::clone(&holder), SHIPPED_API));
-    ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, SHIPPED_API));
+    let api = vetted
+        .origins
+        .iter()
+        .find(|o| o.id == "api")
+        .expect("the api origin the rows name")
+        .host
+        .clone();
+    ready.minter = Arc::new(Minter::new(Arc::clone(&holder), &api));
+    ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, &api));
     let records = ready.records.clone();
     let live = Arc::clone(&ready.live);
     let folder = dir.path().to_path_buf();
@@ -2425,11 +2497,12 @@ async fn start_shipped(addr: SocketAddr) -> Running {
 async fn a_version_two_read_of_a_factory_walks_the_shipped_entry_to_the_wire() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(
-        &run,
-        &adapter_v2("api.github.com/users/octocat", "read", FAR),
-    )
-    .await;
+    let api = shipped_api();
+    let target = format!(
+        "{api}{}",
+        shipped_row_path("identity.account_by_login").replace("{who}", "octocat")
+    );
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let out = forwarded(&sup);
     assert_eq!(out.len(), 1, "one request left for the wire");
@@ -2438,7 +2511,7 @@ async fn a_version_two_read_of_a_factory_walks_the_shipped_entry_to_the_wire() {
         Some(format!("Bearer {MINTED}1").as_bytes()),
         "the minted token of that factory, and nothing of its own"
     );
-    assert_eq!(out[0].header("host"), Some(SHIPPED_API.as_bytes()));
+    assert_eq!(out[0].header("host"), Some(api.as_bytes()));
 }
 
 /// The shipped entry reaches users, not issues: a path no row of it names
@@ -2447,11 +2520,8 @@ async fn a_version_two_read_of_a_factory_walks_the_shipped_entry_to_the_wire() {
 async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(
-        &run,
-        &adapter_v2("api.github.com/repos/acme/web/issues", "read", FAR),
-    )
-    .await;
+    let target = format!("{}{}/issues", shipped_api(), own_project());
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
@@ -2465,11 +2535,13 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
 async fn a_folder_of_the_own_project_walks_the_shipped_root_to_the_wire() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(
-        &run,
-        &adapter_v2("api.github.com/repos/acme/web/contents/src/repos/x", "read", FAR),
-    )
-    .await;
+    let api = shipped_api();
+    let target = format!(
+        "{api}{}/contents/src/{}/x",
+        own_project(),
+        shipped_barred_word()
+    );
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let out = forwarded(&sup);
     assert_eq!(out.len(), 1, "one request left for the wire");
@@ -2478,7 +2550,7 @@ async fn a_folder_of_the_own_project_walks_the_shipped_root_to_the_wire() {
         Some(format!("Bearer {MINTED}1").as_bytes()),
         "the minted token of that factory, and nothing of its own"
     );
-    assert_eq!(out[0].header("host"), Some(SHIPPED_API.as_bytes()));
+    assert_eq!(out[0].header("host"), Some(api.as_bytes()));
 }
 
 /// A row is filled on the factory's one repository: the same path under
@@ -2503,11 +2575,12 @@ async fn a_project_of_another_factory_is_not_a_row_and_leaves_nothing() {
 async fn a_credential_row_of_the_shipped_entry_stays_closed_to_a_factory() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(
-        &run,
-        &adapter_v2("api.github.com/app/installations", "read", FAR),
-    )
-    .await;
+    let target = format!(
+        "{}{}",
+        shipped_api(),
+        shipped_path_ending_in("/installations")
+    );
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
 }
