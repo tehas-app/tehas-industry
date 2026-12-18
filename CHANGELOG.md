@@ -4,6 +4,28 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.9 (2026-12-18)
+
+The ninth alpha of the 2.2 line brings its new public names. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The table `[github]` in `industry.toml` and `factory.toml` is now `[adapter]`, and the five `INDUSTRY_GITHUB_` secrets of the App and of signing in are now `INDUSTRY_ADAPTER_` secrets (tehas-app/tehas-industry#2908)
+- Every old name is still read until 2.3. Where both names stand, the new one wins. The program names each old one once, with the name that replaced it, and never shows a value (tehas-app/tehas-industry#2909)
+- A new host is asked for the new names alone. An edit of industry.toml keeps the table name the file has, and the upgrade renames nothing. Setting or removing the App of a factory writes factory.toml under the new name (tehas-app/tehas-industry#2908, tehas-app/tehas-industry#2909)
+- `api/surface-2.2.txt` lists the public names of 2.2 (tehas-app/tehas-industry#2910)
+
+### Adopter action
+
+- Nothing has to change now. Rename `[github]` to `[adapter]` and the five secrets when it suits you, before 2.3.
+- Upgrade a test host only, and name the version: `sudo industry upgrade --version v2.2.0-alpha.9`, since `latest` never points at a pre-release.
+
+### Known in this alpha
+
+- Creating, installing and upgrading a factory stop at the App key.
+- Signing in and every other credential call wait for the credential port work.
+- The App touch de-duplication by login has stopped.
+
 ## v2.2.0-alpha.8 (2026-12-18)
 
 The eighth alpha of the 2.2 line, and the first with packages since v2.2.0-alpha.4: the fifth, the sixth and the seventh published none, so it carries their changes too. The release now packs the adapter's pinned files and nothing else of the factory package beside them. For test hosts only: interfaces may still change between alphas. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.8`), since `latest` never points at a pre-release.
