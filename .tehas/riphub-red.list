@@ -66,9 +66,6 @@ crates/workshop obeya_routes::what_github_said_of_a_reader_is_kept_a_while
 crates/workshop obeya_routes::withdraw_is_the_person_acts_with_obeyas_access
 crates/workshop obeya_routes::work_under_way_and_its_epic_move_to_another_release
 
-# The same cut: route_snapshots, 1 red.
-crates/workshop route_snapshots::every_route_answers_as_recorded
-
 # The same cut: ticket_page, 19 red.
 crates/workshop ticket_page::a_close_cut_after_its_note_is_finished_by_the_next_close
 crates/workshop ticket_page::a_decision_by_anyone_shows_in_every_chat
