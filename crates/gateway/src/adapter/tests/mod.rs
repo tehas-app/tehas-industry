@@ -120,6 +120,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         rows: Some(dir.path().join("rows.json")),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
@@ -479,6 +480,7 @@ async fn early_data_is_never_taken() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     }
     .ready(&dir.path().join("records.jsonl"))
@@ -1077,6 +1079,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     }
     .ready(&dir.path().join("records.jsonl"))
@@ -1457,6 +1460,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
@@ -2888,7 +2892,10 @@ fn asked_secret<'a>(
 ) -> impl Fn(&str) -> Option<String> + 'a {
     move |name| {
         asked.borrow_mut().push(name.to_owned());
-        holds.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
+        holds
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_string())
     }
 }
 
@@ -2923,7 +2930,8 @@ fn the_gateway_starts_with_the_app_secrets_under_the_new_names_alone() {
     let client = setup.client.expect("the sign-in client too");
     assert_eq!(client.id(), "Iv1.new");
     assert_eq!(
-        *asked.borrow(), BOTH_NAMES,
+        *asked.borrow(),
+        BOTH_NAMES,
         "the new spelling of each name first"
     );
 }
@@ -2951,7 +2959,8 @@ fn the_gateway_starts_with_the_app_secrets_under_the_old_names_alone() {
     let client = setup.client.expect("the sign-in client too");
     assert_eq!(client.id(), "Iv1.old");
     assert_eq!(
-        *asked.borrow(), BOTH_NAMES,
+        *asked.borrow(),
+        BOTH_NAMES,
         "each name was asked new before old"
     );
 }
@@ -2989,11 +2998,7 @@ fn a_keyless_start_stands_and_says_the_missing_key() {
     let line = setup
         .key_missing
         .expect("the start carries the missing key's line");
-    assert!(
-        line.why.contains(settings::ADAPTER_APP_KEY),
-        "{}",
-        line.why
-    );
+    assert!(line.why.contains(settings::ADAPTER_APP_KEY), "{}", line.why);
     assert!(
         line.why.contains("mint"),
         "what stands still without the key: {}",
@@ -3021,7 +3026,10 @@ async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
         .uri("/v1/mint/cycle")
         .header("tehas-request-id", "r-k")
         .header("tehas-deadline", "2999-01-01T00:00:00Z")
-        .header("tehas-permissions", "contents:write pull_requests:write issues:read")
+        .header(
+            "tehas-permissions",
+            "contents:write pull_requests:write issues:read",
+        )
         .body(())
         .unwrap();
     let now: DateTime<Utc> = "2026-12-18T12:00:00Z".parse().unwrap();
@@ -3335,6 +3343,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         rows: Some(file),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
@@ -3368,6 +3377,7 @@ fn a_pin_in_two_places_is_refused_at_start() {
         rows: Some(rows),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     // The row claims the pin the settings gave to acme-web.

@@ -1336,20 +1336,27 @@ pub(crate) fn secret_notice(which: AppSecret) -> bool {
     true
 }
 
-/// The value of an App secret from the secrets text: the new name's when it
-/// is set, else the old one's. A value of spaces only is unset, as the load
-/// has always read it.
-pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
+/// The value of an App secret read through `secret`, a reader closure over
+/// a name: the new spelling's when it is set, else the old one's, a value
+/// of spaces only being unset. Both names are read, the new first; when
+/// the old spelling answers, the run says the carry's notice once per name.
+pub fn app_secret_of(which: AppSecret, secret: impl Fn(&str) -> Option<String>) -> Option<String> {
     let [new, old] = which.names();
-    let filled = |n: &str| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty());
-    if let Some(v) = filled(new) {
-        return Some(v);
+    let filled = |n: &str| secret(n).filter(|v| !v.trim().is_empty());
+    let (got_new, got_old) = (filled(new), filled(old));
+    if got_new.is_some() {
+        return got_new;
     }
-    let v = filled(old)?;
+    let v = got_old?;
     // The old spelling answered: the run says the carry's notice for it,
     // once per name, naming the variable and never its value.
     secret_notice(which);
     Some(v)
+}
+
+/// The value of an App secret from the secrets text, through [`app_secret_of`].
+pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
+    app_secret_of(which, |n| envfile::value_of(secrets, n))
 }
 
 /// The value of an App secret kept as its own file under `dir`: the file of
