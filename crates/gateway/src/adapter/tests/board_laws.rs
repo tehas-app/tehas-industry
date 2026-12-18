@@ -12,6 +12,10 @@
 //! there, and so is every law of this file — and nothing of a refused
 //! body is written anywhere or sent.
 
+use super::mint_laws::{
+    Goes, MINTED, forwarded, github, request_v2, seen_bytes, shipped_api, shipped_persisted,
+    start_shipped, start_shipped_with, written,
+};
 use super::*;
 
 /// The released Repository query, byte for byte as the release composes
@@ -96,7 +100,8 @@ async fn a_released_query_walks_the_persisted_address_to_the_wire() {
         "the minted token of that factory, and nothing of its own"
     );
     assert_eq!(out[0].header("host"), Some(shipped_api().as_bytes()));
-    let (seen, _) = lines(&run.records, 1).await;
+    let lines = lines(&run.records, 1).await;
+    let (seen, _) = &lines[0];
     assert_eq!(seen.status, 200, "the line of the request that left");
     assert_eq!(seen.class.as_deref(), Some("adapter"));
     assert_eq!(
