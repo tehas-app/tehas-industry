@@ -131,10 +131,13 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     }
     let mut origins = Vec::with_capacity(entry.origins.len());
     for origin in &entry.origins {
-        let host_ok =
-            !origin.host.is_empty() && !origin.host.chars().any(|b| "/:@?# ".contains(b));
+        let host_ok = !origin.host.is_empty() && !origin.host.chars().any(|b| "/:@?# ".contains(b));
         let id_ok = !origin.id.is_empty()
-            && origin.id.chars().next().is_some_and(|b| b.is_ascii_lowercase())
+            && origin
+                .id
+                .chars()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase())
             && origin
                 .id
                 .chars()
@@ -152,9 +155,9 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         .reach
         .clone()
         .ok_or_else(|| format!("{name}: the entry holds no reach to fence it"))?;
-    reach.check().map_err(|why| {
-        format!("{name}: the entry's reach is refused: {why}")
-    })?;
+    reach
+        .check()
+        .map_err(|why| format!("{name}: the entry's reach is refused: {why}"))?;
     Ok(Adapter {
         name: name.to_owned(),
         label: entry.label.clone(),
@@ -185,7 +188,9 @@ fn world_name(world: &str) -> Result<String, String> {
         .and_then(|rest| rest.strip_suffix(';'))
         .ok_or_else(|| "the vendored world's package line is malformed".to_owned())?;
     if !body.starts_with("tehas:adapter@") || body.len() == "tehas:adapter@".len() {
-        return Err(format!("the vendored world is {body}, not an adapter world"));
+        return Err(format!(
+            "the vendored world is {body}, not an adapter world"
+        ));
     }
     Ok(body.to_owned())
 }
@@ -232,7 +237,10 @@ fn pin_component(pin: &str) -> Result<String, String> {
 
 /// `hash` as a pin writes one: 64 lower case hex digits.
 fn is_hash(hash: &str, what: &str) -> Result<(), String> {
-    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    if hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         Ok(())
     } else {
@@ -277,7 +285,7 @@ struct EntryOrigin {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter, DefaultList, SHIPPED_LIST};
+    use super::{DefaultList, SHIPPED_LIST, adapter};
 
     /// The world a fixture list speaks, as its vendored WIT would.
     const WORLD: &str = "package tehas:adapter@3.0.0;\n";
@@ -330,26 +338,22 @@ mod tests {
     /// An entry of `policy` with `hash` as its component and `fields`
     /// added whole: laws add or drop the label, docs and reach here.
     fn entry(plugin: &str, policy: &str, hash: &str, fields: &str) -> String {
-        format!(
-            r#"{{"plugin":"{plugin}","list_serial":1,"entry":{{"#,
-        ) + &format!(
-            r#""policy":"{policy}","#,
-        ) + &format!(
-            r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,
-        ) + &format!(
-            r#""origins":[{{"id":"api","host":"api.test","credential":true}}]"#,
-        ) + &if fields.is_empty() {
-            String::new()
-        } else {
-            format!(",{fields}")
-        } + r#"}}"#
+        format!(r#"{{"plugin":"{plugin}","list_serial":1,"entry":{{"#,)
+            + &format!(r#""policy":"{policy}","#,)
+            + &format!(r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,)
+            + &format!(r#""origins":[{{"id":"api","host":"api.test","credential":true}}]"#,)
+            + &if fields.is_empty() {
+                String::new()
+            } else {
+                format!(",{fields}")
+            }
+            + r#"}}"#
     }
 
     /// The fields a complete adapter entry holds.
     fn full() -> String {
-        format!(
-            r#""label":"the fixture","docs":"https://docs.test/adapter","#,
-        ) + &format!(r#""reach":{REACH}"#)
+        format!(r#""label":"the fixture","docs":"https://docs.test/adapter","#,)
+            + &format!(r#""reach":{REACH}"#)
     }
 
     /// One entry, of the world the vendored WIT speaks and of the pin's
@@ -425,8 +429,7 @@ mod tests {
     /// no default.
     #[test]
     fn an_entry_without_its_label_is_held() {
-        let fields =
-            format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
+        let fields = format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
         let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");
@@ -447,9 +450,8 @@ mod tests {
     #[test]
     fn a_reach_that_breaks_its_own_laws_is_held() {
         let broken = r#"{"roots":[]}"#;
-        let fields = format!(
-            r#""label":"the fixture","docs":"https://docs.test/adapter","#,
-        ) + &format!(r#""reach":{broken}"#);
+        let fields = format!(r#""label":"the fixture","docs":"https://docs.test/adapter","#,)
+            + &format!(r#""reach":{broken}"#);
         let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("a bare reach is held");
         assert!(why.contains("roots"), "{why}");
@@ -471,9 +473,8 @@ mod tests {
     /// links what it is given, so a stranger's shape is held.
     #[test]
     fn a_docs_line_that_is_no_https_address_is_held() {
-        let fields = format!(
-            r#""label":"the fixture","docs":"http://docs.test/adapter","#,
-        ) + &format!(r#""reach":{REACH}"#);
+        let fields = format!(r#""label":"the fixture","docs":"http://docs.test/adapter","#,)
+            + &format!(r#""reach":{REACH}"#);
         let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("plain http is held");
         assert!(why.contains("no https address"), "{why}");
@@ -483,8 +484,7 @@ mod tests {
     /// the reader breaks on the list, never on its shape.
     #[test]
     fn the_shipped_list_reads() {
-        let read: DefaultList =
-            serde_json::from_str(SHIPPED_LIST).expect("the shipped list reads");
+        let read: DefaultList = serde_json::from_str(SHIPPED_LIST).expect("the shipped list reads");
         assert_eq!(read.api, 1);
         assert!(!read.entries.is_empty());
     }

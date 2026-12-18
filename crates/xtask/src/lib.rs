@@ -1505,19 +1505,14 @@ mod tests {
     /// test run, not a pin step refusing the folder.
     #[test]
     fn the_build_outputs_are_the_files_the_vendored_recipe_names() {
-        let text = std::fs::read_to_string(
-            root().join(VENDOR).join("console/adapter-api/build.rs"),
-        )
-        .expect("the vendored recipe reads");
+        let text =
+            std::fs::read_to_string(root().join(VENDOR).join("console/adapter-api/build.rs"))
+                .expect("the vendored recipe reads");
         let at = text
             .find("const WIT: [&str;")
             .expect("the recipe names its wit files");
         let end = at + text[at..].find("];").expect("the wit list ends");
-        let asked: Vec<&str> = text[at..end]
-            .split('"')
-            .skip(1)
-            .step_by(2)
-            .collect();
+        let asked: Vec<&str> = text[at..end].split('"').skip(1).step_by(2).collect();
         let written: Vec<&str> = ADAPTER_BUILD_OUTPUTS
             .iter()
             .map(|p| {
