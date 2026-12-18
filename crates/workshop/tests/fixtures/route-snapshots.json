@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=2949>"
+  "body": "<html title=Millwright chat len=2945>"
  },
  {
   "name": "chat api factories",
@@ -70,7 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3627>"
+  "body": "<html title=#1 · acme-web len=3623>"
  },
  {
   "name": "chat api ticket",
@@ -603,7 +603,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=14795>"
+  "body": "<html title=example.org len=14791>"
  },
  {
   "name": "usage.json",
@@ -664,7 +664,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web tokens len=9324>"
+  "body": "<html title=acme-web tokens len=9320>"
  },
  {
   "name": "factory page gate",
@@ -691,7 +691,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1638>"
+  "body": "<html title=Sign in · tehas industry len=1634>"
  },
  {
   "name": "shell ticket page",
@@ -718,7 +718,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3492>"
+  "body": "<html title=#1 · acme-web len=3488>"
  },
  {
   "name": "shell ticket page gate",
@@ -745,7 +745,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1640>"
+  "body": "<html title=Sign in · tehas industry len=1636>"
  },
  {
   "name": "shell ticket page letters",
@@ -867,7 +867,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1640>"
+  "body": "<html title=Sign in · tehas industry len=1636>"
  },
  {
   "name": "landing usage.json gate",
@@ -932,7 +932,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1651>"
+  "body": "<html title=Sign in · tehas industry len=1647>"
  },
  {
   "name": "factory milestones.json gate",
@@ -1016,7 +1016,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1630>"
+  "body": "<html title=Sign in · tehas industry len=1626>"
  },
  {
   "name": "factory milestones page",
@@ -1043,7 +1043,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=2553>"
+  "body": "<html title=acme-web milestones len=2549>"
  },
  {
   "name": "factory milestones.json",
@@ -1449,7 +1449,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1052>"
+  "body": "<html title=Sign in · tehas industry len=1048>"
  },
  {
   "name": "landing pass bad state",
@@ -1552,7 +1552,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1078>"
+  "body": "<html title=Sign in · tehas industry len=1074>"
  },
  {
   "name": "landing take",
@@ -1579,7 +1579,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1631>"
+  "body": "<html title=Sign in · tehas industry len=1627>"
  },
  {
   "name": "landing take signed in",
@@ -1698,7 +1698,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1633>"
+  "body": "<html title=Sign in · tehas industry len=1629>"
  },
  {
   "name": "obeya no key",
@@ -2028,7 +2028,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1627>"
+  "body": "<html title=Sign in · tehas industry len=1623>"
  },
  {
   "name": "chat auth slash",
@@ -2109,7 +2109,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1624>"
+  "body": "<html title=Sign in · tehas industry len=1620>"
  },
  {
   "name": "landing signin get",
@@ -3167,7 +3167,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#42 · acme-web len=3623>"
+  "body": "<html title=#42 · acme-web len=3619>"
  },
  {
   "name": "host ticket css",
