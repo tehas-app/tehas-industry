@@ -438,6 +438,9 @@ async fn a_refused_board_body_leaves_no_record_and_reaches_nothing() {
         kept[0].0.status, 200,
         "the record line of the good query stands"
     );
+    // The good query legitimately minted and sent: what the fake holds
+    // now is the floor, and the refusal below may add nothing to it.
+    let seen_by_the_good_query = sup.got.lock().unwrap().len();
     let body = r#"[{"marker":"s3cr3t-board-marker-4f7a","query":"x"}]"#;
     let got = send_a(&run, &board_post(&persisted_target(), body)).await;
     assert_eq!(status_of(&got), 403, "{got}");
@@ -452,9 +455,6 @@ async fn a_refused_board_body_leaves_no_record_and_reaches_nothing() {
         !seen_bytes(&sup).contains("s3cr3t-board-marker-4f7a"),
         "the wire never saw it"
     );
-    // The good query above legitimately minted and sent: the fake's list
-    // holds those. What the refusal adds is nothing.
-    let seen_by_the_good_query = sup.got.lock().unwrap().len();
     assert_eq!(
         sup.got.lock().unwrap().len(),
         seen_by_the_good_query,
