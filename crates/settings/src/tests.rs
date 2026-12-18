@@ -662,3 +662,19 @@ fn each_line_names_what_it_sets_only_as_a_command_of_assignments() {
     assert_eq!(names, want);
     assert_eq!(got.iter().map(|(l, _)| *l).collect::<String>(), text);
 }
+
+/// The run says a secret pair's notice once: the first read of the old
+/// spelling says the line, and every read after it says nothing more. The
+/// Installation pair stands free here: none of these checks read its
+/// secret, so this law holds its first read.
+#[test]
+fn a_secret_pair_notice_is_said_once_per_run() {
+    assert!(
+        secret_notice(AppSecret::Installation),
+        "the first read says it"
+    );
+    assert!(
+        !secret_notice(AppSecret::Installation),
+        "a read after it says nothing"
+    );
+}

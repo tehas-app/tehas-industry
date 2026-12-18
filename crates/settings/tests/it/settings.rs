@@ -7674,6 +7674,51 @@ fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     );
 }
 
+/// Each App secret pair has its one deprecation notice, in the carry
+/// module's words: it names the variable under its old spelling, the name
+/// it became, the release that reads it and the one that stops. The line
+/// holds no value a read could have met: a sentinel set under the old
+/// spelling answers the read and enters no pair's line.
+#[test]
+fn every_secret_pair_notices_with_both_spellings_and_no_value() {
+    let all = [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ];
+    for which in all {
+        let [new, old] = which.names();
+        let n = which.notice();
+        assert!(n.starts_with("variable"), "{n}");
+        assert!(
+            n.contains(&format!("`{old}`")),
+            "{n} names the old spelling"
+        );
+        assert!(n.contains(&format!("`{new}`")), "{n} names the new one");
+        assert!(n.contains(settings::carry::DEPRECATED_IN), "{n}");
+        assert!(n.contains(settings::carry::REMOVED_IN), "{n}");
+    }
+    // The line names the variable, never a value it holds.
+    let sentinel = "sentinel-value-no-notice-holds-it";
+    for which in all {
+        let [_, old] = which.names();
+        let secrets = format!("{old}={sentinel}\n");
+        assert_eq!(
+            settings::app_secret(&secrets, which).as_deref(),
+            Some(sentinel),
+            "the old spelling answers the read"
+        );
+        for other in all {
+            assert!(
+                !other.notice().contains(sentinel),
+                "a notice holds no value"
+            );
+        }
+    }
+}
+
 // --- The model of each role --------------------------------------------------
 
 const ROLE_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"coder"},{"id":"reviewer"}]}}}"#;

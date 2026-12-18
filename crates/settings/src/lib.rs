@@ -1300,6 +1300,40 @@ impl AppSecret {
         let (old, new) = APP_SECRET_PAIRS[i];
         [new, old]
     }
+
+    /// The one line the run says when a loader reads the pair's old
+    /// spelling: the carry module's notice when it carries the name, and
+    /// the carry's own words when it does not. The line names the
+    /// variable, the name it became, the release that reads it and the
+    /// one that stops, and never any value it holds.
+    pub fn notice(self) -> String {
+        let [new, old] = self.names();
+        carry::notice("variable", old).unwrap_or_else(|| {
+            format!(
+                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+    }
+}
+
+/// The old spellings whose notice this run has said: a loader that reads
+/// an old name says the carry's notice once, whatever the number of reads,
+/// so a person sees one notice per old name per run. True when this read
+/// said it. The line names the variable, never a value.
+pub(crate) fn secret_notice(which: AppSecret) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static SAID: LazyLock<Mutex<HashSet<&'static str>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let [_, old] = which.names();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.insert(old) {
+        return false;
+    }
+    eprintln!("{}", which.notice());
+    true
 }
 
 /// The value of an App secret from the secrets text: the new name's when it
@@ -1308,7 +1342,14 @@ impl AppSecret {
 pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
     let [new, old] = which.names();
     let filled = |n: &str| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty());
-    filled(new).or_else(|| filled(old))
+    if let Some(v) = filled(new) {
+        return Some(v);
+    }
+    let v = filled(old)?;
+    // The old spelling answered: the run says the carry's notice for it,
+    // once per name, naming the variable and never its value.
+    secret_notice(which);
+    Some(v)
 }
 
 /// The value of an App secret kept as its own file under `dir`: the file of
@@ -1323,6 +1364,11 @@ pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
     if dir.join(new).exists() {
         secrets::secret(&dir.join(new))
     } else {
+        // The old name's file stands alone: the run says the carry's
+        // notice for it, once per name, naming the variable.
+        if dir.join(old).exists() {
+            secret_notice(which);
+        }
         secrets::secret(&dir.join(old))
     }
 }
