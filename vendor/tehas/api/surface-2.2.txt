@@ -25,3 +25,12 @@ setting TEHAS_ADAPTER_RENEW_EVERY
 
 # The last poll gains the adapter figure beside gh; the gh figure holds those calls too.
 field api.poll.last.adapter
+
+# The named hosts of the release (tehas-app/tehas-factory#5087): the fields
+# of the file that names them, api/plugins-hosts, held to their schema by
+# console/tests/json_contract.rs.
+field plugins-hosts.api
+field plugins-hosts.git
+field plugins-hosts.git[].host
+field plugins-hosts.git[].file
+field plugins-signers.signers[].address

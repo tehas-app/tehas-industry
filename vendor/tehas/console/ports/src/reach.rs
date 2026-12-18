@@ -192,10 +192,14 @@ pub struct Root {
     pub origin: String,
     /// The path: whole segments, literals and `{owner}`, `{name}` or
     /// `{repo}`. The first segment is a literal, and the owner and the
-    /// repository are each named by a segment of their own.
+    /// repository are each named by a segment of their own. `{repo}`
+    /// stands beside `{owner}`, where it is the repository's name;
+    /// alone it can hold no slash, and the check refuses it.
     pub path: String,
-    /// Words no segment bound by this root may be: a word that would
-    /// make the path read as another shape.
+    /// Words that would make the path read as another shape. A bound
+    /// segment of a path standing on this root and its first segment
+    /// past the root may not be one, case folded; past the root of a
+    /// path that is not a root, no segment may equal one exactly.
     pub barred: Vec<String>,
 }
 
@@ -748,7 +752,13 @@ impl Reach {
             let names_repo = segs.contains(&"{repo}");
             if !(names_pair ^ names_repo) {
                 return Err(format!(
-                    "root {n} names the owner and the repository, or the repository alone, once: {}",
+                    "root {n} names the owner and the name, or the owner and the repository, once: {}",
+                    root.path
+                ));
+            }
+            if names_repo && !segs.contains(&"{owner}") {
+                return Err(format!(
+                    "root {n} names the repository with no owner beside it: {}",
                     root.path
                 ));
             }
@@ -954,29 +964,43 @@ impl Reach {
     /// nothing. A row is a fit for its class alone, and takes a key no
     /// row names not.
     pub fn filled<'a>(&'a self, repo: &str, class: Class, asked: &Asked<'_>) -> Vec<Fit<'a>> {
-        if asked.path.contains(';') {
+        if asked.path.contains(';') || !wire_free(asked.path) {
             return Vec::new();
         }
         let Some(raw) = percent(asked.path) else {
             return Vec::new();
         };
-        if raw.contains('%') || raw.contains(';') {
+        if !decoded_free(&raw) {
             return Vec::new();
         }
         let Some(path) = dots(&raw) else {
             return Vec::new();
         };
+        // The query is told apart at its ampersands first: each key is
+        // decoded and judged, and each value too, keeping its
+        // semicolon as data, so an escape can never forge a key out of
+        // a value.
         let raw_query = asked.query.unwrap_or("");
         if raw_query.contains(';') {
             return Vec::new();
         }
-        let Some(raw_query) = percent(raw_query) else {
-            return Vec::new();
-        };
-        if raw_query.contains('%') || raw_query.contains(';') {
-            return Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        for pair in raw_query.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if !wire_free(k) || !wire_free(v) {
+                return Vec::new();
+            }
+            let (Some(k), Some(v)) = (percent(k), percent(v)) else {
+                return Vec::new();
+            };
+            if !value_free(&v) {
+                return Vec::new();
+            }
+            if !decoded_free(&k) {
+                return Vec::new();
+            }
+            keys.push(k);
         }
-        let keys: Vec<String> = query_keys(Some(raw_query.as_str()));
         let mut out = Vec::new();
         for row in &self.exact {
             if row.origin != asked.origin
@@ -999,12 +1023,34 @@ impl Reach {
         {
             out.push(Fit::Persisted);
         }
-        for root in &self.roots {
-            if root.origin != asked.origin || !root_fills(root, &path, repo) {
-                continue;
+        // A path stands on a root whole: an empty or dot segment, or a
+        // slash an escape let in, keeps it off the root though, and the
+        // root is judged in the decoded form, taken at its word. Rows
+        // and the document keep the path as its dots speak. The root
+        // reads no method, and that is the rule: the root says WHERE a
+        // request may go and the token says WHAT it may do. A factory
+        // must comment, label and open its pull requests, and its token
+        // is made for its one repository, its list fixed and no
+        // administration in it, so a write under the root is the tokens
+        // own to carry, never a wider door opened by the root.
+        let rootable = {
+            let body = raw.strip_prefix('/').unwrap_or(&raw);
+            let mut segs: Vec<&str> = body.split('/').collect();
+            if segs.last() == Some(&"") {
+                segs.pop();
             }
-            if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
-                out.push(Fit::Root);
+            segs.iter()
+                .all(|s| !s.is_empty() && *s != "." && *s != "..")
+                && raw.matches('/').count() == asked.path.matches('/').count()
+        };
+        if rootable {
+            for root in &self.roots {
+                if root.origin != asked.origin || !root_fills(root, &raw, repo) {
+                    continue;
+                }
+                if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
+                    out.push(Fit::Root);
+                }
             }
         }
         out
@@ -1037,9 +1083,12 @@ impl Reach {
             .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
             .filter(|p| !p.is_empty())
             .collect();
+        // The key rule reads the owner with the repository as it reads
+        // the owner with the name: beside the owner, the repository
+        // segment is the name, so a name key is the label's on either.
         let names_both = {
             let segs = segments(&root.path);
-            segs.contains(&"{owner}") && segs.contains(&"{name}")
+            segs.contains(&"{owner}") && (segs.contains(&"{name}") || segs.contains(&"{repo}"))
         };
         LOCATORS
             .iter()
@@ -1094,6 +1143,12 @@ impl Reach {
             }
         }
         let segs = segments(&row.path);
+        if segs.contains(&"{repo}") && !segs.contains(&"{owner}") {
+            return Err(format!(
+                "{at} names the repository with no owner beside it: {}",
+                row.path
+            ));
+        }
         for s in &segs {
             if s.contains('%') {
                 return Err(format!("{at} escapes inside its path: {s}"));
@@ -1345,6 +1400,9 @@ impl Reach {
             if path.is_empty() || path.len() > 4 {
                 return Err(format!("{at} takes {word} by no path of one to four"));
             }
+            if matches!(path.first(), Some(Member::Zero(_))) {
+                return Err(format!("{at} takes {word} with a 0 that opens no member"));
+            }
             for s in path {
                 match s {
                     Member::Word(w) => {
@@ -1353,7 +1411,7 @@ impl Reach {
                         }
                     }
                     Member::Zero(z) => {
-                        if *z != 0 || path.len() != 1 {
+                        if *z != 0 {
                             return Err(format!(
                                 "{at} takes {word} with a 0 that is no single element"
                             ));
@@ -1732,6 +1790,15 @@ fn row_matches(row_path: &str, path: &str) -> bool {
     bound_by(&segments(row_path), &segments(path)).is_some()
 }
 
+/// Whether a real path is a row's, through the one fit the reach keeps
+/// for a path against a template and no second matcher: what the
+/// braces name is judged by the reader that holds the instance and the
+/// call, never here, and the direct wire asks this alone
+/// (tehas-app/tehas-factory#5515).
+pub fn row_holds_path(row_path: &str, path: &str) -> bool {
+    row_matches(row_path, path)
+}
+
 /// Whether an instance variable of the row is filled by the instance's
 /// repository, segment by segment.
 fn row_fills(row: &Exact, path: &str, repo: &str) -> bool {
@@ -1758,7 +1825,12 @@ fn row_fills(row: &Exact, path: &str, repo: &str) -> bool {
 /// for on the repository `repo`.
 fn fills_from(name: &str, g: &str, repo: &str) -> bool {
     match name {
-        "repo" => g.eq_ignore_ascii_case(repo),
+        // `{repo}` stands beside `{owner}` and is the repository's
+        // name; `{repo}` alone can hold no slash, and the check of an
+        // entry refuses it in a root and in a row.
+        "repo" => repo
+            .split_once('/')
+            .is_some_and(|(_, n)| g.eq_ignore_ascii_case(n)),
         "owner" => repo
             .split_once('/')
             .is_some_and(|(o, _)| g.eq_ignore_ascii_case(o)),
@@ -1769,31 +1841,29 @@ fn fills_from(name: &str, g: &str, repo: &str) -> bool {
     }
 }
 
-/// Whether the path is this root's, on the instance's repository: the
-/// same segments, none of the bound ones a barred word or the root's
-/// own first literal, and the owner and the name the instance's.
+/// Whether the path is this root's, on the instance's repository: its
+/// first segments are the root's, filled by the instance's own owner
+/// and name, and neither the root's first literal nor a barred word
+/// stands where a word could open another shape: on a bound segment,
+/// or on the first segment past the root. Deeper they are plain words:
+/// a folder may be called repos or networks, and the token reaches the
+/// one repository anyhow. Dots, empty segments and an encoded slash
+/// stand on nothing at any depth, as ever.
 fn root_fills(root: &Root, path: &str, repo: &str) -> bool {
     let template = segments(&root.path);
-    let bound = match bound_by(&template, &segments(path)) {
-        Some(b) => b,
-        None => return false,
-    };
-    if bound
-        .iter()
-        .any(|b| root.barred.iter().any(|w| w.eq_ignore_ascii_case(b)) || b == template[0])
-    {
+    let given = segments(path);
+    if given.len() < template.len() {
         return false;
     }
-    template
-        .iter()
-        .filter(|t| t.starts_with('{'))
-        .zip(bound)
-        .all(
-            |(t, g)| match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-                Some(name) => fills_from(name, &g, repo),
-                None => true,
-            },
-        )
+    let held = |s: &str| {
+        root.barred.iter().any(|w| w.eq_ignore_ascii_case(s)) || s.eq_ignore_ascii_case(template[0])
+    };
+    template.iter().zip(&given).all(|(t, g)| {
+        match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+            Some(name) => !held(g) && fills_from(name, g, repo),
+            None => t == g,
+        }
+    }) && !given.get(template.len()).is_some_and(|s| held(s))
 }
 
 /// Whether a path that is not a root keeps clear of the roots: past a
@@ -1826,16 +1896,6 @@ fn segments(path: &str) -> Vec<&str> {
     path.split('/').filter(|s| !s.is_empty()).collect()
 }
 
-/// The query's keys, each before its `=`, in order.
-fn query_keys(query: Option<&str>) -> Vec<String> {
-    query
-        .unwrap_or("")
-        .split('&')
-        .filter(|k| !k.is_empty())
-        .map(|k| k.split('=').next().unwrap_or(k).to_string())
-        .collect()
-}
-
 /// A code (3.2's `code`): one to two hundred and fifty-six of letters,
 /// digits, dash and underscore. The setup code and the sign-in code are
 /// of this shape before anything dials out.
@@ -1857,6 +1917,147 @@ pub fn is_link(s: &str) -> bool {
 /// fifty-five visible ASCII, body only.
 pub fn is_client_value(s: &str) -> bool {
     (1..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+// The one definition of the typed values of spec 10.1, beside the four
+// credential words above: the route table's gate and the reach's fill
+// take the same values for a kind because they call these words and
+// nothing else. A check that lived in the gate alone stands here now,
+// the same bytes of meaning moved down; `adapter-api`'s `typed` matches
+// its types onto these, and `reach::edge`'s fill dispatches a row's
+// kind word onto [`kind_ok`]. A kind outside the closed list is refused.
+
+fn digits(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A decimal of at most 10 digits.
+pub fn number_ok(value: &str) -> bool {
+    digits(value, 10)
+}
+
+/// A decimal of at most 20 digits.
+pub fn bigid_ok(value: &str) -> bool {
+    digits(value, 20)
+}
+
+/// 40 lowercase hex.
+pub fn sha_ok(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A branch or tag name under git's rules (`git check-ref-format`), at
+/// most 255 bytes.
+pub fn git_ref_ok(v: &str) -> bool {
+    let bad_byte = |b: u8| b < 0x20 || b == 0x7f || b" ~^:?*[\\".contains(&b);
+    !v.is_empty()
+        && v.len() <= 255
+        && !v.bytes().any(bad_byte)
+        && !v.contains("..")
+        && !v.contains("@{")
+        && !v.contains("//")
+        && v != "@"
+        && !v.starts_with('/')
+        && !v.ends_with('/')
+        && !v.ends_with('.')
+        && v.split('/')
+            .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
+}
+
+/// A tag: a branch name under git's rules with no `/` in it.
+pub fn tag_ok(v: &str) -> bool {
+    git_ref_ok(v) && !v.contains('/')
+}
+
+/// At most 50 bytes of letters, digits, `:`, `-` and `_`.
+pub fn label_ok(value: &str) -> bool {
+    (1..=50).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+}
+
+/// A supplier account name: 1 to 39 letters, digits or single inner
+/// hyphens, with an optional `[bot]` suffix.
+pub fn login_ok(v: &str) -> bool {
+    let name = v.strip_suffix("[bot]").unwrap_or(v);
+    (1..=39).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+/// An RFC 3339 time in UTC with a `Z`, to the second.
+pub fn datetime_ok(v: &str) -> bool {
+    let b = v.as_bytes();
+    let num = |r: std::ops::Range<usize>, lo: u32, hi: u32| {
+        b.get(r.clone())
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+            && v[r].parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
+    };
+    b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && num(0..4, 0, 9999)
+        && num(5..7, 1, 12)
+        && num(8..10, 1, 31)
+        && num(11..13, 0, 23)
+        && num(14..16, 0, 59)
+        && num(17..19, 0, 60)
+}
+
+/// A truth: the word `true` or the word `false`.
+pub fn bool_ok(value: &str) -> bool {
+    value == "true" || value == "false"
+}
+
+/// A page token: 1 to 256 of letters, digits, `+`, `/`, `=`, `_` and `-`.
+pub fn cursor_ok(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+}
+
+/// At most `max` bytes of UTF-8 with no control character.
+pub fn text_ok(value: &str, max: u32) -> bool {
+    value.len() <= max as usize && !value.chars().any(char::is_control)
+}
+
+/// Whether the kind word `kind` of a table row takes `value`: the closed
+/// list of the gate's types, the four credential words excepted, which
+/// stand beside this in the same file. A kind outside the list says
+/// false: the fill of the reach's edge refuses what no check of the gate
+/// answers for, and nothing is encoded on the way.
+pub fn kind_ok(kind: &str, value: &str) -> bool {
+    match kind {
+        "number" => number_ok(value),
+        "bigid" => bigid_ok(value),
+        "sha" => sha_ok(value),
+        "ref" => git_ref_ok(value),
+        "tag" => tag_ok(value),
+        "label" => label_ok(value),
+        "login" => login_ok(value),
+        "datetime" => datetime_ok(value),
+        "bool" => bool_ok(value),
+        "cursor" => cursor_ok(value),
+        _ => match kind
+            .strip_prefix("text(")
+            .and_then(|r| r.strip_suffix(')'))
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            Some(n) => text_ok(value, n),
+            None => false,
+        },
+    }
 }
 
 /// A page's host: the shape of an origin's name, lower case letters,
@@ -1983,7 +2184,11 @@ fn ty_is_text(ty: &str) -> bool {
 }
 
 /// The path after one percent decode, None when an escape is no escape
-/// or a byte comes that no path holds.
+/// or the bytes make no text. The host writes exactly the names an
+/// escape carries, a space, an accent, an emoji, so the decode takes any
+/// bytes that make valid UTF-8; what no path holds, a control byte, a
+/// backslash, a second encoding and a semicolon, the gates beside
+/// refuse, the request read whole and raw alike.
 fn percent(path: &str) -> Option<String> {
     if !path.contains('%') {
         return Some(path.to_string());
@@ -1996,21 +2201,39 @@ fn percent(path: &str) -> Option<String> {
             let hex = bytes.get(i + 1..i + 3)?;
             let hi = (hex[0] as char).to_digit(16)?;
             let lo = (hex[1] as char).to_digit(16)?;
-            let byte = (hi * 16 + lo) as u8;
-            if !(0x21..=0x7e).contains(&byte) {
-                return None;
-            }
-            out.push(byte);
+            out.push((hi * 16 + lo) as u8);
             i += 3;
         } else {
-            if !(bytes[i].is_ascii_graphic() || bytes[i] == b' ') {
-                return None;
-            }
             out.push(bytes[i]);
             i += 1;
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// The bytes the request itself may carry in a path, a key or a value:
+/// the wires visible alphabet, without its space, its backslash, and
+/// the two marks that open a query or a fragment. What an escape brings
+/// is judged beside, decoded.
+fn wire_free(s: &str) -> bool {
+    s.bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'\\' | b'?' | b'#'))
+}
+
+/// What no decoded path or key holds: a control byte or NUL, a
+/// backslash, a percent a second encoding let in, and a semicolon.
+/// The control check reads the character, so an escaped C1 byte is
+/// taken as the control it is.
+fn decoded_free(s: &str) -> bool {
+    !s.contains(['\\', '%', ';']) && s.chars().all(|c| !c.is_control())
+}
+
+/// What no decoded value holds: a control byte or NUL, alone. A slash,
+/// a backslash, a percent and a semicolon are data: the value is
+/// judged by nobody as a path, and the receiver decodes it once. The
+/// raw value keeps the wire rule and the keys the decoded rule whole.
+fn value_free(s: &str) -> bool {
+    s.chars().all(|c| !c.is_control())
 }
 
 /// The path with its dot segments taken at their word: `.` gone, `..`

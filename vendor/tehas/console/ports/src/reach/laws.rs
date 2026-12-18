@@ -298,7 +298,7 @@ pub(super) fn installation_row() -> Exact {
                 ("account-id", &["account", "id"]),
                 ("account-login", &["account", "login"]),
             ]),
-            equal: text(&[("repository_selection", "selected")]),
+            equal: text(&[]),
             standings: BTreeMap::new(),
             show: None,
         }),
@@ -311,34 +311,63 @@ pub(super) fn installation_row() -> Exact {
 }
 
 /// The row that mints: it takes the token and proves it against the
-/// list that was sent.
+/// list that was sent, and its project through the one element of the
+/// list the site answers by. The body names the project by its name
+/// alone, the one word the address reads beside the ids.
 pub(super) fn token_row() -> Exact {
     let mut vars = BTreeMap::new();
     vars.insert("grant".to_string(), var("number", Source::Taken));
-    vars.insert("repo".to_string(), var("text(100)", Source::Instance));
+    vars.insert("name".to_string(), var("text(100)", Source::Instance));
     Exact {
         origin: "depot".to_string(),
         method: "POST".to_string(),
         path: "/v9/installations/{grant}/access_tokens".to_string(),
         vars,
         keys: text(&[]),
-        body: Some(shape_map(&[
-            ("repository", "{repo}"),
-            ("permissions", "{scope}"),
-        ])),
+        body: Some(Shape::Map(
+            [
+                (
+                    "permissions".to_string(),
+                    Shape::Text("{scope}".to_string()),
+                ),
+                (
+                    "repositories".to_string(),
+                    Shape::List(vec![Shape::Text("{name}".to_string())]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )),
         credential: Class::App,
         search: None,
         methods: words(&["credentials.mint"]),
         at: None,
         answer: Some(Answer {
-            take: takes(&[
-                ("token", &["token"]),
-                ("project", &["repository", "full_name"]),
-                ("project-id", &["repository", "id"]),
-                ("permissions", &["permissions"]),
-                ("until", &["expires_at"]),
-            ]),
-            equal: text(&[]),
+            take: {
+                let mut take = takes(&[
+                    ("token", &["token"]),
+                    ("permissions", &["permissions"]),
+                    ("until", &["expires_at"]),
+                ]);
+                take.insert(
+                    "project".to_string(),
+                    vec![
+                        Member::Word("repositories".to_string()),
+                        Member::Zero(0),
+                        Member::Word("full_name".to_string()),
+                    ],
+                );
+                take.insert(
+                    "project-id".to_string(),
+                    vec![
+                        Member::Word("repositories".to_string()),
+                        Member::Zero(0),
+                        Member::Word("id".to_string()),
+                    ],
+                );
+                take
+            },
+            equal: text(&[("repository_selection", "selected")]),
             standings: BTreeMap::new(),
             show: Some(words(&["expires_at"])),
         }),
@@ -964,6 +993,37 @@ fn an_at_is_one_to_four_members_and_a_lone_zero() {
 }
 
 #[test]
+fn a_take_walks_the_one_of_a_list_through_a_zero_and_never_opens_one() {
+    // The mint proves its project through the list the site answers by:
+    // one project is one list of one element, and the words behind the
+    // zero name the members of that element. A zero may walk a path
+    // after a word, but it never opens one: the first member of a path
+    // must name a member of the answer itself.
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().take.insert(
+        "project".to_string(),
+        vec![
+            Member::Word("repositories".to_string()),
+            Member::Zero(0),
+            Member::Word("full_name".to_string()),
+        ],
+    );
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "a zero walks the one element of a list of one"
+    );
+    let mut r = credential_rows();
+    r.exact[3]
+        .answer
+        .as_mut()
+        .unwrap()
+        .take
+        .insert("project".to_string(), vec![Member::Zero(0)]);
+    assert!(r.check().is_err(), "a zero opens no member of an answer");
+}
+
+#[test]
 fn a_variable_takes_a_literal_of_eight_at_most_behind_it() {
     let mut r = credential_rows();
     r.exact[2].vars.get_mut("owner").unwrap().after = Some("123456789".to_string());
@@ -1030,7 +1090,36 @@ fn a_root_that_does_not_name_the_repository_is_refused() {
     r.roots[0].path = "/{owner}/yards/{name}".to_string();
     assert!(r.check().is_err(), "a variable does not open a root");
     r.roots[0].path = "/v9/yards/{repo}".to_string();
-    assert_eq!(r.check(), Ok(()), "the repository alone names both");
+    assert!(
+        r.check().is_err(),
+        "a segment can hold no slash: no repository stands alone in a root"
+    );
+    r.roots[0].path = "/v9/yards/{owner}/{repo}".to_string();
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "the published pair names the instance beside the owner"
+    );
+}
+
+#[test]
+fn a_row_that_names_the_repository_alone_is_refused() {
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{repo}/marks".to_string();
+    r.exact[1].vars.remove("name");
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    assert!(
+        r.check().is_err(),
+        "no repository stands alone in a row either"
+    );
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{owner}/{repo}/marks".to_string();
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    assert_eq!(r.check(), Ok(()), "the published pair stands in a row too");
 }
 
 #[test]
@@ -1058,6 +1147,14 @@ fn a_barred_word_or_an_escape_past_the_root_is_refused() {
     assert!(
         reach().filled(REPO, Class::Factory, &asked).is_empty(),
         "a barred word is no shed's name"
+    );
+    let asked = Asked {
+        path: "/v9/yards/acme/sheds/v9",
+        ..asked
+    };
+    assert!(
+        reach().filled(REPO, Class::Factory, &asked).is_empty(),
+        "the root's first word is no shed's name either"
     );
     let asked = Asked {
         origin: "depot",
@@ -1390,22 +1487,17 @@ fn the_host_and_the_gateway_admit_the_same() {
                     class_word(class)
                 ),
                 Ok(Fit::Exact(row)) => {
+                    // A row is a row even under a root: the host names
+                    // the row, and the gateway may hold the root beside
+                    // it, so only the row itself answers to its class.
                     assert_eq!(
-                        !fits.is_empty(),
+                        fits.contains(&Fit::Exact(row)),
                         row.credential == class,
-                        "{} {} for {}",
+                        "{} {} admits its row to its class alone for {}: {fits:?}",
                         asked.method,
                         asked.path,
                         class_word(class)
                     );
-                    if row.credential == class {
-                        assert!(
-                            fits.contains(&Fit::Exact(row)),
-                            "{} {} admits its row",
-                            asked.method,
-                            asked.path
-                        );
-                    }
                 }
                 Ok(want) => {
                     assert!(
@@ -1518,8 +1610,8 @@ fn a_key_that_names_a_repository_or_an_account_is_no_fit() {
         ..asked
     };
     assert!(
-        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
-        "a semicolon spelled in codes is refused as it is in a path"
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "an escaped semicolon in a value is data: the value is one value, and the receiver splits before it decodes"
     );
     let asked = Asked {
         query: Some("repository=evil/x"),
@@ -1665,4 +1757,262 @@ fn a_carrier_that_reads_no_named_operation_is_refused() {
         r.chosen[0].carried = Some(c);
         assert!(r.check().is_err(), "{read:?} names no operation");
     }
+}
+
+#[test]
+fn a_barred_word_or_the_roots_first_literal_stands_past_the_first_segment() {
+    // The rule of the issue on the depot's words, so the rule is the
+    // rule and not one entry: the barred words and the root's first
+    // literal are held on the segments the root binds and on the first
+    // segment past the root, where a word could open another shape.
+    // Deeper they are plain words: a folder may be called yards. Dots,
+    // empty segments and an encoded slash are refused at every depth.
+    let r = reach();
+    for path in [
+        "/v9/yards/acme/sheds/widgets/marks",
+        "/v9/yards/acme/sheds/widgets/issues/7/comments",
+        "/v9/yards/acme/sheds/widgets/marks/yards/x",
+        "/v9/yards/acme/sheds/widgets/issues/yards/7/v9",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "a folder may be called yards: {path}"
+        );
+    }
+    for path in [
+        "/v9/yards/acme/sheds/widgets/yards",
+        "/v9/yards/acme/sheds/widgets/yards/x",
+        "/v9/yards/acme/sheds/widgets/V9",
+        "/v9/yards/acme/sheds/yards",
+        "/v9/yards/acme/sheds/widgets/./yards",
+        "/v9/yards/acme/sheds/widgets/../yards",
+        "/v9/yards/acme/sheds/widgets/yards%2fx",
+        "/v9/yards/evil/sheds/widgets/yards/x",
+        "/v9/yards/acme/others/widgets/yards/x",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "{path} opens no shape on the own project"
+        );
+    }
+}
+
+#[test]
+fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
+    // The same decoded word serves the rows, the document and the root.
+    // The request itself may carry the wires visible alphabet and no
+    // space and no backslash; an escape may bring the bytes a name of a
+    // file holds, a space, an accent, an emoji, but no control byte, no
+    // backslash, no second encoding, no semicolon and no slash. The
+    // query is told apart at its ampersands first, so an escape can
+    // never forge a key out of a value.
+    let r = reach();
+    for path in [
+        "/v9/yards/acme/sheds/widgets/my%20file",
+        "/v9/yards/acme/sheds/widgets/caf%C3%A9",
+        "/v9/yards/acme/sheds/widgets/%F0%9F%98%80",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "a name the release holds stands: {path}"
+        );
+    }
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets",
+        query: Some("label=bug%3Ahigh"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "a label with a colon in the query stands"
+    );
+    // An escape in a value never opens a second key: the row of marks
+    // keeps filling on its one state key.
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets/marks",
+        query: Some("state=open%26repo%3Dx"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "an escape in a value forges no key"
+    );
+    for path in [
+        "/v9/yards/acme/sheds/widgets/x\\x",
+        "/v9/yards/acme/sheds/widgets/x%5cx",
+        "/v9/yards/acme/sheds/widgets/x;x",
+        "/v9/yards/acme/sheds/widgets/x%3bx",
+        "/v9/yards/acme/sheds/widgets/x%252fx",
+        "/v9/yards/acme/sheds/widgets/x%09x",
+        "/v9/yards/acme/sheds/widgets/x%00x",
+        "/v9/yards/acme/sheds/widgets/x%2fx",
+        "/v9/yards/acme/sheds/widgets/x x",
+        "/v9/yards/acme/sheds/widgets/x\u{1}x",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).is_empty(),
+            "{path} stands on nothing, row, document and root alike"
+        );
+    }
+    // The same refusals fall on a row, not on the root alone.
+    for path in [
+        "/v9/yards/acme/sheds/widgets/x%5c/marks",
+        "/v9/yards/acme/sheds/widgets/x%09/marks",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: Some("state=open"),
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked)
+                .iter()
+                .all(|f| !matches!(f, Fit::Exact(_))),
+            "no row reads a byte no path holds: {path}"
+        );
+    }
+    // And on the document.
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/ask%3bx",
+        query: None,
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked)
+            .contains(&Fit::Persisted),
+        "the document reads no semicolon either"
+    );
+}
+
+#[test]
+fn a_value_holds_a_slash_a_percent_and_a_backslash_as_data() {
+    // A value is data, not a path: slash, percent, backslash ride; controls stay refused.
+    let r = reach();
+    let root = "/v9/yards/acme/sheds/widgets";
+    let marks = "/v9/yards/acme/sheds/widgets/marks";
+    let ask = |path, query| Asked {
+        origin: "depot",
+        method: "GET",
+        path,
+        query: Some(query),
+    };
+    let f = |p, q| r.filled(REPO, Class::Factory, &ask(p, q));
+    let row = |q| f(marks, q).iter().any(|x| matches!(x, Fit::Exact(_)));
+    for (query, stands) in [
+        ("state=open/next", true),
+        ("state=open%2Fnext", true),
+        ("state=done%25more", true),
+        ("state=a%5Cb", true),
+        ("state=open%0Anext", false),
+    ] {
+        assert_eq!(
+            f(root, query).contains(&Fit::Root),
+            stands,
+            "a value carries {query} as it should on the root"
+        );
+        assert_eq!(
+            row(query),
+            stands,
+            "the marks row reads {query} as it should"
+        );
+    }
+}
+#[test]
+fn a_name_key_beside_the_repository_root_is_the_labels() {
+    // The depot's root with the published pair: the repository segment
+    // beside the owner is the name, so the key rule reads it as it reads
+    // the owner with the name.
+    let mut r = reach();
+    r.roots[0].path = "/v9/yards/{owner}/sheds/{repo}".to_string();
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets",
+        query: Some("name=bug"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "the key rule reads the owner with the repository as it reads the owner with the name"
+    );
+    for key in [
+        "repo=evil/x",
+        "owner=evil",
+        "repository=evil/x",
+        "accountName=evil",
+        "name_it=x",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path: "/v9/yards/acme/sheds/widgets",
+            query: Some(key),
+        };
+        assert!(
+            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "a key that names a project or an account is refused: {key}"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_names_the_pair_fills_from_the_instance() {
+    // The published pair in a row path: the repository segment is the
+    // instance's name, not its owner and name together.
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{owner}/{repo}/marks".to_string();
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/widgets/marks",
+        query: Some("state=open"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "the pair in a row fills on the instance"
+    );
+    let asked = Asked {
+        path: "/v9/yards/acme/other/marks",
+        ..asked
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "another name fills no row"
+    );
 }

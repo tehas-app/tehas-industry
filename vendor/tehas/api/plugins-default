@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "bdf5a6703d95348c43bec9fbd51fc0bb15750dd1",
-        "version": "2.0.0-alpha.10",
-        "dist_sha256": "7fe99ed4f4b605a1678214680261fa42271e50644246dbee06aa90169d1c91fe",
-        "manifest_sha256": "d0a7eb90caae8537671ad857a4d7c511a74d08d8ceda07a00fb7333282a2dcad",
-        "routes_sha256": "339be1c7cc41e3408f4ac66e408a1cac6e2fc129a9cb1686eee19e7a116f6033",
+        "commit": "693c769994c59df01d493b43e71dd1c5b94ce827",
+        "version": "2.0.0-alpha.11",
+        "dist_sha256": "a8372b05a003386cd53c7c6123d6503f86e4805c0602c472de029f9165b8646c",
+        "manifest_sha256": "75d1b2645bf0f6b43ae7f20065b4da8e6c208bbc19c596c551f34f71a32f2d41",
+        "routes_sha256": "dfa468275b6c4648b147b4311246de3e356e55cf627245372fdcdd84d6022561",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "d84bd9b6daa67f96f08eb2a23a16c2cf80d7664acdb835d2d40388af9309e25d",
+            "sha256": "0fedf09586920158f3c2df5b3c3d7f2124865c72e1ba4ec955f3d33e833e5e80",
             "rebuilt": true
           }
         },
@@ -31,8 +31,23 @@
             "credential": false
           },
           {
+            "id": "codeload",
+            "host": "codeload.github.com",
+            "credential": false
+          },
+          {
+            "id": "images",
+            "host": "user-images.githubusercontent.com",
+            "credential": false
+          },
+          {
             "id": "objects",
             "host": "objects.githubusercontent.com",
+            "credential": false
+          },
+          {
+            "id": "user-asset",
+            "host": "github-production-user-asset-6210df.s3.amazonaws.com",
             "credential": false
           },
           {
@@ -188,11 +203,11 @@
               "path": "/repos/{owner}/{name}/installation",
               "vars": {
                 "name": {
-                  "ty": "word",
+                  "ty": "tag",
                   "source": "instance"
                 },
                 "owner": {
-                  "ty": "word",
+                  "ty": "login",
                   "source": "instance"
                 }
               },
@@ -591,11 +606,11 @@
                   "source": "taken"
                 },
                 "name": {
-                  "ty": "word",
+                  "ty": "tag",
                   "source": "instance"
                 },
                 "owner": {
-                  "ty": "word",
+                  "ty": "login",
                   "source": "instance"
                 }
               },
@@ -636,6 +651,165 @@
               "credential": "none",
               "methods": [
                 "credentials.is_group"
+              ]
+            },
+            {
+              "origin": "web",
+              "method": "GET",
+              "path": "/user-attachments/assets/{id}",
+              "vars": {
+                "id": {
+                  "ty": "tag",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "web",
+              "method": "GET",
+              "path": "/user-attachments/files/{no}/{file}",
+              "vars": {
+                "file": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "web",
+              "method": "GET",
+              "path": "/{owner}/{name}/assets/{no}/{id}",
+              "vars": {
+                "id": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "name": {
+                  "ty": "tag",
+                  "source": "instance"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                },
+                "owner": {
+                  "ty": "login",
+                  "source": "instance"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "web",
+              "method": "GET",
+              "path": "/{owner}/{name}/files/{no}/{file}",
+              "vars": {
+                "file": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "name": {
+                  "ty": "tag",
+                  "source": "instance"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                },
+                "owner": {
+                  "ty": "login",
+                  "source": "instance"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "images",
+              "method": "GET",
+              "path": "/{uid}/{file}",
+              "vars": {
+                "file": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "uid": {
+                  "ty": "number",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "user-asset",
+              "method": "GET",
+              "path": "/{no}/{file}",
+              "vars": {
+                "file": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "blueprints.fetch"
+              ]
+            },
+            {
+              "origin": "objects",
+              "method": "GET",
+              "path": "/github-production-repository-file-5c1aeb/{no}/{at}",
+              "vars": {
+                "at": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "blueprints.fetch"
               ]
             }
           ],

@@ -367,20 +367,29 @@ impl Exact {
             }
         }
         let mut sent: Vec<(String, String)> = Vec::new();
+        let name = v
+            .project
+            .split_once('/')
+            .filter(|(owner, name)| !owner.is_empty() && !name.is_empty())
+            .map(|(_, name)| name);
+        let mut named = false;
         let body = match &self.body {
             None => None,
             Some(shape) => {
                 let word = self.fill_body(shape, v, t, &mut sent)?;
                 let bytes = json::write(&word);
-                // The repository is always named on a mint: a row of
-                // grants that takes a token without naming one would
-                // mint it over every repository the installation holds.
-                if self.grants.is_some() && self.takes_token() && !names_a_repository(&word) {
-                    return Err("a mint would name no repository".to_string());
-                }
+                named = names_a_repository(&word, name);
                 Some(bytes)
             }
         };
+        // The last thing before a wide token: the mint names the call's
+        // own repository through a list of one. A row of grants that
+        // takes a token without naming one would mint it over every
+        // repository the installation holds, and a body of none names
+        // none at all.
+        if self.grants.is_some() && self.takes_token() && !named {
+            return Err("a mint would name no repository".to_string());
+        }
         Ok(Rendered {
             path,
             body,
@@ -542,15 +551,29 @@ impl Exact {
             "link" => is_link(&raw),
             "client" => is_client_value(&raw),
             "word" => super::is_word(&raw),
-            _ => true,
+            // Every other kind is the gate's: the same checks the route
+            // table answers with, called where they stand in the ports
+            // (tehas-app/tehas-factory#5533). A kind outside the closed
+            // list says false: what no check answers for is refused,
+            // never passed through.
+            kind => super::kind_ok(kind, &raw),
         };
         if !takes {
             return Err("a filled value is not of the kind its row declared");
         }
-        Ok(match &var.after {
+        let part = match &var.after {
             Some(a) => format!("{raw}{a}"),
             None => raw,
-        })
+        };
+        if in_path && (part.contains(['/', '?', '#', '%']) || part.chars().any(char::is_control)) {
+            // A value that goes into a path holds no slash to make a
+            // second part, no question mark or hash to end the path, no
+            // percent to speak an encoded byte and no control character,
+            // the literal behind it included: the route check sees the
+            // very bytes that are sent, and nothing is encoded on the way.
+            return Err("a path part holds a separator, a percent or a control");
+        }
+        Ok(part)
     }
 
     /// Fill the body template: text that is one whole `{word}` becomes
@@ -874,17 +897,28 @@ fn is_shown_scalar(value: &Word) -> bool {
     }
 }
 
-/// Whether a rendered mint body names a repository: a `repository` of
-/// text not empty, or a `repository_ids` list with a member. The mint
-/// is never sent on a body that names none: a token of every
-/// repository the installation holds is wider than any call asked.
-fn names_a_repository(word: &Word) -> bool {
-    match word {
-        Word::Object(entries) => entries.iter().any(|(k, v)| match (k.as_str(), v) {
-            ("repository", Word::Text(t)) => !t.is_empty(),
-            ("repository_ids", Word::Array(list)) => !list.is_empty(),
-            _ => false,
-        }),
+/// Whether a rendered mint body names exactly the call's own project:
+/// a `repositories` list of exactly one name, and that name the
+/// repository name of this very call, or a `repository_ids` list of
+/// exactly one number, never both keys at once. A singular `repository`
+/// is no word of the address: the site ignores it and would mint over
+/// every project of the installation, so it names none. The mint is
+/// never sent on a body that names none, more than one, or another
+/// project: a token wider than the one project this call is about.
+fn names_a_repository(word: &Word, name: Option<&str>) -> bool {
+    let Word::Object(entries) = word else {
+        return false;
+    };
+    let names = entries.iter().find(|(key, _)| key == "repositories");
+    let ids = entries.iter().find(|(key, _)| key == "repository_ids");
+    match (names, ids) {
+        (Some((_, Word::Array(list))), None) => matches!(
+            (list.as_slice(), name),
+            ([Word::Text(one)], Some(want)) if one == want
+        ),
+        (None, Some((_, Word::Array(list)))) => {
+            matches!(list.as_slice(), [Word::Number(_)])
+        }
         _ => false,
     }
 }
@@ -899,7 +933,7 @@ mod tests {
 
     use super::super::laws::{
         conversion_row, exchange_row, installation_row, mint_grants, person_row, reach, shape_map,
-        takes, token_row, word_member,
+        takes, text, token_row, var, word_member, words,
     };
     use super::*;
 
@@ -955,8 +989,18 @@ mod tests {
     }
 
     fn installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
-        json::write(&obj(vec![
-            ("repository_selection", Word::Text("selected".to_string())),
+        installation_body_of(granted, Some("selected"))
+    }
+
+    /// The installation answer with the selection the site words: all
+    /// for a setup that took the whole lot, none for an answer that
+    /// says nothing of it.
+    fn installation_body_of(granted: &[(&str, &str)], selection: Option<&str>) -> Vec<u8> {
+        let mut members = Vec::new();
+        if let Some(word) = selection {
+            members.push(("repository_selection", Word::Text(word.to_string())));
+        }
+        members.extend(vec![
             ("permissions", perms(granted)),
             ("id", Word::Number(Number::Pos(12345))),
             (
@@ -966,22 +1010,42 @@ mod tests {
                     ("login", Word::Text("acme".to_string())),
                 ]),
             ),
-        ]))
+        ]);
+        json::write(&obj(members))
     }
 
     fn token_body(sent: &[(&str, &str)]) -> Vec<u8> {
-        json::write(&obj(vec![
+        token_body_of(sent, Some("selected"), 1)
+    }
+
+    /// The token answer in the shape the site gives it: the token, its
+    /// end, the permissions it holds, the selection word when the
+    /// answer says one, and the projects as the elements of the
+    /// repositories list, each with its name and its id.
+    fn token_body_of(sent: &[(&str, &str)], selection: Option<&str>, projects: usize) -> Vec<u8> {
+        let mut members = vec![
             ("token", Word::Text("ghs_ABCdef123".to_string())),
-            (
-                "repository",
-                obj(vec![
-                    ("full_name", Word::Text("acme/widgets".to_string())),
-                    ("id", Word::Number(Number::Pos(99))),
-                ]),
-            ),
-            ("permissions", perms(sent)),
             ("expires_at", Word::Text(UNTIL.to_string())),
-        ]))
+            ("permissions", perms(sent)),
+        ];
+        if let Some(word) = selection {
+            members.push(("repository_selection", Word::Text(word.to_string())));
+        }
+        let list = (0..projects)
+            .map(|i| {
+                let name = if i == 0 {
+                    "acme/widgets".to_string()
+                } else {
+                    format!("acme/widgets{i}")
+                };
+                obj(vec![
+                    ("full_name", Word::Text(name)),
+                    ("id", Word::Number(Number::Pos(99 + i as u64))),
+                ])
+            })
+            .collect();
+        members.push(("repositories", Word::Array(list)));
+        json::write(&obj(members))
     }
 
     /// Read the grant with the installation row, as the call must.
@@ -1026,8 +1090,12 @@ mod tests {
         assert_eq!(rendered.path, "/v9/installations/12345/access_tokens");
         let body = String::from_utf8(rendered.body.clone().unwrap()).unwrap();
         assert!(
-            body.contains("acme/widgets"),
-            "the mint names the repository"
+            body.contains("\"widgets\""),
+            "the mint names the project by its name: {body}"
+        );
+        assert!(
+            !body.contains("acme"),
+            "the owner rides no mint body: {body}"
         );
         assert!(body.contains("\"contents\":\"write\""));
         // The record is the template, never the filled path.
@@ -1043,6 +1111,11 @@ mod tests {
             .expect("the token is proved");
         assert!(t.secret("token").is_some(), "the call holds the token");
         assert_eq!(t.number("project-id"), Some(99));
+        assert_eq!(
+            t.text("project"),
+            Some("acme/widgets"),
+            "the taken project is the call's own"
+        );
         let shown = String::from_utf8(shown).unwrap();
         assert!(
             shown.contains("expires_at"),
@@ -1212,6 +1285,181 @@ mod tests {
         assert!(err.contains("no repository"), "the mint body must name one");
     }
 
+    /// The guard stands outside the body too: a row of grants that
+    /// takes a token and carries no body at all names no project and
+    /// would mint over the whole installation, so render refuses it.
+    #[test]
+    fn a_mint_row_of_no_body_at_all_is_never_sent() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let mut tok = token_row();
+        tok.body = None;
+        let err = tok.render(&r, &v, &t).unwrap_err();
+        assert!(
+            err.contains("no repository"),
+            "a body of none names none: {err}"
+        );
+    }
+
+    /// The site reads two words of the mint body only: a list of one
+    /// name and a list of one id. The guard is the last thing before a
+    /// wide token, so it stands only for the call's own single project:
+    /// a singular `repository` is no word of the address, two names,
+    /// another project's name and both keys at once name more than the
+    /// call asked, and a list with nothing in it names none.
+    #[test]
+    fn the_guard_names_lists_and_refuses_the_ignored_key() {
+        let text = |w: &str| Word::Text(w.to_string());
+        let number = |n: u64| Word::Number(Number::Pos(n));
+        let names = |list: Vec<Word>| obj(vec![("repositories", Word::Array(list))]);
+        let ids = |list: Vec<Word>| obj(vec![("repository_ids", Word::Array(list))]);
+        assert!(
+            names_a_repository(&names(vec![text("widgets")]), Some("widgets")),
+            "the call's own one name stands"
+        );
+        assert!(
+            names_a_repository(&ids(vec![number(99)]), Some("widgets")),
+            "one id names the project"
+        );
+        let both = obj(vec![
+            ("repositories", Word::Array(vec![text("widgets")])),
+            ("repository_ids", Word::Array(vec![number(99)])),
+        ]);
+        for (why, body) in [
+            (
+                "two names are more than one project",
+                names(vec![text("widgets"), text("gadgets")]),
+            ),
+            (
+                "another project's name is not this call's",
+                names(vec![text("gadgets")]),
+            ),
+            (
+                "the site reads no singular repository",
+                obj(vec![("repository", text("widgets"))]),
+            ),
+            ("the two keys at once are no single list", both),
+            (
+                "two ids are more than one project",
+                ids(vec![number(99), number(100)]),
+            ),
+            ("a list with nothing in it names none", names(Vec::new())),
+            ("an empty name names nothing", names(vec![text("")])),
+            ("no id names nothing", ids(Vec::new())),
+        ] {
+            assert!(!names_a_repository(&body, Some("widgets")), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_mint_body_of_the_ignored_singular_key_is_never_sent() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let mut tok = token_row();
+        tok.body = Some(shape_map(&[
+            ("repository", "widgets"),
+            ("permissions", "{scope}"),
+        ]));
+        let err = tok.render(&r, &v, &t).unwrap_err();
+        assert!(
+            err.contains("no repository"),
+            "the ignored key names none: {err}"
+        );
+    }
+
+    /// The setup offers All repositories: the grant read over an
+    /// installation that took the whole lot must stand, and the mint of
+    /// the call's one project go on behind it.
+    #[test]
+    fn an_installation_of_all_repositories_still_mints_the_one_project() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        installation_row()
+            .render(&r, &v, &t)
+            .expect("the grant read renders");
+        installation_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &installation_body_of(&full_grant(), Some("all")),
+                    sent: &[],
+                },
+            )
+            .expect("an installation of all is a grant as any other");
+        let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+        token_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
+            )
+            .expect("the token of the one project is proved");
+        assert_eq!(
+            t.text("project"),
+            Some("acme/widgets"),
+            "the taken project is the call's own"
+        );
+    }
+
+    /// The fence on the answer: the token of a narrowed mint says so
+    /// with its selection word. An answer that does not say selected
+    /// may ride every project of the installation and is refused whole,
+    /// whether it says all or says nothing.
+    #[test]
+    fn a_token_that_might_reach_every_project_is_refused_whole() {
+        for answer in [
+            token_body_of(&full_grant(), Some("all"), 1),
+            token_body_of(&full_grant(), None, 1),
+        ] {
+            let r = reach();
+            let v = values();
+            let mut t = Taken::default();
+            read_grant(&v, &mut t);
+            let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+            let err = token_row()
+                .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &answer))
+                .expect_err("an answer that may ride every project is refused");
+            assert_eq!(err, Unproved::Shape);
+            assert!(!t.has("token"), "nothing is taken from a refused answer");
+        }
+    }
+
+    /// One project is one element: a token answer naming two projects
+    /// is no token of the call's own and is refused whole.
+    #[test]
+    fn a_token_of_two_projects_is_no_token_of_one() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+        let err = token_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof::of(
+                    &rendered,
+                    200,
+                    &token_body_of(&full_grant(), Some("selected"), 2),
+                ),
+            )
+            .expect_err("two projects are no one project");
+        assert_eq!(err, Unproved::Shape);
+    }
+
     #[test]
     fn only_a_2xx_answer_takes_anything() {
         let r = reach();
@@ -1350,16 +1598,19 @@ mod tests {
         assert!(!t.map("granted").unwrap().contains_key("metadata"));
     }
 
-    /// A token answer whole, save the end it names.
+    /// A token answer whole, save the end it names: the answer in the
+    /// shape the site gives it, the project as the one element of the
+    /// repositories list and the selection word saying selected.
     fn token_body_with(end: (&str, Word)) -> Vec<u8> {
         json::write(&obj(vec![
             ("token", Word::Text("ghs_ABCdef123".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
             (
-                "repository",
-                obj(vec![
+                "repositories",
+                Word::Array(vec![obj(vec![
                     ("full_name", Word::Text("acme/widgets".to_string())),
                     ("id", Word::Number(Number::Pos(99))),
-                ]),
+                ])]),
             ),
             ("permissions", perms(&full_grant())),
             (end.0, end.1),
@@ -1415,12 +1666,13 @@ mod tests {
         let (v, mut t) = minted();
         let body = json::write(&obj(vec![
             ("token", Word::Text("ghs ABC def".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
             (
-                "repository",
-                obj(vec![
+                "repositories",
+                Word::Array(vec![obj(vec![
                     ("full_name", Word::Text("acme/widgets".to_string())),
                     ("id", Word::Number(Number::Pos(99))),
-                ]),
+                ])]),
             ),
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
@@ -1435,7 +1687,10 @@ mod tests {
         tok.answer.as_mut().unwrap().take = takes(&[("key", &["pem"])]);
         tok.answer.as_mut().unwrap().show = Some(vec![]);
         let (v, mut t) = minted();
-        let body = json::write(&obj(vec![("pem", Word::Text("not-a-key".to_string()))]));
+        let body = json::write(&obj(vec![
+            ("pem", Word::Text("not-a-key".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
+        ]));
         let err = tok
             .take(
                 &r,
@@ -1463,10 +1718,10 @@ mod tests {
         };
         // A true private key stands.
         let (v, mut t) = minted();
-        let body = json::write(&obj(vec![(
-            "pem",
-            Word::Text(pem("RSA PRIVATE KEY", "RSA PRIVATE KEY")),
-        )]));
+        let body = json::write(&obj(vec![
+            ("pem", Word::Text(pem("RSA PRIVATE KEY", "RSA PRIVATE KEY"))),
+            ("repository_selection", Word::Text("selected".to_string())),
+        ]));
         tok.take(
             &r,
             &v,
@@ -1486,7 +1741,10 @@ mod tests {
             ("XXX", "XXX"),
         ] {
             let (v, mut t) = minted();
-            let body = json::write(&obj(vec![("pem", Word::Text(pem(header, footer)))]));
+            let body = json::write(&obj(vec![
+                ("pem", Word::Text(pem(header, footer))),
+                ("repository_selection", Word::Text("selected".to_string())),
+            ]));
             let err = tok
                 .take(
                     &r,
@@ -1504,10 +1762,13 @@ mod tests {
         }
         // An opening private header without its own closing marker is none.
         let (v, mut t) = minted();
-        let body = json::write(&obj(vec![(
-            "pem",
-            Word::Text("-----BEGIN PRIVATE KEY-----\nQUJDRA==\n".to_string()),
-        )]));
+        let body = json::write(&obj(vec![
+            (
+                "pem",
+                Word::Text("-----BEGIN PRIVATE KEY-----\nQUJDRA==\n".to_string()),
+            ),
+            ("repository_selection", Word::Text("selected".to_string())),
+        ]));
         let err = tok
             .take(
                 &r,
@@ -1532,7 +1793,14 @@ mod tests {
         let r = reach();
         let (v, mut t) = minted();
         let mut tok = token_row();
-        tok.body = Some(shape_map(&[("repository", "{repo}")]));
+        tok.body = Some(super::super::Shape::Map(
+            [(
+                "repositories".to_string(),
+                super::super::Shape::List(vec![super::super::Shape::Text("{name}".to_string())]),
+            )]
+            .into_iter()
+            .collect(),
+        ));
         let rendered = tok
             .render(&r, &v, &t)
             .expect("the row renders without a list");
@@ -1555,12 +1823,13 @@ mod tests {
         let (v, mut t) = minted();
         let body = json::write(&obj(vec![
             ("token", Word::Text("ghs_ABCdef123".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
             (
-                "repository",
-                obj(vec![
+                "repositories",
+                Word::Array(vec![obj(vec![
                     ("full_name", Word::Text("other/thing".to_string())),
                     ("id", Word::Number(Number::Pos(99))),
-                ]),
+                ])]),
             ),
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
@@ -1574,12 +1843,13 @@ mod tests {
         let (v, mut t) = minted();
         let body = json::write(&obj(vec![
             ("token", Word::Text("ghs_ABCdef123".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
             (
-                "repository",
-                obj(vec![
+                "repositories",
+                Word::Array(vec![obj(vec![
                     ("full_name", Word::Text("ACME/WIDGETS".to_string())),
                     ("id", Word::Number(Number::Pos(99))),
-                ]),
+                ])]),
             ),
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
@@ -1719,5 +1989,245 @@ mod tests {
         let said = format!("{t:?}");
         assert!(!said.contains("ghs_ABCdef123"), "a token is no debug word");
         assert!(said.contains("token"), "the debug names what was taken");
+    }
+
+    // The laws of the fill (the manager's refusal rule, msg 8529): a
+    // value the host puts into a row must pass the check of the kind
+    // the row declared, an unknown kind is refused, and a value that
+    // goes into a path holds no slash, no question mark, no hash sign,
+    // no percent sign and no control character, the literal behind it
+    // included. Nothing is encoded on the way: the route check sees the
+    // very bytes that are sent. Each check is the gate's own, called
+    // where it stands in the ports (msg 8621); the law beside
+    // `each_type_refuses_what_is_outside_it` in `adapter-api` pairs the
+    // kind word with the gate's type and says both sides take the same
+    // values.
+
+    /// One row with one taken variable of kind `ty` in its one path
+    /// part, for the laws of the fill.
+    fn typed_row_with(name: &str, ty: &str, after: Option<&str>) -> Exact {
+        let mut v = var(ty, super::super::Source::Taken);
+        v.after = after.map(|a| a.to_string());
+        let mut vars = BTreeMap::new();
+        vars.insert(name.to_string(), v);
+        Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: format!("/v9/things/{{{name}}}"),
+            vars,
+            keys: text(&[]),
+            body: None,
+            credential: super::super::Class::None,
+            search: None,
+            methods: words(&["identity.me"]),
+            at: None,
+            answer: None,
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    }
+
+    fn typed_row(name: &str, ty: &str) -> Exact {
+        typed_row_with(name, ty, None)
+    }
+
+    /// The same row with the variable filling the body alone: the
+    /// separators of the path rule do not reach it, the kind check does.
+    fn typed_body_row(name: &str, ty: &str) -> Exact {
+        Exact {
+            path: "/v9/things/steady".to_string(),
+            body: Some(super::super::Shape::Text(format!("{{{name}}}"))),
+            ..typed_row(name, ty)
+        }
+    }
+
+    fn taken(word: &str, value: &str) -> Taken {
+        let mut t = Taken::default();
+        t.set(word, Val::Text(value.to_string()));
+        t
+    }
+
+    fn filled_ok(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        typed_row("x", ty)
+            .render(&r, &v, &taken("x", value))
+            .expect("a value of the kind its row declared fills its part");
+    }
+
+    fn filled_refused(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        assert!(
+            typed_row("x", ty)
+                .render(&r, &v, &taken("x", value))
+                .is_err(),
+            "a {ty} of {value:?} is refused, not sent"
+        );
+    }
+
+    fn filled_in_body_ok(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        typed_body_row("x", ty)
+            .render(&r, &v, &taken("x", value))
+            .expect("a value of the kind its row declared fills its body");
+    }
+
+    fn filled_in_body_refused(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        assert!(
+            typed_body_row("x", ty)
+                .render(&r, &v, &taken("x", value))
+                .is_err(),
+            "a {ty} of {value:?} is refused, not sent"
+        );
+    }
+
+    #[test]
+    fn a_number_is_ten_digits() {
+        filled_ok("number", "42");
+        filled_ok("number", "1234567890");
+        filled_refused("number", "4a");
+        filled_refused("number", "-1");
+        filled_refused("number", "");
+        filled_refused("number", "12345678901");
+    }
+
+    #[test]
+    fn a_bigid_is_twenty_digits() {
+        filled_ok("bigid", "12345678901234567890");
+        filled_refused("bigid", "1_2");
+        filled_refused("bigid", "");
+        filled_refused("bigid", "123456789012345678901");
+    }
+
+    #[test]
+    fn a_sha_is_forty_lowercase_hex() {
+        filled_ok("sha", &"a".repeat(40));
+        filled_ok("sha", "0123456789abcdef0123456789abcdef01234567");
+        filled_refused("sha", &"z".repeat(40));
+        filled_refused("sha", &"A".repeat(40));
+        filled_refused("sha", &"a".repeat(39));
+        filled_refused("sha", &"a".repeat(64));
+    }
+
+    #[test]
+    fn a_ref_holds_refname_bytes() {
+        // A branch name may carry the slash of its folders, so it fills
+        // the body; the path rule below is what refuses it there.
+        filled_in_body_ok("ref", "release/v1");
+        filled_in_body_ok("ref", "v22_riphub-rc.1");
+        filled_in_body_refused("ref", "bad ref");
+        filled_in_body_refused("ref", "a..b");
+        filled_in_body_refused("ref", "");
+    }
+
+    #[test]
+    fn a_tag_holds_tag_bytes() {
+        filled_ok("tag", "v1.0.0");
+        filled_in_body_refused("tag", "v1/0");
+        filled_in_body_refused("tag", "v1 0");
+        filled_in_body_refused("tag", "");
+    }
+
+    #[test]
+    fn a_label_is_fifty_word_characters() {
+        filled_ok("label", "kind:bug");
+        filled_ok("label", &"l".repeat(50));
+        filled_refused("label", "a b");
+        filled_refused("label", "a\nb");
+        filled_refused("label", &"l".repeat(51));
+    }
+
+    #[test]
+    fn a_login_is_an_account_word() {
+        filled_ok("login", "octo-cat");
+        filled_ok("login", "app[bot]");
+        filled_refused("login", "-lead");
+        filled_refused("login", "a--b");
+        filled_refused("login", "");
+        filled_refused("login", &"a".repeat(40));
+    }
+
+    #[test]
+    fn a_datetime_is_the_site_word() {
+        filled_ok("datetime", "2027-01-01T00:00:00Z");
+        filled_refused("datetime", "yesterday");
+        filled_refused("datetime", "2027-13-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_bool_is_a_truth() {
+        filled_ok("bool", "true");
+        filled_ok("bool", "false");
+        filled_refused("bool", "yes");
+        filled_refused("bool", "TRUE");
+    }
+
+    #[test]
+    fn a_cursor_is_a_base64_word() {
+        filled_ok("cursor", "abc-123_X=");
+        filled_in_body_ok("cursor", "a1+/=_-");
+        filled_ok("cursor", &"x".repeat(256));
+        filled_refused("cursor", "a b");
+        filled_refused("cursor", "");
+        filled_in_body_refused("cursor", &"x".repeat(257));
+    }
+
+    #[test]
+    fn a_text_runs_to_its_max_alone() {
+        filled_ok("text(5)", "hello");
+        filled_refused("text(5)", "toolong");
+        filled_refused("text(5)", "a\nb");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        // The closed list of the gate has no word for these kinds and
+        // the fill trusts none outside it: a kind the checks answer not
+        // says false, never true. The table's reader gives no `id` a
+        // type either, so the fill refuses it as any other unknown word.
+        filled_refused("shard", "anything");
+        filled_refused("text", "without its bound");
+        filled_refused("id", "MDQ6VXNlcjE");
+    }
+
+    #[test]
+    fn a_path_value_holds_no_separator_and_no_percent() {
+        // The five refusals the manager named, on the widest kind: the
+        // slash that would make a second part, the question mark and
+        // the hash that would end the path, the percent that would
+        // speak an encoded byte, and the control character.
+        filled_refused("text(20)", "a/b");
+        filled_refused("text(20)", "a?b");
+        filled_refused("text(20)", "a#b");
+        filled_refused("text(20)", "a%2Fb");
+        filled_refused("text(20)", "a\u{0}b");
+        filled_ok("text(20)", "a-b_x.1");
+    }
+
+    #[test]
+    fn a_literal_behind_a_value_crosses_into_the_path_too() {
+        // The eight characters behind a value are part of the part sent:
+        // the literal of the bot row stands, a separator behind a value
+        // is refused as one inside it.
+        let r = reach();
+        let v = values();
+        typed_row_with("x", "login", Some("[bot]"))
+            .render(&r, &v, &taken("x", "octocat"))
+            .expect("the bot's literal behind its account stands");
+        for suffix in ["#z", "?z", "%z", "/z"] {
+            assert!(
+                typed_row_with("x", "word", Some(suffix))
+                    .render(&r, &v, &taken("x", "value"))
+                    .is_err(),
+                "the literal {suffix:?} would cross into the path"
+            );
+        }
     }
 }
