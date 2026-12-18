@@ -289,6 +289,11 @@ mod tests {
 
     /// The world a fixture list speaks, as its vendored WIT would.
     const WORLD: &str = "package tehas:adapter@3.0.0;\n";
+    /// The policy the fixture entries carry, written whole once beside
+    /// the world it names.
+    const ADAPTER_3: &str = "tehas:adapter@3.0.0";
+    /// An ordinary plugin's policy, written whole once.
+    const PLUGIN_1: &str = "tehas:plugin@1.0.0";
     /// The component hash a fixture pin and its adapter entry share.
     const HASH: &str = "1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74";
     /// A reach that keeps its own laws: one root, one named repository.
@@ -360,7 +365,7 @@ mod tests {
     /// bytes: the adapter, read whole.
     #[test]
     fn the_one_entry_of_the_pins_world_and_bytes_is_the_adapter() {
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &full())]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &full())]);
         let got = adapter(&one, &pin(HASH), WORLD).expect("the one entry is the adapter");
         assert_eq!(got.name, "fixture");
         assert_eq!(got.label, "the fixture");
@@ -381,8 +386,8 @@ mod tests {
     #[test]
     fn a_second_entry_of_the_pins_world_is_refused() {
         let two = list(&[
-            entry("fixture", "tehas:adapter@3.0.0", HASH, &full()),
-            entry("other", "tehas:adapter@3.0.0", HASH, &full()),
+            entry("fixture", ADAPTER_3, HASH, &full()),
+            entry("other", ADAPTER_3, HASH, &full()),
         ]);
         let why = adapter(&two, &pin(HASH), WORLD).expect_err("two are no one");
         assert!(why.contains("fixture") && why.contains("other"), "{why}");
@@ -392,7 +397,7 @@ mod tests {
     /// is no adapter to run, and saying so is all a caller may get.
     #[test]
     fn no_entry_of_the_pins_world_is_refused() {
-        let one = list(&[entry("fixture", "tehas:plugin@1.0.0", HASH, &full())]);
+        let one = list(&[entry("fixture", PLUGIN_1, HASH, &full())]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("none is held");
         assert!(why.contains("no entry"), "{why}");
     }
@@ -411,7 +416,7 @@ mod tests {
     #[test]
     fn a_component_that_is_not_the_pinned_bytes_is_no_adapter() {
         let other: String = "e".repeat(64);
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", &other, &full())]);
+        let one = list(&[entry("fixture", ADAPTER_3, &other, &full())]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("foreign bytes are held");
         assert!(why.contains("not the pinned bytes"), "{why}");
     }
@@ -420,7 +425,7 @@ mod tests {
     /// refused, never completed from the entry.
     #[test]
     fn a_pin_without_the_component_line_is_refused() {
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &full())]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &full())]);
         let why = adapter(&one, &pin_without_component(), WORLD).expect_err("no line is held");
         assert!(why.contains(COMPONENT), "{why}");
     }
@@ -430,7 +435,7 @@ mod tests {
     #[test]
     fn an_entry_without_its_label_is_held() {
         let fields = format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");
     }
@@ -440,7 +445,7 @@ mod tests {
     #[test]
     fn an_entry_without_its_reach_is_held() {
         let fields = r#""label":"the fixture","docs":"https://docs.test/adapter""#.to_owned();
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no reach is held");
         assert!(why.contains("no reach"), "{why}");
     }
@@ -452,7 +457,7 @@ mod tests {
         let broken = r#"{"roots":[]}"#;
         let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
             + &format!(r#""reach":{broken}"#);
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("a bare reach is held");
         assert!(why.contains("roots"), "{why}");
     }
@@ -462,8 +467,8 @@ mod tests {
     #[test]
     fn an_ordinary_plugin_entry_is_passed_by() {
         let one = list(&[
-            entry("blessed", "tehas:plugin@1.0.0", &"f".repeat(64), ""),
-            entry("fixture", "tehas:adapter@3.0.0", HASH, &full()),
+            entry("blessed", PLUGIN_1, &"f".repeat(64), ""),
+            entry("fixture", ADAPTER_3, HASH, &full()),
         ]);
         let got = adapter(&one, &pin(HASH), WORLD).expect("the ordinary one is no candidate");
         assert_eq!(got.name, "fixture");
@@ -475,7 +480,7 @@ mod tests {
     fn a_docs_line_that_is_no_https_address_is_held() {
         let fields = r#""label":"the fixture","docs":"http://docs.test/adapter","#.to_string()
             + &format!(r#""reach":{REACH}"#);
-        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("plain http is held");
         assert!(why.contains("no https address"), "{why}");
     }
