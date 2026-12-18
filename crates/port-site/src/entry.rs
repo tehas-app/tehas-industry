@@ -68,10 +68,10 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 /// vendored world's WIT, whose package line is the world a candidate's
 /// policy must equal whole. A list that is not the one it writes, a world
 /// that names no adapter package, a pin without its component line, a
-/// candidate whose bytes are not the pin's, two candidates or none, and
-/// an entry without its label, origins or reach are each refused with a
-/// reason that names the plugin. `docs` is the one field an entry may
-/// leave out.
+/// candidate whose bytes are not the pin's, two candidates or none, two
+/// origins under one id or on one host, and an entry without its label,
+/// origins or reach are each refused with a reason that names the plugin.
+/// `docs` is the one field an entry may leave out.
 pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let read: DefaultList = serde_json::from_str(list)
         .map_err(|why| format!("the vetted list does not read: {why}"))?;
@@ -142,6 +142,8 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         return Err(format!("{name}: the entry holds no origins"));
     }
     let mut origins = Vec::with_capacity(entry.origins.len());
+    let mut ids: Vec<&str> = Vec::with_capacity(entry.origins.len());
+    let mut hosts: Vec<String> = Vec::with_capacity(entry.origins.len());
     for origin in &entry.origins {
         let host_ok = !origin.host.is_empty() && !origin.host.chars().any(|b| "/:@?# ".contains(b));
         let id_ok = !origin.id.is_empty()
@@ -157,6 +159,19 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         if !host_ok || !id_ok {
             return Err(format!("{name}: its origin {} is no origin", origin.id));
         }
+        // The rows name an origin by its id and the requests carry the
+        // host: one id for two hosts or two ids for one host and the
+        // two matchings stop being facts. A host is one host whatever
+        // its case, as the wire spells it.
+        if ids.contains(&origin.id.as_str()) {
+            return Err(format!("{name}: two origins carry the id {}", origin.id));
+        }
+        ids.push(origin.id.as_str());
+        let host = origin.host.to_lowercase();
+        if hosts.contains(&host) {
+            return Err(format!("{name}: two origins carry the host {}", origin.host));
+        }
+        hosts.push(host);
         origins.push(Origin {
             id: origin.id.clone(),
             host: origin.host.clone(),
@@ -361,10 +376,22 @@ mod tests {
     /// An entry of `policy` with `hash` as its component and `fields`
     /// added whole: laws add or drop the label, docs and reach here.
     fn entry(plugin: &str, policy: &str, hash: &str, fields: &str) -> String {
+        entry_with(
+            plugin,
+            policy,
+            hash,
+            r#"[{"id":"api","host":"api.test","credential":true}]"#,
+            fields,
+        )
+    }
+
+    /// As [`entry`], with the origins written whole by the law: a law
+    /// puts two of them under one id or on one host here.
+    fn entry_with(plugin: &str, policy: &str, hash: &str, origins: &str, fields: &str) -> String {
         format!(r#"{{"plugin":"{plugin}","list_serial":1,"entry":{{"#,)
             + &format!(r#""policy":"{policy}","#,)
             + &format!(r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,)
-            + r#""origins":[{"id":"api","host":"api.test","credential":true}]"#
+            + &format!(r#""origins":{origins}"#)
             + &if fields.is_empty() {
                 String::new()
             } else {
@@ -458,7 +485,8 @@ mod tests {
     /// no default.
     #[test]
     fn an_entry_without_its_label_is_held() {
-        let fields = format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
+        let fields =
+            format!(r#""docs":"https://docs.test/adapter","reach":{REACH},"tests":"passed","state":"vetted""#);
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");
@@ -468,7 +496,9 @@ mod tests {
     /// adapter, so the seam holds it too.
     #[test]
     fn an_entry_without_its_reach_is_held() {
-        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter""#.to_owned();
+        let fields =
+            r#""label":"the fixture","docs":"https://docs.test/adapter","tests":"passed","state":"vetted""#
+                .to_owned();
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no reach is held");
         assert!(why.contains("no reach"), "{why}");
@@ -480,7 +510,7 @@ mod tests {
     fn a_reach_that_breaks_its_own_laws_is_held() {
         let broken = r#"{"roots":[]}"#;
         let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{broken}"#);
+            + &format!(r#""reach":{broken},"tests":"passed","state":"vetted""#);
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("a bare reach is held");
         assert!(why.contains("roots"), "{why}");
@@ -503,7 +533,7 @@ mod tests {
     #[test]
     fn a_docs_line_that_is_no_https_address_is_held() {
         let fields = r#""label":"the fixture","docs":"http://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{REACH}"#);
+            + &format!(r#""reach":{REACH},"tests":"passed","state":"vetted""#);
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("plain http is held");
         assert!(why.contains("no https address"), "{why}");
@@ -565,5 +595,39 @@ mod tests {
         )]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("a revoked entry is refused");
         assert!(why.contains("not vetted"), "{why}");
+    }
+
+    /// Two origins under one id are two hosts for the word a row names
+    /// an origin by: which one that row reaches stops being a fact, and
+    /// the entry is held.
+    #[test]
+    fn two_origins_under_one_id_are_held() {
+        let one = list(&[entry_with(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            r#"[{"id":"api","host":"api.test","credential":true},
+                {"id":"api","host":"api2.test","credential":true}]"#,
+            &full(),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("one id twice is held");
+        assert!(why.contains("two origins carry the id"), "{why}");
+    }
+
+    /// Two origins on one host give the one host two ids: the map from
+    /// the hosts the requests carry to the ids the rows name stops being
+    /// a function, and the entry is held, whatever the case on the wire.
+    #[test]
+    fn two_origins_on_one_host_are_held() {
+        let one = list(&[entry_with(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            r#"[{"id":"api","host":"api.test","credential":true},
+                {"id":"mirror","host":"API.test","credential":false}]"#,
+            &full(),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("one host twice is held");
+        assert!(why.contains("two origins carry the host"), "{why}");
     }
 }
