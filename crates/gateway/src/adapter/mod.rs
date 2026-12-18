@@ -795,9 +795,29 @@ async fn handle(
             }
         }
         Work::Board(mut out, asks) => {
-            // The body is read once, here alone, and judged before the
-            // mint is asked: a refused body mints nothing.
-            match board::read(req.into_body(), out.query.as_deref(), &bound.repo, reach).await {
+            // The entry speaks one kind of body, `identity` alone as its
+            // encoding: pinned before a byte is read. The body then comes
+            // whole under the same bound and the same checks as every
+            // other request's — the forward's own bound over the shared
+            // reader — and the judgment stands before the mint is asked:
+            // a refused body mints nothing.
+            let body = if board::speaks_json(&out.headers) {
+                forward::bounded(
+                    out.deadline,
+                    Utc::now(),
+                    forward::read_request_body(
+                        req.into_body(),
+                        &out.headers,
+                        supplier.request_max(),
+                    ),
+                )
+                .await
+            } else {
+                Err(board::REFUSED)
+            };
+            match body.and_then(|bytes| {
+                board::read(&bytes, out.query.as_deref(), &bound.repo, reach).map(|()| bytes)
+            }) {
                 Err(refused) => refused.response().map(boxed_body),
                 Ok(bytes) => {
                     let credential = ask_token(

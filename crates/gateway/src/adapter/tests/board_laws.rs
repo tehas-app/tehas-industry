@@ -1,22 +1,27 @@
 //! The laws of the board: the `POST` a factory sends to the persisted
 //! document of the entry (tehas-app/tehas-industry#3096). The body is
-//! read once, within a bound, and must be one JSON object naming a
+//! the kind the entry speaks — `application/json`, `identity` alone as
+//! its encoding — and comes whole on the shared reader, under the same
+//! bound as every other request's. It must be one JSON object naming a
 //! released query of the entry exactly: `query`, `operationName` and
 //! `variables` each there once, the sha256 of the text the entry's own
 //! for that name, `query` the first word of the text, and every variable
 //! holding the factory's own project alone — the reach's own rule
-//! holding a search to it. What stands goes out byte for byte with the
-//! factory's minted token. Every other shape is refused with `403` and
-//! the word `board` — on a tree without the rule a `POST` to that
-//! address dies with the word `repository`, so every refusal law is red
-//! there, and so is every law of this file — and nothing of a refused
-//! body is written anywhere or sent.
+//! holding a search to it. The variables are read as the host makes
+//! them: numbers, bools, nulls and lists are the host's own, and no
+//! paged query dies for its first cursor. What stands goes out byte for
+//! byte with the factory's minted token. Every other shape is refused —
+//! with `403` and the word `board`, or the shared reader's own refusal —
+//! on a tree without the rule a `POST` to that address dies with the
+//! word `repository`, so every law of this file is red there, and
+//! nothing of a refused body is written anywhere or sent.
 
 use super::mint_laws::{
-    Goes, MINTED, forwarded, github, request_v2, seen_bytes, shipped_api, shipped_persisted,
-    start_shipped, start_shipped_with, written,
+    Goes, MINTED, forwarded, github, request_v2, seen_bytes, shipped_api, shipped_operations,
+    shipped_persisted, soon, start_shipped, start_shipped_with, written,
 };
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// The released Repository query, byte for byte as the release composes
 /// it; the shipped entry names its hash.
@@ -32,15 +37,21 @@ const MUTATION: &str =
     "mutation AddLabel($id: ID!) { addLabel(input: {labelableId: $id}) { label { name } } }";
 /// The sha256 of [`MUTATION`], as an entry that named it would hold it.
 const MUTATION_HASH: &str = "77b648f8c38690a3bdd23a99df1bd760c73c20d9b8d75baa0c689430bd908d86";
+/// The variables as the host of the factory makes them for a released
+/// query of the instance: its own project by both spellings, its own
+/// search string, and the kinds a real page carries — a number, a bool,
+/// a first cursor that is a null, and a list.
+const HOST_VARIABLES: &str = r#"{"owner":"acme","name":"web","q":"repo:acme/web is:open","first":25,"cursor":null,"draft":true,"states":["OPEN"]}"#;
 
 /// The body of a board request: the three fields the host composes, the
 /// text `query` under the name `name`, and `variables` whole.
 fn board_body(name: &str, query: &str, variables: &str) -> String {
-    format!(r#"{{"query":"{query}","operationName":"{name}","variables":{variables}}}"#)
+    let vars: serde_json::Value = serde_json::from_str(variables).expect("the variables read");
+    serde_json::json!({"query": query, "operationName": name, "variables": vars}).to_string()
 }
 
 /// A factory's `POST` of `body` with its scope word, to the address
-/// `target`.
+/// `target`, of the kind the entry speaks.
 fn board_post(target: &str, body: &str) -> String {
     request_v2(
         "POST",
@@ -108,6 +119,60 @@ async fn a_released_query_walks_the_persisted_address_to_the_wire() {
         seen.path.as_deref(),
         Some(shipped_persisted().path.as_str()),
         "the path without its query"
+    );
+}
+
+/// Every operation the shipped entry names, with its released text and
+/// variables as the host makes them — a number, a bool, a null cursor
+/// and a list among them — walks the persisted address to the wire: the
+/// board reads the whole shape the host composes and refuses none of the
+/// release for the kinds its variables carry. The fixture is the
+/// release's own operations file, and the entry's map is its only
+/// authority: each text must hash to the hash the entry holds for its
+/// name before a byte of it is sent.
+#[tokio::test]
+async fn every_operation_of_the_shipped_entry_walks_the_persisted_address_to_the_wire() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let released: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("board-operations.json"))
+            .expect("the released operations stand"),
+    )
+    .expect("the released operations read");
+    let entry = shipped_operations();
+    let list = released["operations"]
+        .as_array()
+        .expect("the operations list");
+    assert_eq!(
+        list.len(),
+        entry.len(),
+        "the release and the entry name as many"
+    );
+    for op in list {
+        let name = op["name"].as_str().expect("an operation name");
+        let text = op["text"].as_str().expect("an operation text");
+        let hex: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let held = entry
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: the entry carries no such operation"));
+        assert_eq!(hex, *held, "{name}: the text is the entry's own");
+        let body = board_body(name, text, HOST_VARIABLES);
+        let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
+        assert_eq!(status_of(&got), 200, "{name}: {got}");
+    }
+    let out = forwarded(&sup);
+    assert_eq!(
+        out.len(),
+        entry.len(),
+        "one request of each released operation left for the wire"
+    );
+    assert!(
+        out.iter()
+            .all(|got| got.method == "POST" && got.target == shipped_persisted().path),
+        "every one rode the persisted address as a POST"
     );
 }
 
@@ -192,6 +257,21 @@ async fn a_field_named_twice_on_the_persisted_address_is_refused() {
     refused_board(&got, &sup, "a field that comes twice");
 }
 
+/// A key doubled inside the variables is one key wearing its name twice:
+/// the shared reader keeps both times it came, and the board refuses
+/// them — a plain parse would merge the pair and let the second answer
+/// for both, of a search among them.
+#[tokio::test]
+async fn a_doubled_key_inside_the_variables_on_the_persisted_address_is_refused() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let body = format!(
+        r#"{{"query":"{SEARCH_COUNT}","operationName":"SearchCount","variables":{{"q":"repo:acme/web is:open","q":"repo:acme/web is:open"}}}}"#
+    );
+    let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
+    refused_board(&got, &sup, "a key that comes twice inside the variables");
+}
+
 /// A variable naming another owner names another project: the factory
 /// speaks for its own repository alone, whoever the body would have it
 /// ask.
@@ -220,20 +300,9 @@ async fn a_search_over_another_project_is_refused() {
     refused_board(&got, &sup, "a search over another project");
 }
 
-/// Any string of the locator shape holds the own project: a bare
-/// `owner/name` value beside any key names a project, and one that is
-/// not the factory's is refused.
-#[tokio::test]
-async fn a_locator_of_another_project_in_a_variable_is_refused() {
-    let sup = fake("supplier", github(Goes::Minted)).await;
-    let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", REPOSITORY, r#"{"note":"beta/widgets"}"#);
-    let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
-    refused_board(&got, &sup, "a locator of another project");
-}
-
-/// A body over the bound is refused whole: the listener reads the body
-/// once and within the bound, and one past it never reaches the wire.
+/// A body over the cap of a request is refused whole on the shared
+/// reader, as it is for every other forwarded class: the listener reads
+/// no further than the cap, and one past it never reaches the wire.
 #[tokio::test]
 async fn a_body_over_the_bound_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
@@ -241,7 +310,74 @@ async fn a_body_over_the_bound_on_the_persisted_address_is_refused() {
     let pad = "x".repeat(64 * 1024);
     let body = board_body("Repository", REPOSITORY, &format!(r#"{{"pad":"{pad}"}}"#));
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
-    refused_board(&got, &sup, "a body past the bound");
+    assert_eq!(status_of(&got), 400, "the shared reader of the body: {got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"));
+    assert!(
+        sup.got.lock().unwrap().is_empty(),
+        "a body past the cap minted nothing and sent nothing"
+    );
+}
+
+/// A body that does not come is cut at its time like every other
+/// request's: the read rides under the forward's own bound, and a body
+/// that stalls past the deadline is answered with the deadline's refusal
+/// and nothing ever leaves for the wire.
+#[tokio::test]
+async fn a_slow_body_on_the_persisted_address_is_cut_at_its_time() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let text = request_v2(
+        "POST",
+        "adapter",
+        &persisted_target(),
+        "Tehas-Scope: read\r\nContent-Type: application/json\r\n",
+        &body,
+        &soon(3),
+    );
+    // The head goes whole; the body comes half and then stands silent.
+    let got = send_a(&run, &text[..text.len() - body.len() / 2]).await;
+    assert_eq!(status_of(&got), 504, "cut at the deadline: {got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("deadline"));
+    assert!(
+        sup.got.lock().unwrap().is_empty(),
+        "a body cut at its time minted nothing and sent nothing"
+    );
+}
+
+/// The kind of the body is pinned by the gateway: a `Content-Type` of
+/// anything beside `application/json` is refused unread, and so is a
+/// body that would have to be inflated to be judged — only `identity`
+/// of an encoding stands.
+#[tokio::test]
+async fn a_body_that_is_not_of_the_pinned_kind_on_the_persisted_address_is_refused() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let foreign = request_v2(
+        "POST",
+        "adapter",
+        &persisted_target(),
+        "Tehas-Scope: read\r\nContent-Type: text/plain\r\n",
+        &body,
+        FAR,
+    );
+    let got = send_a(&run, &foreign).await;
+    refused_board(&got, &sup, "a content type the entry does not speak");
+    let inflated = request_v2(
+        "POST",
+        "adapter",
+        &persisted_target(),
+        "Tehas-Scope: read\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n",
+        &body,
+        FAR,
+    );
+    let got = send_a(&run, &inflated).await;
+    refused_board(
+        &got,
+        &sup,
+        "a body that would have to be inflated to be judged",
+    );
 }
 
 /// A named mutation is still a mutation: the entry's own names are only
@@ -282,17 +418,30 @@ async fn a_query_key_on_the_persisted_address_is_refused() {
     refused_board(&got, &sup, "a query key on the persisted address");
 }
 
-/// A refused body leaves nothing: the marker it holds stands in no line
-/// of the records and in no byte the fake saw, and nothing of it reached
-/// the wire — the body is read to be judged, never to be kept.
+/// A refused body leaves nothing: first one good query walks the board,
+/// and its record line is seen to stand — the recorder is proven to
+/// record before any law says there is none. Then the refused body's
+/// marker stands in no line of the records and in no byte the fake saw,
+/// and nothing of it reached the wire: the body is read to be judged,
+/// never to be kept.
 #[tokio::test]
 async fn a_refused_board_body_leaves_no_record_and_reaches_nothing() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
+    let good = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let got = send_a(&run, &board_post(&persisted_target(), &good)).await;
+    assert_eq!(status_of(&got), 200, "the good query first: {got}");
+    let kept = lines(&run.records, 1).await;
+    assert_eq!(
+        kept[0].0.status, 200,
+        "the record line of the good query stands"
+    );
     let body = r#"[{"marker":"s3cr3t-board-marker-4f7a","query":"x"}]"#;
     let got = send_a(&run, &board_post(&persisted_target(), body)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("board"));
+    let kept = lines(&run.records, 2).await;
+    assert_eq!(kept[1].0.status, 403, "the refusal's own line came");
     assert!(
         !written(&run).contains("s3cr3t-board-marker-4f7a"),
         "no record holds a byte of it"

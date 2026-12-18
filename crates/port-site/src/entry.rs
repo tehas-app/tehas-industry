@@ -206,7 +206,7 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
                 "{name}: its operation name is empty or longer than {OPERATION_NAME_MAX}"
             ));
         }
-        is_operation_hash(hash).map_err(|why| format!("{name}: {why}"))?;
+        is_hash(hash, "its operation hash").map_err(|why| format!("{name}: {why}"))?;
     }
     Ok(Adapter {
         name: name.to_owned(),
@@ -266,10 +266,10 @@ fn pin_component(pin: &str) -> Result<String, String> {
                 if parts.next().is_none() {
                     return Err("the pin's release line names no tarball".to_owned());
                 }
-                is_hash(value, "its release")?;
+                is_hash(value, "the pin's release")?;
             }
             "file" => {
-                is_hash(value, "a file")?;
+                is_hash(value, "the pin's file")?;
                 let Some(path) = parts.next() else {
                     return Err(format!("the pin's file line names no path: {line}"));
                 };
@@ -286,21 +286,8 @@ fn pin_component(pin: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
 }
 
-/// `hash` as an operation of the entry writes one: 64 lower case hex
-/// digits, the sha256 of the released text the name stands for.
-fn is_operation_hash(hash: &str) -> Result<(), String> {
-    if hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        Ok(())
-    } else {
-        Err("its operation hash is not 64 lower case hex digits".to_owned())
-    }
-}
-
-/// `hash` as a pin writes one: 64 lower case hex digits.
+/// `hash` as the entry or its pin writes one: 64 lower case hex digits,
+/// the sha256 of the bytes the line stands for. `what` names the line.
 fn is_hash(hash: &str, what: &str) -> Result<(), String> {
     if hash.len() == 64
         && hash
@@ -309,7 +296,7 @@ fn is_hash(hash: &str, what: &str) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err(format!("the pin's {what} is not 64 lower case hex digits"))
+        Err(format!("{what} is not 64 lower case hex digits"))
     }
 }
 

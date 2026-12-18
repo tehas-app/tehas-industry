@@ -472,7 +472,7 @@ fn acme_issues() -> String {
     format!("{API}{}", repo_path("acme/web", "/issues?state=open"))
 }
 
-fn soon(seconds: i64) -> String {
+pub(super) fn soon(seconds: i64) -> String {
     (Utc::now() + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -2353,6 +2353,13 @@ fn shipped() -> port_site::entry::Adapter {
         port_site::entry::SHIPPED_WORLD,
     )
     .expect("the shipped entry reads")
+}
+
+/// The operations of the shipped entry: every released query by name,
+/// with the hash the entry holds for its text. The board laws walk them
+/// all, and the fixture of the release must agree with this map alone.
+pub(super) fn shipped_operations() -> BTreeMap<String, String> {
+    shipped().operations
 }
 
 /// The api host of the shipped entry: the rows' origin `api`, by host.
