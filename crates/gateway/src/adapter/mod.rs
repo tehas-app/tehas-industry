@@ -237,11 +237,7 @@ impl Setup {
     ) -> Result<Setup, String> {
         let vetted = port_site::entry::adapter(list, pin, world)
             .map_err(|why| format!("the adapter listener cannot plan without its entry: {why}"))?;
-        let entry_origins: BTreeMap<String, String> = vetted
-            .origins
-            .iter()
-            .map(|o| (o.host.clone(), o.id.clone()))
-            .collect();
+        let entry_origins = origin_hosts(&vetted.origins);
         let g = settings.gateway.as_ref();
         let (name, port, address) = listener_of(settings);
         let address: IpAddr = address
@@ -1035,42 +1031,60 @@ fn credentials(row: &Exact) -> bool {
     row.methods.iter().any(|m| m.starts_with("credentials."))
 }
 
-/// Whether a request of `class` on `repo`, `method` on `path` with
-/// `query`, stands on an exact row of the reach `table` of its class: the
-/// row's credential is the class (the reach's own `filled` holds that),
-/// the instance fills the row on the factory's one repository, and no row
-/// of a `credentials.*` method is reached except by an open call ([`open`],
+/// The map from the hosts the requests carry to the ids the rows name:
+/// the one place the entry's origins are matched to the hosts. The
+/// product's [`Setup::reading`] makes it for the listener, and the laws
+/// that plan from a read entry ask it for their own.
+pub(crate) fn origin_hosts(origins: &[port_site::entry::Origin]) -> BTreeMap<String, String> {
+    origins
+        .iter()
+        .map(|o| (o.host.clone(), o.id.clone()))
+        .collect()
+}
+
+/// One request's question to the entry, handed whole: the instance it
+/// belongs to, its class of the reach, and the call it asks, with its
+/// method, host, path and query.
+struct ReachAsk<'a> {
+    repo: &'a str,
+    class: ReachClass,
+    method: &'a str,
+    host: &'a str,
+    path: &'a str,
+    query: Option<&'a str>,
+}
+
+/// Whether the request `ask` puts, on the listener's `reach`, stands on
+/// an exact row of the reach table of its class: the row's credential is
+/// the class (the reach's own `filled` holds that), the instance fills
+/// the row on the factory's one repository, and no row of a
+/// `credentials.*` method is reached except by an open call ([`open`],
 /// version 2 alone). Several rows may share a path; the gateway looks
 /// among those of the request's class and method alone. Without the
 /// entry's reach nothing reaches: the listener is not serving the class
 /// yet.
-fn adapter_reaches(
-    table: Option<&Arc<ReachTable>>,
-    origins: Option<&Arc<BTreeMap<String, String>>>,
-    repo: &str,
-    class: ReachClass,
-    method: &str,
-    host: &str,
-    path: &str,
-    query: Option<&str>,
-) -> bool {
-    let Some(table) = table else {
+fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
+    let Some(table) = reach.table.as_ref() else {
         return false;
     };
     // A row names its origin by the entry's id; the request carries the
     // host. The entry's list of origins is the one place the two are
     // matched, and a host it does not name stands on no row.
-    let Some(id) = origins.and_then(|o| o.get(host)) else {
+    let Some(id) = reach
+        .entry_origins
+        .as_ref()
+        .and_then(|o| o.get(ask.host))
+    else {
         return false;
     };
     let asked = Asked {
         origin: id.as_str(),
-        method,
-        path,
-        query,
+        method: ask.method,
+        path: ask.path,
+        query: ask.query,
     };
     table
-        .filled(repo, class, &asked)
+        .filled(ask.repo, ask.class, &asked)
         .into_iter()
         .any(|fit| match fit {
             ReachFit::Exact(row) => !credentials(row),
@@ -1177,18 +1191,19 @@ fn answer<B>(
                 (Class::Person, _, _) | (Class::None, _, _)
                     if *version == Version::One
                         || adapter_reaches(
-                            reach.table.as_ref(),
-                            reach.entry_origins.as_ref(),
-                            &bound.repo,
-                            if *class == Class::Person {
-                                ReachClass::Person
-                            } else {
-                                ReachClass::None
+                            reach,
+                            &ReachAsk {
+                                repo: &bound.repo,
+                                class: if *class == Class::Person {
+                                    ReachClass::Person
+                                } else {
+                                    ReachClass::None
+                                },
+                                method: req.method().as_str(),
+                                host: host.as_str(),
+                                path: path.as_str(),
+                                query: query.as_deref(),
                             },
-                            req.method().as_str(),
-                            host,
-                            path,
-                            query.as_deref(),
                         ) =>
                 {
                     Answer::Work(Work::Forward(out), line(0))
@@ -1204,14 +1219,15 @@ fn answer<B>(
                         && host == reach.minter.api() =>
                 {
                     if adapter_reaches(
-                        reach.table.as_ref(),
-                        reach.entry_origins.as_ref(),
-                        &bound.repo,
-                        ReachClass::Factory,
-                        req.method().as_str(),
-                        host,
-                        path,
-                        query.as_deref(),
+                        reach,
+                        &ReachAsk {
+                            repo: &bound.repo,
+                            class: ReachClass::Factory,
+                            method: req.method().as_str(),
+                            host: host.as_str(),
+                            path: path.as_str(),
+                            query: query.as_deref(),
+                        },
                     ) {
                         Answer::Work(
                             Work::Adapter(out, Asks::Permissions(permissions.clone())),
@@ -1227,14 +1243,15 @@ fn answer<B>(
                         && host == reach.minter.api() =>
                 {
                     if adapter_reaches(
-                        reach.table.as_ref(),
-                        reach.entry_origins.as_ref(),
-                        &bound.repo,
-                        ReachClass::Factory,
-                        req.method().as_str(),
-                        host,
-                        path,
-                        query.as_deref(),
+                        reach,
+                        &ReachAsk {
+                            repo: &bound.repo,
+                            class: ReachClass::Factory,
+                            method: req.method().as_str(),
+                            host: host.as_str(),
+                            path: path.as_str(),
+                            query: query.as_deref(),
+                        },
                     ) {
                         Answer::Work(Work::Adapter(out, Asks::Scope(scope.clone())), line(0))
                     } else {

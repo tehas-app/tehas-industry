@@ -2365,11 +2365,8 @@ async fn start_shipped(addr: SocketAddr) -> Running {
         port_site::entry::SHIPPED_WORLD,
     )
     .expect("the shipped entry reads");
-    let ids: BTreeMap<String, String> = vetted
-        .origins
-        .iter()
-        .map(|o| (o.host.clone(), o.id.clone()))
-        .collect();
+    // The product's own map, made in the one place beside the reader.
+    let ids = origin_hosts(&vetted.origins);
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let mut pins = Pins::new();
     pins.insert(
