@@ -336,9 +336,6 @@ if [ "${10}" != "-" ]; then
     got=$(sha256sum "$unpack/$top/libexec/$f" | cut -d' ' -f1)
     [ "$got" = "$hash" ] || { echo "$release: libexec/$f is $got, the pin says $hash" >&2; exit 1; }
   done
-  # The new package's adapter folder: the same members, laid out as the
-  # host keeps them, beside the one tar of the old package.
-  cp -R "$unpack/$top/libexec" "$stage/adapter"
   tarmembers=()
   tarroot=$unpack/tarroot
   mkdir -p "$tarroot"
@@ -348,6 +345,9 @@ if [ "${10}" != "-" ]; then
     cp "$unpack/$top/libexec/$f" "$tarroot/$f"
     tarmembers+=("$f")
   done
+  # The new package's adapter folder: the same members and no other file of
+  # the factory's libexec, which holds programs of its own beside them.
+  cp -R "$tarroot" "$stage/adapter"
   # The one uncompressed tar the old package carries: no compression, so
   # the bytes of each member read back as they were packed. The members in
   # a sorted order, so the pack of a commit is the bytes of that commit.

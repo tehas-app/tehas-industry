@@ -4,9 +4,28 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.8 (2026-12-18)
+
+The eighth alpha of the 2.2 line, and the first with packages since v2.2.0-alpha.4: the fifth, the sixth and the seventh published none, so it carries their changes too. The release now packs the adapter's pinned files and nothing else of the factory package beside them. For test hosts only: interfaces may still change between alphas. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.8`), since `latest` never points at a pre-release.
+
+### Changes since v2.2.0-alpha.7
+
+- The release packs only the pinned files of the adapter: the pack filled the adapter folder with the whole libexec of the factory package, which holds programs of its own, and the release of the seventh alpha failed at it (tehas-app/tehas-industry#3086).
+- A page of a private repository answers only a person who may read that repository, as in 2.1; the earlier alphas of 2.2 lacked this check (tehas-app/tehas-industry#3083)
+- A failed factory create removes the instance home it made (tehas-app/tehas-industry#3049)
+- The workshop says a few of a view list's left out views and a count, at most once in ten minutes (tehas-app/tehas-industry#3042)
+- The view site refuses a file larger than 16 MiB and never reads one whole (tehas-app/tehas-industry#3041)
+- The built-in GitHub client is gone from the industry (tehas-app/tehas-industry#3080)
+
+### Known in this alpha
+
+- Creating, installing and upgrading a factory stop at the App key.
+- Signing in and every other credential call wait for the credential port work.
+- The App touch de-duplication by login has stopped.
+
 ## v2.2.0-alpha.7 (2026-12-18)
 
-The seventh alpha of the 2.2 line, and the first with packages since v2.2.0-alpha.4: the fifth and the sixth published none, so it carries their changes too. The pages of a private repository are read again only by people who may read that repository, and the fixes of 2.1.3 are in. For test hosts only: interfaces may still change between alphas. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.7`), since `latest` never points at a pre-release.
+The seventh alpha of the 2.2 line. It published no packages: its release stopped at the pack, and its changes come with the eighth alpha. The pages of a private repository are read again only by people who may read that repository, and the fixes of 2.1.3 are in. For test hosts only: interfaces may still change between alphas.
 
 ### Changes since v2.2.0-alpha.6
 
