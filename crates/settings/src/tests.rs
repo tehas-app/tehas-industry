@@ -678,3 +678,48 @@ fn a_secret_pair_notice_is_said_once_per_run() {
         "a read after it says nothing"
     );
 }
+
+/// Each App secret pair has its one deprecation notice, in the carry
+/// module's words: it names the variable under its old spelling, the name
+/// it became, the release that reads it and the one that stops. The line
+/// holds no value a read could have met: a sentinel set under the old
+/// spelling answers the read and enters no pair's line.
+#[test]
+fn every_secret_pair_notices_with_both_spellings_and_no_value() {
+    let all = [
+        AppSecret::Id,
+        AppSecret::Key,
+        AppSecret::Installation,
+        AppSecret::ClientId,
+        AppSecret::ClientSecret,
+    ];
+    for which in all {
+        let [new, old] = which.names();
+        let n = which.notice();
+        assert!(n.starts_with("variable"), "{n}");
+        assert!(
+            n.contains(&format!("`{old}`")),
+            "{n} names the old spelling"
+        );
+        assert!(n.contains(&format!("`{new}`")), "{n} names the new one");
+        assert!(n.contains(carry::DEPRECATED_IN), "{n}");
+        assert!(n.contains(carry::REMOVED_IN), "{n}");
+    }
+    // The line names the variable, never a value it holds.
+    let sentinel = "sentinel-value-no-notice-holds-it";
+    for which in all {
+        let [_, old] = which.names();
+        let secrets = format!("{old}={sentinel}\n");
+        assert_eq!(
+            app_secret(&secrets, which).as_deref(),
+            Some(sentinel),
+            "the old spelling answers the read"
+        );
+        for other in all {
+            assert!(
+                !other.notice().contains(sentinel),
+                "a notice holds no value"
+            );
+        }
+    }
+}

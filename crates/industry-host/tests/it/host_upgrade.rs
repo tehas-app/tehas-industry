@@ -886,7 +886,8 @@ fn only_the_secret_moves_into_github_and_is_unset() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    // 1.0's load took settings without `[adapter]`, and so does 2.0's.
+    // Neither release needs a table to load: 1.0's load took settings
+    // without `[github]`, and 2.0's takes them without `[adapter]`.
     let checked = settings::load(&l.settings());
     assert!(checked.is_ok(), "{:?}", checked.err());
     h.answer_containing("/new/industry settings check", 0, "");
@@ -897,7 +898,7 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     // new one and says that name as this release words it.
     let moved = "settings rewritten: industry.toml: [adapter] app_id = 123456 added: the app's ID, \
                 from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
-                had no [adapter]; 2.0 reads it only here, and the workshop, which reads its own \
+                had no [github]; 2.0 reads it only here, and the workshop, which reads its own \
                 clone of the settings repository, waits until a pull request adds it there";
     assert!(said.iter().any(|s| s == moved), "{said:#?}");
     for layer in ID_LAYERS {

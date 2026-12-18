@@ -488,7 +488,7 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
     doc.insert(table_key(new_table), Item::Table(adapter));
     let what = format!(
         "{new_table} app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
-         read while industry.toml had no {new_table}; 2.0 reads it only here, and the workshop, \
+         read while industry.toml had no {old_table}; 2.0 reads it only here, and the workshop, \
          which reads its own clone of the settings repository, waits until a pull request adds \
          it there"
     );

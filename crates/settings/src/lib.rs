@@ -1306,7 +1306,7 @@ impl AppSecret {
     /// the carry's own words when it does not. The line names the
     /// variable, the name it became, the release that reads it and the
     /// one that stops, and never any value it holds.
-    pub fn notice(self) -> String {
+    pub(crate) fn notice(self) -> String {
         let [new, old] = self.names();
         carry::notice("variable", old).unwrap_or_else(|| {
             format!(
