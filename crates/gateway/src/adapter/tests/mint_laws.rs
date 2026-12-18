@@ -378,6 +378,7 @@ async fn start_reaching(
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
@@ -1026,6 +1027,7 @@ async fn an_unknown_pin_mints_nothing() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
