@@ -716,6 +716,34 @@ where
     body.map_err(Into::into).boxed()
 }
 
+/// The one place a forwarded class of the listener asks the minter for
+/// the token of its request: the exact rows of the adapter and the board
+/// of the persisted document both come here, and nowhere else asks. The
+/// permission list of the one version and the scope word of the other
+/// stand for the same call on the provider's wire.
+async fn ask_token(
+    reach: &Reach,
+    supplier: &Supplier,
+    (factory, repo): (&str, &str),
+    deadline: DateTime<Utc>,
+    asks: Asks,
+) -> Result<HeaderValue, mint::Refused> {
+    match asks {
+        Asks::Permissions(permissions) => {
+            reach
+                .minter
+                .adapter(supplier, (factory, repo), &permissions, deadline)
+                .await
+        }
+        Asks::Scope(scope) => {
+            reach
+                .minter
+                .adapter_scope(supplier, (factory, repo), &scope, deadline)
+                .await
+        }
+    }
+}
+
 /// One request: its room in the record queue first, then its answer, its
 /// own or the supplier's, then its line in that room. A request that finds
 /// no room is refused, not answered with its line lost; a line the writer
@@ -746,30 +774,14 @@ async fn handle(
     let reply = match work {
         Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
         Work::Adapter(mut out, asks) => {
-            let credential = match asks {
-                Asks::Permissions(permissions) => {
-                    reach
-                        .minter
-                        .adapter(
-                            supplier,
-                            (&bound.factory, &bound.repo),
-                            &permissions,
-                            out.deadline,
-                        )
-                        .await
-                }
-                Asks::Scope(scope) => {
-                    reach
-                        .minter
-                        .adapter_scope(
-                            supplier,
-                            (&bound.factory, &bound.repo),
-                            &scope,
-                            out.deadline,
-                        )
-                        .await
-                }
-            };
+            let credential = ask_token(
+                reach,
+                supplier,
+                (&bound.factory, &bound.repo),
+                out.deadline,
+                asks,
+            )
+            .await;
             match credential {
                 Ok(credential) => {
                     out.credential = Some(credential);
@@ -788,30 +800,14 @@ async fn handle(
             match board::read(req.into_body(), out.query.as_deref(), &bound.repo, reach).await {
                 Err(refused) => refused.response().map(boxed_body),
                 Ok(bytes) => {
-                    let credential = match asks {
-                        Asks::Permissions(permissions) => {
-                            reach
-                                .minter
-                                .adapter(
-                                    supplier,
-                                    (&bound.factory, &bound.repo),
-                                    &permissions,
-                                    out.deadline,
-                                )
-                                .await
-                        }
-                        Asks::Scope(scope) => {
-                            reach
-                                .minter
-                                .adapter_scope(
-                                    supplier,
-                                    (&bound.factory, &bound.repo),
-                                    &scope,
-                                    out.deadline,
-                                )
-                                .await
-                        }
-                    };
+                    let credential = ask_token(
+                        reach,
+                        supplier,
+                        (&bound.factory, &bound.repo),
+                        out.deadline,
+                        asks,
+                    )
+                    .await;
                     match credential {
                         Ok(credential) => {
                             out.credential = Some(credential);
