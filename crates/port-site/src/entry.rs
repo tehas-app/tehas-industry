@@ -1,0 +1,491 @@
+//! The seam's reader of the release's vetted entry. Industry vendors no
+//! core, so it cannot link the factory's `default_adapter`; this is the
+//! same rule held over the types of the vendored ports, in the one place
+//! the gateway, the pages and the wizard read the entry from. The list,
+//! the adapter pin and the vendored world beside this crate say together
+//! which plugin carries the adapter and what it may ask of its origin:
+//! one entry, whose policy is the vendored world's and whose component
+//! is the pin's bytes, holding the label a person sees, the docs a page
+//! links, the origins a request may cross, and the reach that fences it.
+//! Nothing else is believed: an entry that is not that one is a foreign
+//! plugin, and a list with two candidates or none is held with a reason
+//! that names the plugin, never repaired.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use tehas_ports::Reach;
+
+/// The component's path inside the plugin's package, as the vetted entry
+/// lists it. The pin holds the same bytes under the release's path.
+const COMPONENT_IN_PACKAGE: &str = "dist/wasm/adapter.wasm";
+/// The component's path inside the pinned release's tarball, as `pack`
+/// writes it beside the adapter host.
+const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
+/// Longest label, as the entry schema holds it.
+const LABEL_MAX: usize = 24;
+/// Longest docs address, as the entry schema holds it.
+const DOCS_MAX: usize = 256;
+
+/// The adapter of the release, as the entry states it: what the seam,
+/// the pages and the wizard need of the plugin, and nothing the plugin
+/// alone can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adapter {
+    /// The plugin's name, as the list holds it.
+    pub name: String,
+    /// The word a person sees for this adapter.
+    pub label: String,
+    /// Where a person reads about it, when the entry says.
+    pub docs: Option<String>,
+    /// The hosts a request may cross, with their ids.
+    pub origins: Vec<Origin>,
+    /// What the adapter may ask of its origin, fenced by the ports.
+    pub reach: Reach,
+}
+
+/// One origin of the entry: an id the rows name it by, a host, and
+/// whether the release lets a credential ride it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The id a route or a row names this origin by.
+    pub id: String,
+    /// The host, without scheme and without a port.
+    pub host: String,
+    /// The release flags this host as one a credential may ride.
+    pub credential: bool,
+}
+
+/// The shipped texts, compiled in from the vendored folder and its pin:
+/// the vetted list, the adapter pin, and the world the vendored caller
+/// speaks. A program passes these; a law passes a fixture in their place.
+pub const SHIPPED_LIST: &str = include_str!("../../../vendor/tehas/api/plugins-default");
+pub const SHIPPED_PIN: &str = include_str!("../../../vendor/tehas-adapter.pin");
+pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/adapter.wit");
+
+/// The adapter of the release, from the three texts beside this crate:
+/// `list` a vetted plugin list, `pin` an adapter pin, and `world` the
+/// vendored world's WIT, whose package line is the world a candidate's
+/// policy must equal whole. A list that is not the one it writes, a world
+/// that names no adapter package, a pin without its component line, a
+/// candidate whose bytes are not the pin's, two candidates or none, and
+/// an entry without its label, origins or reach are each refused with a
+/// reason that names the plugin. `docs` is the one field an entry may
+/// leave out.
+pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
+    let read: DefaultList = serde_json::from_str(list)
+        .map_err(|why| format!("the vetted list does not read: {why}"))?;
+    if read.api != 1 {
+        return Err(format!(
+            "the vetted list writes api {}, which this reader does not know",
+            read.api
+        ));
+    }
+    let named = world_name(world)?;
+    let component = pin_component(pin)?;
+    let mut found: Vec<(&str, &VettedEntry)> = Vec::new();
+    for listed in &read.entries {
+        if listed.entry.policy == named {
+            found.push((listed.plugin.as_str(), &listed.entry));
+        }
+    }
+    let (name, entry) = match found.as_slice() {
+        [] => return Err(format!("the vetted list carries no entry of {named}")),
+        [only] => *only,
+        many => {
+            let names: Vec<&str> = many.iter().map(|(plugin, _)| *plugin).collect();
+            return Err(format!(
+                "the vetted list carries {} entries of {named}: {}",
+                names.len(),
+                names.join(", ")
+            ));
+        }
+    };
+    let given = entry
+        .wasm
+        .get(COMPONENT_IN_PACKAGE)
+        .ok_or_else(|| format!("{name}: no component is listed beside the world it names"))?;
+    if given.sha256 != component {
+        return Err(format!(
+            "{name}: its component is not the pinned bytes of {COMPONENT_IN_RELEASE}"
+        ));
+    }
+    if entry.label.is_empty() {
+        return Err(format!("{name}: the entry holds no label for people"));
+    }
+    if entry.label.chars().count() > LABEL_MAX {
+        return Err(format!("{name}: its label is longer than {LABEL_MAX}"));
+    }
+    let docs = if entry.docs.is_empty() {
+        None
+    } else if entry.docs.chars().count() > DOCS_MAX
+        || !entry.docs.starts_with("https://")
+        || entry.docs.chars().any(|b| "?#@".contains(b))
+    {
+        return Err(format!("{name}: its docs are no https address"));
+    } else {
+        Some(entry.docs.clone())
+    };
+    if entry.origins.is_empty() {
+        return Err(format!("{name}: the entry holds no origins"));
+    }
+    let mut origins = Vec::with_capacity(entry.origins.len());
+    for origin in &entry.origins {
+        let host_ok =
+            !origin.host.is_empty() && !origin.host.chars().any(|b| "/:@?# ".contains(b));
+        let id_ok = !origin.id.is_empty()
+            && origin.id.chars().next().is_some_and(|b| b.is_ascii_lowercase())
+            && origin
+                .id
+                .chars()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == '-');
+        if !host_ok || !id_ok {
+            return Err(format!("{name}: its origin {} is no origin", origin.id));
+        }
+        origins.push(Origin {
+            id: origin.id.clone(),
+            host: origin.host.clone(),
+            credential: origin.credential,
+        });
+    }
+    let reach = entry
+        .reach
+        .clone()
+        .ok_or_else(|| format!("{name}: the entry holds no reach to fence it"))?;
+    reach.check().map_err(|why| {
+        format!("{name}: the entry's reach is refused: {why}")
+    })?;
+    Ok(Adapter {
+        name: name.to_owned(),
+        label: entry.label.clone(),
+        docs,
+        origins,
+        reach,
+    })
+}
+
+/// The world the vendored WIT speaks: its package line, which a
+/// candidate's policy must equal whole. A WIT of no package line, or of
+/// two, is refused: the vendored caller and the pinned program speak one
+/// world, so the line can be no guess.
+fn world_name(world: &str) -> Result<String, String> {
+    let lines: Vec<&str> = world
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("package "))
+        .collect();
+    let [only] = lines.as_slice() else {
+        return Err(format!(
+            "the vendored world names {} packages, not one",
+            lines.len()
+        ));
+    };
+    let body = only
+        .strip_prefix("package ")
+        .and_then(|rest| rest.strip_suffix(';'))
+        .ok_or_else(|| "the vendored world's package line is malformed".to_owned())?;
+    if !body.starts_with("tehas:adapter@") || body.len() == "tehas:adapter@".len() {
+        return Err(format!("the vendored world is {body}, not an adapter world"));
+    }
+    Ok(body.to_owned())
+}
+
+/// The pinned component's hash: the pin's `file` line for
+/// [`COMPONENT_IN_RELEASE`], every hash on the way a SHA-256 of lower
+/// case hex. A pin that does not read is refused, not repaired.
+fn pin_component(pin: &str) -> Result<String, String> {
+    let mut files = BTreeMap::new();
+    for line in pin.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
+            return Err(format!("the pin writes no value: {line}"));
+        };
+        match key {
+            "tag" | "shapes" => {}
+            "release" => {
+                if parts.next().is_none() {
+                    return Err("the pin's release line names no tarball".to_owned());
+                }
+                is_hash(value, "its release")?;
+            }
+            "file" => {
+                is_hash(value, "a file")?;
+                let Some(path) = parts.next() else {
+                    return Err(format!("the pin's file line names no path: {line}"));
+                };
+                if files.insert(path, value).is_some() {
+                    return Err(format!("the pin writes {path} twice"));
+                }
+            }
+            other => return Err(format!("the pin writes what it does not know: {other}")),
+        }
+    }
+    files
+        .get(COMPONENT_IN_RELEASE)
+        .map(|hash| (*hash).to_owned())
+        .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
+}
+
+/// `hash` as a pin writes one: 64 lower case hex digits.
+fn is_hash(hash: &str, what: &str) -> Result<(), String> {
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(format!("the pin's {what} is not 64 lower case hex digits"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DefaultList {
+    api: u32,
+    entries: Vec<ListedEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListedEntry {
+    plugin: String,
+    entry: VettedEntry,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct VettedEntry {
+    policy: String,
+    wasm: BTreeMap<String, WasmFile>,
+    origins: Vec<EntryOrigin>,
+    label: String,
+    docs: String,
+    reach: Option<Reach>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WasmFile {
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct EntryOrigin {
+    id: String,
+    host: String,
+    credential: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adapter, DefaultList, SHIPPED_LIST};
+
+    /// The world a fixture list speaks, as its vendored WIT would.
+    const WORLD: &str = "package tehas:adapter@3.0.0;\n";
+    /// The component hash a fixture pin and its adapter entry share.
+    const HASH: &str = "1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74";
+    /// A reach that keeps its own laws: one root, one named repository.
+    const REACH: &str = concat!(
+        r#"{"roots":[{"origin":"api","#,
+        r#""path":"/repos/{owner}/{repo}","#,
+        r#""barred":["repos","networks"]}]}"#,
+    );
+
+    /// A pin a law writes, holding `hash` for the component alone.
+    fn pin(hash: &str) -> String {
+        let zero: String = "0".repeat(64);
+        let member = |c: char| {
+            let one: String = c.to_string().repeat(64);
+            one
+        };
+        format!(
+            "# a pin a law writes.\ntag v2.2.0-alpha.9\nrelease {zero} \
+             tehas-v2.2.0-alpha.9-linux-x86_64.tar.gz\n\
+             file {} libexec/tehas-adapter\n\
+             file {hash} libexec/adapter/adapter.wasm\n\
+             file {} libexec/adapter/dist/routes.json\n\
+             file {} libexec/adapter/dist/operations.json\n\
+             shapes {}\n",
+            member('a'),
+            member('b'),
+            member('c'),
+            member('d'),
+        )
+    }
+
+    /// A pin with the component's line taken out.
+    fn pin_without_component() -> String {
+        pin(HASH)
+            .lines()
+            .filter(|line| !line.ends_with(COMPONENT))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    const COMPONENT: &str = "libexec/adapter/adapter.wasm";
+
+    fn list(entries: &[String]) -> String {
+        format!(r#"{{"api":1,"entries":[{}]}}"#, entries.join(","))
+    }
+
+    /// An entry of `policy` with `hash` as its component and `fields`
+    /// added whole: laws add or drop the label, docs and reach here.
+    fn entry(plugin: &str, policy: &str, hash: &str, fields: &str) -> String {
+        format!(
+            r#"{{"plugin":"{plugin}","list_serial":1,"entry":{{"#,
+        ) + &format!(
+            r#""policy":"{policy}","#,
+        ) + &format!(
+            r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,
+        ) + &format!(
+            r#""origins":[{{"id":"api","host":"api.test","credential":true}}]"#,
+        ) + if fields.is_empty() {
+            String::new()
+        } else {
+            format!(",{fields}")
+        } + r#"}}}"#
+    }
+
+    /// The fields a complete adapter entry holds.
+    fn full() -> String {
+        format!(
+            r#""label":"the fixture","docs":"https://docs.test/adapter","#,
+        ) + &format!(r#""reach":{REACH}"#)
+    }
+
+    /// One entry, of the world the vendored WIT speaks and of the pin's
+    /// bytes: the adapter, read whole.
+    #[test]
+    fn the_one_entry_of_the_pins_world_and_bytes_is_the_adapter() {
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &full())]);
+        let got = adapter(&one, &pin(HASH), WORLD).expect("the one entry is the adapter");
+        assert_eq!(got.name, "fixture");
+        assert_eq!(got.label, "the fixture");
+        assert_eq!(got.docs.as_deref(), Some("https://docs.test/adapter"));
+        assert_eq!(
+            got.origins[0],
+            super::Origin {
+                id: "api".to_owned(),
+                host: "api.test".to_owned(),
+                credential: true,
+            }
+        );
+        assert_eq!(got.reach.roots.len(), 1);
+    }
+
+    /// Two entries of the pinned world are two adapters: the list is
+    /// held, and no first is trusted over a second.
+    #[test]
+    fn a_second_entry_of_the_pins_world_is_refused() {
+        let two = list(&[
+            entry("fixture", "tehas:adapter@3.0.0", HASH, &full()),
+            entry("other", "tehas:adapter@3.0.0", HASH, &full()),
+        ]);
+        let why = adapter(&two, &pin(HASH), WORLD).expect_err("two are no one");
+        assert!(why.contains("fixture") && why.contains("other"), "{why}");
+    }
+
+    /// A list with no entry of the pinned world holds the reader: there
+    /// is no adapter to run, and saying so is all a caller may get.
+    #[test]
+    fn no_entry_of_the_pins_world_is_refused() {
+        let one = list(&[entry("fixture", "tehas:plugin@1.0.0", HASH, &full())]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("none is held");
+        assert!(why.contains("no entry"), "{why}");
+    }
+
+    /// A candidate of another world is no adapter, even with the pin's
+    /// bytes: the world the vendored caller speaks decides.
+    #[test]
+    fn an_entry_of_another_world_is_no_adapter() {
+        let one = list(&[entry("fixture", "tehas:adapter@2.0.0", HASH, &full())]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("another world is held");
+        assert!(why.contains("no entry"), "{why}");
+    }
+
+    /// A candidate whose component is not the pinned bytes is a
+    /// different program: the pin, not the entry, is the truth of bytes.
+    #[test]
+    fn a_component_that_is_not_the_pinned_bytes_is_no_adapter() {
+        let other: String = "e".repeat(64);
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", &other, &full())]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("foreign bytes are held");
+        assert!(why.contains("not the pinned bytes"), "{why}");
+    }
+
+    /// A pin without the component's line names nothing to match: it is
+    /// refused, never completed from the entry.
+    #[test]
+    fn a_pin_without_the_component_line_is_refused() {
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &full())]);
+        let why = adapter(&one, &pin_without_component(), WORLD).expect_err("no line is held");
+        assert!(why.contains(COMPONENT), "{why}");
+    }
+
+    /// An entry that cannot say what a person sees is held: the label is
+    /// no default.
+    #[test]
+    fn an_entry_without_its_label_is_held() {
+        let fields =
+            format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
+        assert!(why.contains("no label"), "{why}");
+    }
+
+    /// An entry with no reach is unfenced: a host reads only a fenced
+    /// adapter, so the seam holds it too.
+    #[test]
+    fn an_entry_without_its_reach_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter""#.to_owned();
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no reach is held");
+        assert!(why.contains("no reach"), "{why}");
+    }
+
+    /// A reach that breaks the ports' own laws is refused with their
+    /// words: the seam never weakens a vendored check.
+    #[test]
+    fn a_reach_that_breaks_its_own_laws_is_held() {
+        let broken = r#"{"roots":[]}"#;
+        let fields = format!(
+            r#""label":"the fixture","docs":"https://docs.test/adapter","#,
+        ) + &format!(r#""reach":{broken}"#);
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("a bare reach is held");
+        assert!(why.contains("roots"), "{why}");
+    }
+
+    /// An ordinary plugin's entry holds no reach and no adapter world:
+    /// it stands in the list beside the adapter and is passed by, whole.
+    #[test]
+    fn an_ordinary_plugin_entry_is_passed_by() {
+        let one = list(&[
+            entry("blessed", "tehas:plugin@1.0.0", &"f".repeat(64), ""),
+            entry("fixture", "tehas:adapter@3.0.0", HASH, &full()),
+        ]);
+        let got = adapter(&one, &pin(HASH), WORLD).expect("the ordinary one is no candidate");
+        assert_eq!(got.name, "fixture");
+    }
+
+    /// The docs an entry holds are an https address or nothing: a page
+    /// links what it is given, so a stranger's shape is held.
+    #[test]
+    fn a_docs_line_that_is_no_https_address_is_held() {
+        let fields = format!(
+            r#""label":"the fixture","docs":"http://docs.test/adapter","#,
+        ) + &format!(r#""reach":{REACH}"#);
+        let one = list(&[entry("fixture", "tehas:adapter@3.0.0", HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("plain http is held");
+        assert!(why.contains("no https address"), "{why}");
+    }
+
+    /// The shipped list, as the vendored folder writes it today, reads:
+    /// the reader breaks on the list, never on its shape.
+    #[test]
+    fn the_shipped_list_reads() {
+        let read: DefaultList =
+            serde_json::from_str(SHIPPED_LIST).expect("the shipped list reads");
+        assert_eq!(read.api, 1);
+        assert!(!read.entries.is_empty());
+    }
+}
