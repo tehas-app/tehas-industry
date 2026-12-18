@@ -946,7 +946,26 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
     assert_eq!(cases.len(), 7, "{cases:#?}");
     for case in cases {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let before = as_1_x(&read(&case.join("industry.toml")));
+        // The file holds the table when a header line names it under the
+        // new name, words in a comment aside.
+        let (_, new) = app_table();
+        let holds_table = read(&case.join("industry.toml"))
+            .lines()
+            .any(|l| l.trim_start() == new);
+        // A file that holds the table keeps its name, and the move speaks
+        // it as the 1.x file wrote it: the expected words of that case are
+        // driven back through the carry. A file with neither name gets the
+        // table under the new name alone, and its expected words stand as
+        // this release writes them.
+        let era = |t: String| if holds_table { as_1_x(&t) } else { t };
+        // A file with the table is read as the 1.x era wrote it; one with
+        // neither name already stands there, its only carried word a
+        // comment's.
+        let before = if holds_table {
+            as_1_x(&read(&case.join("industry.toml")))
+        } else {
+            read(&case.join("industry.toml"))
+        };
         let dir = tree_with(&before);
         let mut others: Vec<String> = std::fs::read_dir(&case)
             .unwrap()
@@ -965,11 +984,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
         let moved = rewrite.move_app_id(&layers);
         if case.join("refused.txt").is_file() {
             let e = moved.expect_err(&name);
-            assert_eq!(
-                e,
-                as_1_x(&read(&case.join("refused.txt"))).trim_end(),
-                "{name}"
-            );
+            assert_eq!(e, era(read(&case.join("refused.txt"))).trim_end(), "{name}");
             assert!(rewrite.files().is_empty(), "{name}: nothing changes");
             continue;
         }
@@ -989,7 +1004,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
                 said.push(format!("{layer}: {why}"));
             }
         }
-        let want: Vec<String> = as_1_x(&read(&case.join("said.txt")))
+        let want: Vec<String> = era(read(&case.join("said.txt")))
             .lines()
             .map(str::to_owned)
             .collect();
@@ -997,7 +1012,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
         rewrite.write().unwrap();
         let after = read(&dir.join("industry.toml"));
         let want = if case.join("after.toml").is_file() {
-            as_1_x(&read(&case.join("after.toml")))
+            era(read(&case.join("after.toml")))
         } else {
             before.clone()
         };
@@ -1072,15 +1087,13 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
         assert!(rewrite.files().is_empty(), "{name}: nothing changes");
         match (refused, said) {
             (false, None) => {}
+            // Neither name is in these files, so the refusal and the move
+            // speak the new name as this release writes it.
             (true, Some(e)) if case.join("refused.txt").is_file() => {
-                assert_eq!(
-                    e,
-                    as_1_x(&read(&case.join("refused.txt"))).trim_end(),
-                    "{name}"
-                );
+                assert_eq!(e, read(&case.join("refused.txt")).trim_end(), "{name}");
             }
             (true, Some(e)) => {
-                let change = as_1_x(&read(&case.join("said.txt")))
+                let change = read(&case.join("said.txt"))
                     .lines()
                     .next()
                     .unwrap()
@@ -1127,12 +1140,176 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
     );
     let e = later.unmoved_app_id(&shared).unwrap();
     assert!(
-        // The rewrite is history: its map-skipped strings name the era it
-        // migrates from, so the move's own line says the old table's name:
-        // the carry table's reverse map of the new one.
-        e.starts_with(&as_1_x("industry.toml: [adapter] app_id = 5452597 added")),
+        // The file holds the table under neither name, so the move gives it
+        // the new one and says that name as this release words it.
+        e.starts_with("industry.toml: [adapter] app_id = 5452597 added"),
         "{e}"
     );
+}
+
+/// The App table's two names, the old one first, as the carry row keeps
+/// the pair: the laws of the name a file has read it from the table they
+/// prove, never from a copy of the words.
+fn app_table() -> (&'static str, &'static str) {
+    let (_, old, new) = *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .expect("the carry table carries the settings file's table row");
+    (old, new)
+}
+
+/// An industry.toml holding the App table under one name, beside the
+/// names every tree of these laws needs.
+fn industry_with_table(table: &str) -> String {
+    format!(
+        "{table}\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\n\
+         [pool.main]\nceiling = 1\n\n[size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n"
+    )
+}
+
+/// A file that already holds the table under the old name keeps that name:
+/// `industry upgrade`'s move of the app's ID edits that table alone, the
+/// file stays byte-equal, no table under the other name appears, and what
+/// the unsets say names the table the file holds, as the 1.x era wrote it.
+#[test]
+fn a_file_holding_the_old_table_keeps_it_and_never_gets_the_new_one() {
+    let (old, new) = app_table();
+    let dir = tree_with(&industry_with_table(old));
+    let before = read(&dir.join("industry.toml"));
+    let mut rewrite = settings::rewrite(&dir).unwrap();
+    let layers = vec![
+        (
+            "industry.env".to_owned(),
+            "INDUSTRY_GITHUB_APP_ID=123456\n".to_owned(),
+        ),
+        (
+            "acme-web.env".to_owned(),
+            "INDUSTRY_GITHUB_APP_ID=77\n".to_owned(),
+        ),
+    ];
+    let (written, unset) = rewrite
+        .move_app_id(&layers)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(written, Some(123456), "the ID the file already holds");
+    assert!(rewrite.files().is_empty(), "{:?}", rewrite.files());
+    assert!(rewrite.changes.is_empty(), "{:?}", rewrite.changes);
+    rewrite.write().unwrap();
+    assert_eq!(read(&dir.join("industry.toml")), before);
+    let text = read(&dir.join("industry.toml"));
+    assert!(text.contains(old), "{text}");
+    assert!(
+        !text.contains(new),
+        "the move never renames or adds a table: {text}"
+    );
+    let plain = &unset[0].as_ref().expect("the layer held the ID").1;
+    assert_eq!(
+        plain,
+        &format!(
+            "INDUSTRY_GITHUB_APP_ID unset: the app's ID is {old} app_id in industry.toml, \
+             and 2.0 reads it only there"
+        )
+    );
+    let differs = &unset[1].as_ref().expect("the layer held the ID").1;
+    assert!(differs.contains("acme-web.env held 77"), "{differs}");
+    assert!(
+        differs.contains(&format!("1.0 acted as {old} app_id = 123456 instead")),
+        "{differs}"
+    );
+    assert_eq!(settings::app_id(&settings::load(&dir).unwrap()), Ok(123456));
+}
+
+/// A file that already holds the table under the new name keeps it: the
+/// move edits that table alone, no table under the old name appears, and
+/// the unsets name the new one. 1.0 never read the new name, so what is
+/// said of a layer whose secret differed names what 2.0 acts as, not what
+/// 1.0 acted as.
+#[test]
+fn a_file_holding_the_new_table_keeps_it_and_never_gets_the_old_one() {
+    let (old, new) = app_table();
+    let dir = tree_with(&industry_with_table(new));
+    let before = read(&dir.join("industry.toml"));
+    let mut rewrite = settings::rewrite(&dir).unwrap();
+    let layers = vec![
+        (
+            "industry.env".to_owned(),
+            "INDUSTRY_GITHUB_APP_ID=123456\n".to_owned(),
+        ),
+        (
+            "millwright.env".to_owned(),
+            "INDUSTRY_GITHUB_APP_ID=77\n".to_owned(),
+        ),
+    ];
+    let (written, unset) = rewrite
+        .move_app_id(&layers)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(written, Some(123456), "the ID the file already holds");
+    assert!(rewrite.files().is_empty(), "{:?}", rewrite.files());
+    assert!(rewrite.changes.is_empty(), "{:?}", rewrite.changes);
+    rewrite.write().unwrap();
+    assert_eq!(read(&dir.join("industry.toml")), before);
+    let text = read(&dir.join("industry.toml"));
+    assert!(text.contains(new), "{text}");
+    assert!(
+        !text.contains(old),
+        "the move never renames or adds a table: {text}"
+    );
+    let plain = &unset[0].as_ref().expect("the layer held the ID").1;
+    assert_eq!(
+        plain,
+        &format!(
+            "INDUSTRY_GITHUB_APP_ID unset: the app's ID is {new} app_id in industry.toml, \
+             and 2.0 reads it only there"
+        )
+    );
+    let differs = &unset[1].as_ref().expect("the layer held the ID").1;
+    assert!(differs.contains("millwright.env held 77"), "{differs}");
+    assert!(
+        differs.contains(&format!(
+            "industry.toml holds {new} app_id = 123456, and 2.0 acts as it"
+        )),
+        "{differs}"
+    );
+    assert_eq!(settings::app_id(&settings::load(&dir).unwrap()), Ok(123456));
+}
+
+/// Only a file holding the table under neither name gets one, and it gets
+/// the new name alone: the move writes the app's ID there, says it added
+/// that name, and leaves the era's old name nowhere in the file or in what
+/// it says. The ID then answers as the settings' own.
+#[test]
+fn a_file_holding_neither_name_gets_the_new_one() {
+    let (old, new) = app_table();
+    let dir =
+        tree_with(&industry_with_table(new).replace(&format!("{new}\napp_id = 123456\n"), ""));
+    let mut rewrite = settings::rewrite(&dir).unwrap();
+    let layers = vec![(
+        "industry.env".to_owned(),
+        "INDUSTRY_GITHUB_APP_ID=123456\n".to_owned(),
+    )];
+    let (written, unset) = rewrite
+        .move_app_id(&layers)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(written, Some(123456));
+    assert_eq!(rewrite.files(), ["industry.toml"]);
+    rewrite.write().unwrap();
+    let text = read(&dir.join("industry.toml"));
+    assert!(text.contains(&format!("{new}\napp_id = 123456")), "{text}");
+    assert!(!text.contains(old), "only the new name is written: {text}");
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with(&format!("industry.toml: {new} app_id = 123456 added")),
+        "{said:#?}"
+    );
+    let plain = &unset[0].as_ref().expect("the layer held the ID").1;
+    assert_eq!(
+        plain,
+        &format!(
+            "INDUSTRY_GITHUB_APP_ID unset: the app's ID is {new} app_id in industry.toml, \
+             and 2.0 reads it only there"
+        )
+    );
+    assert_eq!(settings::app_id(&settings::load(&dir).unwrap()), Ok(123456));
 }
 
 /// The Obeya fixtures: `on-2.0` is a host that runs Obeya on 2.0, and

@@ -20,9 +20,13 @@
 //!   the millwright's grant, the host panel, the spec mark) stays: tehas 2.0
 //!   loads it with a warning, and tehas 1.x still reads it.
 //! - `INDUSTRY_GITHUB_APP_ID`, the secret 1.0 read the app's ID from while
-//!   industry.toml had no `[github]`: moved into `[github] app_id` in
-//!   industry.toml when that is absent ([`Rewrite::move_app_id`]), then unset
-//!   from every layer ([`unused_secrets`]). 1.0 chose `[github] app_id`
+//!   industry.toml had no table for the app: moved into that table in
+//!   industry.toml when the file holds it under neither name
+//!   ([`Rewrite::move_app_id`]), then unset from every layer
+//!   ([`unused_secrets`]). The move edits the table a file already has,
+//!   under the old name or the new, and never moves or renames it: only a
+//!   file with neither gets a table, and that one takes the new name the
+//!   carry table keeps. 1.0 chose `[github] app_id`
 //!   whenever it was set, and the secret only without it, so with both set
 //!   the setting stays and each layer whose secret held another value says
 //!   so as it is unset. Without `[github]`, 1.0 read the shared layer's
@@ -271,7 +275,9 @@ fn why_unused(name: &str) -> Option<String> {
             "{name} unset: the deploy token of an app of [[{APP_TABLE}]], which 2.0 removes"
         ))
     } else if name == OLD_APP_ID {
-        Some(app_id_unset())
+        // No file is in sight to name: the line speaks the era's own name,
+        // as the rest of the unset's words do.
+        Some(app_id_unset(table_names().0))
     } else {
         None
     }
@@ -286,15 +292,47 @@ pub(crate) fn is_unused_secret(name: &str) -> bool {
 /// The secret 1.0 read the app's ID from while industry.toml had no
 /// `[github]`: `industry github setup` wrote it in the shared layer, and a
 /// command read it from the layers it was given, a part's own over the
-/// shared one. 2.0 reads the ID from `[github] app_id` alone. The rewrite
+/// shared one. 2.0 reads the ID from the App's table alone. The rewrite
 /// names the secret to move it, so it stays off retired.names.
 const OLD_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 
+/// The App's table under both of its names, the old one first, as the
+/// carry row keeps the pair: a file holding the table under either name
+/// holds the table, and a command that moves the app's ID edits it there.
+/// The rewrite never moves or renames a table; only a file with neither
+/// name gets one, and that one takes the new name.
+fn table_names() -> (&'static str, &'static str) {
+    crate::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .map_or(("[github]", "[adapter]"), |(_, old, new)| (old, new))
+}
+
+/// A carried table name as the TOML file writes it, without its brackets:
+/// `[adapter]` is the table `adapter`.
+fn table_key(name: &str) -> &str {
+    name.trim_matches(&['[', ']'][..])
+}
+
+/// The run that reads the app's ID out of the old-named secret says the
+/// carry's notice for it, once per run whatever the number of layers and
+/// reads. The line names the variable, never any value it holds.
+fn notice_app_id(layers: &[(String, String)]) {
+    if layers
+        .iter()
+        .any(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID).is_some())
+    {
+        crate::secret_notice(crate::AppSecret::Id);
+    }
+}
+
 /// What the upgrade says as it unsets [`OLD_APP_ID`] from a layer whose
-/// value was the app's ID, or that nothing read.
-fn app_id_unset() -> String {
+/// value was the app's ID, or that nothing read: the ID lives in the table
+/// named, under the name that file holds it. Where no file is in sight, as
+/// in [`unused_secrets`], the name is the era's own.
+fn app_id_unset(table: &str) -> String {
     format!(
-        "{OLD_APP_ID} unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there"
+        "{OLD_APP_ID} unset: the app's ID is {table} app_id in industry.toml, and 2.0 reads it only there"
     )
 }
 
@@ -325,26 +363,29 @@ fn unset_command(layer: &str) -> String {
 /// layer's unset of it says.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Moved {
-    /// industry.toml with `[github] app_id` added, and the change said, when
-    /// the ID moved there.
+    /// industry.toml with the app's ID added to the App table under its new
+    /// name, and the change said, when the ID moved there.
     pub(crate) industry: Option<(String, String)>,
     /// For each layer, in the order given, the secret's name and what its
     /// unset says: None for a layer that does not hold it.
     pub(crate) unset: Vec<Option<(String, String)>>,
 }
 
-/// Move [`OLD_APP_ID`] into industry.toml's `[github] app_id`, keeping 1.0's
+/// Move [`OLD_APP_ID`] into industry.toml's App table, keeping 1.0's
 /// choice. `layers` are the layers 1.0 read the ID from, each by its file name
 /// with its text, the shared layer (`industry.env`) first.
 ///
-/// With `[github]` set, 1.0 acted as its `app_id` and never read the secret,
-/// so industry.toml stays, and a layer whose secret held another value, or no
-/// app ID, says so as it is unset. Without `[github]`, 1.0 acted as the shared
-/// layer's value, and as a part's own layer's for that part: the shared value
-/// goes into `[github] app_id` when every other layer that holds the secret
-/// agrees. A shared value that is no app ID, a value found only outside the
-/// shared layer, or two values that differ, is refused, since 2.0 acts as one
-/// app and the rewrite never picks one.
+/// With the table in the file under either name, the ID is already read
+/// from it, so industry.toml stays, and a layer whose secret held another
+/// value, or no app ID, says so as it is unset; what is said names the
+/// table the file holds, under the name the file holds it. With the table
+/// under neither name, 1.0 acted as the shared layer's value, and as a
+/// part's own layer's for that part: the shared value goes into the table's
+/// `app_id` under the new name, which only such a file then holds, when
+/// every other layer that holds the secret agrees. A shared value that is
+/// no app ID, a value found only outside the shared layer, or two values
+/// that differ, is refused, since 2.0 acts as one app and the rewrite
+/// never picks one.
 pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result<Moved, String> {
     let mut doc = industry.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     let held: Vec<Option<String>> = layers
@@ -352,19 +393,41 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
         .map(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID))
         .collect();
     let named = |why: String| (OLD_APP_ID.to_owned(), why);
-    let plain = |h: &Option<String>| h.as_ref().map(|_| named(app_id_unset()));
+    let plain = |h: &Option<String>, table: &str| h.as_ref().map(|_| named(app_id_unset(table)));
+    let (old_table, new_table) = table_names();
     if held.iter().all(Option::is_none) {
         return Ok(Moved {
             industry: None,
-            unset: held.iter().map(plain).collect(),
+            unset: held.iter().map(|h| plain(h, old_table)).collect(),
         });
     }
-    if let Some(github) = doc.get("github") {
-        // A `[github]` the loader refuses is its to judge; 1.0 refused it too.
-        let set = github
-            .get("app_id")
+    // The loader takes the table of the new name when a file holds both,
+    // so the new name answers for the app first. A file holding the table
+    // under either name holds the table: the move edits that table alone,
+    // and no table is ever moved or renamed.
+    let table_held = [
+        (new_table, table_key(new_table)),
+        (old_table, table_key(old_table)),
+    ]
+    .into_iter()
+    .find(|(_, key)| doc.get(key).is_some());
+    if let Some((table, key)) = table_held {
+        // A table the loader refuses is its to judge; 1.0 refused it too.
+        let set = doc
+            .get(key)
+            .and_then(|t| t.get("app_id"))
             .and_then(Item::as_integer)
             .and_then(|i| u64::try_from(i).ok());
+        // A file under the new name was written after the rename, which
+        // 1.0 never read: what is said of a differing layer then names
+        // what 2.0 acts as, not what 1.0 acted as.
+        let acted = |id| {
+            if key == table_key(new_table) {
+                format!("industry.toml holds {table} app_id = {id}, and 2.0 acts as it")
+            } else {
+                format!("1.0 acted as {table} app_id = {id} instead, as 2.0 does")
+            }
+        };
         let unset = held
             .iter()
             .zip(layers)
@@ -372,11 +435,11 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
                 let v = h.as_deref()?;
                 Some(named(match set {
                     Some(id) if app_id_value(v) != Some(id) => format!(
-                        "{OLD_APP_ID} unset: {layer} held {}, and 1.0 acted as [github] app_id = \
-                         {id} instead, as 2.0 does",
-                        shown(v)
+                        "{OLD_APP_ID} unset: {layer} held {}, and {}",
+                        shown(v),
+                        acted(id)
                     ),
-                    _ => app_id_unset(),
+                    _ => app_id_unset(table),
                 }))
             })
             .collect();
@@ -393,16 +456,16 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
             .find(|(h, _)| h.is_some())
             .map_or(shared, |(_, (n, _))| n.as_str());
         return Err(format!(
-            "industry.toml has no [github], and {OLD_APP_ID} is in {layer} but not in {shared}: \
+            "industry.toml has no {new_table}, and {OLD_APP_ID} is in {layer} but not in {shared}: \
              1.0 read the app's ID from {shared} for the upgrade and every part but {layer}'s, \
-             and 2.0 acts as one app; add [github] app_id in a pull request, or {}",
+             and 2.0 acts as one app; add {new_table} app_id in a pull request, or {}",
             unset_command(layer)
         ));
     };
     let Some(id) = app_id_value(&value) else {
         return Err(format!(
-            "industry.toml has no [github], and {OLD_APP_ID} in {shared} is not an app ID: \
-             add [github] app_id = <the app's ID> in a pull request"
+            "industry.toml has no {new_table}, and {OLD_APP_ID} in {shared} is not an app ID: \
+             add {new_table} app_id = <the app's ID> in a pull request"
         ));
     };
     for (h, (layer, _)) in held.iter().zip(layers).skip(1) {
@@ -410,35 +473,37 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
             && app_id_value(v) != Some(id)
         {
             return Err(format!(
-                "industry.toml has no [github], and {OLD_APP_ID} is {id} in {shared} but {} in \
+                "industry.toml has no {new_table}, and {OLD_APP_ID} is {id} in {shared} but {} in \
                  {layer}: 1.0 acted as {layer}'s value for its part and as {id} for the rest, \
-                 and 2.0 acts as one app; {} if {id} is the app, or add [github] app_id in a \
+                 and 2.0 acts as one app; {} if {id} is the app, or add {new_table} app_id in a \
                  pull request",
                 shown(v),
                 unset_command(layer)
             ));
         }
     }
-    let mut github = toml_edit::Table::new();
-    github.insert(
+    // Only here, where the file holds the table under neither name, is a
+    // table made: and it takes the new name alone, never the era's old one.
+    let mut adapter = toml_edit::Table::new();
+    adapter.insert(
         "app_id",
         toml_edit::value(i64::try_from(id).map_err(|_| format!("{id} is too large"))?),
     );
-    doc.insert("github", Item::Table(github));
+    doc.insert(table_key(new_table), Item::Table(adapter));
     let what = format!(
-        "[github] app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
-         read while industry.toml had no [github]; 2.0 reads it only here, and the workshop, \
+        "{new_table} app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
+         read while industry.toml had no {new_table}; 2.0 reads it only here, and the workshop, \
          which reads its own clone of the settings repository, waits until a pull request adds \
          it there"
     );
     Ok(Moved {
         industry: Some((doc.to_string(), what)),
-        unset: held.iter().map(plain).collect(),
+        unset: held.iter().map(|h| plain(h, new_table)).collect(),
     })
 }
 
-/// What [`Rewrite::move_app_id`] gives: `[github] app_id` as industry.toml
-/// writes it, and each layer's unset of [`OLD_APP_ID`].
+/// What [`Rewrite::move_app_id`] gives: the app's ID as industry.toml
+/// writes it in the App table, and each layer's unset of [`OLD_APP_ID`].
 type AppIdMoved = (Option<u64>, Vec<Option<(String, String)>>);
 
 /// 2.0's names for Obeya's settings taken out of `text`, and what each
@@ -619,16 +684,20 @@ impl Rewrite {
         write_files(&files, |i, _| Ok(kept[i]))
     }
 
-    /// Move [`OLD_APP_ID`] from the secrets into industry.toml's `[github]
-    /// app_id`, as [`move_app_id`] decides from `layers`, each layer 1.0
-    /// read the app's ID from by its file name with its text, the shared
-    /// one first. It gives `[github] app_id` as industry.toml then writes
-    /// it, read as plain TOML for settings the loader cannot read, and, for
-    /// each layer, the secret's name and what its unset says, None where it
-    /// holds none: [`unused_secrets`] lists the secret with a plain line, and
-    /// a layer whose value 1.0 did not act as says so instead. A refusal
-    /// changes nothing.
+    /// Move [`OLD_APP_ID`] from the secrets into industry.toml's App table,
+    /// as [`move_app_id`] decides from `layers`, each layer 1.0 read the
+    /// app's ID from by its file name with its text, the shared one first.
+    /// The table a file already has, under either name, keeps its name: the
+    /// move edits that table alone and never moves or renames it, and only
+    /// a file with neither gets the new name. It gives the app's ID as
+    /// industry.toml then writes it, read as plain TOML for settings the
+    /// loader cannot read, and, for each layer, the secret's name and what
+    /// its unset says, None where it holds none: [`unused_secrets`] lists
+    /// the secret with a plain line, and a layer whose value 1.0 did not
+    /// act as says so instead. A refusal changes nothing. The run that
+    /// reads the old-named secret says its notice once.
     pub fn move_app_id(&mut self, layers: &[(String, String)]) -> Result<AppIdMoved, String> {
+        notice_app_id(layers);
         let moved =
             move_app_id(&self.industry.1, layers).map_err(|e| format!("industry.toml: {e}"))?;
         if let Some((text, what)) = moved.industry {
@@ -653,12 +722,20 @@ impl Rewrite {
             );
             self.industry.1 = text;
         }
+        // The ID is read from the table the file holds it under, the new
+        // name answering when it holds both, as the loader reads it.
+        let (old_table, new_table) = table_names();
         let written = self
             .industry
             .1
             .parse::<DocumentMut>()
             .ok()
-            .and_then(|d| d.get("github")?.get("app_id")?.as_integer())
+            .and_then(|d| {
+                let key = [table_key(new_table), table_key(old_table)]
+                    .into_iter()
+                    .find(|k| d.get(k).is_some())?;
+                d.get(key)?.get("app_id")?.as_integer()
+            })
             .and_then(|i| u64::try_from(i).ok())
             .filter(|id| *id > 0);
         Ok((written, moved.unset))
@@ -673,6 +750,7 @@ impl Rewrite {
     /// It decides from the move's own answer, and changes nothing.
     pub fn unmoved_app_id(&self, shared: &str) -> Option<String> {
         let layers = [("industry.env".to_owned(), shared.to_owned())];
+        notice_app_id(&layers);
         match move_app_id(&self.industry.1, &layers) {
             Err(e) => Some(format!("industry.toml: {e}")),
             Ok(moved) => moved.industry.map(|(_, what)| {

@@ -905,8 +905,8 @@ fn without_github(l: &Layout) {
 #[test]
 fn only_the_secret_moves_into_github_and_is_unset() {
     let (_r, l, h) = host();
-    // The frozen rewrite reads and writes the table by its old name: the
-    // host being upgraded holds 1.x settings bytes.
+    // The host being upgraded holds 1.x settings bytes, and with the table
+    // out from under both names the move gives the file the new one alone.
     let toml = l.settings().join("industry.toml");
     std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
     without_github(&l);
@@ -922,13 +922,13 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(!h.2.asked().is_empty(), "the release was downloaded");
-    let moved = as_1_x(
-        "settings rewritten: industry.toml: [adapter] app_id = 123456 added: the app's ID, \
+    // The file held the table under neither name, so the move gives it the
+    // new one and says that name as this release words it.
+    let moved = "settings rewritten: industry.toml: [adapter] app_id = 123456 added: the app's ID, \
                 from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
                 had no [adapter]; 2.0 reads it only here, and the workshop, which reads its own \
-                clone of the settings repository, waits until a pull request adds it there",
-    );
-    assert!(said.contains(&moved), "{said:#?}");
+                clone of the settings repository, waits until a pull request adds it there";
+    assert!(said.iter().any(|s| s == moved), "{said:#?}");
     for layer in ID_LAYERS {
         assert!(
             said.iter()
