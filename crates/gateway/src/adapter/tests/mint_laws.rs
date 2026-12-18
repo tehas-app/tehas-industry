@@ -2429,14 +2429,14 @@ fn revoked_list() -> String {
 /// carry the factory's App to the shipped api host. Its client a is
 /// acme-web (acme/web).
 async fn start_shipped(addr: SocketAddr) -> Running {
-    start_shipped_held(addr, true)
+    start_shipped_held(addr, true).await
 }
 
 /// The same listener, with the api host held in the factory's own list
 /// as a plain host: a none ask then comes through the destination and
 /// stands before the gateway's class check.
 async fn start_shipped_plain_api(addr: SocketAddr) -> Running {
-    start_shipped_held(addr, false)
+    start_shipped_held(addr, false).await
 }
 
 async fn start_shipped_held(addr: SocketAddr, api_held: bool) -> Running {
@@ -2547,10 +2547,21 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
     let api = shipped_api();
     let own = own_project();
     let barred = shipped_barred_word();
+    // The three off-project asks derive from the read root itself, the
+    // way the instance's own words do: another owner, another project,
+    // and a name that only begins with ours. A derived word that came
+    // out equal to the own one would ask the own project and pass for
+    // the wrong reason, so each is named unlike ours before it is asked.
+    let other_owner = own.replace("acme", "other");
+    let other_project = own.replace("/web", "/other");
+    let begins_ours = format!("{own}two");
+    assert_ne!(other_owner, own, "another owner is not ours");
+    assert_ne!(other_project, own, "another project is not ours");
+    assert_ne!(begins_ours, own, "a name beginning with ours is not ours");
     for target in [
-        format!("{api}/repos/other/web/issues"),
-        format!("{api}/repos/acme/other/issues"),
-        format!("{api}/repos/acme/webx/issues"),
+        format!("{api}{other_owner}/issues"),
+        format!("{api}{other_project}/issues"),
+        format!("{api}{begins_ours}/issues"),
         format!("{api}{own}/{barred}/x"),
         format!("{api}{own}/x%2Fy"),
         format!("{api}{own}/./x"),
