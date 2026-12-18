@@ -106,7 +106,7 @@ fn sign_in_names() -> Vec<(&'static str, &'static str)> {
             .iter()
             .find(|(old, _)| *old == name)
         {
-            Some((_, new)) => out.extend([(*new, name)].map(|n| (what, n))),
+            Some((_, new)) => out.extend([(what, *new), (what, name)]),
             None => out.push((what, name)),
         }
     }
