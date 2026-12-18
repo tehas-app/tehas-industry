@@ -6,18 +6,21 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## v2.2.0-alpha.7 (2026-12-18)
 
-The seventh alpha of the 2.2 line: the released 2.1.3 fixes come into the line, the workshop read gate keeps its rule through the moved helpers and GitHub's word of a repository beside the person's standing, and the gate laws of that read run as a test target of their own beside the integration target awaiting its fold back. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.7`), since `latest` never points at a pre-release.
+The seventh alpha of the 2.2 line, and the first with packages since v2.2.0-alpha.4: the fifth and the sixth published none, so it carries their changes too. The pages of a private repository are read again only by people who may read that repository, and the fixes of 2.1.3 are in. For test hosts only: interfaces may still change between alphas. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.7`), since `latest` never points at a pre-release.
 
 ### Changes since v2.2.0-alpha.6
 
-- The released 2.1.3 fixes of the 2.1 line are carried into this line: a failed factory create removes the instance home it made (tehas-app/tehas-industry#3049), the workshop says a few of a view list's left out views and a count, at most once in ten minutes (tehas-app/tehas-industry#3042), and the view site refuses a file larger than 16 MiB and never reads one whole (tehas-app/tehas-industry#3041).
-- The workshop read gate keeps its rule through the moved helpers, keeps GitHub's word of a repository beside the person's standing, and asks the site once for the anonymous reads of its keep window; its laws run as a test target of their own until tehas-app/tehas-industry#2921 folds the integration target back.
+- A page of a private repository answers only a person who may read that repository, as in 2.1; the earlier alphas of 2.2 lacked this check (tehas-app/tehas-industry#3083)
+- A failed factory create removes the instance home it made (tehas-app/tehas-industry#3049)
+- The workshop says a few of a view list's left out views and a count, at most once in ten minutes (tehas-app/tehas-industry#3042)
+- The view site refuses a file larger than 16 MiB and never reads one whole (tehas-app/tehas-industry#3041)
+- The built-in GitHub client is gone from the industry (tehas-app/tehas-industry#3080)
 
 ### Known in this alpha
 
-- Factory create, install and upgrade stop at the App key.
-- v2.2.0-alpha.6 published no release: its release run stopped on a create law the red list did not name, and every law red on this line now stands on the list.
-- A person running a test host finds the workshop integration suite running as its own test targets, its integration binary still resting until tehas-app/tehas-industry#2921 folds it back.
+- Creating, installing and upgrading a factory stop at the App key.
+- Signing in and every other credential call wait for the credential port work.
+- The App touch de-duplication by login has stopped.
 
 ## v2.2.0-alpha.6 (2026-12-18)
 
