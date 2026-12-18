@@ -101,6 +101,18 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
             ));
         }
     };
+    if entry.tests != "passed" {
+        return Err(format!(
+            "{name}: its tests are not passed: the entry says {:?}",
+            entry.tests
+        ));
+    }
+    if entry.state != "vetted" {
+        return Err(format!(
+            "{name}: its state is not vetted: the entry says {:?}",
+            entry.state
+        ));
+    }
     let given = entry
         .wasm
         .get(COMPONENT_IN_PACKAGE)
@@ -264,6 +276,12 @@ struct ListedEntry {
 #[serde(default)]
 struct VettedEntry {
     policy: String,
+    /// What the release's own tests said of this entry when it was
+    /// listed. Only a passed entry is read, as the factory's parser holds.
+    tests: String,
+    /// The state the release gave this entry. Only a vetted one is read,
+    /// as the factory's parser holds.
+    state: String,
     wasm: BTreeMap<String, WasmFile>,
     origins: Vec<EntryOrigin>,
     label: String,

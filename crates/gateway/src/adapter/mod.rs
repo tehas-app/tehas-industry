@@ -183,10 +183,14 @@ pub(crate) struct Setup {
     app: Option<app::App>,
     client: Option<signin::Client>,
     /// The reach the listener fences the forwarded classes by: the entry's,
-    /// which the entry reader brings once the entry lands. None until then,
-    /// in which case no request of the forwarded classes is served; the
-    /// laws fence with a table of their own, set here directly.
+    /// which the entry reader brings when the Setup is made. The product
+    /// never stands without it; the laws fence with a table of their own,
+    /// set here directly.
     table: Option<Arc<ReachTable>>,
+    /// The entry's origins by host: the one place a request's host is
+    /// matched to the origin id the rows name. The reader brings it with
+    /// the table; a host it does not name stands on no row.
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl Setup {
@@ -209,6 +213,35 @@ impl Setup {
         settings: &settings::Settings,
         secret: impl Fn(&str) -> Option<String>,
     ) -> Result<Setup, String> {
+        Setup::reading(
+            settings,
+            secret,
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+    }
+
+    /// A Setup planned from the three texts the entry reader reads: the
+    /// product's [`of`] passes the shipped ones. An entry the reader
+    /// refuses stops the listener with the reader's reason, and the
+    /// listener never plans without the entry's table and origins; the
+    /// laws name texts of their own, and may hand in a table of their own
+    /// beside them.
+    pub(crate) fn reading(
+        settings: &settings::Settings,
+        secret: impl Fn(&str) -> Option<String>,
+        list: &str,
+        pin: &str,
+        world: &str,
+    ) -> Result<Setup, String> {
+        let vetted = port_site::entry::adapter(list, pin, world)
+            .map_err(|why| format!("the adapter listener cannot plan without its entry: {why}"))?;
+        let entry_origins: BTreeMap<String, String> = vetted
+            .origins
+            .iter()
+            .map(|o| (o.host.clone(), o.id.clone()))
+            .collect();
         let g = settings.gateway.as_ref();
         let (name, port, address) = listener_of(settings);
         let address: IpAddr = address
@@ -260,7 +293,8 @@ impl Setup {
             rows: Some(PathBuf::from(tls::ROWS_PATH)),
             app,
             client,
-            table: None,
+            table: Some(Arc::new(vetted.reach)),
+            entry_origins: Some(Arc::new(entry_origins)),
         })
     }
 
@@ -298,6 +332,7 @@ impl Setup {
             minter: Arc::new(Minter::new(Arc::clone(&holder), api)),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             table: self.table,
+            entry_origins: self.entry_origins,
         })
     }
 }
@@ -375,6 +410,7 @@ pub(crate) struct Ready {
     minter: Arc<Minter>,
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -425,6 +461,7 @@ async fn serve_with(
             minter: Arc::clone(&ready.minter),
             signin: Arc::clone(&ready.signin),
             table: ready.table.clone(),
+            entry_origins: ready.entry_origins.clone(),
         };
         tokio::spawn(
             async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
@@ -440,6 +477,7 @@ struct Reach {
     minter: Arc<Minter>,
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// The listener's caps on open connections (#2487): the door, and the two
@@ -1008,6 +1046,7 @@ fn credentials(row: &Exact) -> bool {
 /// yet.
 fn adapter_reaches(
     table: Option<&Arc<ReachTable>>,
+    origins: Option<&Arc<BTreeMap<String, String>>>,
     repo: &str,
     class: ReachClass,
     method: &str,
@@ -1018,8 +1057,14 @@ fn adapter_reaches(
     let Some(table) = table else {
         return false;
     };
+    // A row names its origin by the entry's id; the request carries the
+    // host. The entry's list of origins is the one place the two are
+    // matched, and a host it does not name stands on no row.
+    let Some(id) = origins.and_then(|o| o.get(host)) else {
+        return false;
+    };
     let asked = Asked {
-        origin: host,
+        origin: id.as_str(),
         method,
         path,
         query,
@@ -1133,6 +1178,7 @@ fn answer<B>(
                     if *version == Version::One
                         || adapter_reaches(
                             reach.table.as_ref(),
+                            reach.entry_origins.as_ref(),
                             &bound.repo,
                             if *class == Class::Person {
                                 ReachClass::Person
@@ -1159,6 +1205,7 @@ fn answer<B>(
                 {
                     if adapter_reaches(
                         reach.table.as_ref(),
+                        reach.entry_origins.as_ref(),
                         &bound.repo,
                         ReachClass::Factory,
                         req.method().as_str(),
@@ -1181,6 +1228,7 @@ fn answer<B>(
                 {
                     if adapter_reaches(
                         reach.table.as_ref(),
+                        reach.entry_origins.as_ref(),
                         &bound.repo,
                         ReachClass::Factory,
                         req.method().as_str(),
