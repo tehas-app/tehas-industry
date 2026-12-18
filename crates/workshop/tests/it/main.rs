@@ -23,7 +23,6 @@ mod masked;
 mod obeya_api;
 mod obeya_routes;
 mod openapi_answers;
-mod page_readers;
 mod pages;
 mod ports_fake;
 mod ports_forward;

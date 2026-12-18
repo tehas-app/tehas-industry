@@ -15,21 +15,31 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
+use port_site::callers;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{AccountKind, Actor, Outcome, Passing, Sent, Site, Standing};
+use tehas_ports::{AccountKind, Actor, Outcome, Passing, PortName, Sent, Site, Standing};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, person_key};
 use workshop_auth::{Auth, Person, Sites};
-use workshop_sessions::Sink;
+use workshop_sessions::{Input, Sink};
 use workshop_sync::milestones::Setup as MilestoneSetup;
 use workshop_sync::obeya::NOT_A_READER;
 use workshop_sync::ticket_chat::Setup as TicketSetup;
 use workshop_sync::{Known, Store};
 
-use crate::support::{FACTORY, LANDING, Quiet, REPO};
+const FACTORY: &str = "acme-web";
+const REPO: &str = "acme/acme-web";
+const LANDING: &str = "industry.example.org";
+struct Quiet;
+impl Sink for Quiet {
+    fn input(&self, _: Input) {}
+}
+#[path = "it/ports_forward.rs"]
+#[allow(dead_code)] // the parts this rig hooks nothing for stay its own.
+mod ports_forward;
 
 const READER: &str = "jules";
 /// The paths the rule answers, one per kind: a workshop page, a data page
@@ -46,18 +56,20 @@ fn pages() -> [&'static str; 6] {
     ]
 }
 
-/// The site under the gate: while `facts` holds an outcome, every read of
-/// the repository's facts as the App answers it, as GitHub answers a call
-/// it cannot. The persons' reads go to the inner site whole.
+/// The site under the gate: while `facts` holds an outcome, every facts
+/// read as the App answers it, as GitHub answers a call it cannot, and
+/// while `standing_fails` holds one every standing read too.
 #[derive(Clone)]
 struct GateSite {
     pass: Arc<crate::ports_forward::PassSite>,
     facts: Arc<Mutex<Option<Outcome>>>,
+    standing_fails: Arc<Mutex<Option<Outcome>>>,
 }
 
 impl GateSite {
     fn new(inner: Arc<dyn Site>) -> GateSite {
         let facts: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let standing_fails: Arc<Mutex<Option<Outcome>>> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
         {
             let facts = Arc::clone(&facts);
@@ -65,21 +77,48 @@ impl GateSite {
                 if let Some(o) = facts.lock().unwrap().clone()
                     && matches!(by, Actor::Ours(_))
                 {
+                    // The site sees the ask, so its meter holds it.
+                    if let Ok(mut h) = site.code_host(by, c) {
+                        let _ = h.facts();
+                    }
                     return Err(o);
                 }
                 site.code_host(by, c)
             }));
         }
+        let fails = Arc::clone(&standing_fails);
+        hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
+            if let Some(o) = fails.lock().unwrap().clone() {
+                return Err(o);
+            }
+            site.identity(by, c)
+        }));
         hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         GateSite {
             pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
             facts,
+            standing_fails,
         }
     }
 
     /// Every read of the repository's facts as the App answered `o`.
     fn fail_facts(&self, o: Option<Outcome>) {
         *self.facts.lock().unwrap() = o;
+    }
+    fn hide(&self, hidden: bool) {
+        self.fail_facts(hidden.then_some(Outcome::NotFound));
+    }
+    fn standing_fails(&self, o: Option<Outcome>) {
+        *self.standing_fails.lock().unwrap() = o;
+    }
+    /// Times the fake world's meter was asked for the facts by the caller.
+    fn page_facts_asks(&self) -> u32 {
+        self.pass
+            .meter()
+            .iter()
+            .filter(|r| r.caller == callers::WORKSHOP_PAGE && r.port == PortName::CodeHost)
+            .map(|r| r.calls)
+            .sum()
     }
 
     fn site(&self) -> Arc<dyn Site> {
@@ -92,7 +131,7 @@ struct Rig {
     _world: World,
     addr: SocketAddr,
     _app: Arc<App>,
-    person: crate::ports_fake::PersonSite,
+    person: GateSite,
     gate: GateSite,
     cookie: String,
 }
@@ -129,7 +168,7 @@ async fn rig(public: bool) -> Rig {
         .clone()
         .ticket(1, |t| t.title("A ticket of the factory"));
     let gate = GateSite::new(Arc::new(FakeSite::new(&world)));
-    let person = crate::ports_fake::PersonSite::new(gate.site());
+    let person = GateSite::new(gate.site());
     app.keep_tickets(
         vec![TicketSetup {
             factory: FACTORY.into(),
@@ -139,7 +178,6 @@ async fn rig(public: bool) -> Rig {
             machine: Default::default(),
         }],
         BTreeMap::from([(FACTORY.to_owned(), person.site())]),
-        None,
     );
     app.keep_milestones(
         vec![MilestoneSetup {
@@ -153,7 +191,7 @@ async fn rig(public: bool) -> Rig {
     );
     let id = auth
         .session_for(
-            Person::new(READER.into(), github_client::fake::USER_TOKEN.into()),
+            Person::new(READER.into(), "gho_fakeuser".into()),
             net::now(),
         )
         .unwrap();
@@ -338,4 +376,33 @@ async fn pages_that_name_no_factory_stay_behind_the_sign_in() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_kept_public_word_asks_the_site_once() {
+    // The budget law: two anonymous reads of one page ask the facts once.
+    let r = rig(true).await;
+    for _ in 0..2 {
+        let (status, body) = r.send("/factory/acme-web", None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!is_sign_in(&body), "the page answered the sign-in");
+    }
+    assert_eq!(r.gate.page_facts_asks(), 1, "the site was asked again");
+}
+
+#[tokio::test]
+async fn an_unclear_answer_is_not_kept() {
+    // No answer is no page and no kept word: each read asks again.
+    let unreachable = Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::No,
+    };
+    let r = rig(true).await;
+    r.gate.fail_facts(Some(unreachable));
+    for _ in 0..2 {
+        let (status, body) = r.send("/factory/acme-web", None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(is_sign_in(&body), "the page answered on a guess: {body}");
+    }
+    assert_eq!(r.gate.page_facts_asks(), 2, "an unclear answer was kept");
 }
