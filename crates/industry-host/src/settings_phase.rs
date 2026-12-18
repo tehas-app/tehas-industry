@@ -285,10 +285,16 @@ fn secrets<R: Runner, P: Prompt>(
         if settings::app_key(&text).is_err() {
             asked.push(settings::GITHUB_APP_KEY.to_owned());
         }
-        // The workshop's sign-in.
+        // The workshop's sign-in: each client name is asked only when
+        // neither spelling of its owner-held pair speaks, and the ask keeps
+        // the old name, the one a host's layer holds today until 2.3.
         if s.workshop.is_some() {
-            asked.push(settings::GITHUB_CLIENT_ID.to_owned());
-            asked.push(settings::GITHUB_CLIENT_SECRET.to_owned());
+            if settings::app_secret(&text, settings::AppSecret::ClientId).is_none() {
+                asked.push(settings::GITHUB_CLIENT_ID.to_owned());
+            }
+            if settings::app_secret(&text, settings::AppSecret::ClientSecret).is_none() {
+                asked.push(settings::GITHUB_CLIENT_SECRET.to_owned());
+            }
         }
     }
     if let Some(g) = &s.gateway {

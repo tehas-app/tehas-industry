@@ -1248,20 +1248,27 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
 /// The new spellings of the App's secret names. The old ones stand beside
-/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`].
+/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
+/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
+/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
 pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
 pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
 pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
+pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
 
 /// The owner-held App secrets: the old spelling of each name and its new
-/// one, the three pairs in one place. The renaming is the owner's own hand,
+/// one, the five pairs in one place. The renaming is the owner's own hand,
 /// not the codemod's: until that word and for one release after it, industry
 /// reads both spellings and the new name wins. A different word of the owner
-/// moves this table and nothing else.
-pub const APP_SECRET_PAIRS: [(&str, &str); 3] = [
+/// moves this table and nothing else. A pair nothing reads today still stands
+/// here: a reader of it will find the pair, the notice and the removal date.
+pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
     ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
     (GITHUB_APP_KEY, ADAPTER_APP_KEY),
     ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+    (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
+    (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
 ];
 
 /// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
@@ -1273,6 +1280,10 @@ pub enum AppSecret {
     Key,
     /// The installation to mint under.
     Installation,
+    /// The sign-in client's id.
+    ClientId,
+    /// The sign-in client's secret.
+    ClientSecret,
 }
 
 impl AppSecret {
@@ -1283,6 +1294,8 @@ impl AppSecret {
             AppSecret::Id => 0,
             AppSecret::Key => 1,
             AppSecret::Installation => 2,
+            AppSecret::ClientId => 3,
+            AppSecret::ClientSecret => 4,
         };
         let (old, new) = APP_SECRET_PAIRS[i];
         [new, old]
@@ -5382,7 +5395,11 @@ fn factory(
             Remanufacture::default()
         }
     };
-    let (app_file, carried) = carried_adapter(&format!("{at}/factory.toml"), file.adapter, file.github_carried);
+    let (app_file, carried) = carried_adapter(
+        &format!("{at}/factory.toml"),
+        file.adapter,
+        file.github_carried,
+    );
     ignored.extend(carried);
     let app = app_file.map(|g| FactoryGithub {
         app_id: g.app_id,

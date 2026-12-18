@@ -2541,6 +2541,88 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
     );
 }
 
+/// The same, read under the new spellings: when both speak, the new name's
+/// value is the one the container is given, under the new name; no put of a
+/// sign-in carries the old name then.
+#[test]
+fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_ADAPTER_CLIENT_ID", "Iv1.new-client".to_owned()));
+    s.push((
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+        "new-client-secret".to_owned(),
+    ));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let dir = workshop::KEYS;
+    assert_eq!(
+        f.input_of(&format!("{dir}/INDUSTRY_ADAPTER_CLIENT_ID"))
+            .unwrap()
+            .trim(),
+        "Iv1.new-client",
+        "the new name's value is given, under the new name"
+    );
+    assert!(
+        f.input_of(&format!("{dir}/INDUSTRY_ADAPTER_CLIENT_SECRET"))
+            .is_some()
+    );
+    assert!(
+        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
+            .is_none(),
+        "the old name speaks nowhere once the new one does"
+    );
+}
+
+/// The same rule for either spelling of a pair: a sign-in file that stands
+/// in the secrets under a new name is seen there too, so the same digest
+/// does not count as applied: the run writes everything again and takes the
+/// file out, under both spellings of the name.
+#[test]
+fn a_sign_in_file_under_the_new_spelling_is_taken_out_too() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, &applied);
+    again.answer(
+        &["for f; do if [ -e", "INDUSTRY_ADAPTER_CLIENT_SECRET"],
+        0,
+        "/var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_SECRET\n",
+    );
+    let said = run(&again, &w).unwrap();
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let ran = again.ran();
+    let take_new = position(
+        &ran,
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_SECRET \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_SECRET.new",
+    );
+    let take_old = position(
+        &ran,
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_SECRET.new",
+    );
+    let start = position(&ran, "systemctl restart industry-workshop.service");
+    assert!(take_new < start && take_old < start, "{ran:#?}");
+}
+
 #[test]
 fn with_github_the_workshop_gets_no_old_app_id() {
     let w = full_world();

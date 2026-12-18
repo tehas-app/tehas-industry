@@ -735,8 +735,10 @@ fn taking_a_factory_app_out_takes_the_carried_github_table_with_it() {
     let (_, old, new) = carried_table_row();
     r.write(
         "repo/factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n{new}\napp_id = 77\nslug = \"acme-web\"\n\
-                  {old}\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!(
+            "{FACTORY}\n{new}\napp_id = 77\nslug = \"acme-web\"\n\
+                  {old}\napp_id = 77\nslug = \"acme-web\"\n"
+        ),
     );
     set(
         &r.repo(),

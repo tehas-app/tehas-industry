@@ -7421,7 +7421,8 @@ fn every_carried_name_answers_with_its_new_one_and_its_notice() {
             n,
             format!(
                 "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-                settings::carry::DEPRECATED_IN, settings::carry::REMOVED_IN
+                settings::carry::DEPRECATED_IN,
+                settings::carry::REMOVED_IN
             ),
             "{old}"
         );
@@ -7443,7 +7444,8 @@ fn every_carried_name_answers_with_its_new_one_and_its_notice() {
         settings::carry::notice(kind, old).unwrap(),
         format!(
             "verb `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-            settings::carry::DEPRECATED_IN, settings::carry::REMOVED_IN
+            settings::carry::DEPRECATED_IN,
+            settings::carry::REMOVED_IN
         )
     );
 }
@@ -7470,9 +7472,17 @@ fn a_carried_github_section_reads_as_adapter_and_says_so() {
     // the ID the commands act as.
     assert_eq!(carried.github, now.github);
     assert_eq!(settings::app_id(&carried).unwrap(), 1);
-    assert_eq!(carried.notes.len(), now.notes.len() + 1, "{:?}", carried.notes);
+    assert_eq!(
+        carried.notes.len(),
+        now.notes.len() + 1,
+        "{:?}",
+        carried.notes
+    );
     assert!(
-        carried.notes.iter().any(|n| *n == carry_note("industry.toml")),
+        carried
+            .notes
+            .iter()
+            .any(|n| *n == carry_note("industry.toml")),
         "{:?}",
         carried.notes
     );
@@ -7480,7 +7490,12 @@ fn a_carried_github_section_reads_as_adapter_and_says_so() {
     let clean = Repo::new();
     clean.factory("acme-web");
     assert!(
-        !clean.load().unwrap().notes.iter().any(|n| n.contains("deprecated")),
+        !clean
+            .load()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.contains("deprecated")),
         "the new name is no notice's subject"
     );
 }
@@ -7526,6 +7541,43 @@ fn a_carried_factory_github_section_reads_as_adapter_and_says_so() {
     );
 }
 
+/// The owner-held App secrets stand in one place: the five pairs, each old
+/// spelling beside its new one. A pair nothing reads today still stands
+/// there, so its reader finds the pair, the notice and the removal date.
+#[test]
+fn the_five_secret_pairs_stand_in_one_place() {
+    assert_eq!(
+        settings::APP_SECRET_PAIRS,
+        [
+            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
+            (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
+            (
+                "INDUSTRY_GITHUB_APP_INSTALLATION",
+                settings::ADAPTER_APP_INSTALLATION
+            ),
+            (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
+            (
+                settings::GITHUB_CLIENT_SECRET,
+                settings::ADAPTER_CLIENT_SECRET
+            ),
+        ],
+        "every pair old-then-new, in the one table"
+    );
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert!(
+            settings::APP_SECRET_PAIRS.contains(&(old, new)),
+            "{new} answers to {old} in the table"
+        );
+    }
+}
+
 /// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
 /// both spellings, the new name winning when both are set. A value of spaces
 /// only is unset, as the load has always read it.
@@ -7535,10 +7587,15 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
         settings::AppSecret::Id,
         settings::AppSecret::Key,
         settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
     ] {
         let [new, old] = which.names();
         assert_ne!(new, old, "a pair holds two spellings");
-        assert_eq!(settings::app_secret("INDUSTRY_GATEWAY_KEY_X=a\n", which), None);
+        assert_eq!(
+            settings::app_secret("INDUSTRY_GATEWAY_KEY_X=a\n", which),
+            None
+        );
         assert_eq!(
             settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
             Some("old"),
@@ -7570,8 +7627,7 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
         "only-new"
     );
     assert!(
-        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=  \nINDUSTRY_GITHUB_APP_KEY=old\n")
-            .unwrap()
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=  \nINDUSTRY_GITHUB_APP_KEY=old\n").unwrap()
             == "old",
         "a new name of spaces only does not hide the old one"
     );
@@ -7591,8 +7647,7 @@ fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     let put = |name: &str, value: &str| {
         let p = dir.path().join(name);
         std::fs::write(&p, value).unwrap();
-        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     };
     let rm = |name: &str| {
         let _ = std::fs::remove_file(dir.path().join(name));

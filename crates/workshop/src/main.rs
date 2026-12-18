@@ -1197,11 +1197,17 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
             return Err(ExitCode::from(78));
         }
     };
-    // The App's key under either spelling of its name: the owner's hand
-    // renames it, and neither file belongs beside the user until 2.3.
-    let mut names: Vec<&'static str> = settings::AppSecret::Key.names().into_iter().collect();
-    names.push(settings::GITHUB_CLIENT_ID);
-    names.push(settings::GITHUB_CLIENT_SECRET);
+    // The sign-in secrets under either spelling of their owner-held pairs:
+    // the owner's hand renames them, and no file of either spelling belongs
+    // beside the user until 2.3.
+    let mut names: Vec<&'static str> = Vec::new();
+    for secret in [
+        settings::AppSecret::Key,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        names.extend(secret.names());
+    }
     let left: Vec<&'static str> = names
         .into_iter()
         .filter(|n| std::fs::symlink_metadata(s.secrets.join(n)).is_ok())

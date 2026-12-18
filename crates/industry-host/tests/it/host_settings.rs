@@ -444,6 +444,29 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     );
 }
 
+/// The sign-in client set under the new spellings of its owner-held pairs
+/// needs no asking: either spelling of a pair speaks, and the old name stays
+/// the one an ask would write until 2.3.
+#[test]
+fn the_sign_in_client_under_the_new_spellings_is_not_asked_again() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_KEY=a\n\
+         INDUSTRY_ADAPTER_CLIENT_ID=id-1\nINDUSTRY_ADAPTER_CLIENT_SECRET=secret-1\n\
+         INDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+    );
+    let mut p = Script::default();
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(needs.secrets.is_empty(), "{:?}", needs.secrets);
+    assert!(p.asked_hidden.is_empty(), "{:?}", p.asked_hidden);
+}
+
 /// Settings with Obeya in 2.1's names: its entry, its plant table and
 /// the workshop's annex list.
 fn obeya_in_2_1_names(l: &Layout) {

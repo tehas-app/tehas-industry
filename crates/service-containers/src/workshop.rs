@@ -95,17 +95,19 @@ const SIGN_IN: [(&str, &str); 3] = [
     ("client secret", settings::GITHUB_CLIENT_SECRET),
 ];
 
-/// Each [`SIGN_IN`] name, the App's key once under each spelling its pair
-/// holds and the new one first: the owner's hand renames that secret, so
-/// the steps that take the files out, the check of the names and the start
-/// refusal cover both until 2.3.
+/// Each [`SIGN_IN`] name once under each spelling its owner-held pair holds,
+/// the new one first: the owner's hand renames these secrets, so the steps
+/// that take the files out, the check of the names and the start refusal
+/// cover both until 2.3.
 fn sign_in_names() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     for (what, name) in SIGN_IN {
-        if name == settings::GITHUB_APP_KEY {
-            out.extend(settings::AppSecret::Key.names().map(|n| (what, n)));
-        } else {
-            out.push((what, name));
+        match settings::APP_SECRET_PAIRS
+            .iter()
+            .find(|(old, _)| *old == name)
+        {
+            Some((_, new)) => out.extend([(*new, name)].map(|n| (what, n))),
+            None => out.push((what, name)),
         }
     }
     out
@@ -1290,7 +1292,10 @@ fn workshop_secrets(
     // spellings of the owner's name are read, the new one winning: a
     // refusal names the old one, the name the field holds today.
     let [new_key, old_key] = settings::AppSecret::Key.names();
-    match value_of(tokens, new_key).map(|v| (new_key, v)).or_else(|| value_of(tokens, old_key).map(|v| (old_key, v))) {
+    match value_of(tokens, new_key)
+        .map(|v| (new_key, v))
+        .or_else(|| value_of(tokens, old_key).map(|v| (old_key, v)))
+    {
         None => problems.push(missing(old_key)),
         Some((name, v)) => out.push((name.to_owned(), v)),
     }
@@ -1305,11 +1310,20 @@ fn workshop_secrets(
     }
     // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
-    for name in [settings::GITHUB_CLIENT_ID, settings::GITHUB_CLIENT_SECRET] {
-        match value_of(tokens, name) {
-            None => problems.push(missing(name)),
-            Some(v) if !word(&v) => problems.push(format!("{name}: not one word")),
-            Some(v) => out.push((name.to_owned(), v)),
+    // Both spellings of each owner-held pair are read, the new one winning:
+    // a refusal names the old one, the name the field holds today.
+    for secret in [
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = secret.names();
+        match value_of(tokens, new)
+            .map(|v| (new, v))
+            .or_else(|| value_of(tokens, old).map(|v| (old, v)))
+        {
+            None => problems.push(missing(old)),
+            Some((name, v)) if !word(&v) => problems.push(format!("{name}: not one word")),
+            Some((name, v)) => out.push((name.to_owned(), v)),
         }
     }
     if chat.url.is_none() {
