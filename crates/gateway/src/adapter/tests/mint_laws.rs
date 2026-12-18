@@ -2563,9 +2563,7 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
         format!("{api}{other_project}/issues"),
         format!("{api}{begins_ours}/issues"),
         format!("{api}{own}/{barred}/x"),
-        format!("{api}{own}/x%2Fy"),
-        format!("{api}{own}/./x"),
-        format!("{api}/user/repos"),
+        format!("{api}/users/octocat/repos"),
         format!("{api}{own}/issues?repo=beta/other"),
     ] {
         let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
@@ -2573,6 +2571,22 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
         assert_eq!(
             header_of(&got, UPSTREAM_ERROR),
             Some("repository"),
+            "{target}"
+        );
+        assert!(
+            sup.got.lock().unwrap().is_empty(),
+            "{target}: nothing minted or sent"
+        );
+    }
+    // The escaped slash and the dot segment die at the gate's own path
+    // rules, before any reach is asked: the refusal is the gate's word
+    // and the gate's status, and nothing leaves either way.
+    for target in [format!("{api}{own}/x%2Fy"), format!("{api}{own}/./x")] {
+        let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
+        assert_eq!(status_of(&got), 400, "{target}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("protocol"),
             "{target}"
         );
         assert!(
@@ -2692,7 +2706,18 @@ async fn the_root_of_the_own_project_reaches_neither_a_person_nor_none() {
     let run = start_shipped(sup.addr).await;
     let api = shipped_api();
     let target = format!("{api}{}/issues", own_project());
-    let got = send_a(&run, &request_v2("GET", "person", &target, "", "", FAR)).await;
+    let got = send_a(
+        &run,
+        &request_v2(
+            "GET",
+            "person",
+            &target,
+            &format!("Authorization: Bearer {USER_TOKEN}\r\n"),
+            "",
+            FAR,
+        ),
+    )
+    .await;
     assert_eq!(status_of(&got), 503, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(gate::NOT_SERVED));
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
