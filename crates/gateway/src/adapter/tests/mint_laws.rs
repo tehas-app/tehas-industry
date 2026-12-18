@@ -2471,7 +2471,16 @@ async fn start_shipped_held(addr: SocketAddr, api_held: bool) -> Running {
     factory.adapter_origins = shipped()
         .origins
         .iter()
-        .map(|o| (o.host.clone(), if o.id == "api" { api_held } else { o.credential }))
+        .map(|o| {
+            (
+                o.host.clone(),
+                if o.id == "api" {
+                    api_held
+                } else {
+                    o.credential
+                },
+            )
+        })
         .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
         .collect();
     let mut setup =
@@ -2555,7 +2564,10 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
             Some("repository"),
             "{target}"
         );
-        assert!(sup.got.lock().unwrap().is_empty(), "{target}: nothing minted or sent");
+        assert!(
+            sup.got.lock().unwrap().is_empty(),
+            "{target}: nothing minted or sent"
+        );
     }
 }
 
@@ -2598,7 +2610,65 @@ async fn the_issues_and_the_pulls_of_the_own_project_go_out_with_the_minted_toke
             "the one minted token of that factory, and nothing of its own"
         );
     }
-    assert_eq!(mints(&sup).len(), 1, "the one kept mint stands for the three");
+    assert_eq!(
+        mints(&sup).len(),
+        1,
+        "the one kept mint stands for the three"
+    );
+}
+
+/// The installation read of the own project stands on the root: it goes
+/// out with the factory's minted token, never the App's own assertion —
+/// the record behind a factory is the App's to take, and the factory
+/// reaches it only as the host of its own project.
+#[tokio::test]
+async fn the_installation_read_of_the_own_project_carries_the_minted_token_never_the_assertion() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let target = format!("{}{}/installation", shipped_api(), own_project());
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1, "one request left for the wire");
+    assert_eq!(
+        out[0].header("authorization"),
+        Some(format!("Bearer {MINTED}1").as_bytes()),
+        "the minted token of that factory, and nothing of its own"
+    );
+}
+
+/// The gateway judges the place and GitHub the right: the plain address
+/// of the own repository stands on the root, so even the deleting of it
+/// goes out with the factory's minted token alone — whether that token
+/// may delete the repository is the supplier's answer, not the
+/// listener's refusal.
+#[tokio::test]
+async fn the_deleting_of_the_own_repository_goes_out_with_the_minted_token_alone() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let target = format!("{}{}", shipped_api(), own_project());
+    let got = send_a(
+        &run,
+        &request_v2(
+            "DELETE",
+            "adapter",
+            &target,
+            "Tehas-Scope: read\r\n",
+            "",
+            FAR,
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1, "one request left for the wire");
+    assert_eq!(out[0].method, "DELETE");
+    assert_eq!(out[0].target, own_project());
+    assert_eq!(
+        out[0].header("authorization"),
+        Some(format!("Bearer {MINTED}1").as_bytes()),
+        "the minted token of that factory, and nothing of its own"
+    );
 }
 
 /// The root is the factory's class alone: the same own path asked as a

@@ -571,7 +571,15 @@ mod tests {
         let names: Vec<&str> = read.origins.iter().map(|o| o.id.as_str()).collect();
         assert_eq!(
             names,
-            ["api", "assets", "codeload", "images", "objects", "user-asset", "web"],
+            [
+                "api",
+                "assets",
+                "codeload",
+                "images",
+                "objects",
+                "user-asset",
+                "web"
+            ],
             "the seven hosts the shipped entry names"
         );
         assert!(read.reach.check().is_ok(), "the shipped reach stands");
