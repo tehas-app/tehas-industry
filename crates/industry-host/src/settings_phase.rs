@@ -283,17 +283,20 @@ fn secrets<R: Runner, P: Prompt>(
     let mut asked = Vec::new();
     if !no_app {
         if settings::app_key(&text).is_err() {
-            asked.push(settings::GITHUB_APP_KEY.to_owned());
+            asked.push(settings::ADAPTER_APP_KEY.to_owned());
         }
         // The workshop's sign-in: each client name is asked only when
-        // neither spelling of its owner-held pair speaks, and the ask keeps
-        // the old name, the one a host's layer holds today until 2.3.
+        // neither spelling of its owner-held pair speaks. A host with
+        // neither is a fresh one: the ask names the new spelling alone, the
+        // one 2.3 keeps reading; the answer is written under it. Where the
+        // old one speaks nothing is asked, and it goes on as it stands
+        // until 2.3.
         if s.workshop.is_some() {
             if settings::app_secret(&text, settings::AppSecret::ClientId).is_none() {
-                asked.push(settings::GITHUB_CLIENT_ID.to_owned());
+                asked.push(settings::ADAPTER_CLIENT_ID.to_owned());
             }
             if settings::app_secret(&text, settings::AppSecret::ClientSecret).is_none() {
-                asked.push(settings::GITHUB_CLIENT_SECRET.to_owned());
+                asked.push(settings::ADAPTER_CLIENT_SECRET.to_owned());
             }
         }
     }
@@ -305,14 +308,17 @@ fn secrets<R: Runner, P: Prompt>(
         // The adapter listener mints as the App and makes the sign-in's
         // code exchange: with `[adapter]` set it reads the App's key and the
         // sign-in client at the gateway's start, so a change to any of the
-        // three leaves the running gateway on the old value until it starts
-        // again.
+        // three under either spelling leaves the running gateway on the old
+        // value until it starts again.
         if g.adapter_listen.is_some() && s.github.is_some() {
             gateway_reads.extend(
                 [
                     settings::GITHUB_APP_KEY,
+                    settings::ADAPTER_APP_KEY,
                     settings::GITHUB_CLIENT_ID,
+                    settings::ADAPTER_CLIENT_ID,
                     settings::GITHUB_CLIENT_SECRET,
+                    settings::ADAPTER_CLIENT_SECRET,
                 ]
                 .map(str::to_owned),
             );

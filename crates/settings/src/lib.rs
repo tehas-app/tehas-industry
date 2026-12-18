@@ -1312,18 +1312,21 @@ pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
 }
 
 /// The value of an App secret kept as its own file under `dir`: the file of
-/// the new name when it is there, else the old one's. The error of neither
-/// names the old file, the name of the pair that stands in the field today.
+/// the new name when it is there, else the old one's. A folder with neither
+/// is a fresh host's: the error names the new file, the one 2.3 keeps.
 pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
     let [new, old] = which.names();
     // The new name's file, when it stands, answers; a broken one there is a
-    // failure, not a cue to take the old one. Neither file: the refusal
-    // names the old spelling, the name a host's folder holds today until
-    // the owner's hand renames it.
+    // failure, not a cue to take the old one. The old file answers while it
+    // stands, as it has until the owner's hand renames it. A folder with
+    // neither is a fresh host's: the refusal names the new spelling alone,
+    // the one 2.3 keeps reading.
     if dir.join(new).exists() {
         secrets::secret(&dir.join(new))
-    } else {
+    } else if dir.join(old).exists() {
         secrets::secret(&dir.join(old))
+    } else {
+        secrets::secret(&dir.join(new))
     }
 }
 
@@ -1397,10 +1400,12 @@ fn github_app_id(github: Option<Github>) -> Result<u64, String> {
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`].
+/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
+/// is a fresh one: the refusal names the new spelling alone, the one 2.3
+/// keeps reading.
 pub fn app_key(secrets: &str) -> Result<String, String> {
     app_secret(secrets, AppSecret::Key)
-        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+        .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
 }
 
 /// The private key of a factory's own app from `secrets` (the factory's

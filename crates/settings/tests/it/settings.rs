@@ -7385,9 +7385,11 @@ fn app_key_reads_the_apps_name_alone() {
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
         "new"
     );
+    // A host with neither spelling is a fresh one: the refusal names the
+    // new spelling alone, the one 2.3 keeps reading.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
     );
 }
@@ -7624,8 +7626,9 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
             "a value of spaces only is unset, both spellings"
         );
     }
-    // The key's pair is what `app_key` reads; the refusal names the old
-    // spelling, the name the field holds today.
+    // The key's pair is what `app_key` reads; where the old spelling speaks
+    // it goes on with its notice, and a host with neither is refused under
+    // the new spelling alone, the one 2.3 keeps reading.
     assert_eq!(
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
         "new"
@@ -7641,13 +7644,14 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     );
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
     );
 }
 
 /// The same pair read from files: the file of the new name under the folder
-/// wins over the old one's, and neither there refuses with the old name.
+/// wins over the old one's, and a folder with neither is a fresh host's,
+/// refused with the new name alone.
 #[test]
 fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     let dir = testing::TestDir::new("settings-app-secret-files");

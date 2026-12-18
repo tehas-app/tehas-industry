@@ -1289,14 +1289,16 @@ fn workshop_secrets(
     let missing = |name: &str| format!("{name} is not in industry's secrets");
     // The app's key is the industry's. Its shape is checked by none here:
     // the check of a key the App signs with goes with the App itself. Both
-    // spellings of the owner's name are read, the new one winning: a
-    // refusal names the old one, the name the field holds today.
+    // spellings of the owner's name are read, the new one winning: where the
+    // old one speaks it goes on as it stands until 2.3, and a host with
+    // neither is a fresh one, refused under the new name alone, the one 2.3
+    // keeps.
     let [new_key, old_key] = settings::AppSecret::Key.names();
     match value_of(tokens, new_key)
         .map(|v| (new_key, v))
         .or_else(|| value_of(tokens, old_key).map(|v| (old_key, v)))
     {
-        None => problems.push(missing(old_key)),
+        None => problems.push(missing(new_key)),
         Some((name, v)) => out.push((name.to_owned(), v)),
     }
     let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -1311,7 +1313,9 @@ fn workshop_secrets(
     // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
     // Both spellings of each owner-held pair are read, the new one winning:
-    // a refusal names the old one, the name the field holds today.
+    // where the old one speaks it goes on with its notice, and a host with
+    // neither is a fresh one, refused under the new name alone, the one 2.3
+    // keeps.
     for secret in [
         settings::AppSecret::ClientId,
         settings::AppSecret::ClientSecret,
@@ -1321,7 +1325,7 @@ fn workshop_secrets(
             .map(|v| (new, v))
             .or_else(|| value_of(tokens, old).map(|v| (old, v)))
         {
-            None => problems.push(missing(old)),
+            None => problems.push(missing(new)),
             Some((name, v)) if !word(&v) => problems.push(format!("{name}: not one word")),
             Some((name, v)) => out.push((name.to_owned(), v)),
         }
