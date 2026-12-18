@@ -4,6 +4,32 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.10 (2026-12-19)
+
+The tenth alpha of the 2.2 line. A factory that runs tehas v2.2.0-alpha.13 can read GitHub behind an industry: the gateway lets its calls through, makes its tokens and passes its board reads. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The gateway decides each call of a factory by the plugin's vetted entry: the factory's own project is open to it with its own narrowed token, and every other project, account and site is refused. It had no table before, so it refused every adapter request of a factory of the eleventh alpha or later (tehas-app/tehas-industry#3094)
+- A factory's board reads go through. The gateway passes the released queries of the plugin alone, held to the factory's own project, and refuses any other text (tehas-app/tehas-industry#3096)
+- The gateway reads the key of the App and its sign in client under their new names. In the ninth alpha it read the old names alone, so a host that had renamed its secrets, or was set up new, got no tokens and no word of the cause (tehas-app/tehas-industry#2908)
+- When `[adapter]` names the App and its key is missing, the gateway starts, serves the models, says which secret is missing, and gives that cause to every call that asks for a token (tehas-app/tehas-industry#2908)
+- The gateway makes the tokens of the factories again, narrowed to one repository and to the permissions asked (tehas-app/tehas-industry#3090)
+- Every industry listens for adapter connections, each with a client certificate of its own (tehas-app/tehas-industry#3091)
+- The files of the factory are those of tehas-factory v2.2.0-alpha.13 (tehas-app/tehas-industry#3094)
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `sudo industry upgrade --version v2.2.0-alpha.10`, since `latest` never points at a pre-release. Upgrade the industry first. `industry factory upgrade` stops in this alpha, see below; a factory that runs tehas v2.2.0-alpha.13 already needs nothing more.
+- If you renamed the secrets with the ninth alpha and its factories got no tokens since, the upgrade is the cure. Nothing has to be renamed back.
+
+### Known in this alpha
+
+- Creating and upgrading a factory stop on a host that has a GitHub App set up, whichever name its key has. The industry cannot read the key until the credential work is in (tehas-app/tehas-factory#5533).
+- Nobody can sign in to the workshop, and nothing can be pressed or filed as a person. Both wait for the same work.
+- The same App may be told twice as the one who touched a ticket, for its login is not looked up.
+- The review loop reads no open pull requests, and the checks for stale and for overlapping ones stop: `industry status` and the log say that the code host refused the read. It needs a later alpha of the plugin (tehas-app/tehas-plugin-github#145).
+
 ## v2.2.0-alpha.9 (2026-12-18)
 
 The ninth alpha of the 2.2 line brings its new public names. For test hosts only: interfaces may still change between alphas.
