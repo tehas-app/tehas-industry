@@ -16,18 +16,26 @@ use tehas_ports::{
 
 /// A hook for one of the handle methods: it gets the inner site to make
 /// its handles from, and the call's own arguments.
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type WritesHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn TicketWrites + Send>> + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type CodeHostHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn CodeHost + Send>> + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type CodeHostWritesHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn CodeHostWrites + Send>> + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type IdentityHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn Identity + Send>> + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type BoardHook = Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn Board + Send>> + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type MarkNameHook = Arc<dyn Fn(&dyn Site, &Mark) -> String + Send + Sync>;
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type UntilHook = Arc<dyn Fn(&PassSite, At) -> Arc<dyn Site> + Send + Sync>;
 /// The read of one ticket, with the inner board to read through.
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type WorkHook =
     Box<dyn FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send>;
 
@@ -36,6 +44,7 @@ type WorkHook =
 /// `until` hook gets the [`PassSite`] itself instead of the inner site.
 /// None, and the method is the inner site's.
 #[derive(Clone, Default)]
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub(crate) struct Hooks {
     pub(crate) ticket_writes: Option<WritesHook>,
     pub(crate) code_host: Option<CodeHostHook>,
@@ -51,11 +60,13 @@ pub(crate) struct Hooks {
 /// over a World's site that change a few answers; their forwarding was
 /// near-copies of this.
 #[derive(Clone)]
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub(crate) struct PassSite {
     inner: Arc<dyn Site>,
     hooks: Hooks,
 }
 
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 impl PassSite {
     /// Over `inner`, with `hooks`: every method `inner` answers unless a
     /// slot says otherwise.
@@ -145,11 +156,13 @@ impl Site for PassSite {
 /// A board answering every method as the board under it does, except
 /// `work_item`, which every wrapper of these tests answered its own way:
 /// the hook gets that inner board to read through.
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub(crate) struct PassBoard {
     inner: Box<dyn Board + Send>,
     work: WorkHook,
 }
 
+#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 impl PassBoard {
     pub(crate) fn new(
         inner: Box<dyn Board + Send>,
