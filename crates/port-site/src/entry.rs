@@ -412,7 +412,9 @@ mod tests {
     /// stands one of them down by name with these words.
     fn vetted(tests: &str, state: &str) -> String {
         r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{REACH},"tests":"{tests}","state":"{state}""#)
+            + &format!(
+                r#""reach":{REACH},"operations":{{"Repository":"{HASH}"}},"tests":"{tests}","state":"{state}""#
+            )
     }
 
     /// One entry, of the world the vendored WIT speaks and of the pin's
@@ -633,5 +635,72 @@ mod tests {
         )]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("one host twice is held");
         assert!(why.contains("two origins carry the host"), "{why}");
+    }
+
+    /// An entry that names no released query is held: the persisted
+    /// document is served from those names alone, so an entry without
+    /// them fences the address with nothing.
+    #[test]
+    fn an_entry_without_its_operations_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(r#""reach":{REACH},"tests":"passed","state":"vetted""#);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no operations is held");
+        assert!(why.contains("no operations"), "{why}");
+    }
+
+    /// An operation whose hash is no hash is held: the sha256 of the
+    /// released text is the whole of what its name stands for.
+    #[test]
+    fn an_operation_that_names_no_hash_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(
+                r#""reach":{REACH},"operations":{{"Repository":"nope"}},"tests":"passed","state":"vetted""#
+            );
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no hash is held");
+        assert!(why.contains("not 64 lower case hex digits"), "{why}");
+    }
+
+    /// An operation named by nothing is held: the name is the only handle
+    /// a request brings, and it must be a name.
+    #[test]
+    fn an_operation_of_an_empty_name_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(
+                r#""reach":{REACH},"operations":{{"":"{HASH}"}},"tests":"passed","state":"vetted""#
+            );
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no name is held");
+        assert!(why.contains("empty or longer"), "{why}");
+    }
+
+    /// The three queries the released host composes ride the entry by
+    /// name and hash: the listener serves exactly those texts to the
+    /// persisted address, so the entry must name them, byte for byte.
+    #[test]
+    fn the_shipped_entry_names_the_released_queries() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        for (name, hash) in [
+            (
+                "Repository",
+                "ff0ab818e2afe17c9cbeb7365464706c0c7d884e45e35c6d70bb87b4ff8703ca",
+            ),
+            (
+                "SearchCount",
+                "f2a464c7088d7516deb7ac201a0817b8d10b01d6bbb622869a738134857689a1",
+            ),
+            (
+                "Viewer",
+                "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8",
+            ),
+        ] {
+            assert_eq!(
+                read.operations.get(name).map(String::as_str),
+                Some(hash),
+                "the released {name} stands in the entry"
+            );
+        }
     }
 }

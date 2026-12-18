@@ -39,14 +39,14 @@ const GRANTED: [(&str, &str); 10] = [
 /// The expiry of every token the fake mints, but a short one's.
 const EXPIRES: &str = "2999-01-01T00:00:00Z";
 /// The words of every token the fake mints, before its number.
-const MINTED: &str = "minted-token-";
+pub(super) const MINTED: &str = "minted-token-";
 /// The GitHub id the fake gives each repository of a mint's answer, the
 /// number GitHub puts in `repositories` beside `name` and `full_name`.
 const REPOSITORY_ID: u64 = 123_456_789;
 
 /// How the fake answers a mint.
 #[derive(Clone, Copy)]
-enum Goes {
+pub(super) enum Goes {
     /// A token, when the body asks no more than [`GRANTED`]; else 422.
     Minted,
     /// A token that expires in five minutes.
@@ -127,7 +127,7 @@ fn json_headers(id: &str) -> Vec<(&'static str, String)> {
 
 /// The fake: GitHub's installation look up and mint as `goes` says, and
 /// the supplier's `200` for anything else.
-fn github(goes: Goes) -> Script {
+pub(super) fn github(goes: Goes) -> Script {
     let minted = Arc::new(AtomicUsize::new(0));
     Script::Route(Arc::new(move |got: &Got| {
         let now = Duration::ZERO;
@@ -271,7 +271,7 @@ fn github(goes: Goes) -> Script {
 
 /// The requests the fake saw that were forwarded, not GitHub's mint or
 /// look up.
-fn forwarded(sup: &Fake) -> Vec<Got> {
+pub(super) fn forwarded(sup: &Fake) -> Vec<Got> {
     sup.got
         .lock()
         .unwrap()
@@ -476,7 +476,7 @@ fn soon(seconds: i64) -> String {
 }
 
 /// Every byte the listener wrote beside its records.
-fn written(run: &Running) -> String {
+pub(super) fn written(run: &Running) -> String {
     let mut all = String::new();
     for entry in std::fs::read_dir(run.records.parent().unwrap()).unwrap() {
         all.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default());
@@ -485,7 +485,7 @@ fn written(run: &Running) -> String {
 }
 
 /// Every byte the fake saw, heads and bodies.
-fn seen_bytes(sup: &Fake) -> String {
+pub(super) fn seen_bytes(sup: &Fake) -> String {
     let mut all = String::new();
     for g in sup.got.lock().unwrap().iter() {
         all.push_str(&g.method);
@@ -1841,7 +1841,7 @@ fn table() -> Arc<ReachTable> {
 
 /// A version 2 request of `class` for `target` (host, path and query)
 /// with `extra` header lines and `body`, by deadline `deadline`.
-fn request_v2(
+pub(super) fn request_v2(
     method: &str,
     class: &str,
     target: &str,
@@ -2354,7 +2354,7 @@ fn shipped() -> port_site::entry::Adapter {
 }
 
 /// The api host of the shipped entry: the rows' origin `api`, by host.
-fn shipped_api() -> String {
+pub(super) fn shipped_api() -> String {
     shipped()
         .origins
         .iter()
@@ -2412,6 +2412,17 @@ fn shipped_path_ending_in(tail: &str) -> String {
         .clone()
 }
 
+/// The address the shipped entry keeps for its released queries: the
+/// persisted document, with the origin that holds it and the path it
+/// rides. The board laws derive their target from it and type no path.
+pub(super) fn shipped_persisted() -> tehas_ports::Persisted {
+    shipped()
+        .reach
+        .persisted
+        .clone()
+        .expect("the shipped entry names its persisted document")
+}
+
 /// The shipped list with the entry's state written down to revoked.
 fn revoked_list() -> String {
     let mut text: serde_json::Value = serde_json::from_str(port_site::entry::SHIPPED_LIST).unwrap();
@@ -2428,7 +2439,18 @@ fn revoked_list() -> String {
 /// the fake at [`addr`], and with it the minter and the exchanger, which
 /// carry the factory's App to the shipped api host. Its client a is
 /// acme-web (acme/web).
-async fn start_shipped(addr: SocketAddr) -> Running {
+pub(super) async fn start_shipped(addr: SocketAddr) -> Running {
+    start_shipped_with(addr, None).await
+}
+
+/// As [`start_shipped`], with the listener's operations exchanged before
+/// it serves: a law whose body is judged against names its own entry
+/// names — a fixture naming one mutation alone — writes the map itself.
+/// None keeps what the shipped entry reads.
+pub(super) async fn start_shipped_with(
+    addr: SocketAddr,
+    operations: Option<Arc<BTreeMap<String, String>>>,
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
     testing::copy_example(
@@ -2474,6 +2496,9 @@ async fn start_shipped(addr: SocketAddr) -> Running {
     let holder = Arc::new(Holder::new(Some(app()), None));
     ready.minter = Arc::new(Minter::new(Arc::clone(&holder), &api));
     ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, &api));
+    if let Some(operations) = operations {
+        ready.operations = operations;
+    }
     let records = ready.records.clone();
     let live = Arc::clone(&ready.live);
     let folder = dir.path().to_path_buf();

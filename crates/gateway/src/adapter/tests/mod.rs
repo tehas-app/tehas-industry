@@ -3397,4 +3397,5 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 
 /// The credential laws of both versions: the mint table, the reach
 /// fence and the two answers.
+mod board_laws;
 mod mint_laws;
