@@ -906,6 +906,41 @@ fn recorded() -> Vec<Record> {
     serde_json::from_value(fixture("route-snapshots.json")).expect("the route snapshot fixture")
 }
 
+/// The answers that moved because something is CUT for now, not because
+/// the record was wrong. Their old records stay in the fixture: a
+/// missing sign-in recorded as right would hide its return. The law
+/// asks that exactly these differ today — a case that differs and is
+/// not here is red, and one that stands here and answers as recorded
+/// again is red too, so it leaves this list in the head that cures it.
+/// Each row names the issue that brings its answer back.
+const CUT_CASES: &[(&str, &str)] = &[
+    // The sign-in is not served yet: its roads answer 503 and the gate
+    // answers sign-in first, so no one can be the person these answers
+    // were recorded for (tehas-app/tehas-industry#2926).
+    ("chat signin", "tehas-app/tehas-industry#2926"),
+    ("landing signin", "tehas-app/tehas-industry#2926"),
+    ("landing signin get", "tehas-app/tehas-industry#2926"),
+    ("landing callback bad", "tehas-app/tehas-industry#2926"),
+    // The press needs a person's credential, which is not served yet
+    // (tehas-app/tehas-industry#2926).
+    (
+        "obeya f POST ticket/1/withdraw",
+        "tehas-app/tehas-industry#2926",
+    ),
+    // The releases view, its JSON and their gates follow their
+    // repository since the owner's ruling on tehas-app/tehas-industry#2943:
+    // a public repository opens them on GitHub's own word, and the rig
+    // has no GitHub read to ask it with yet. The word comes when the
+    // workshop tests stand on FakeSite (tehas-app/tehas-industry#2921).
+    ("factory releases page", "tehas-app/tehas-industry#2921"),
+    ("factory releases gate", "tehas-app/tehas-industry#2921"),
+    ("factory releases.json", "tehas-app/tehas-industry#2921"),
+    (
+        "factory releases empty name gate",
+        "tehas-app/tehas-industry#2921",
+    ),
+];
+
 /// The route table as it answers today, pinned case by case. A route that
 /// changes its status, its meaning-carrying headers or its body fails here,
 /// so the move to another HTTP framework cannot change one in silence.
@@ -926,7 +961,16 @@ async fn every_route_answers_as_recorded() {
             headers: rec.headers.clone(),
             body: rec.body.clone(),
         };
-        assert_eq!(got, want, "the case {}", c.name);
+        if CUT_CASES.iter().any(|(n, _)| *n == c.name) {
+            assert_ne!(
+                got, want,
+                "the case {} answers as recorded again: its cure has come, \
+                 so it must leave the cut list",
+                c.name
+            );
+        } else {
+            assert_eq!(got, want, "the case {}", c.name);
+        }
         names.push(c.name.to_owned());
     }
     for rec in &records {
@@ -934,6 +978,12 @@ async fn every_route_answers_as_recorded() {
             names.contains(&rec.name),
             "the recorded case {} is not in the table",
             rec.name
+        );
+    }
+    for (name, cure) in CUT_CASES {
+        assert!(
+            names.iter().any(|n| n == name),
+            "the cut case {name} (its cure {cure}) is not in the table",
         );
     }
 }

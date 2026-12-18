@@ -24,3 +24,7 @@ tool factory_status answer rukas.target	factory_status answers harness from 2.1 
 tool factory_status answer rukas.targetVersion	factory_status answers harness from 2.1 (#4241) and this no more; the name goes in 3.0
 field status.versions.rukas.image	status names the program the cycles run in as versions.harness from 2.1 (#4241) and prints this no more; the name goes in 3.0
 command github writes	printed the gh shim's writes; it works in 2.1 as in 2.0; from the release that takes the built in GitHub code out of the core it refuses with exit 1 and a plain words reason; the name goes in 3.0
+command github	it was the verb group of the GitHub commands; tehas 2.2 renamed the group tehas adapter, and the old word is read with a notice until 2.3; the name goes in 3.0
+command github check	it was the App's token check; tehas 2.2 renamed it tehas adapter check, and the old word is read with a notice until 2.3; the name goes in 3.0
+setting TEHAS_GITHUB_APP_ID	it named the GitHub App the factory acts as; tehas 2.2 renamed it TEHAS_ADAPTER_APP_ID, the load reads it under the new name with a notice until 2.3; the name goes in 3.0
+setting TEHAS_GITHUB_RENEW_EVERY	it said how often the App's token renews; tehas 2.2 renamed it TEHAS_ADAPTER_RENEW_EVERY, the load reads it under the new name with a notice until 2.3; the name goes in 3.0

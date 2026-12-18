@@ -7,7 +7,7 @@
 //! checks the bytes against it before the adapter reads them. The write
 //! handle stands beside the read handle the site opened for the same actor
 //! and caller. `download` and `archive` are sinks, `remote` answers the URL
-//! alone, and `propose` and `upload` read their files through `blobs`.
+//! alone, and `propose` reads its files through `blobs`.
 
 use std::cell::Cell;
 use std::io::Read;
@@ -267,8 +267,13 @@ fn code_host_takeover_by_shape() {
 fn code_host_a_release_gives_its_notes() {
     for w in both() {
         let at = w.head("main").unwrap();
-        let w = w.tag("v3.0.0", &at).tag("v3.0.1", &at);
-        let (_a, mut h) = writes(&w, &full(), Lie::None);
+        let w = w
+            .tag("v3.0.0", &at)
+            .release("v3.0.0", &[])
+            .release_notes("v3.0.0", "What changed.")
+            .tag("v3.0.1", &at)
+            .release("v3.0.1", &[]);
+        let (_a, mut h) = reads(&w, &full(), Lie::None);
         ok(laws::code_host::a_release_gives_its_notes(
             h.as_mut(),
             &tag("v3.0.0"),
@@ -320,76 +325,53 @@ fn scopes_an_agent_makes_no_file_write_and_no_push() {
 }
 
 /// The ports' `scope_world`: change 50 the factory opened, carrying
-/// `Refreshing`, and change 51 alice opened; tag `v1.0.0` on main without
-/// a release, and that release to make; tag `v0.9.0` with a release that
-/// holds no file.
-fn scope_world(w: World) -> (World, NewRelease) {
+/// `Refreshing`, and change 51 alice opened; tags `v1.0.0` and `v0.9.0` on
+/// main, the latter with a release that holds no file.
+fn scope_world(w: World) -> World {
     let w = w
         .change(50, "work", |c| {
             c.title("work").mark(Mark::State(State::Refreshing))
         })
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
     let main = w.head("main").unwrap();
-    let w = w
-        .tag("v1.0.0", &main)
+    w.tag("v1.0.0", &main)
         .tag("v0.9.0", &main)
-        .release("v0.9.0", &[]);
-    let release = NewRelease {
-        tag: tag("v1.0.0"),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    };
-    (w, release)
+        .release("v0.9.0", &[])
 }
 
 #[test]
-fn scopes_a_cycle_merges_tags_and_releases_nothing() {
+fn scopes_a_cycle_merges_and_tags_nothing() {
     let v2 = tag("v2.0.0");
     for scope in [Scope::Cycle, Scope::Session] {
-        let (w, release) = scope_world(World::new());
+        let w = scope_world(World::new());
         let head = w.head("work").unwrap();
         let (_a, mut h) = writes(&w, &Actor::Ours(scope), Lie::None);
-        ok(laws::scopes::a_cycle_merges_tags_and_releases_nothing(
+        ok(laws::scopes::a_cycle_merges_and_tags_nothing(
             h.as_mut(),
             cn(50),
             &head,
             &v2,
-            &release,
         ));
     }
     for actor in [full(), Actor::Ours(Scope::CycleMerge)] {
-        let (w, release) = scope_world(World::new());
+        let w = scope_world(World::new());
         let head = w.head("work").unwrap();
         let (_a, mut wide) = writes(&w, &actor, Lie::None);
-        let e = laws::scopes::a_cycle_merges_tags_and_releases_nothing(
-            wide.as_mut(),
-            cn(50),
-            &head,
-            &v2,
-            &release,
-        )
-        .unwrap_err();
-        assert_eq!(e.law, "scopes::a_cycle_merges_tags_and_releases_nothing");
+        let e = laws::scopes::a_cycle_merges_and_tags_nothing(wide.as_mut(), cn(50), &head, &v2)
+            .unwrap_err();
+        assert_eq!(e.law, "scopes::a_cycle_merges_and_tags_nothing");
     }
 }
 
 #[test]
-fn scopes_an_agent_merges_tags_and_releases_nothing() {
-    const LAW: &str = "scopes::an_agent_merges_tags_and_releases_nothing";
+fn scopes_an_agent_merges_and_tags_nothing() {
+    const LAW: &str = "scopes::an_agent_merges_and_tags_nothing";
     let v2 = tag("v2.0.0");
     let run = |w: World, actor: Actor| {
-        let (w, release) = scope_world(w);
+        let w = scope_world(w);
         let head = w.head("work").unwrap();
         let (_a, mut h) = writes(&w, &actor, Lie::None);
-        laws::scopes::an_agent_merges_tags_and_releases_nothing(
-            h.as_mut(),
-            cn(50),
-            &head,
-            &v2,
-            &release,
-        )
+        laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), cn(50), &head, &v2)
     };
     for w in both() {
         ok(run(w, Actor::Ours(Scope::Agent)));
@@ -400,33 +382,19 @@ fn scopes_an_agent_merges_tags_and_releases_nothing() {
 }
 
 #[test]
-fn scopes_a_cycle_marks_closes_and_uploads_nothing() {
-    const LAW: &str = "scopes::a_cycle_marks_closes_and_uploads_nothing";
+fn scopes_a_cycle_marks_and_closes_nothing() {
+    const LAW: &str = "scopes::a_cycle_marks_and_closes_nothing";
     let on = Mark::State(State::Refreshing);
     let off = Mark::State(State::AwaitingMerge);
-    let status = Status {
-        name: "tehas/verify".into(),
-        state: StatusState::Passed,
-        about: "the gate passed".into(),
-        link: None,
-    };
-    let (v09, name) = (tag("v0.9.0"), file_name("tehas.tar.gz"));
-    let bytes = b"abc".to_vec();
-    let sum = sum_of(&bytes);
-    let files = Files(vec![(sum.clone(), bytes)]);
     let run = |w: World, actor: Actor| {
-        let (w, _) = scope_world(w);
-        let head = w.head("work").unwrap();
+        let w = scope_world(w);
         let (_a, mut h) = writes(&w, &actor, Lie::None);
         let refused = laws::scopes::Refusals {
             no: cn(50),
             on: &on,
             off: &off,
-            at: &head,
-            status: &status,
-            upload: (&v09, &name, &sum),
         };
-        laws::scopes::a_cycle_marks_closes_and_uploads_nothing(h.as_mut(), &refused, &files)
+        laws::scopes::a_cycle_marks_and_closes_nothing(h.as_mut(), &refused)
     };
     for scope in [Scope::Cycle, Scope::CycleMerge, Scope::Session] {
         for w in both() {
@@ -443,7 +411,7 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
     const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_its_own_change";
     let v2 = tag("v2.0.0");
     let run = |actor: Actor| {
-        let (w, release) = scope_world(World::new());
+        let w = scope_world(World::new());
         let own = w.head("work").unwrap();
         let other = w.head("theirs").unwrap();
         let (_a, mut h) = writes(&w, &actor, Lie::None);
@@ -452,7 +420,6 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
             (cn(50), &own),
             (cn(51), &other),
             &v2,
-            &release,
         )
     };
     ok(run(Actor::Ours(Scope::CycleMerge)));
@@ -480,6 +447,31 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
             &at,
             1 << 20,
         ));
+    }
+}
+
+/// Through the component, a download asked for less than the file holds
+/// answers the ports' too large, and its writer holds no whole file: the
+/// bytes are the file's own beginning, at most `limit` of them.
+#[test]
+fn a_sink_asked_past_its_limit_gives_no_whole_file() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let body = vec![7u8; 64];
+        let w = w
+            .tag("v2.0.0", &at)
+            .release("v2.0.0", &[("tehas.tar.gz", &body)]);
+        let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+        ok(
+            laws::sinks::a_sink_asked_past_its_limit_gives_no_whole_file(
+                &adapter,
+                C,
+                &tag("v2.0.0"),
+                &file_name("tehas.tar.gz"),
+                63,
+                &body,
+            ),
+        );
     }
 }
 
@@ -527,6 +519,8 @@ fn download_and_archive_cross_as_requests_the_host_sends() {
             let mut exact = Vec::new();
             h.download(&v2, &file, len, &mut exact).unwrap();
             assert_eq!(exact, want);
+            // One byte less is refused by the host holding the file,
+            // which answers the ports' too large and writes nothing.
             let mut short = Vec::new();
             assert_eq!(
                 h.download(&v2, &file, len - 1, &mut short),
@@ -547,6 +541,8 @@ fn download_and_archive_cross_as_requests_the_host_sends() {
         let mut have = Vec::new();
         h.archive(&at, 1 << 20, &mut have).unwrap();
         assert_eq!(have, want);
+        // One byte less is refused by the host holding the archive,
+        // which answers the ports' too large and writes nothing.
         let mut short = Vec::new();
         assert_eq!(
             h.archive(&at, want.len() as u64 - 1, &mut short),
@@ -582,11 +578,20 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
         Lie::Sink(206, b"part".to_vec()),
         Lie::SinkError(tehas_adapter_api::bindings::tehas::adapter::http::Error::TooLarge),
     ] {
+        // Past its limit the file is cut short, not a read that got
+        // nothing: the answer names the break, and here the whole read
+        // had nothing to show for it.
         let want: Did = match &lie {
-            Lie::Sink(200, _) => Err(Outcome::Unread(Unread::TooLarge)),
+            Lie::Sink(200, _) => Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::Maybe,
+            }),
             Lie::Sink(404, _) => Err(Outcome::NotFound),
             Lie::Sink(_, _) => Err(Outcome::Unread(Unread::Malformed)),
-            _ => Err(Outcome::Unread(Unread::TooLarge)),
+            _ => Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::Maybe,
+            }),
         };
         let (_a, mut h) = reads(&w, &full(), lie);
         let mut into = Vec::new();
@@ -597,29 +602,12 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
     }
 }
 
-/// Files that count each read the host makes of them.
-struct Counted(Files, std::cell::Cell<usize>);
-
-impl Blobs for Counted {
-    fn open(&self, sum: &Sum) -> Option<Box<dyn Read + '_>> {
-        self.1.set(self.1.get() + 1);
-        self.0.open(sum)
-    }
-}
-
 /// Past its view's deadline a sink, a remote and a write are not asked and
-/// not sent, a proposal stops at its branch with nothing done, and an
-/// upload reads none of its file.
+/// not sent, and a proposal stops at its branch with nothing done.
 #[test]
 fn past_its_deadline_a_code_host_call_sends_nothing() {
     let w = with_release(World::split());
     let at = w.head("main").unwrap();
-    let release = FakeSite::new(&w)
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&tag("v2.0.0"))
-        .unwrap()
-        .id;
     let adapter = probe::adapter(FakeSite::new(&w), Lie::Sink(200, b"bytes".to_vec()));
     let view = adapter.until(At::new(1));
     let timeout = Outcome::Unavailable {
@@ -643,14 +631,6 @@ fn past_its_deadline_a_code_host_call_sends_nothing() {
         Err(stopped)
     );
     assert_eq!(h.tag(&tag("v9.0.0"), &at), Err(timeout.clone()));
-    let bytes = b"a late file".to_vec();
-    let sum = sum_of(&bytes);
-    let late = Counted(Files(vec![(sum.clone(), bytes)]), Default::default());
-    assert_eq!(
-        h.upload(&release, &file_name("late.txt"), &sum, &late),
-        Err(timeout)
-    );
-    assert_eq!(late.1.get(), 0, "the host read the file");
     assert!(w.wrote().is_empty());
 }
 
@@ -712,6 +692,97 @@ fn a_remote_that_is_no_git_remote_is_malformed() {
     assert_eq!(h.remote(Access::Fetch).unwrap().url.as_str(), good);
 }
 
+/// The naming a law gives an adapter: the project the host's setting
+/// carries, as `configure_instance` is given it.
+fn words(owner: &str, name: &str) -> InstanceWords {
+    InstanceWords {
+        owner: owner.to_string(),
+        name: name.to_string(),
+    }
+}
+
+/// A code host read handle through the probe, on an adapter the host
+/// named `project` before the handle opened, as the adapter host does.
+fn named_reads(
+    w: &World,
+    by: &Actor,
+    lie: Lie,
+    project: &InstanceWords,
+) -> (Adapter, Box<dyn CodeHost + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), lie);
+    adapter.configure_instance(project);
+    let h = adapter.code_host(by, C).unwrap();
+    (adapter, h)
+}
+
+/// A code host write handle through the probe, on a named adapter. Its
+/// push remote rides the read handle the site opened beside it.
+fn named_writes(
+    w: &World,
+    by: &Actor,
+    lie: Lie,
+    project: &InstanceWords,
+) -> (Adapter, Box<dyn CodeHostWrites + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), lie);
+    adapter.configure_instance(project);
+    let h = adapter.code_host_writes(by, C).unwrap();
+    (adapter, h)
+}
+
+/// A remote is held to the instance's project, fetched or pushed, on the
+/// read handle and the write handle alike. The right path holds in any
+/// case, with one last `.git` or one last `/` let go of; another
+/// project's answers the refusal on the spot, with and without a last
+/// `.git`, and a third segment past the project name is no whole match.
+/// The host's own refusals stand as before.
+#[test]
+fn a_remote_is_held_to_the_instance_project() {
+    let w = World::split();
+    let project = words("tehas-app", "tehas-factory");
+    let held = [
+        "https://fake.test/tehas-app/tehas-factory.git",
+        "https://fake.test/tehas-app/tehas-factory",
+        "https://fake.test/Tehas-App/Tehas-Factory.git/",
+    ];
+    let refused = [
+        "https://fake.test/other/repo.git",
+        "https://fake.test/other/repo",
+        "git@fake.test:tehas-app/other.git",
+        "git@fake.test:tehas-app/tehas-factory/extra.git",
+        // The host rule stands: a host none names is refused whatever
+        // path it names.
+        "https://evil.example/tehas-app/tehas-factory.git",
+    ];
+    for text in held {
+        let (_a, mut h) = named_reads(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Fetch).map(|r| r.url.as_str().to_string()),
+            Ok(text.to_string()),
+            "{text} fetch"
+        );
+        let (_a, mut h) = named_writes(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Push).map(|r| r.url.as_str().to_string()),
+            Ok(text.to_string()),
+            "{text} push"
+        );
+    }
+    for text in refused {
+        let (_a, mut h) = named_reads(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Fetch).map(drop),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text} fetch"
+        );
+        let (_a, mut h) = named_writes(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Push).map(drop),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text} push"
+        );
+    }
+}
+
 /// A proposal's files and an upload's file reach the fake only through the
 /// host's `blobs`: the probe's host reads them there in pieces, by the
 /// sums the call names, so what the fake commits and serves back is what
@@ -736,30 +807,6 @@ fn a_write_call_given_files_reads_them_through_blobs() {
             )
             .unwrap();
         assert_eq!(read, b"2.0.0\n");
-        // An upload's file, served back by the release's download sink.
-        let bytes = b"a file of more than one piece".to_vec();
-        let sum = sum_of(&bytes);
-        let release = h.release(&tag("v2.0.0")).unwrap();
-        let name = file_name("notes.txt");
-        h.upload(
-            &release.id,
-            &name,
-            &sum,
-            &Files(vec![(sum.clone(), bytes.clone())]),
-        )
-        .unwrap();
-        assert_eq!(
-            w.wrote().last().map(|x| x.what.clone()),
-            Some(Write::Upload {
-                release: release.id.clone(),
-                name: name.clone(),
-                file: sum.clone(),
-            })
-        );
-        let mut back = Vec::new();
-        h.download(&tag("v2.0.0"), &name, 1 << 20, &mut back)
-            .unwrap();
-        assert_eq!(back, bytes);
     }
 }
 
@@ -786,16 +833,6 @@ fn bytes_that_do_not_match_their_sum_never_reach_the_adapter() {
             "{answer:?}"
         );
         assert_eq!(h.branch(&p.branch), Ok(None));
-        let release = h.release(&tag("v2.0.0")).unwrap();
-        assert_eq!(
-            h.upload(&release.id, &file_name("VERSION"), &files[0].1, &wrong),
-            Err(Outcome::Refused(Refusal::Invalid))
-        );
-        assert_eq!(
-            h.upload(&release.id, &file_name("VERSION"), &files[0].1, &NoBlobs),
-            Err(Outcome::Refused(Refusal::Invalid)),
-            "a file the caller does not hold"
-        );
         let direct = FakeSite::new(&w);
         let mut direct = direct.code_host_writes(&full(), C).unwrap();
         assert!(
@@ -849,21 +886,14 @@ impl Blobs for Tallied {
     }
 }
 
-/// A proposal and an upload that name `sum`, given `files`, each answer
-/// as a write given a file not whole does, through the component on both
-/// fake shapes: the proposal nothing done, stopped at its branch with
-/// `Refused(Invalid)`, the upload `Refused(Invalid)`. The adapter is never
-/// asked: an eager one (`Lie::Eager`) sends no request, and nothing is
-/// written. Then a proposal given its file whole is asked, once.
+/// A proposal that names `sum`, given `files`, answers as a write given a
+/// file not whole does, through the component on both fake shapes: nothing
+/// done, stopped at its branch with `Refused(Invalid)`. The adapter is
+/// never asked: an eager one (`Lie::Eager`) sends no request, and nothing
+/// is written. Then a proposal given its file whole is asked, once.
 fn refused_before_the_adapter(sum: &Sum, files: &dyn Blobs) {
     for w in both() {
         let w = with_release(w);
-        let release = FakeSite::new(&w)
-            .code_host(&full(), C)
-            .unwrap()
-            .release(&tag("v2.0.0"))
-            .unwrap()
-            .id;
         let sent = Arc::new(AtomicUsize::new(0));
         let (_a, mut h) = writes(&w, &full(), Lie::Eager(sent.clone()));
         let named = vec![(RepoPath::new("VERSION").unwrap(), sum.clone())];
@@ -871,10 +901,6 @@ fn refused_before_the_adapter(sum: &Sum, files: &dyn Blobs) {
         let mut stopped = Applied::default();
         stopped.stopped = Some((ProposalPart::Branch, Outcome::Refused(Refusal::Invalid)));
         assert_eq!(h.propose(&p, files), Err(stopped));
-        assert_eq!(
-            h.upload(&release, &file_name("unchecked.txt"), sum, files),
-            Err(Outcome::Refused(Refusal::Invalid))
-        );
         assert_eq!(sent.load(Ordering::SeqCst), 0, "the adapter was asked");
         assert!(w.wrote().is_empty(), "{:?}", w.wrote());
         assert_eq!(h.branch(&p.branch), Ok(None));
@@ -1034,20 +1060,6 @@ fn a_trap_through_the_code_host_writes_is_the_ports_failure() {
         };
         let mark = Mark::State(State::Refreshing);
         let edit = MarkerEdit::default();
-        let status = Status {
-            name: "s".into(),
-            state: StatusState::Pending,
-            about: String::new(),
-            link: None,
-        };
-        let release = NewRelease {
-            tag: tag("v2.0.0"),
-            title: "2.0.0".into(),
-            notes: Body::Text(String::new()),
-            draft: false,
-            prerelease: false,
-        };
-        let id = ReleaseId::new("r1".to_string());
         assert_eq!(h.open_change(&new).map(drop), t);
         assert_eq!(h.edit_change(cn(no), Some("t"), None, &edit).map(drop), t);
         assert_eq!(h.mark_change(cn(no), &mark), t);
@@ -1062,10 +1074,6 @@ fn a_trap_through_the_code_host_writes_is_the_ports_failure() {
             Err(stopped)
         );
         assert_eq!(h.tag(&tag("v8.0.0"), &at), t);
-        assert_eq!(h.set_status(&at, &status), t);
-        assert_eq!(h.new_release(&release).map(drop), t);
-        assert_eq!(h.upload(&id, &file_name("f"), &files[0].1, &blobs), t);
-        assert_eq!(h.publish_release(&id), t);
         let mut into = Vec::new();
         assert_eq!(
             h.download(&tag("v2.0.0"), &file_name("SUMS"), 1 << 20, &mut into),
@@ -1076,7 +1084,7 @@ fn a_trap_through_the_code_host_writes_is_the_ports_failure() {
         assert_eq!(h.remote(Access::Fetch).map(drop), t);
         assert_eq!(
             h.take_reports(),
-            vec![report(trapped.clone(), 3), report(trapped.clone(), 13)]
+            vec![report(trapped.clone(), 3), report(trapped.clone(), 9)]
         );
         assert_eq!(h.take_reports(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
@@ -1157,42 +1165,12 @@ fn each_code_host_write_is_written_as_asked() {
                 markers: vec![marker.clone()],
             }
         );
-        let status = Status {
-            name: "tehas/verify".into(),
-            state: StatusState::Failed,
-            about: "the gate failed".into(),
-            link: Some(WebLink::new("https://example.test/run/1").unwrap()),
-        };
-        h.set_status(&at, &status).unwrap();
-        assert_eq!(
-            last(),
-            Write::SetStatus {
-                at: at.clone(),
-                status
-            }
-        );
         h.tag(&tag("v5.0.0"), &at).unwrap();
         assert_eq!(
             last(),
             Write::Tag {
                 name: tag("v5.0.0"),
                 at: at.clone()
-            }
-        );
-        let release = NewRelease {
-            tag: tag("v5.0.0"),
-            title: "5.0.0".into(),
-            notes: Body::Text("What changed.".into()),
-            draft: true,
-            prerelease: true,
-        };
-        let made = h.new_release(&release).unwrap();
-        assert_eq!(last(), Write::NewRelease(release));
-        h.publish_release(&made.id).unwrap();
-        assert_eq!(
-            last(),
-            Write::PublishRelease {
-                release: made.id.clone()
             }
         );
         let head = h
@@ -1222,12 +1200,10 @@ fn each_code_host_write_is_written_as_asked() {
     }
 }
 
-/// Each way to merge, each state of a status and each release flag reaches
-/// the fake as asked through the component: a release that is a draft and
-/// not a prerelease, one the reverse, a merge of each way the ports know
-/// and a status of each state, each read back from the fake's record.
+/// Each way to merge reaches the fake as asked through the component: a
+/// merge of each way the ports know, read back from the fake's record.
 #[test]
-fn each_merge_way_status_state_and_release_flag_is_written_as_asked() {
+fn each_merge_way_is_written_as_asked() {
     for how in [
         MergeHow::Merge,
         MergeHow::Squash,
@@ -1253,44 +1229,6 @@ fn each_merge_way_status_state_and_release_flag_is_written_as_asked() {
                 }),
                 "{how:?}"
             );
-        }
-    }
-    for w in both() {
-        let at = w.head("main").unwrap();
-        let (_a, mut h) = writes(&w, &full(), Lie::None);
-        let last = || w.wrote().pop().expect("a write was applied").what;
-        for state in [
-            StatusState::Pending,
-            StatusState::Passed,
-            StatusState::Failed,
-            StatusState::Errored,
-        ] {
-            let status = Status {
-                name: "tehas/verify".into(),
-                state,
-                about: format!("{state:?}"),
-                link: None,
-            };
-            h.set_status(&at, &status).unwrap();
-            assert_eq!(
-                last(),
-                Write::SetStatus {
-                    at: at.clone(),
-                    status
-                }
-            );
-        }
-        for (name, draft, prerelease) in [("v6.0.0", true, false), ("v7.0.0", false, true)] {
-            h.tag(&tag(name), &at).unwrap();
-            let release = NewRelease {
-                tag: tag(name),
-                title: name.into(),
-                notes: Body::Text("What changed.".into()),
-                draft,
-                prerelease,
-            };
-            h.new_release(&release).unwrap();
-            assert_eq!(last(), Write::NewRelease(release));
         }
     }
 }
@@ -1492,12 +1430,10 @@ fn pinned_mark() -> (Mark, Step) {
 
 /// The four paths that ask the pin themselves, `apply`, `prepare`,
 /// `propose` and `upload`, on a pinned handle whose project has another
-/// id: each answers the refusal, none reaches the world, and none reads
-/// its file either.
+/// id: each answers the refusal, and none reaches the world.
 #[test]
 fn pin_refuses_the_direct_write_paths_and_sends_nothing() {
     let (w, ticket, _, _) = pin_world(World::split());
-    let w = with_release(w);
     let adapter = probe::pinned(FakeSite::new(&w), Lie::None, ProjectId::new("another"));
     let refused = Outcome::Unread(Unread::Inconsistent);
 
@@ -1531,33 +1467,14 @@ fn pin_refuses_the_direct_write_paths_and_sends_nothing() {
         ),
         "the proposal stops at its branch, refused by the pin: {answer:?}"
     );
-    let release = FakeSite::new(&w)
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&tag("v2.0.0"))
-        .unwrap();
-    let bytes = b"a pinned file".to_vec();
-    let sum = sum_of(&bytes);
-    assert_eq!(
-        h.upload(
-            &release.id,
-            &file_name("pinned.txt"),
-            &sum,
-            &Files(vec![(sum.clone(), bytes)])
-        ),
-        Err(refused),
-        "the upload refuses with its file unread"
-    );
     assert!(w.wrote().is_empty(), "a write crossed past the pin");
 }
 
-/// The same four paths of a handle pinned to its own project's id: the
-/// pin asks once, each path writes as asked, and the world took all of
-/// them.
+/// The same paths of a handle pinned to its own project's id: the pin
+/// asks once, each path writes as asked, and the world took all of them.
 #[test]
 fn pin_writes_the_direct_write_paths_of_its_own_project() {
     let (w, ticket, _, _) = pin_world(World::split());
-    let w = with_release(w);
     let adapter = probe::pinned(FakeSite::new(&w), Lie::None, w.project_id());
     let (_mark, step) = pinned_mark();
     let mut t = adapter.ticket_writes(&full(), C).unwrap();
@@ -1568,22 +1485,5 @@ fn pin_writes_the_direct_write_paths_of_its_own_project() {
     let p = proposal(&w, "own", &files);
     let mut h = adapter.code_host_writes(&full(), C).unwrap();
     assert!(h.propose(&p, &blobs).is_ok(), "the proposal went");
-    let release = FakeSite::new(&w)
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&tag("v2.0.0"))
-        .unwrap();
-    let bytes = b"a pinned file".to_vec();
-    let sum = sum_of(&bytes);
-    assert_eq!(
-        h.upload(
-            &release.id,
-            &file_name("pinned.txt"),
-            &sum,
-            &Files(vec![(sum.clone(), bytes)])
-        ),
-        Ok(()),
-        "the upload went"
-    );
     assert!(!w.wrote().is_empty(), "the world took no write");
 }

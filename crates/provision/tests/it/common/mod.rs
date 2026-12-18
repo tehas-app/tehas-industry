@@ -356,12 +356,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use tehas_ports::{
-    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ChangeToken, ClosedTicket, Comment,
-    CommentId, Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld,
-    MarkId, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted,
-    Priority, Realm, Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
-    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
-    WebLink, Whole, Window, WithCloser, Within,
+    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ClosedTicket, Comment, CommentId,
+    Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted, Realm,
+    Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
+    Window, WithCloser, Within,
 };
 
 /// What the labels pass's scripted site saw, and what it answers: shared
@@ -575,10 +575,6 @@ impl Tickets for LabelsWrites {
         refused()
     }
 
-    fn recently_closed(&mut self, _first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        refused()
-    }
-
     fn count(&mut self, _filter: &Filter) -> Got<u64> {
         refused()
     }
@@ -663,14 +659,6 @@ impl Tickets for LabelsWrites {
         refused()
     }
 
-    fn members(&mut self, _target: &TargetId, _bound: Bound) -> Got<Whole<TicketDigest>> {
-        refused()
-    }
-
-    fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        refused()
-    }
-
     fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
         refused()
     }
@@ -738,15 +726,7 @@ impl TicketWrites for LabelsWrites {
         refused()
     }
 
-    fn reopen(&mut self, _key: &TicketKey) -> tehas_ports::Did {
-        refused()
-    }
-
     fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> tehas_ports::Did {
-        refused()
-    }
-
-    fn set_priority(&mut self, _key: &TicketKey, _p: Priority) -> tehas_ports::Did {
         refused()
     }
 
@@ -763,10 +743,6 @@ impl TicketWrites for LabelsWrites {
     }
 
     fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
-        refused()
-    }
-
-    fn remove_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
         refused()
     }
 

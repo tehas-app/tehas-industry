@@ -707,14 +707,14 @@
       "reason": "expected one word of letters, digits, dots and dashes"
     },
     {
-      "name": "TEHAS_GITHUB_APP_ID",
+      "name": "TEHAS_ADAPTER_APP_ID",
       "rule": "app-id",
       "when": "given",
       "default": "",
       "reason": "expected the ID GitHub shows, a whole number"
     },
     {
-      "name": "TEHAS_GITHUB_RENEW_EVERY",
+      "name": "TEHAS_ADAPTER_RENEW_EVERY",
       "rule": "count",
       "when": "given",
       "default": null,

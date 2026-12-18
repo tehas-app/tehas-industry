@@ -59,6 +59,7 @@
       "wallMs": 24000,
       "cpuMs": 3100,
       "gh": 3,
+      "adapter": 2,
       "writes": 1,
       "starts": 1,
       "kinds": {

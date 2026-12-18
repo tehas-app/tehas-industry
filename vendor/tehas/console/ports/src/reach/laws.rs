@@ -5,21 +5,22 @@
 //! the gateway must judge alike.
 
 use super::{
-    AnswerIdentity, Answers, Asked, Authored, Chosen, Class, Exact, Fit, Headers, Persisted, Reach,
-    Root, Search, Source, Var,
+    Answer, AnswerIdentity, Answers, AppSpec, Asked, Authored, Carrier, Chosen, Class, Exact, Fit,
+    Form, Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source,
+    StandingLevel, Var,
 };
 use std::collections::BTreeMap;
 
 const REPO: &str = "acme/widgets";
 
-fn text(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(super) fn text(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
 }
 
-fn words(list: &[&str]) -> Vec<String> {
+pub(super) fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|w| w.to_string()).collect()
 }
 
@@ -78,6 +79,13 @@ fn exact_search() -> Exact {
         credential: Class::Person,
         search: Some(true),
         methods: words(&["depot.seek"]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     }
 }
 
@@ -88,6 +96,7 @@ fn exact_marks() -> Exact {
         Var {
             ty: "word".to_string(),
             source: Source::Instance,
+            after: None,
         },
     );
     vars.insert(
@@ -95,6 +104,7 @@ fn exact_marks() -> Exact {
         Var {
             ty: "word".to_string(),
             source: Source::Instance,
+            after: None,
         },
     );
     Exact {
@@ -107,6 +117,13 @@ fn exact_marks() -> Exact {
         credential: Class::Factory,
         search: None,
         methods: words(&["depot.marks"]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     }
 }
 
@@ -137,7 +154,7 @@ fn answers() -> Answers {
     }
 }
 
-fn reach() -> Reach {
+pub(super) fn reach() -> Reach {
     Reach {
         roots: vec![root()],
         locators: vec![],
@@ -145,6 +162,7 @@ fn reach() -> Reach {
         chosen: vec![Chosen {
             method: "POST".to_string(),
             path: "/v9/comment".to_string(),
+            carried: None,
         }],
         persisted: Some(Persisted {
             origin: "depot".to_string(),
@@ -171,6 +189,835 @@ fn reach() -> Reach {
 #[test]
 fn the_fixture_reach_keeps_every_law() {
     reach().check().expect("the fixture reach");
+}
+
+// The credential fixture: the mint pair of DS1 3.2, the person's row,
+// the sign-in's exchange, and the wizard's pages beside them.
+
+pub(super) fn word_member(list: &[&str]) -> Vec<Member> {
+    list.iter().map(|w| Member::Word(w.to_string())).collect()
+}
+
+pub(super) fn takes(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<Member>> {
+    pairs
+        .iter()
+        .map(|(w, p)| (w.to_string(), word_member(p)))
+        .collect()
+}
+
+pub(super) fn shape_map(pairs: &[(&str, &str)]) -> Shape {
+    Shape::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), Shape::Text(v.to_string())))
+            .collect(),
+    )
+}
+
+pub(super) fn app_spec() -> AppSpec {
+    AppSpec {
+        assertion: "jwt-rs256".to_string(),
+        levels: words(&["read", "write", "admin"]),
+        beside: text(&[("metadata", "read")]),
+    }
+}
+
+pub(super) fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut g = BTreeMap::new();
+    g.insert(
+        "full".to_string(),
+        text(&[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("packages", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ]),
+    );
+    g.insert(
+        "session".to_string(),
+        text(&[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+            ("metadata", "read"),
+        ]),
+    );
+    g.insert("read".to_string(), text(&[("contents", "read")]));
+    g.insert(
+        "files".to_string(),
+        text(&[("contents", "read"), ("metadata", "read")]),
+    );
+    g
+}
+
+pub(super) fn mint_needs() -> BTreeMap<String, String> {
+    text(&[
+        ("contents", "write"),
+        ("issues", "write"),
+        ("pull_requests", "write"),
+    ])
+}
+
+pub(super) fn var(ty: &str, source: Source) -> Var {
+    Var {
+        ty: ty.to_string(),
+        source,
+        after: None,
+    }
+}
+
+fn inst_vars() -> BTreeMap<String, Var> {
+    let mut vars = BTreeMap::new();
+    vars.insert("owner".to_string(), var("word", Source::Instance));
+    vars.insert("name".to_string(), var("word", Source::Instance));
+    vars
+}
+
+/// The row that reads the grant: the repository's installation, of
+/// credential app, its path naming the instance.
+pub(super) fn installation_row() -> Exact {
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/yards/{owner}/sheds/{name}/installation".to_string(),
+        vars: inst_vars(),
+        keys: text(&[]),
+        body: None,
+        credential: Class::App,
+        search: None,
+        methods: words(&["credentials.mint"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("granted", &["permissions"]),
+                ("grant", &["id"]),
+                ("account-id", &["account", "id"]),
+                ("account-login", &["account", "login"]),
+            ]),
+            equal: text(&[("repository_selection", "selected")]),
+            standings: BTreeMap::new(),
+            show: None,
+        }),
+        app: Some(app_spec()),
+        grants: Some(mint_grants()),
+        needs: Some(mint_needs()),
+        pages: Some(entry_pages()),
+        form: Some(entry_form()),
+    }
+}
+
+/// The row that mints: it takes the token and proves it against the
+/// list that was sent.
+pub(super) fn token_row() -> Exact {
+    let mut vars = BTreeMap::new();
+    vars.insert("grant".to_string(), var("number", Source::Taken));
+    vars.insert("repo".to_string(), var("text(100)", Source::Instance));
+    Exact {
+        origin: "depot".to_string(),
+        method: "POST".to_string(),
+        path: "/v9/installations/{grant}/access_tokens".to_string(),
+        vars,
+        keys: text(&[]),
+        body: Some(shape_map(&[
+            ("repository", "{repo}"),
+            ("permissions", "{scope}"),
+        ])),
+        credential: Class::App,
+        search: None,
+        methods: words(&["credentials.mint"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("token", &["token"]),
+                ("project", &["repository", "full_name"]),
+                ("project-id", &["repository", "id"]),
+                ("permissions", &["permissions"]),
+                ("until", &["expires_at"]),
+            ]),
+            equal: text(&[]),
+            standings: BTreeMap::new(),
+            show: Some(words(&["expires_at"])),
+        }),
+        app: Some(app_spec()),
+        grants: Some(mint_grants()),
+        needs: Some(mint_needs()),
+        pages: None,
+        form: None,
+    }
+}
+
+/// The person's own row: it reads the account, and takes no secret, so
+/// it names no show.
+pub(super) fn person_row() -> Exact {
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/user".to_string(),
+        vars: BTreeMap::new(),
+        keys: text(&[]),
+        body: None,
+        credential: Class::Person,
+        search: None,
+        methods: words(&["credentials.whoami"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("login", &["login"]),
+                ("account-id", &["id"]),
+                ("account-login", &["login"]),
+            ]),
+            equal: text(&[]),
+            standings: BTreeMap::new(),
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The sign-in's exchange: the holder's client goes into the body of
+/// this write alone (H19).
+pub(super) fn exchange_row() -> Exact {
+    let mut vars = BTreeMap::new();
+    vars.insert("client-id".to_string(), var("client", Source::Holder));
+    vars.insert("client-secret".to_string(), var("client", Source::Holder));
+    vars.insert("code".to_string(), var("code", Source::Argument));
+    vars.insert("back".to_string(), var("link", Source::Argument));
+    Exact {
+        origin: "depot".to_string(),
+        method: "POST".to_string(),
+        path: "/v9/login/oauth/access_token".to_string(),
+        vars,
+        keys: text(&[]),
+        body: Some(shape_map(&[
+            ("client_id", "{client-id}"),
+            ("client_secret", "{client-secret}"),
+            ("code", "{code}"),
+            ("redirect_uri", "{back}"),
+        ])),
+        credential: Class::None,
+        search: None,
+        methods: words(&["credentials.exchange"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("token", &["access_token"]),
+                ("account-id", &["account", "id"]),
+                ("account-login", &["account", "login"]),
+            ]),
+            equal: text(&[]),
+            standings: BTreeMap::new(),
+            show: Some(words(&["scope"])),
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The row that turns a setup code into a person's credential: its
+/// path holds the code, so the record is the template alone (3.6).
+pub(super) fn conversion_row() -> Exact {
+    let mut vars = BTreeMap::new();
+    vars.insert("code".to_string(), var("code", Source::Argument));
+    Exact {
+        origin: "depot".to_string(),
+        method: "POST".to_string(),
+        path: "/v9/setups/{code}/conversion".to_string(),
+        vars,
+        keys: text(&[]),
+        body: None,
+        credential: Class::None,
+        search: None,
+        methods: words(&["credentials.convert"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("token", &["token"]),
+                ("account-id", &["account", "id"]),
+                ("account-login", &["account", "login"]),
+            ]),
+            equal: text(&[]),
+            standings: BTreeMap::new(),
+            show: Some(words(&["account-login"])),
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// H15's one exception: a row of `identity.standing`, of credential
+/// factory, that method alone.
+fn standing_row(path: &str) -> Exact {
+    let mut standings = BTreeMap::new();
+    standings.insert("member".to_string(), StandingLevel::Read);
+    standings.insert("admin".to_string(), StandingLevel::Admin);
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        vars: BTreeMap::new(),
+        keys: text(&[]),
+        body: None,
+        credential: Class::Factory,
+        search: None,
+        methods: words(&["identity.standing"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("login", &["login"]),
+                ("level", &["role"]),
+                ("account-id", &["id"]),
+                ("account-login", &["login"]),
+            ]),
+            equal: text(&[]),
+            standings,
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+fn entry_pages() -> Pages {
+    Pages {
+        sign_in: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/login/oauth/authorize".to_string(),
+            query: text(&[
+                ("client_id", "{client-id}"),
+                ("redirect_uri", "{back}"),
+                ("state", "{state}"),
+                ("allow_signup", "false"),
+            ]),
+        }),
+        new_app: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/settings/apps/new".to_string(),
+            query: BTreeMap::new(),
+        }),
+        new_app_group: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/organizations/{owner}/settings/apps/new".to_string(),
+            query: BTreeMap::new(),
+        }),
+        install: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/apps/{login}/installations/new".to_string(),
+            query: BTreeMap::new(),
+        }),
+        app: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/settings/apps/tehas".to_string(),
+            query: BTreeMap::new(),
+        }),
+        app_group: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/organizations/{owner}/settings/apps/tehas".to_string(),
+            query: BTreeMap::new(),
+        }),
+        home: Some(Page {
+            origin: "depot.test".to_string(),
+            path: "/".to_string(),
+            query: BTreeMap::new(),
+        }),
+    }
+}
+
+fn entry_form() -> Form {
+    Form {
+        field: "config".to_string(),
+        state: "state".to_string(),
+        body: shape_map(&[("name", "tehas"), ("permissions", "{scope}")]),
+    }
+}
+
+/// The reach with the credential rows: the pair that mints, the
+/// person's row, the exchange and the conversion.
+fn credential_rows() -> Reach {
+    let mut r = reach();
+    r.exact.push(installation_row()); // 2
+    r.exact.push(token_row()); // 3
+    r.exact.push(person_row()); // 4
+    r.exact.push(exchange_row()); // 5
+    r.exact.push(conversion_row()); // 6
+    r
+}
+
+#[test]
+fn the_credential_fixture_keeps_every_law() {
+    credential_rows().check().expect("the credential reach");
+}
+
+#[test]
+fn a_h15_row_of_taken_credential_is_in_credentials_methods_alone() {
+    // A row that takes from the call is a credential row, whatever it
+    // is otherwise called: its methods must be the credential ports'.
+    let mut r = credential_rows();
+    r.exact[3].credential = Class::Taken;
+    r.exact[3].methods = words(&["depot.seek"]);
+    assert!(
+        r.check().is_err(),
+        "a row of taken credential answers no depot port (H15)"
+    );
+    let mut r = credential_rows();
+    r.exact[3].methods = words(&["credentials.mint", "depot.seek"]);
+    assert!(
+        r.check().is_err(),
+        "one plain method among the credentials is refused (H15)"
+    );
+    // A variable taken from an earlier answer makes the row one too.
+    let mut r = credential_rows();
+    r.exact[1]
+        .vars
+        .insert("token_of".to_string(), var("word", Source::Taken));
+    assert!(
+        r.check().is_err(),
+        "a depot row holds no taken variable (H15)"
+    );
+    // And no other row answers a credential port.
+    let mut r = credential_rows();
+    r.exact[1].methods.push("credentials.whoami".to_string());
+    assert!(
+        r.check().is_err(),
+        "a row of no credential answers none (H15)"
+    );
+    // A credential row holds no adapter variable.
+    let mut r = credential_rows();
+    r.exact[2]
+        .vars
+        .insert("flavour".to_string(), var("word", Source::Adapter));
+    assert!(
+        r.check().is_err(),
+        "the adapter names no part of a credential row (H15)"
+    );
+    // The two rows of identity.standing are the one exception: of
+    // credential factory, that method alone, taking its words.
+    let mut r = credential_rows();
+    r.exact.push(standing_row("/v9/whoami"));
+    assert_eq!(r.check(), Ok(()), "the standing rows are H15's exception");
+    let mut r = credential_rows();
+    let mut row = standing_row("/v9/whoami");
+    row.methods = words(&["identity.standing", "depot.marks"]);
+    r.exact.push(row);
+    assert!(
+        r.check().is_err(),
+        "a standing row answers its method alone (H15)"
+    );
+    let mut r = credential_rows();
+    let mut row = standing_row("/v9/whoami");
+    row.credential = Class::App;
+    r.exact.push(row);
+    assert!(
+        r.check().is_err(),
+        "a standing row is of credential factory (H15)"
+    );
+}
+
+#[test]
+fn a_h16_row_that_takes_a_secret_names_what_is_shown() {
+    // The token is a secret: without a show the row is refused.
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().show = None;
+    assert!(
+        r.check().is_err(),
+        "a row that takes a token names no show (H16)"
+    );
+    // No shown word is the first member of a taken secret.
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().show = Some(words(&["token"]));
+    assert!(
+        r.check().is_err(),
+        "the secret's own member is shown to the component (H16)"
+    );
+    // An answer without a secret may leave show out: the person's row
+    // reads its account and shows nothing named.
+    let r = credential_rows();
+    assert!(r.exact[4].answer.as_ref().unwrap().show.is_none());
+    assert_eq!(r.check(), Ok(()), "no secret, no show to name (H16)");
+}
+
+#[test]
+fn a_h17_token_row_takes_the_project_the_permissions_and_an_end() {
+    for word in ["project", "project-id", "permissions"] {
+        let mut r = credential_rows();
+        r.exact[3].answer.as_mut().unwrap().take.remove(word);
+        assert!(
+            r.check().is_err(),
+            "a token row takes a token and not {word} (H17)"
+        );
+    }
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().take.remove("until");
+    assert!(
+        r.check().is_err(),
+        "a token with no end is kept forever (H17)"
+    );
+}
+
+#[test]
+fn a_h17_granted_row_is_app_names_the_instance_and_precedes() {
+    // The row that reads the grant is of credential app.
+    let mut r = credential_rows();
+    r.exact[2].credential = Class::Taken;
+    assert!(r.check().is_err(), "no taken row reads the grant (H17)");
+    // Its path names the instance.
+    let mut r = credential_rows();
+    r.exact[2].path = "/v9/installation".to_string();
+    assert!(
+        r.check().is_err(),
+        "the grant of no instance is no grant (H17)"
+    );
+    // It is sent before the token row: rows keep their order.
+    let mut r = credential_rows();
+    r.exact.swap(2, 3);
+    assert!(
+        r.check().is_err(),
+        "the grant is read after the token (H17)"
+    );
+    // And there is one.
+    let mut r = credential_rows();
+    let mut again = installation_row();
+    again.path = "/v9/yards/{owner}/sheds/{name}/installations".to_string();
+    r.exact.push(again);
+    assert!(
+        r.check().is_err(),
+        "the mint has two rows that take granted (H17)"
+    );
+    // A mint with no grants, no app or no needs is unsupported.
+    let mut r = credential_rows();
+    r.exact[3].grants = None;
+    r.exact[3].needs = None;
+    assert!(r.check().is_err(), "a mint without grants is refused (H17)");
+    let mut r = credential_rows();
+    r.exact[3].app = None;
+    assert!(
+        r.check().is_err(),
+        "a mint without the app is refused (H17)"
+    );
+}
+
+#[test]
+fn a_h19_holder_secret_goes_into_the_body_of_a_write_alone() {
+    // A holder secret on a read is refused.
+    let mut r = credential_rows();
+    r.exact[5].method = "GET".to_string();
+    assert!(r.check().is_err(), "a holder secret rides no read (H19)");
+    // On a write it must sit in the body the host fills, whole.
+    let mut r = credential_rows();
+    r.exact[5].body = Some(shape_map(&[("note", "x")]));
+    assert!(
+        r.check().is_err(),
+        "the body holds no client secret to fill (H19)"
+    );
+    let mut r = credential_rows();
+    r.exact[5].body = None;
+    assert!(r.check().is_err(), "no body, no holder secret (H19)");
+    // And the fixture keeps it: the exchange fills both holder values.
+    assert_eq!(credential_rows().check(), Ok(()));
+}
+
+#[test]
+fn a_h20_full_holds_every_other_scope() {
+    // A name at a level full does not hold.
+    let mut r = credential_rows();
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("cycle".to_string(), text(&[("metadata", "admin")]));
+    assert!(
+        r.check().is_err(),
+        "full reads metadata: cycle may not admin it (H20)"
+    );
+    // A name full does not hold at all.
+    let mut r = credential_rows();
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("cycle".to_string(), text(&[("deployments", "read")]));
+    assert!(
+        r.check().is_err(),
+        "full holds no deployments: no scope may (H20)"
+    );
+    // At the same level is held.
+    let mut r = credential_rows();
+    r.exact[2].grants.as_mut().unwrap().insert(
+        "cycle".to_string(),
+        text(&[("contents", "write"), ("metadata", "read")]),
+    );
+    assert_eq!(r.check(), Ok(()), "cycle within full is held (H20)");
+}
+
+#[test]
+fn a_h21_page_holds_the_five_variables_and_names_no_secret() {
+    // The origin is a host alone.
+    let mut r = credential_rows();
+    r.exact[2]
+        .pages
+        .as_mut()
+        .unwrap()
+        .sign_in
+        .as_mut()
+        .unwrap()
+        .origin = "https://depot.test".to_string();
+    assert!(r.check().is_err(), "a page names no host (H21)");
+    // Only the five variables, and whole.
+    let mut r = credential_rows();
+    r.exact[2]
+        .pages
+        .as_mut()
+        .unwrap()
+        .home
+        .as_mut()
+        .unwrap()
+        .path = "/{repo}".to_string();
+    assert!(r.check().is_err(), "no repository walks a page (H21)");
+    // The client secret is in no page.
+    let mut r = credential_rows();
+    r.exact[2]
+        .pages
+        .as_mut()
+        .unwrap()
+        .sign_in
+        .as_mut()
+        .unwrap()
+        .query
+        .insert("secret".to_string(), "{client-secret}".to_string());
+    assert!(r.check().is_err(), "a page names the client secret (H21)");
+    // A query key binds no variable.
+    let mut r = credential_rows();
+    r.exact[2]
+        .pages
+        .as_mut()
+        .unwrap()
+        .sign_in
+        .as_mut()
+        .unwrap()
+        .query
+        .insert("{state}".to_string(), "x".to_string());
+    assert!(r.check().is_err(), "a variable binds no query key (H21)");
+    // And in no form.
+    let mut r = credential_rows();
+    r.exact[2].form.as_mut().unwrap().body = shape_map(&[("secret", "{client-secret}")]);
+    assert!(
+        r.check().is_err(),
+        "the wizard's form names the client secret (H21)"
+    );
+    // The form's body is a map of names.
+    let mut r = credential_rows();
+    r.exact[2].form.as_mut().unwrap().body = Shape::Text("x".to_string());
+    assert!(r.check().is_err(), "the form holds no body of names (H21)");
+}
+
+#[test]
+fn a_h22_first_word_of_levels_is_read_and_soft_scopes_do_not_write() {
+    // The levels begin at read.
+    let mut r = credential_rows();
+    r.exact[3].app.as_mut().unwrap().levels = words(&["write", "admin"]);
+    assert!(
+        r.check().is_err(),
+        "no write is the first word of levels (H22)"
+    );
+    // read and files hold the first level alone.
+    let mut r = credential_rows();
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("files".to_string(), text(&[("contents", "write")]));
+    assert!(r.check().is_err(), "files writes no branch (H22)");
+    // session and agent hold none above the second word.
+    let mut r = credential_rows();
+    r.exact[2].app.as_mut().unwrap().levels = words(&["read", "triage", "write", "admin"]);
+    r.exact[2].grants.as_mut().unwrap().insert(
+        "session".to_string(),
+        text(&[("contents", "read"), ("issues", "write")]),
+    );
+    r.exact[2].grants.as_mut().unwrap().insert(
+        "full".to_string(),
+        text(&[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("packages", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ]),
+    );
+    assert!(r.check().is_err(), "a session holds no third word (H22)");
+}
+
+#[test]
+fn a_h23_needs_is_within_full_and_holds_the_rest() {
+    // needs is within full.
+    let mut r = credential_rows();
+    r.exact[2].needs = Some(text(&[("contents", "admin")]));
+    assert!(
+        r.check().is_err(),
+        "needs asks beyond what full holds (H23)"
+    );
+    // Every other scope is within needs and beside: a name full holds
+    // but needs does not name, and beside does not.
+    let mut r = credential_rows();
+    {
+        let g = r.exact[2].grants.as_mut().unwrap();
+        g.get_mut("full")
+            .unwrap()
+            .insert("reactions".to_string(), "read".to_string());
+        g.insert("agent".to_string(), text(&[("reactions", "read")]));
+    }
+    assert!(
+        r.check().is_err(),
+        "the agent asks reactions, beyond needs and beside (H23)"
+    );
+    // needs is there exactly when full is.
+    let mut r = credential_rows();
+    r.exact[2].needs = None;
+    assert!(r.check().is_err(), "full with no needs says nothing (H23)");
+    let mut r = credential_rows();
+    r.exact[2].grants.as_mut().unwrap().remove("full");
+    assert!(
+        r.check().is_err(),
+        "needs with no full is within nothing (H23)"
+    );
+}
+
+#[test]
+fn an_answer_with_nothing_to_take_is_refused() {
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().take = BTreeMap::new();
+    assert!(
+        r.check().is_err(),
+        "a row with nothing to take has no answer"
+    );
+}
+
+#[test]
+fn an_answer_takes_no_undesignated_word() {
+    let mut r = credential_rows();
+    r.exact[3]
+        .answer
+        .as_mut()
+        .unwrap()
+        .take
+        .insert("password".to_string(), word_member(&["password"]));
+    assert!(r.check().is_err(), "no undesignated word is taken out");
+}
+
+#[test]
+fn an_answer_takes_half_an_account_as_no_account() {
+    let mut r = credential_rows();
+    r.exact[4]
+        .answer
+        .as_mut()
+        .unwrap()
+        .take
+        .remove("account-login");
+    assert!(r.check().is_err(), "an account has an id and a login");
+}
+
+#[test]
+fn standings_come_only_with_a_level() {
+    let mut r = credential_rows();
+    let mut standings = BTreeMap::new();
+    standings.insert("member".to_string(), StandingLevel::Read);
+    r.exact[4].answer.as_mut().unwrap().standings = standings;
+    assert!(
+        r.check().is_err(),
+        "standings with no level to take are none"
+    );
+}
+
+#[test]
+fn an_at_is_one_to_four_members_and_a_lone_zero() {
+    let mut r = credential_rows();
+    r.exact[2].at = Some(vec![]);
+    assert!(r.check().is_err(), "no at of none");
+    let mut r = credential_rows();
+    r.exact[2].at = Some(vec![
+        Member::Word("installation".to_string()),
+        Member::Zero(0),
+    ]);
+    assert!(r.check().is_err(), "a zero is no member beside others");
+    let mut r = credential_rows();
+    r.exact[2].at = Some(vec![Member::Zero(0)]);
+    assert_eq!(r.check(), Ok(()), "a lone zero is the only element");
+}
+
+#[test]
+fn a_variable_takes_a_literal_of_eight_at_most_behind_it() {
+    let mut r = credential_rows();
+    r.exact[2].vars.get_mut("owner").unwrap().after = Some("123456789".to_string());
+    assert!(r.check().is_err(), "no literal of more than eight");
+    let mut r = credential_rows();
+    r.exact[2].vars.get_mut("owner").unwrap().after = Some(".git".to_string());
+    assert_eq!(r.check(), Ok(()), "a literal of eight is held");
+}
+
+#[test]
+fn the_sign_in_link_is_built_from_the_rows_pages() {
+    let r = credential_rows();
+    let link = super::pages::sign_in(&r, "Iv1.abc", "https://host.test/cb", "STATE123")
+        .expect("the sign-in link");
+    assert!(
+        link.starts_with("https://depot.test/login/oauth/authorize?"),
+        "the page's origin is the entry's: {link}"
+    );
+    assert!(link.contains("client_id=Iv1.abc"), "{link}");
+    assert!(
+        link.contains("redirect_uri=https%3A%2F%2Fhost.test%2Fcb"),
+        "the callback is escaped as it goes: {link}"
+    );
+    assert!(link.contains("state=STATE123"), "{link}");
+    assert!(
+        link.contains("allow_signup=false"),
+        "no sign-up is offered: {link}"
+    );
+    assert!(
+        super::pages::sign_in(&r, "bad id", "https://host.test/cb", "S1").is_err(),
+        "a space is no client value"
+    );
+    assert!(
+        super::pages::sign_in(&r, "Iv1.abc", "http://host.test/cb", "S1").is_err(),
+        "no plain http callback"
+    );
+    assert!(
+        super::pages::sign_in(&r, "Iv1.abc", "https://host.test/cb", "").is_err(),
+        "no empty state"
+    );
+    assert!(
+        super::pages::install(&r, "tehas").is_ok(),
+        "the install link by slug"
+    );
+    assert!(
+        super::pages::new_app(&r, "acme", true).is_ok(),
+        "the group's form"
+    );
+    assert!(
+        super::pages::app_page(&r, "acme", "tehas", true).is_ok(),
+        "the app's own page"
+    );
+    assert!(super::pages::home(&r, "acme").is_ok(), "the home page");
+    assert!(super::pages::form(&r).is_some(), "the wizard has a form");
 }
 
 #[test]
@@ -312,6 +1159,7 @@ fn an_exact_row_holds_no_free_text() {
         Var {
             ty: "text(50)".to_string(),
             source: Source::Argument,
+            after: None,
         },
     );
     r.exact[1].path = "/v9/yards/{owner}/sheds/{name}/marks/{title}".to_string();
@@ -362,6 +1210,53 @@ fn two_rows_of_one_path_class_and_method_are_refused() {
     other.method = "POST".to_string();
     r.exact.push(other);
     assert_eq!(r.check(), Ok(()), "another method is another route");
+}
+
+#[test]
+fn a_method_at_one_place_under_two_credentials_is_refused() {
+    // The wire finds the row of a call by its method, so one method
+    // rides one row of a place alone, whatever the credentials of the
+    // rows beside it: the read of the marks under the factory's
+    // credential and the same read under the person's may not both
+    // name it, or the call would have to guess its row.
+    let mut r = reach();
+    let mut other = exact_marks();
+    other.credential = Class::Person;
+    r.exact.push(other);
+    let found = r.check().expect_err("one method rides one row alone");
+    assert!(
+        found.contains("depot.marks"),
+        "the refusal names the method: {found}"
+    );
+}
+
+#[test]
+fn the_three_rows_at_users_and_the_two_at_user_stand() {
+    // Rows of one place stand side by side when their methods are
+    // apart: three rows of the users read under the factory, none and
+    // the person's credentials, and the standing read beside the read
+    // of the assignable, the two of one credential and equal
+    // variables. The call answers from the row its method names.
+    let mut r = reach();
+    let mut bot = exact_marks();
+    bot.path = "/v9/yards/{owner}/sheds/{name}/users".to_string();
+    bot.methods = words(&["depot.users"]);
+    let mut group = exact_marks();
+    group.path = bot.path.clone();
+    group.credential = Class::None;
+    group.methods = words(&["depot.users_group"]);
+    let mut seen = exact_marks();
+    seen.path = bot.path.clone();
+    seen.credential = Class::Person;
+    seen.methods = words(&["depot.users_seen"]);
+    let mut standing = exact_marks();
+    standing.path = "/v9/yards/{owner}/sheds/{name}/user".to_string();
+    standing.methods = words(&["depot.standing"]);
+    let mut by_id = exact_marks();
+    by_id.path = standing.path.clone();
+    by_id.methods = words(&["depot.user_by_id"]);
+    r.exact.extend([bot, group, seen, standing, by_id]);
+    assert_eq!(r.check(), Ok(()), "the published places stand whole");
 }
 
 #[test]
@@ -532,6 +1427,8 @@ fn class_word(c: Class) -> &'static str {
         Class::Factory => "factory",
         Class::Person => "person",
         Class::None => "none",
+        Class::App => "app",
+        Class::Taken => "taken",
     }
 }
 
@@ -700,4 +1597,72 @@ fn a_key_that_names_a_repository_or_an_account_is_no_fit() {
         !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
         "a word the reach names beside them is held too"
     );
+}
+
+/// The carrier of the depot's chosen row: the figure of the item this
+/// very call read, worn by the name the write binds, taken from the
+/// named operation's answer under the named field, the pair naming the
+/// item on each side.
+fn carrier() -> Carrier {
+    Carrier {
+        variable: "figure".to_string(),
+        read: "depot.read".to_string(),
+        field: "no".to_string(),
+        read_arg: "number".to_string(),
+        write_arg: "item".to_string(),
+    }
+}
+
+/// The carrier is a field of the chosen row: a reach that holds one on
+/// the row it names keeps every law the rest of the reach keeps.
+#[test]
+fn the_carrier_row_keeps_the_reach_whole() {
+    let mut r = reach();
+    r.chosen[0].carried = Some(carrier());
+    assert_eq!(r.check(), Ok(()), "the carrier stands on its row");
+}
+
+/// At most one carrier stands in a reach: the table carries one figure,
+/// and a second carrier could name no figure of its own.
+#[test]
+fn at_most_one_carrier_stands_in_a_reach() {
+    let mut r = reach();
+    r.chosen[0].carried = Some(carrier());
+    r.chosen.push(Chosen {
+        method: "POST".to_string(),
+        path: "/v9/note/self/{item}/figure/{figure}".to_string(),
+        carried: Some(carrier()),
+    });
+    assert!(r.check().is_err(), "two carriers could name two figures");
+}
+
+/// Every word the carrier names is a word of the reach: variable, field
+/// and pair, each named or the carrier is refused whole.
+#[test]
+fn a_carrier_of_no_named_word_is_refused() {
+    for word in ["variable", "field", "read_arg", "write_arg"] {
+        let mut c = carrier();
+        match word {
+            "variable" => c.variable = "a b".to_string(),
+            "field" => c.field = "".to_string(),
+            "read_arg" => c.read_arg = "-x".to_string(),
+            _ => c.write_arg = "{item}".to_string(),
+        }
+        let mut r = reach();
+        r.chosen[0].carried = Some(c);
+        assert!(r.check().is_err(), "the {word} is no word");
+    }
+}
+
+/// The read the carrier names is an operation: a name of no operation
+/// names no reading, and the carrier with it is refused.
+#[test]
+fn a_carrier_that_reads_no_named_operation_is_refused() {
+    for read in ["nothing", "", "depot.", ".get", "depot.rea d"] {
+        let mut c = carrier();
+        c.read = read.to_string();
+        let mut r = reach();
+        r.chosen[0].carried = Some(c);
+        assert!(r.check().is_err(), "{read:?} names no operation");
+    }
 }

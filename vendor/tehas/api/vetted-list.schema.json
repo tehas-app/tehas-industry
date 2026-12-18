@@ -1,6 +1,28 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/vetted-list.schema.json",
+  "$defs": {
+    "code": {
+      "description": "A code (3.2's def): letters, digits, dash and underscore, one to two hundred and fifty-six. A row's kind names it; the hop fills it whole.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,256}$"
+    },
+    "link": {
+      "description": "A link (3.2's def): an https address of visible characters, body only.",
+      "type": "string",
+      "pattern": "^https://[!-~]+$"
+    },
+    "client": {
+      "description": "A value of the App's client (3.2's def): one to two hundred and fifty-five visible ASCII, body only.",
+      "type": "string",
+      "pattern": "^[!-~]{1,255}$"
+    },
+    "scope": {
+      "description": "A scope marker (3.2's def): a body text that is exactly {word}; it becomes the object of the scope's permissions.",
+      "type": "string",
+      "pattern": "^\\{[A-Za-z_][A-Za-z0-9_-]*\\}$"
+    }
+  },
   "title": "The signed vetted list of our own plugins",
   "description": "plugins.json of tehas-app/tehas-plugins, the list the reader trusts only through its Sigstore signature, never through where it fetched it from (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302). The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field the reader does not know refuses the list, and a field tehas adds is added here first. serial increases with every signing, and the reader's accept rule discards a list below the one accepted; once past expires, the reader approves no new commit and holds nothing that runs. Each plugin row names its state; a vetted or revoked row carries its entry, a building or refused row none. An entry names its version beside its commit, and the reader keeps a memory of the entries of the lists it accepts, with these rules (tehas-app/tehas-factory#4145). Seen: every entry of a vetted or revoked row is seen, refused by these rules or not; a row whose own state is refused carries no entry. Repositories and revocations compare ASCII case folded. One commit per version: the first commit seen for a repository's version is its commit for good, and a list that names one version at two commits binds neither. One repository per plugin: the first repository seen for a plugin is its repository for good. Taken: a release is taken once an accepted list has it vetted, not revoked and passing these rules, with the grants it asked when first taken. Same binding, no more grants: the same plugin, repository, version and commit may ask no grant beyond those it was taken with. Minor bump: the rules measure an entry when it is first taken, in the order the reader takes releases, not in version order. An entry may not ask a grant that the highest taken release of the same plugin below it on the same <major>.<minor> did not ask, nor a grant that the lowest taken release above it on that line did not ask; where no taken release lies below or above it on that line, there is no limit, and each refusal names the release it measured against. A grant dropped in a patch comes back only with a minor bump. A release taken once is not measured again; refused and revoked rows never measure a neighbour and never freeze a release. The reader approves a pin only when its plugin's own entry passes these rules and the entry's version is the manifest's at the pin. The reader in console/core/src/plugin/vetted.rs is held to this schema and to its samples by that module's tests; the reader is the stricter: an adapter's entry carries routes_sha256 and origins and an ordinary plugin's carries neither.",
   "type": "object",
@@ -355,15 +377,26 @@
                               "ty": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 32
+                                "maxLength": 32,
+                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login|tag)(\\(\\d{1,5}\\))?(\\?)?$",
+                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid, login and tag."
                               },
                               "source": {
                                 "enum": [
                                   "instance",
                                   "argument",
                                   "intent",
-                                  "adapter"
+                                  "adapter",
+                                  "holder",
+                                  "taken"
                                 ]
+                              },
+                              "after": {
+                                "description": "A literal of at most eight visible characters put behind the value: the bot account's [bot].",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 8,
+                                "pattern": "^[!-~]{1,8}$"
                               }
                             }
                           }
@@ -389,7 +422,9 @@
                           "enum": [
                             "factory",
                             "person",
-                            "none"
+                            "none",
+                            "app",
+                            "taken"
                           ]
                         },
                         "search": {
@@ -404,6 +439,387 @@
                           "items": {
                             "type": "string",
                             "pattern": "^[a-z][a-z-]*\\.[a-z_]+$"
+                          }
+                        },
+                        "at": {
+                          "description": "Member by member, one to four: the shape the row reads its answer by, beside the words of answer. 0 is the only element of a list of one.",
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 4,
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              },
+                              {
+                                "type": "integer",
+                                "const": 0
+                              }
+                            ]
+                          }
+                        },
+                        "answer": {
+                          "description": "How the host takes the answer apart: what to take out, what must hold, and what the component may see. Only on the rows of the credential ports (H15); a row with nothing to take has none.",
+                          "type": "object",
+                          "required": [
+                            "take"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "take": {
+                              "description": "Each word the host takes, by the path to it. At least one.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 4,
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                                    },
+                                    {
+                                      "type": "integer",
+                                      "const": 0
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            "equal": {
+                              "description": "Top members that must hold this text, or the answer is refused.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string"
+                              }
+                            },
+                            "standings": {
+                              "description": "Only with level: each word of the site and the port's word for it.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "enum": [
+                                  "none",
+                                  "read",
+                                  "triage",
+                                  "write",
+                                  "maintain",
+                                  "admin"
+                                ]
+                              }
+                            },
+                            "show": {
+                              "description": "Top members the component sees, scalars of 200 bytes at most, a longer one left out. Only for a row that takes a secret.",
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            }
+                          }
+                        },
+                        "app": {
+                          "description": "The App's credential shape: the one assertion the holder signs, the levels lowest first, the permissions beside them.",
+                          "type": "object",
+                          "required": [
+                            "assertion",
+                            "levels",
+                            "beside"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "assertion": {
+                              "const": "jwt-rs256"
+                            },
+                            "levels": {
+                              "description": "The levels, lowest first; the first word is read (H22).",
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 8,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            },
+                            "beside": {
+                              "description": "Permissions taken beside the asked ones, each at one level exactly.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            }
+                          }
+                        },
+                        "grants": {
+                          "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
+                          "type": "object",
+                          "maxProperties": 7,
+                          "propertyNames": {
+                            "enum": [
+                              "full",
+                              "cycle",
+                              "cycle-merge",
+                              "session",
+                              "read",
+                              "files",
+                              "agent"
+                            ]
+                          },
+                          "additionalProperties": {
+                            "type": "object",
+                            "maxProperties": 16,
+                            "additionalProperties": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            }
+                          }
+                        },
+                        "needs": {
+                          "description": "What the scope full cannot do without (3.8). There exactly when full is.",
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          }
+                        },
+                        "pages": {
+                          "description": "The links of the entry, the pages of the provider (3.13). A page's origin is the entry's, its variables are {owner}, {login}, {client-id}, {back}, {state} alone, and the client secret is in no page (H21).",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "sign-in": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "new-app": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "new-app-group": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "install": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "app": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "app-group": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "home": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "form": {
+                          "description": "The wizard's form. With no form the wizard takes an existing App only.",
+                          "type": "object",
+                          "required": [
+                            "field",
+                            "state",
+                            "body"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            },
+                            "state": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            },
+                            "body": {
+                              "description": "The body of names the core renders with grants.full; a {scope} text becomes the object of the scope's permissions.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string"
+                              }
+                            }
                           }
                         }
                       }
@@ -433,6 +849,45 @@
                           "type": "string",
                           "pattern": "^/[!-~]*$",
                           "maxLength": 256
+                        },
+                        "carried": {
+                          "description": "The carrier of the figure this write takes from the answer of the read it names, as the reach reads it: the figure of the write's path, the read it comes from, the field of that answer, and the two arguments that name the same item on each side. At most one carrier stands in a reach, as at most one path row stands in the table.",
+                          "type": "object",
+                          "required": [
+                            "variable",
+                            "read",
+                            "field",
+                            "read_arg",
+                            "write_arg"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "variable": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+                              "maxLength": 128
+                            },
+                            "field": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "write_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            }
+                          }
                         }
                       }
                     }

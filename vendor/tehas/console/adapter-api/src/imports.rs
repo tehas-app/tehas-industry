@@ -21,7 +21,7 @@ const NAMESPACE: &str = "tehas";
 const PACKAGE: &str = "adapter";
 
 /// The world's version, which every import of its package carries.
-const VERSION: &str = "2.0.0";
+const VERSION: &str = "3.0.0";
 
 /// The interfaces of the world a component may import.
 pub const WORLD: &[&str] = &["outcome", "http", "log", "blobs"];

@@ -17,7 +17,7 @@ use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
 use tehas_adapter_api::http::Gate;
-use tehas_ports::{At, Secret, Sent, Token};
+use tehas_ports::{At, Scope, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
 const PERSON: &str = "person-token-bytes";
@@ -142,8 +142,21 @@ fn moved(to: &str) -> Incoming {
 
 const ID: [u8; 16] = [7; 16];
 
+/// The pairs the wire carries for a scope, from the one table.
+fn table(scope: Option<Scope>) -> Option<Vec<(String, String)>> {
+    scope.map(|scope| {
+        tehas_adapter_api::stamp::permissions(scope, false)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect()
+    })
+}
+
+/// The law's scope: one word, and its pairs are the table's.
+const SCOPE: Scope = Scope::Read;
+
 fn bound() -> Vec<(String, String)> {
-    vec![(s("contents"), s("read")), (s("issues"), s("read"))]
+    table(Some(SCOPE)).expect("a named scope")
 }
 
 fn resolved() -> Vec<(String, Vec<IpAddr>)> {
@@ -155,7 +168,7 @@ fn resolved() -> Vec<(String, Vec<IpAddr>)> {
 fn full() -> Stamp {
     Stamp {
         request: Some(ID),
-        bound: Some(bound()),
+        scope: Some(SCOPE),
         resolved: resolved(),
     }
 }
@@ -516,9 +529,9 @@ fn an_upstream_call_with_no_request_id_is_held_unsent() {
 }
 
 #[test]
-fn an_adapter_call_with_no_bound_is_held_unsent_and_person_and_none_go() {
+fn an_adapter_call_with_no_scope_is_held_unsent_and_person_and_none_go() {
     let unbound = || Stamp {
-        bound: None,
+        scope: None,
         ..full()
     };
     let mut g = begun(true, Credential::Factory, unbound());
@@ -792,7 +805,7 @@ fn each_call_carries_its_own_stamp() {
     g.end();
     let other = Stamp {
         request: Some([9; 16]),
-        bound: Some(vec![(s("issues"), s("write"))]),
+        scope: Some(Scope::Cycle),
         resolved: Vec::new(),
     };
     *stamp.lock().expect("one lock") = Stamp {
@@ -810,7 +823,7 @@ fn each_call_carries_its_own_stamp() {
     let seen = &g.wire().seen;
     assert_eq!(seen[0].request, Some(ID));
     assert_eq!(seen[1].request, Some([9; 16]));
-    assert_eq!(seen[1].bound, other.bound);
+    assert_eq!(seen[1].bound, table(other.scope));
     assert_eq!(seen[2].request, Some([9; 16]));
 }
 
@@ -891,7 +904,7 @@ fn past_the_unsent_cap_a_held_upstream_call_tells_no_cause() {
     let keys = FakeKeys {
         stamp: Arc::new(Mutex::new(Stamp {
             request: Some(ID),
-            bound: None,
+            scope: None,
             resolved: Vec::new(),
         })),
         failed: Vec::new(),

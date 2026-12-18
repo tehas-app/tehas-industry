@@ -148,28 +148,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         },
     )?;
     i.func_wrap(
-        "[method]ticket-writes.reopen",
-        |mut s: Ctx<'_>, (h, key): (H, w::TicketKey)| {
-            let key = arg(from::ticket_key(key))?;
-            let answer = writes(&mut s, &h)?.reopen(&key);
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
         "[method]ticket-writes.set-kind",
         |mut s: Ctx<'_>, (h, key, kind): (H, w::TicketKey, Option<w::Kind>)| {
             let key = arg(from::ticket_key(key))?;
             let kind: Option<Kind> = arg(kind.map(from::kind).transpose())?;
             let answer = writes(&mut s, &h)?.set_kind(&key, kind.as_ref());
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]ticket-writes.set-priority",
-        |mut s: Ctx<'_>, (h, key, p): (H, w::TicketKey, w::Priority)| {
-            let key = arg(from::ticket_key(key))?;
-            let p = arg(from::priority(p))?;
-            let answer = writes(&mut s, &h)?.set_priority(&key, p);
             Ok(got(answer, |()| ()))
         },
     )?;
@@ -205,15 +188,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let parent = arg(from::ticket_key(parent))?;
             let child = arg(from::ticket_key(child))?;
             let answer = writes(&mut s, &h)?.add_part(&parent, &child);
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]ticket-writes.remove-part",
-        |mut s: Ctx<'_>, (h, parent, child): (H, w::TicketKey, w::TicketKey)| {
-            let parent = arg(from::ticket_key(parent))?;
-            let child = arg(from::ticket_key(child))?;
-            let answer = writes(&mut s, &h)?.remove_part(&parent, &child);
             Ok(got(answer, |()| ()))
         },
     )?;

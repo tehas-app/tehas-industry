@@ -2,7 +2,7 @@
 //! `install.sh --check` make before a factory starts work on a new version.
 //!
 //! A cycle's container pushes with the app's narrowed token, which
-//! `tehasbot github-token --cycle` makes. A token that has never pushed can
+//! `tehasbot adapter-token --cycle` makes. A token that has never pushed can
 //! still be refused, and then every start stops at the sandbox's push check.
 //! So the update asks it once: a dry-run push from the product checkout to
 //! the origin a cycle's tree is cloned with, to the branch the sandbox's own
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::mask::mask;
 
-/// One answer of tehasbot github-token.
+/// One answer of tehasbot adapter-token.
 const TOKEN_LIMIT: u32 = 60;
 /// The dry-run push.
 const PUSH_LIMIT: u32 = 60;
@@ -148,7 +148,7 @@ fn prove_of(
     let account = if upstream {
         "the cycle token through the upstream".to_string()
     } else {
-        let (rc, login, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["github-token", "--login"]));
+        let (rc, login, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--login"]));
         let login = login.trim();
         if rc == 0 && !login.is_empty() {
             login.to_string()
@@ -156,10 +156,10 @@ fn prove_of(
             "the app (its login could not be read)".to_string()
         }
     };
-    let (rc, token, said) = sh.run(timed(TOKEN_LIMIT, &bot).args(["github-token", "--cycle"]));
+    let (rc, token, said) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--cycle"]));
     let token = token.trim();
     if rc != 0 || token.is_empty() {
-        let what = format!("tehasbot github-token --cycle (exit {rc})");
+        let what = format!("tehasbot adapter-token --cycle (exit {rc})");
         return Proof::NoToken(last(&said, &what));
     }
     if read_only {
@@ -194,13 +194,13 @@ fn fix(repo: &str, upstream: bool) -> Vec<String> {
         return vec![
             format!("  The cycle token is minted through the adapter host, narrowed to {repo} with Contents and Pull requests write and Issues read."),
             format!("  The upstream mints it from its own GitHub App, installed where the upstream mints: install that app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
-            "  With an upstream named the cycle token is minted through the adapter host: tehasbot github-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string(),
+            "  With an upstream named the cycle token is minted through the adapter host: tehasbot adapter-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string(),
         ];
     }
     vec![
         format!("  The cycle token is the GitHub App's, narrowed to {repo} with Contents and Pull requests write and Issues read."),
         format!("  Install the app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
-        "  tehasbot github-token --cycle --check says what the token reaches; then run tehas update --check again.".to_string(),
+        "  tehasbot adapter-token --cycle --check says what the token reaches; then run tehas update --check again.".to_string(),
     ]
 }
 
@@ -330,8 +330,8 @@ mod tests {
         assert_eq!(got, Proof::Pushes("acme-factory[bot]".into()));
         assert!(got.starts());
         let calls: Vec<&[String]> = sh.asked.iter().map(|(w, _)| &w[4..]).collect();
-        assert_eq!(calls[0], ["/h/bin/tehasbot", "github-token", "--login"]);
-        assert_eq!(calls[1], ["/h/bin/tehasbot", "github-token", "--cycle"]);
+        assert_eq!(calls[0], ["/h/bin/tehasbot", "adapter-token", "--login"]);
+        assert_eq!(calls[1], ["/h/bin/tehasbot", "adapter-token", "--cycle"]);
         assert_eq!(
             calls[2],
             [
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(
             got,
             Proof::NoToken(vec![
-                "tehasbot github-token --cycle (exit 0) said nothing".into()
+                "tehasbot adapter-token --cycle (exit 0) said nothing".into()
             ])
         );
     }
@@ -544,7 +544,7 @@ mod tests {
         assert!(
             direct
                 .iter()
-                .any(|l| l.contains("tehasbot github-token --cycle --check")),
+                .any(|l| l.contains("tehasbot adapter-token --cycle --check")),
             "{direct:?}"
         );
         assert!(direct.iter().all(|l| !l.contains("upstream")), "{direct:?}");
@@ -556,7 +556,7 @@ mod tests {
         assert!(
             up.iter()
                 .any(|l| l.contains("minted through the adapter host")
-                    && l.contains("tehasbot github-token --cycle")),
+                    && l.contains("tehasbot adapter-token --cycle")),
             "{up:?}"
         );
         assert!(

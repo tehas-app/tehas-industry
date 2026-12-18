@@ -8,7 +8,7 @@
 use tehas_adapter_api::bindings::tehas::adapter::http::Outbound;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
-use tehas_ports::{AttachmentId, Blueprints, ChangeToken, CommentId, Cursor, Got, Whole};
+use tehas_ports::{AttachmentId, Blueprints, CommentId, Cursor, Got, Whole};
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::tickets::{bound, first, whole};
@@ -162,14 +162,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         },
     )?;
     i.func_wrap(
-        "[method]blueprints.comment-edits",
-        |mut s: Ctx<'_>, (h, id, b): (H, String, u32)| {
-            let lie = s.data().lie().clone();
-            let answer = blueprints(&mut s, &h)?.comment_edits(&CommentId::new(id), bound(b)?);
-            Ok(whole(twice_whole(&lie, answer), to::edit))
-        },
-    )?;
-    i.func_wrap(
         "[method]blueprints.body-edits-of",
         |mut s: Ctx<'_>, (h, nos, b): (H, Vec<String>, u32)| {
             let nos = arg(from::list(nos, |n| from::blueprint_no(&n)))?;
@@ -185,14 +177,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             Ok(got(answer, |each| {
                 edits_each(each, |n| to::blueprint_no(*n))
             }))
-        },
-    )?;
-    i.func_wrap(
-        "[method]blueprints.comment-edits-of",
-        |mut s: Ctx<'_>, (h, ids, b): (H, Vec<String>, u32)| {
-            let ids: Vec<CommentId> = ids.into_iter().map(CommentId::new).collect();
-            let answer = blueprints(&mut s, &h)?.comment_edits_of(&ids, bound(b)?);
-            Ok((edits_each(answer, |id| id.as_str().to_string()),))
         },
     )?;
     i.func_wrap(
@@ -234,14 +218,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 req
             });
             Ok(got(answer, |req| req))
-        },
-    )?;
-    i.func_wrap(
-        "[method]blueprints.changed",
-        |mut s: Ctx<'_>, (h, since): (H, Option<String>)| {
-            let since = since.map(ChangeToken::new);
-            let answer = blueprints(&mut s, &h)?.changed(since.as_ref());
-            Ok(got(answer, |(c, t)| (c, t.as_str().to_string())))
         },
     )?;
     i.func_wrap(

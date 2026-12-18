@@ -8,12 +8,12 @@ use super::site::{
     whole, whole_kept, writable, Ctx, Handle,
 };
 use super::state::State;
-use super::tickets::{close_item, page, since, token};
+use super::tickets::{page, since};
 use crate::{
     Attachment, AttachmentId, Blueprint, BlueprintChange, BlueprintDelta, BlueprintHit,
-    BlueprintNo, BlueprintWrites, Blueprints, Bound, ChangeToken, CloseReason, Comment, CommentId,
-    Cursor, Depth, Did, Edit, Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted,
-    Revision, Took, Unread, WebLink, Whole, Within, Write,
+    BlueprintNo, BlueprintWrites, Blueprints, Bound, Comment, CommentId, Cursor, Depth, Did, Edit,
+    Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted, Revision, Took, Unread,
+    WebLink, Whole, Within, Write,
 };
 
 fn hits(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Vec<BlueprintHit> {
@@ -86,13 +86,6 @@ impl Blueprints for Handle {
         })
     }
 
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        self.run(Pool::Calls, |s, _| {
-            let at = comment_at(s, id)?;
-            whole(s.comments[at].edits.clone(), bound)
-        })
-    }
-
     /// The fake's order of relevance is the order blueprints were opened.
     fn search(
         &mut self,
@@ -147,13 +140,6 @@ impl Blueprints for Handle {
         }
         into.write_all(&bytes)
             .map_err(|_| Outcome::Unread(Unread::Malformed))
-    }
-
-    fn changed(&mut self, since_token: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.run(Pool::Calls, |s, _| {
-            let now = token(s);
-            Ok((since_token != Some(&now), now))
-        })
     }
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
@@ -354,20 +340,6 @@ impl BlueprintWrites for Handle {
                 },
             );
             Ok(link)
-        })
-    }
-
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-        self.write(Op::Blueprints(BlueprintsOp::Close), |s, ctx| {
-            let at = no_blueprint(s, no)?;
-            let reason = if done {
-                CloseReason::Done
-            } else {
-                CloseReason::NotPlanned
-            };
-            close_item(s, ctx, at, &reason);
-            ctx.wrote(s, Write::CloseBlueprint { no, done });
-            Ok(())
         })
     }
 }

@@ -214,6 +214,7 @@ run
 check "a mix of listed and unlisted failures fails" [ "$rc" = 1 ]
 check "naming them" has "$out" "obeya_routes::a_filing"
 check "and printing no note" lacks "$out" "red tests stood on the red list"
+check "telling the unlisted one alone apart" has "$out" "note  not on the red list, 1: workshop obeya_routes::a_filing"
 
 fresh
 printf '%s\n' \

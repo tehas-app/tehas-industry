@@ -9050,11 +9050,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "5642a33cb7ce653c30c6f371fbd43860391812656a5f0855f28f1a7fd4b1e1ba",
+        "11504e4503af99057315f4e0e1b3ec724cc3c4994fe8b335292cca16a4ce64b6",
     ),
     (
         "host/versions.env",
-        "c71e646d41a969015ddc87899e37d3ee5019bbc77ce85f687535757448d4f080",
+        "1ebfd27aca7ca979d87756c8f65124a69d2100c9a9c2ab9e0fe1b950b59a6599",
     ),
 ];
 

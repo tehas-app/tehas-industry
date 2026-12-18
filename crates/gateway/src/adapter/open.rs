@@ -284,8 +284,11 @@ mod tests {
 
     fn reach() -> Reach {
         // A reach of one exact row the factory may ask, one of the
-        // person's alone, the write of the same path, and one row of a
-        // credentials method: the method and the class decide which fits.
+        // person's alone, the write of the same path, and the mint pair
+        // of a credentials method as the shipped entry spells it: the
+        // method and the class decide which fits, the credential rows
+        // answer no forwarded class, and the check holds beside them
+        // the assertion, the grants and the needs a mint must name.
         let text = r#"{
             "roots": [{"origin": "github", "path": "@repo@", "barred": []}],
             "exact": [
@@ -301,10 +304,31 @@ mod tests {
                  "vars": {"owner": {"ty": "word", "source": "instance"},
                           "name": {"ty": "word", "source": "instance"}},
                  "keys": {}, "credential": "factory", "methods": ["issues.create"]},
+                {"origin": "github", "method": "GET", "path": "@repo@/token",
+                 "vars": {"owner": {"ty": "word", "source": "instance"},
+                          "name": {"ty": "word", "source": "instance"}},
+                 "keys": {}, "credential": "app", "methods": ["credentials.mint"],
+                 "answer": {"take": {"granted": ["permissions"]}},
+                 "app": {"assertion": "jwt-rs256",
+                         "levels": ["read", "write", "admin"],
+                         "beside": {"metadata": "read"}},
+                 "grants": {"full": {"issues": "read", "metadata": "read"}},
+                 "needs": {"issues": "read"}},
                 {"origin": "github", "method": "POST", "path": "@repo@/token",
                  "vars": {"owner": {"ty": "word", "source": "instance"},
                           "name": {"ty": "word", "source": "instance"}},
-                 "keys": {}, "credential": "factory", "methods": ["credentials.mint"]}
+                 "keys": {}, "credential": "app", "methods": ["credentials.mint"],
+                 "answer": {"take": {"token": ["token"],
+                                     "project": ["repository", "full_name"],
+                                     "project-id": ["repository", "id"],
+                                     "permissions": ["permissions"],
+                                     "until": ["expires_at"]},
+                            "show": ["expires_at"]},
+                 "app": {"assertion": "jwt-rs256",
+                         "levels": ["read", "write", "admin"],
+                         "beside": {"metadata": "read"}},
+                 "grants": {"full": {"issues": "read", "metadata": "read"}},
+                 "needs": {"issues": "read"}}
             ]
         }"#;
         let text = text.replace("@repo@", &row(""));

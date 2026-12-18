@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
     AccountId, AccountKind, Actor, Applied, At, BlueprintWrites, Blueprints, Board, Bound, Caller,
-    ChangeNo, ChangeToken, Check, CheckStatus, Cite, Cites, CloseReason, CodeHost, CodeHostWrites,
-    Comment, CommentId, Conclusion, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind,
-    Identity, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind,
-    MeterRow, NewTicket, Part, PersonKey, Posted, Priority, Realm, Report, Reports, Rev, Revision,
-    Scope, Site, Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
-    Window, WithCloser, Within, Write,
+    ChangeNo, Check, CheckStatus, Cite, Cites, CloseReason, CodeHost, CodeHostWrites, Comment,
+    CommentId, Conclusion, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Identity,
+    Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow,
+    NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
+    Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
+    WithCloser, Within, Write,
 };
 use workshop_sync::github::QueueSite;
 use workshop_sync::milestones::Sites;
@@ -307,12 +307,6 @@ impl Tickets for Writes {
     fn recent(&mut self, filter: &Filter, first: std::num::NonZeroU32) -> Got<Took<TicketDigest>> {
         self.inner.recent(filter, first)
     }
-    fn recently_closed(
-        &mut self,
-        first: std::num::NonZeroU32,
-    ) -> Got<Took<tehas_ports::ClosedTicket>> {
-        self.inner.recently_closed(first)
-    }
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.inner.count(filter)
     }
@@ -380,12 +374,6 @@ impl Tickets for Writes {
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.inner.targets(bound)
     }
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.inner.members(target, bound)
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.inner.changed(since)
-    }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.inner.delta(from, bound)
     }
@@ -436,14 +424,8 @@ impl TicketWrites for Writes {
     ) -> Got<WebLink> {
         self.inner.edit(key, title, text, markers, since)
     }
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.inner.reopen(key)
-    }
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         self.inner.set_kind(key, kind)
-    }
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.inner.set_priority(key, p)
     }
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
         self.inner.wait_on(key, on)
@@ -456,9 +438,6 @@ impl TicketWrites for Writes {
     }
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
         self.inner.add_part(parent, child)
-    }
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.inner.remove_part(parent, child)
     }
     /// The milestone of the next number, as GitHub numbers them: made in
     /// the World with no request, and kept for [`Repo::wrote`].

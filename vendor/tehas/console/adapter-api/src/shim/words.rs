@@ -7,9 +7,12 @@
 //! and refuses one the type does not take. An argument that narrows a
 //! read where no word carries the narrowing holds the call (`None`): its
 //! routes would otherwise send a null, and answer more than was asked.
+//! Where a variable carries words rows, the host's fill turns each word
+//! of the call by them: a history's kinds are asked in the caller's own
+//! words, and the site's item type names stand in the table's rows.
 
 use tehas_ports::{
-    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, TagName,
+    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, Mark, TagName,
 };
 
 /// One call's words: each route variable's name and its values.
@@ -21,46 +24,75 @@ const USED: [&str; 10] = [
     "use0", "use1", "use2", "use3", "use4", "use5", "use6", "use7", "use8", "use9",
 ];
 
-/// The item types of a history's `types`, each with the kind of
-/// happening it gives, in the order the adapter lists them.
-const HISTORY_TYPES: [(HappenedKind, &str); 14] = [
-    (HappenedKind::Marked, "LABELED_EVENT"),
-    (HappenedKind::Unmarked, "UNLABELED_EVENT"),
-    (HappenedKind::Assigned, "ASSIGNED_EVENT"),
-    (HappenedKind::Unassigned, "UNASSIGNED_EVENT"),
-    (HappenedKind::Targeted, "MILESTONED_EVENT"),
-    (HappenedKind::Targeted, "DEMILESTONED_EVENT"),
-    (HappenedKind::Retitled, "RENAMED_TITLE_EVENT"),
-    (HappenedKind::Closed, "CLOSED_EVENT"),
-    (HappenedKind::Reopened, "REOPENED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_ADDED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_CHANGED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_REMOVED_EVENT"),
-    (HappenedKind::BlockerAdded, "BLOCKED_BY_ADDED_EVENT"),
-    (HappenedKind::BlockerRemoved, "BLOCKED_BY_REMOVED_EVENT"),
+/// The kinds of a whole history: every kind the caller's rule makes that
+/// a history's item types give, in the order the caller's rule lists
+/// them. The priority and the unknown give none: no table names a row
+/// for them, and a call that asks them leaves the route out, fail closed.
+const HISTORY_KINDS: [HappenedKind; 11] = [
+    HappenedKind::Marked,
+    HappenedKind::Unmarked,
+    HappenedKind::Assigned,
+    HappenedKind::Unassigned,
+    HappenedKind::Targeted,
+    HappenedKind::Retitled,
+    HappenedKind::Closed,
+    HappenedKind::Reopened,
+    HappenedKind::Kind,
+    HappenedKind::BlockerAdded,
+    HappenedKind::BlockerRemoved,
 ];
 
-/// A history's `types`: every item type for no `only`, else the types of
-/// the kinds named. None where the types cannot ask what `only` names: a
-/// kind no item type gives (the priority, the unknown), or no kind, which
-/// the types cannot tell apart from every type; the history's routes then
-/// take no `types`, and are refused.
+/// The words the caller's rule spells: every kind a history's item types
+/// give, in the order the caller's rule lists them. The host's fill
+/// turns a call's words through a table's words rows for these kinds
+/// alone: the priority and the unknown spell no row word, and a kind of
+/// a newer ports answers only the catch-all's word below, so a row that
+/// happens to carry such a word answers no call. The fill refuses the
+/// kind, fail closed, as a word no row names already is.
+pub fn spelled_kind_words() -> [&'static str; HISTORY_KINDS.len()] {
+    HISTORY_KINDS.map(|k| kind_word(&k))
+}
+
+/// The kind word of the caller's rule: the word of `happened-kind` in
+/// `api/adapter/adapter.wit`. A kind of a newer ports spells no word
+/// here: it names no row of any table, so its call leaves the route out.
+fn kind_word(kind: &HappenedKind) -> &'static str {
+    match kind {
+        HappenedKind::Marked => "marked",
+        HappenedKind::Unmarked => "unmarked",
+        HappenedKind::Kind => "kind",
+        HappenedKind::Priority => "priority",
+        HappenedKind::BlockerAdded => "blocker-added",
+        HappenedKind::BlockerRemoved => "blocker-removed",
+        HappenedKind::Assigned => "assigned",
+        HappenedKind::Unassigned => "unassigned",
+        HappenedKind::Targeted => "targeted",
+        HappenedKind::Retitled => "retitled",
+        HappenedKind::Closed => "closed",
+        HappenedKind::Reopened => "reopened",
+        HappenedKind::Unknown => "unknown",
+        _ => "unknown",
+    }
+}
+
+/// A history's `types`: the kinds of a whole history for no `only`, else
+/// the kinds asked. None where no kind is named, which the types cannot
+/// tell apart from every type; the history's routes then take no
+/// `types`, and are refused. The words are the caller's own: the route's
+/// words rows turn each into the item type names the site holds, at the
+/// host's fill and in the table's order. A kind no row names, the
+/// priority and the unknown among them, leaves the route out of the
+/// call, fail closed as the held reads already do.
 pub(super) fn history_types(only: Option<&[HappenedKind]>) -> Words {
     let types: Option<Vec<String>> = match only {
-        None => Some(HISTORY_TYPES.iter().map(|(_, t)| t.to_string()).collect()),
-        Some(only)
-            if !only.is_empty()
-                && only
-                    .iter()
-                    .all(|k| HISTORY_TYPES.iter().any(|(kind, _)| kind == k)) =>
-        {
-            Some(
-                HISTORY_TYPES
-                    .iter()
-                    .filter(|(kind, _)| only.contains(kind))
-                    .map(|(_, t)| t.to_string())
-                    .collect(),
-            )
+        None => Some(
+            HISTORY_KINDS
+                .iter()
+                .map(|k| kind_word(k).to_string())
+                .collect(),
+        ),
+        Some(only) if !only.is_empty() => {
+            Some(only.iter().map(|k| kind_word(k).to_string()).collect())
         }
         Some(_) => None,
     };
@@ -78,11 +110,60 @@ pub(super) fn tag_ref(name: &TagName) -> Words {
 }
 
 /// A ticket filter's words: none, for a filter that narrows nothing. One
-/// that narrows holds the call: the list's `states`, `labels` and
-/// `milestone` are no words the adapter's fill makes, and no other read of
-/// tickets takes a word of it.
+/// that narrows holds the call: the closed since read and the board's ask
+/// take no word of a ticket filter; the list's words are `list_filter`,
+/// and the searches carry the filter to the adapter as a typed argument.
 pub(super) fn filter(f: &Filter) -> Option<Words> {
     (*f == Filter::default()).then(Vec::new)
+}
+
+/// A ticket filter's words for the list read: the `states`, `labels` and
+/// `milestone` of its question, by the names its route gives them, made
+/// as the GitHub adapter's own fill makes them (its `list`: a `states` of
+/// one IssueState for `open`, the `labels` of the marks it carries, and
+/// the milestone number for a target of one). A mark's label is the
+/// site's word for it: the fill names none, so a closed mark, whose name
+/// the call does not carry, holds the call, and so does a filter the
+/// question cannot narrow: `carrying_any`, which the adapter takes on the
+/// search and not on the list, and a kind, a blocker, a part or a mention,
+/// which name no word of it. A filter of no narrowing is wordless.
+pub(super) fn list_filter(f: &Filter) -> Option<Words> {
+    if *f == Filter::default() {
+        return Some(Vec::new());
+    }
+    if !f.carrying_any.is_empty()
+        || f.kind.is_some()
+        || f.blocker.is_some()
+        || f.part.is_some()
+        || f.mention.is_some()
+    {
+        return None;
+    }
+    let mut words = Words::new();
+    if let Some(open) = f.open {
+        words.push((
+            "states",
+            vec![if open { "OPEN" } else { "CLOSED" }.to_string()],
+        ));
+    }
+    let mut labels = Vec::new();
+    for m in &f.carrying {
+        let Mark::Project(name) = m else {
+            return None;
+        };
+        labels.push(name.as_str().to_string());
+    }
+    if !labels.is_empty() {
+        words.push(("labels", labels));
+    }
+    if let Some(target) = &f.target {
+        let no = target.as_str();
+        if no.is_empty() || !no.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        words.push(("milestone", vec![no.to_string()]));
+    }
+    Some(words)
 }
 
 /// A board's ask's words: none, for an ask whose ticket filter narrows
@@ -159,13 +240,117 @@ fn states_and_head(f: &ChangeFilter) -> Words {
     words
 }
 
-/// A history's `types` for the kinds `only` names: each kind's item types,
-/// in the adapter's order and not the order asked, written out here so a
-/// change of the table fails the law.
+/// The `types` the shim gives for the kinds `only` names: the kinds in
+/// the caller's own words, in the order asked. The table's rows, not the
+/// shim, hold the site's item type names and their order; the host's
+/// fill laws and the replay hold the turn.
 #[cfg(test)]
 mod laws {
-    use super::history_types;
-    use tehas_ports::HappenedKind;
+    use super::{history_types, list_filter};
+    use std::num::NonZeroU64;
+    use tehas_ports::{Filter, HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey};
+
+    /// A project's own mark, by a name the call carries.
+    fn project(name: &str) -> Mark {
+        Mark::Project(MarkName::new(name).expect("a mark name"))
+    }
+
+    fn number(n: u64) -> TicketKey {
+        TicketKey::Number(NonZeroU64::new(n).expect("a number"))
+    }
+
+    /// A filter that narrows nothing is wordless, and one that narrows
+    /// fills only the three words the question names, by those names,
+    /// with the adapter's own values: `OPEN` and `CLOSED` for the state,
+    /// the marks' own names for the labels, and the milestone number for
+    /// the target. A word the table does not name is never sent.
+    #[test]
+    fn the_list_fills_the_words_the_question_names() {
+        assert_eq!(
+            list_filter(&Filter::default()),
+            Some(Vec::new()),
+            "wordless"
+        );
+        let open = Filter {
+            open: Some(true),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&open),
+            Some(vec![("states", vec!["OPEN".to_string()])]),
+            "the open state alone"
+        );
+        let closed = Filter {
+            open: Some(false),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&closed),
+            Some(vec![("states", vec!["CLOSED".to_string()])]),
+            "the closed state alone"
+        );
+        let whole = Filter {
+            open: Some(true),
+            carrying: vec![project("build"), project("gate")],
+            target: Some(TargetId::new("7")),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&whole),
+            Some(vec![
+                ("states", vec!["OPEN".to_string()]),
+                ("labels", vec!["build".to_string(), "gate".to_string()]),
+                ("milestone", vec!["7".to_string()]),
+            ]),
+            "the three words, in the order the question names them"
+        );
+    }
+
+    /// Every narrowing the question carries on no word holds the call:
+    /// `carrying_any`, which the adapter takes on the search; a closed
+    /// mark, whose label the site names and the call does not carry; a
+    /// target that is no milestone number; and a kind, a blocker, a part
+    /// or a mention, which name no word of the question at all.
+    #[test]
+    fn a_narrowing_the_question_carries_on_no_word_holds_the_list() {
+        let held = |f: &Filter| assert_eq!(list_filter(f), None, "{f:?} is held");
+        held(&Filter {
+            carrying_any: vec![project("build")],
+            ..Filter::default()
+        });
+        held(&Filter {
+            carrying: vec![Mark::Epic],
+            ..Filter::default()
+        });
+        held(&Filter {
+            carrying: vec![project("build"), Mark::Epic],
+            ..Filter::default()
+        });
+        held(&Filter {
+            target: Some(TargetId::new("spring")),
+            ..Filter::default()
+        });
+        held(&Filter {
+            target: Some(TargetId::new("")),
+            ..Filter::default()
+        });
+        held(&Filter {
+            kind: Some(Kind::Task),
+            ..Filter::default()
+        });
+        held(&Filter {
+            blocker: Some(number(7)),
+            ..Filter::default()
+        });
+        held(&Filter {
+            part: Some(number(7)),
+            ..Filter::default()
+        });
+        held(&Filter {
+            mention: Some(number(7)),
+            ..Filter::default()
+        });
+    }
 
     /// The `types` of `only`, or None where the history is held.
     fn types(only: &[HappenedKind]) -> Option<Vec<String>> {
@@ -176,35 +361,35 @@ mod laws {
     }
 
     #[test]
-    fn a_history_of_kinds_asks_each_kinds_item_types() {
+    fn a_history_of_kinds_asks_each_kind_in_the_caller_s_words() {
         assert_eq!(
             types(&[HappenedKind::Kind, HappenedKind::Targeted]),
-            Some(
-                [
-                    "MILESTONED_EVENT",
-                    "DEMILESTONED_EVENT",
-                    "ISSUE_TYPE_ADDED_EVENT",
-                    "ISSUE_TYPE_CHANGED_EVENT",
-                    "ISSUE_TYPE_REMOVED_EVENT",
-                ]
-                .map(String::from)
-                .to_vec()
-            )
+            Some(["kind", "targeted"].map(String::from).to_vec()),
+            "the kinds asked, in the order asked: the rows give the site's order"
         );
         assert_eq!(
             types(&[HappenedKind::Closed, HappenedKind::Marked]),
-            Some(["LABELED_EVENT", "CLOSED_EVENT"].map(String::from).to_vec())
+            Some(["closed", "marked"].map(String::from).to_vec())
         );
         assert_eq!(
             types(&[HappenedKind::BlockerRemoved]),
-            Some(vec!["BLOCKED_BY_REMOVED_EVENT".to_string()])
+            Some(vec!["blocker-removed".to_string()])
         );
-        assert_eq!(types(&[]), None, "no kind is held");
+        assert_eq!(types(&[]), None, "no kind is wordless: no types, no route");
         assert_eq!(
             types(&[HappenedKind::Closed, HappenedKind::Priority]),
-            None,
-            "a kind no item type gives is held"
+            Some(["closed", "priority"].map(String::from).to_vec()),
+            "the priority is asked as it spells: no row names it, so the fill holds"
         );
-        assert_eq!(history_types(None)[0].1.len(), 14, "every item type");
+        assert_eq!(
+            types(&[HappenedKind::Unknown]),
+            Some(vec!["unknown".to_string()]),
+            "the unknown asks as it spells too"
+        );
+        assert_eq!(
+            history_types(None)[0].1.len(),
+            11,
+            "every kind with item types"
+        );
     }
 }

@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::mark::unknown_tag;
 use crate::{
     unknown, Account, AccountId, Applied, At, Blobs, BlueprintNo, Body, Bound, Branch, ChangeNo,
-    ChangeToken, Cites, Comment, CommentId, CommitId, Cursor, Did, FileName, GitRemote, Got, Login,
-    Mark, Marker, MarkerEdit, Outcome, Posted, ProjectId, ProjectName, Ref, Refusal, Relation,
-    ReleaseId, RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
+    Cites, Comment, CommentId, CommitId, Cursor, Did, FileName, GitRemote, Got, Login, Mark,
+    Marker, MarkerEdit, Outcome, Posted, ProjectId, ProjectName, Ref, Refusal, Relation, ReleaseId,
+    RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
 };
 
 /// What the code host says of the project. `tracker-on`: the code host's
@@ -615,46 +615,6 @@ impl Overall {
     }
 }
 
-/// A status tehas posts on a commit, as a plugin's hook does. `link` is
-/// the one `web-link` a port takes: shown beside the status, never called.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Status {
-    /// Its name. The newest status of a name on a commit wins.
-    pub name: String,
-    /// Its state.
-    pub state: StatusState,
-    /// One line about it.
-    pub about: String,
-    /// A link shown beside it, never called.
-    pub link: Option<WebLink>,
-}
-
-/// The state of a status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum StatusState {
-    /// Not finished.
-    Pending,
-    /// Passed.
-    Passed,
-    /// Failed.
-    Failed,
-    /// Ended in error.
-    Errored,
-}
-
-/// How one commit stands to another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Compared {
-    /// The same commit.
-    Identical,
-    /// The head is this many commits behind the base.
-    Behind(u32),
-    /// The head is this many commits ahead of the base.
-    Ahead(u32),
-    /// Each has commits the other has not.
-    Diverged,
-}
-
 /// A change to open.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NewChange {
@@ -858,21 +818,6 @@ new!(ReleaseFile {
     size: u64
 });
 
-/// A release to make.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct NewRelease {
-    /// The tag it is of.
-    pub tag: TagName,
-    /// Its title.
-    pub title: String,
-    /// Its notes.
-    pub notes: Body,
-    /// Make it as a draft.
-    pub draft: bool,
-    /// Mark it as a prerelease.
-    pub prerelease: bool,
-}
-
 /// What git is to do at a remote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Access {
@@ -912,8 +857,6 @@ pub trait CodeHost: Reports + Cites {
     fn facts(&mut self) -> Got<Facts>;
     /// The commit a branch points at; None when there is no such branch.
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>>;
-    /// How `head` stands to `base`.
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared>;
     /// A file's bytes at a revision, at most `limit`.
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>>;
     /// The changes the filter takes, whole.
@@ -1029,8 +972,6 @@ pub trait CodeHost: Reports + Cites {
     ) -> Did;
     /// The source at a commit as a tarball.
     fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
-    /// Has anything changed since this token.
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
     /// Changes and their comments changed since the cursor, with bodies,
     /// each list oldest first. `bound` counts both lists together. Past
     /// it, a page of the first changes with `more`, and a `next` that
@@ -1082,20 +1023,4 @@ pub trait CodeHostWrites: CodeHost {
     /// Same tag on the same commit is done; elsewhere `conflict` of
     /// `elsewhere`.
     fn tag(&mut self, name: &TagName, at: &CommitId) -> Did;
-    /// The newest status of this name on a commit wins.
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did;
-    /// A release of a tag, as a draft or published. The same tag twice is
-    /// the same release.
-    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>>;
-    /// One file of a release, its bytes from `files` by its sum. The same
-    /// name with the same length is done; with another, `refused` of `exists`.
-    fn upload(
-        &mut self,
-        release: &ReleaseId,
-        name: &FileName,
-        file: &Sum,
-        files: &dyn Blobs,
-    ) -> Did;
-    /// A draft made public. Already published is done.
-    fn publish_release(&mut self, release: &ReleaseId) -> Did;
 }

@@ -428,13 +428,6 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
     fn branch(&mut self, name: &tehas_ports::Branch) -> Got<Option<tehas_ports::CommitId>> {
         self.inner.branch(name)
     }
-    fn compare(
-        &mut self,
-        base: &tehas_ports::CommitId,
-        head: &tehas_ports::CommitId,
-    ) -> Got<tehas_ports::Compared> {
-        self.inner.compare(base, head)
-    }
     fn file(
         &mut self,
         path: &tehas_ports::RepoPath,
@@ -548,12 +541,6 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
     ) -> tehas_ports::Did {
         self.inner.archive(at, limit, into)
     }
-    fn changed(
-        &mut self,
-        since: Option<&tehas_ports::ChangeToken>,
-    ) -> Got<(bool, tehas_ports::ChangeToken)> {
-        self.inner.changed(since)
-    }
     fn delta(
         &mut self,
         from: Option<&tehas_ports::Cursor>,
@@ -630,31 +617,6 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
     }
     fn tag(&mut self, name: &tehas_ports::TagName, at: &tehas_ports::CommitId) -> tehas_ports::Did {
         self.inner.tag(name, at)
-    }
-    fn set_status(
-        &mut self,
-        at: &tehas_ports::CommitId,
-        status: &tehas_ports::Status,
-    ) -> tehas_ports::Did {
-        self.inner.set_status(at, status)
-    }
-    fn new_release(
-        &mut self,
-        new: &tehas_ports::NewRelease,
-    ) -> Got<tehas_ports::Posted<tehas_ports::ReleaseId>> {
-        self.inner.new_release(new)
-    }
-    fn upload(
-        &mut self,
-        release: &tehas_ports::ReleaseId,
-        name: &tehas_ports::FileName,
-        file: &tehas_ports::Sum,
-        files: &dyn tehas_ports::Blobs,
-    ) -> tehas_ports::Did {
-        self.inner.upload(release, name, file, files)
-    }
-    fn publish_release(&mut self, release: &tehas_ports::ReleaseId) -> tehas_ports::Did {
-        self.inner.publish_release(release)
     }
 }
 
