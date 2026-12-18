@@ -870,7 +870,7 @@ fn without_github(l: &Layout) {
     std::fs::write(&toml, text).unwrap();
 }
 
-/// 1.0.x with only the old secret, as `industry adapter setup` left it: the
+/// 1.0.x with only the old secret, as `industry github setup` left it: the
 /// ID moves into `[adapter] app_id`, the release is read as that app, the new
 /// release judges the moved settings, and the secret is unset everywhere.
 #[test]

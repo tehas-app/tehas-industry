@@ -924,7 +924,7 @@ before it touches a machine.
 `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer, is not
 read: `industry upgrade` unsets it, and `factory create` never pushes it to
 a factory (tehas v0.27.0 refuses it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
-until `[adapter] app_id` was merged, is not read. The move into `[adapter]
+until `[github] app_id` was merged, is not read. The move into `[adapter]
 app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
 The jump from 1.0.x is run by the 1.0.x program: merge `[adapter] app_id`
 first, and the secret stays until the next upgrade or `industry secrets

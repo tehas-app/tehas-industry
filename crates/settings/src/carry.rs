@@ -4,9 +4,9 @@
 // an old name answers with the new one and says so.
 
 /// Every carried name: kind, old, new.
+#[rustfmt::skip]
 pub const CARRY: &[(&str, &str, &str)] = &[
     ("setting", "[github]", "[adapter]"),
-    ("verb", "industry github", "industry adapter"),
 ];
 
 /// The new name an old one of this kind became, if it is carried.

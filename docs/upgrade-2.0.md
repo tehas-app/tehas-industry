@@ -91,9 +91,9 @@ in the settings repository before the upgrade.
    When `industry.toml` has no `[adapter]`, add `[adapter] app_id` in the same
    pull request. 2.0 reads the app's ID nowhere else, and the config check
    reads no secret, so it cannot show this change. On a host whose app was
-   made with `industry adapter setup` before the setting was merged, 1.0.x
-   says the ID: `sudo industry adapter check` prints `INDUSTRY_GITHUB_APP_ID
-   stands in until industry.toml has [adapter] app_id: add [adapter] app_id =
+   made with `industry github setup` before the setting was merged, 1.0.x
+   says the ID: `sudo industry github check` prints `INDUSTRY_GITHUB_APP_ID
+   stands in until industry.toml has [github] app_id: add [github] app_id =
    <ID> in a pull request`. The new release's settings check stops the
    upgrade, with nothing changed, while `industry.env` holds the secret and
    `industry.toml` has no `[adapter]`. 1.0.x runs that check quietly, so it
@@ -292,7 +292,7 @@ it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
 layer.
 
 - `INDUSTRY_GITHUB_APP_ID`, which 1.0 read while `industry.toml` had no
-  `[adapter]`. With `[adapter] app_id` set, 1.0 acted as the setting, so it
+  `[github]`. With `[github] app_id` set, 1.0 acted as the setting, so it
   stays; a layer whose secret held another value, or no app ID, says so as
   the secret is unset. Without `[adapter]`, the shared layer's value goes
   into `[adapter] app_id` in the host's checkout, said as a change to make in
@@ -314,7 +314,7 @@ concierge's and each factory's, and from the own layer of each app while
   a factory's layer.
 - Every `INDUSTRY_FOREMAN_<name>` and `INDUSTRY_CHAT_<name>` secret, the
   workshop's names before the renames.
-- The secrets of the per-role apps before the one app in `[adapter]`:
+- The secrets of the per-role apps before the one app in `[github]`:
   `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_WORKSHOP_APP_KEY`,
   `INDUSTRY_WORKSHOP_CLIENT_ID`, `INDUSTRY_WORKSHOP_CLIENT_SECRET`,
   `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`.

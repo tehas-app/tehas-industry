@@ -7441,23 +7441,6 @@ fn every_carried_name_answers_with_its_new_one_and_its_notice() {
         assert_eq!(settings::carry::current(kind, new), None, "{new}");
         assert!(settings::carry::notice("word", old).is_none(), "{old}");
     }
-    // The verb row stands beside the settings row: the 2.0 command's name
-    // answers with the new verb's, said as the one line. Its names come
-    // from the table, as the law's do.
-    let verb = settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "verb")
-        .expect("the carry table carries the command's verb row");
-    let (kind, old, new) = *verb;
-    assert_eq!(settings::carry::current(kind, old), Some(new));
-    assert_eq!(
-        settings::carry::notice(kind, old).unwrap(),
-        format!(
-            "verb `{old}` is deprecated since {} and is not read from {}: use `{new}`",
-            settings::carry::DEPRECATED_IN,
-            settings::carry::REMOVED_IN
-        )
-    );
 }
 
 /// The settings file's carried table row: an industry.toml that still holds
