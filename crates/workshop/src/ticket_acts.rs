@@ -321,8 +321,10 @@ fn parse(body: &[u8]) -> Result<Value, Reply> {
         .ok_or_else(|| fail(400, "the body is not a JSON object"))
 }
 
-/// The repository of a factory the program is on for.
-fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
+/// The repository of a factory the program is on for. The workshop's read
+/// gate asks it too (#2943), so the rule of a nameable repository stays
+/// here alone.
+pub(crate) fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
     if !env.access.serves(factory) {
         return Err(fail(404, env.access.not_on()));
     }
@@ -333,8 +335,9 @@ fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
         .ok_or_else(|| fail(404, env.access.not_on()))
 }
 
-/// The factory's site, through which every call for it goes.
-fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Reply> {
+/// The factory's site, through which every call for it goes. The read
+/// gate asks it for the same reason as [`repo_of`].
+pub(crate) fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Reply> {
     env.sites
         .and_then(|s| s.get(factory))
         .cloned()

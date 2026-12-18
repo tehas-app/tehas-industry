@@ -10,6 +10,8 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use port_site::{callers, pass};
+use tehas_ports::{Actor, Scope};
 use workshop_auth::Served;
 use workshop_sync::obeya::NOT_A_READER;
 
@@ -25,6 +27,30 @@ impl Served for OnFor {
     fn not_on(&self) -> &'static str {
         NOTHING_HERE
     }
+}
+
+/// Who the gate reads a repository's facts as: the factory's App, for
+/// reading, as every code host read of this line's goes.
+const PAGE: Actor = Actor::Ours(Scope::Read);
+
+/// Whether GitHub said `f`'s repository is public, the gate's one word on
+/// it (#2943), the same question the 2.1 line asked before its check moved
+/// through the roads this line keeps: [`ticket_acts::repo_of`] for a
+/// repository the board is on for and can name, [`ticket_acts::site_of`]
+/// for the site that reaches GitHub for the factory, and the code host's
+/// facts read as the App by the `workshop.page` caller. A missing road is
+/// a closed door, never a guess: None answers no page, as the error of a
+/// missing road did there. What GitHub said is kept nowhere between
+/// requests, so each anonymous read of a factory's page asks again.
+async fn repo_public(env: &ticket_acts::Env<'_>, f: &str) -> Option<bool> {
+    ticket_acts::repo_of(env, f).ok()?;
+    let site = ticket_acts::site_of(env, f).ok()?;
+    pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
+        h.code_host(&PAGE)?.facts()
+    })
+    .await
+    .ok()
+    .map(|facts| facts.public)
 }
 
 /// The factory whose page or file `parts` is, when the read gate answers
@@ -139,8 +165,6 @@ impl App {
         let on = OnFor(lock(&self.board.known).factories.clone());
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
-            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: &on,
@@ -158,9 +182,9 @@ impl App {
             // answer stands as it did before the rule: the sign-in's page,
             // or the sign-in's answer of a call. No page of the repository
             // answers on a guess.
-            return match ticket_acts::repo_public(&env, f).await {
-                Ok(true) => None,
-                Ok(false) | Err(_) => Some(
+            return match repo_public(&env, f).await {
+                Some(true) => None,
+                Some(false) | None => Some(
                     self.gate_tail(auth, &site, path, &headers)
                         .unwrap_or_else(not_found),
                 ),
@@ -168,11 +192,13 @@ impl App {
         };
         // Signed in: the page answers the person who may read the
         // repository, and refuses one who may not as Obeya's gate refuses.
-        // What GitHub cannot tell of the person is no page either: the
-        // check fails closed, as the Obeya gate's does.
-        match ticket_acts::can_read(&env, &person, f).await {
-            Ok(true) => None,
-            Ok(false) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
+        // The question is the one Obeya's door asks, by the same call: a
+        // person it answers None for may not read, and its error of what
+        // GitHub cannot tells is no page either, fail closed, as the
+        // Obeya gate's.
+        match ticket_acts::triage(&env, &person, f).await {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
             Err(r) => {
                 if r.signed_out {
                     auth.end_login(&person.login);
