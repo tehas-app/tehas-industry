@@ -1,7 +1,7 @@
 # on-2.0's settings in 2.1's names, after step 2 of deploy/README.md,
 # "Obeya from 2.0": the same values, so Obeya's config.json is the same.
 
-[adapter]
+[github]
 app_id = 123456
 
 [backend]

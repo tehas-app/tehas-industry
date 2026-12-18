@@ -2614,7 +2614,10 @@ fn a_fresh_host_is_refused_under_the_new_names_alone() {
         "INDUSTRY_GITHUB_CLIENT_ID",
         "INDUSTRY_GITHUB_CLIENT_SECRET",
     ] {
-        assert!(!e.contains(name), "the old name {name} must not be said: {e}");
+        assert!(
+            !e.contains(name),
+            "the old name {name} must not be said: {e}"
+        );
     }
 }
 

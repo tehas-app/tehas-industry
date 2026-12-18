@@ -926,7 +926,7 @@ read: `industry upgrade` unsets it, and `factory create` never pushes it to
 a factory (tehas v0.27.0 refuses it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
 until `[github] app_id` was merged, is not read. The move into `[adapter]
 app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
-The jump from 1.0.x is run by the 1.0.x program: merge `[adapter] app_id`
+The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`
 first, and the secret stays until the next upgrade or `industry secrets
 unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` (docs/upgrade-2.0.md). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
