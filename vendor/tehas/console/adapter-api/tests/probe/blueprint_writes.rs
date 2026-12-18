@@ -87,13 +87,5 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             Ok(got(answer, |l| l.as_str().to_string()))
         },
     )?;
-    i.func_wrap(
-        "[method]blueprint-writes.close",
-        |mut s: Ctx<'_>, (h, no, done): (H, String, bool)| {
-            let no = arg(from::blueprint_no(&no))?;
-            let answer = writes(&mut s, &h)?.close(no, done);
-            Ok(got(answer, |()| ()))
-        },
-    )?;
     Ok(())
 }

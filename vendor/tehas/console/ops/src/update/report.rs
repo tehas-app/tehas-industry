@@ -632,7 +632,7 @@ mod tests {
         }
         assert!(seen.len() > 60);
         assert_eq!(retired().next(), Some("bin/tehas-console.ts"));
-        assert!(seen.contains("libexec/github-token"));
+        assert!(seen.contains("libexec/adapter-token"));
         let home = Home::new("");
         let state = |rest: &str| format!("{}/{rest}", home.state_dir().display());
         // What outsource left: its programs, its files and its directories.

@@ -68,11 +68,14 @@ pub const KEY: &str = "host/release/minisign.pub";
 /// The build output of the vendored adapter's recipe: its own copy of the
 /// world, written to `host-wit/` beside the crate each time the crate
 /// builds. The manifest names none of them, yet they are the release's
-/// own bytes, not a hand edit: the manifest check passes with these four
-/// names standing there and fails any other file under that folder.
-pub const ADAPTER_BUILD_OUTPUTS: [&str; 4] = [
+/// own bytes, not a hand edit: the manifest check passes with these five
+/// names standing there and fails any other file under that folder. The
+/// law [`the_build_outputs_are_the_files_the_vendored_recipe_names`] holds
+/// the list to the recipe, so a sixth name is told by a test, not a pin.
+pub const ADAPTER_BUILD_OUTPUTS: [&str; 5] = [
     "console/adapter-api/host-wit/adapter.wit",
     "console/adapter-api/host-wit/blobs.wit",
+    "console/adapter-api/host-wit/credential.wit",
     "console/adapter-api/host-wit/http.wit",
     "console/adapter-api/host-wit/log.wit",
 ];
@@ -1495,5 +1498,31 @@ mod tests {
         files.push(("NOTICE", b"tehas".as_slice()));
         let err = take_tag_source(&gz_source(&files), "v9.9.9").unwrap_err();
         assert_eq!(err, format!("{REPO} at v9.9.9 has no {UPDATE}release.rs"));
+    }
+
+    /// The build outputs are exactly the wit files the vendored recipe
+    /// writes: when the recipe names a sixth, this law says so at the
+    /// test run, not a pin step refusing the folder.
+    #[test]
+    fn the_build_outputs_are_the_files_the_vendored_recipe_names() {
+        let text =
+            std::fs::read_to_string(root().join(VENDOR).join("console/adapter-api/build.rs"))
+                .expect("the vendored recipe reads");
+        let at = text
+            .find("const WIT: [&str;")
+            .expect("the recipe names its wit files");
+        let end = at + text[at..].find("];").expect("the wit list ends");
+        let asked: Vec<&str> = text[at..end].split('"').skip(1).step_by(2).collect();
+        let written: Vec<&str> = ADAPTER_BUILD_OUTPUTS
+            .iter()
+            .map(|p| {
+                p.strip_prefix("console/adapter-api/host-wit/")
+                    .expect("a host-wit output")
+            })
+            .collect();
+        assert_eq!(
+            asked, written,
+            "the recipe's wit list and ADAPTER_BUILD_OUTPUTS name the same files"
+        );
     }
 }

@@ -559,7 +559,11 @@ impl Board for Join {
         target: &TargetId,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        let members = self.tickets.members(target, bound)?;
+        let filter = Filter {
+            target: Some(target.clone()),
+            ..Filter::default()
+        };
+        let members = self.tickets.list(&filter, bound)?;
         let keys = members.into_items().into_iter().map(|d| d.key).collect();
         Ok(self.items(keys, ask))
     }

@@ -18,7 +18,7 @@ use tehas_adapter_api::http::grant::{
 use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
-use tehas_adapter_api::http::{Begin, Gate};
+use tehas_adapter_api::http::{Begin, Gate, SINK_CALL_CAP};
 use tehas_ports::{At, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
@@ -44,6 +44,10 @@ struct FakeWire {
     pause: Duration,
     /// Whether the wire is an upstream's.
     upstream: bool,
+    /// Where set, the wire streams a 200: these chunks are the body,
+    /// each written through the caller's writer as it would arrive, and
+    /// a body past the call's limit is cut at the chunk that crosses it.
+    chunks: Option<Vec<Vec<u8>>>,
 }
 
 impl Wire for FakeWire {
@@ -58,6 +62,41 @@ impl Wire for FakeWire {
         });
         std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
+    }
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        self.seen.push(Seen {
+            method: out.method.to_string(),
+            url: out.url.to_string(),
+            credential: out.credential.map(|t| t.secret.expose().to_string()),
+            headers: out.headers.to_vec(),
+            body: out.body.map(<[u8]>::to_vec),
+            deadline: out.deadline,
+        });
+        std::thread::sleep(self.pause);
+        let Some(chunks) = self.chunks.take() else {
+            return self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")));
+        };
+        let mut got: u64 = 0;
+        for chunk in &chunks {
+            if got.saturating_add(chunk.len() as u64) > limit {
+                // The bound cuts at the chunk that crosses it: what was
+                // already passed on stays written.
+                return Err(Fault::TooLarge);
+            }
+            into.write_all(chunk)
+                .map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+            got += chunk.len() as u64;
+        }
+        Ok(answer(
+            200,
+            &[("Content-Type", "application/octet-stream")],
+            b"",
+        ))
     }
     fn upstream(&self) -> bool {
         self.upstream
@@ -132,6 +171,9 @@ impl Keys for FakeKeys {
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
     }
+    fn longest_secret(&self) -> usize {
+        self.secrets.iter().map(|s| s.len()).max().unwrap_or(0)
+    }
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }
@@ -164,8 +206,110 @@ fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Incoming {
     }
 }
 
+/// The reach the gates of these laws judge on: the roots the adapter
+/// opens, the two rows it may read and pin, the writes it makes with its
+/// own words, and the authored comment. One fixture, read by every law
+/// and by the gate alike.
+fn reach() -> tehas_ports::Reach {
+    use std::collections::BTreeMap;
+    use tehas_ports::{Chosen, Class, Exact, Root, Search, Source, Var as Kind};
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let pins = |method: &str, port: &str| Exact {
+        origin: s("api"),
+        method: s(method),
+        path: s("/pins/{id}"),
+        vars: [(
+            s("id"),
+            Kind {
+                ty: s("number"),
+                source: Source::Argument,
+                after: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        keys: BTreeMap::new(),
+        body: None,
+        credential: Class::Factory,
+        search: None,
+        methods: words(&[port]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    };
+    let comment = format!("/repos/acme/widgets/{ISSUES}/{COMMENTS}/{{id}}");
+    tehas_ports::Reach {
+        roots: vec![Root {
+            origin: s("api"),
+            path: s("/spaces/{owner}/{name}"),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![pins("GET", "tickets.pins"), pins("POST", "tickets.pin")],
+        chosen: vec![
+            Chosen {
+                method: s("POST"),
+                path: s("/spaces/{owner}/{name}/items/{item}/marks/{mark}"),
+                carried: None,
+            },
+            Chosen {
+                method: s("PATCH"),
+                path: comment.clone(),
+                carried: None,
+            },
+            Chosen {
+                method: s("PUT"),
+                path: comment.clone(),
+                carried: None,
+            },
+            Chosen {
+                method: s("POST"),
+                path: comment.clone(),
+                carried: None,
+            },
+            Chosen {
+                method: s("DELETE"),
+                path: comment.clone(),
+                carried: None,
+            },
+        ],
+        persisted: None,
+        search: Some(Search {
+            scope: s("repo"),
+            plain: words(&["is", "label", "in", "state", "no"]),
+            dated: words(&["closed", "created", "updated"]),
+            refused: words(&["org", "user"]),
+            field: Some(s("search")),
+            argument: Some(s("query")),
+            key: Some(s("q")),
+            order: Some(
+                [
+                    (s("sort"), words(&["created", "updated"])),
+                    (s("order"), words(&["asc", "desc"])),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        }),
+        authored: Some(tehas_ports::Authored {
+            path: comment,
+            write: s("PATCH"),
+            id: words(&["id"]),
+            author: words(&["user", "id"]),
+            kind: Some(words(&["user", "type"])),
+            own: Some(s("Bot")),
+        }),
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
 fn grant() -> Grant {
-    Grant::new(
+    Grant::with_reach(
         vec![
             Origin::new(
                 "api",
@@ -194,6 +338,7 @@ fn grant() -> Grant {
         ],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .unwrap()
 }
@@ -253,6 +398,77 @@ fn asset_route(origin: &str) -> Route {
     }
 }
 
+/// A file tail under the fixture root: a GET read whose last segment
+/// the adapter fills with text.
+fn file_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{path}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("path"), Var::Adapter(Type::Text(1024))),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+#[test]
+fn a_file_of_a_project_is_sent_by_its_whole_path() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![file_route()], 0),
+        soon(),
+        None,
+    )
+    .expect("the tail route begins");
+    let a = g.request(get(
+        "/spaces/{space}/{project}/files/{path}",
+        &[("path", "src/a/b.txt")],
+    ));
+    assert!(a.is_ok(), "the gate refused it: {a:?}");
+    g.end();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "one request went out");
+    assert_eq!(
+        seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/files/src/a/b.txt"
+    );
+}
+
+#[test]
+fn a_file_tail_beside_a_route_of_another_class_never_begins() {
+    let deep = Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{a}/{b}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("a"), Var::Adapter(Type::Label)),
+            (s("b"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: false,
+        persisted: None,
+    };
+    for routes in [vec![file_route(), deep.clone()], vec![deep, file_route()]] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 0), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert!(g.wire().seen.is_empty(), "nothing begins");
+    }
+}
+
 fn call(credential: Credential, routes: Vec<Route>, writes: u32) -> Call {
     Call {
         method: s("tickets.ticket"),
@@ -299,7 +515,7 @@ fn gate_on(limits: Limits, upstream: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().unwrap();
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s("issues"), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
@@ -2517,7 +2733,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
     } else {
         &["GET", "HEAD", "PATCH"]
     };
-    let grant = Grant::new(
+    let grant = Grant::with_reach(
         vec![Origin::new(
             "api",
             "https://api.example.com",
@@ -2528,6 +2744,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
         .expect("the origin is exact")],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .expect("the grant is made");
     let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
@@ -2535,7 +2752,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().expect("an address");
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s("issues"), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
@@ -2558,7 +2775,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
 /// is its word alone. On an upstream wire, with all that core sends
 /// beside the token.
 fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
-    let grant = Grant::new(
+    let grant = Grant::with_reach(
         vec![
             Origin::new(
                 "api",
@@ -2579,6 +2796,7 @@ fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
         ],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .expect("the grant is made");
     let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
@@ -2586,7 +2804,7 @@ fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().expect("an address");
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s(ISSUES), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
@@ -3194,4 +3412,825 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
         fields,
         ["origin", "method", "path", "args", "query", "headers", "body"]
     );
+}
+
+/// The reach answers which of its rows, documents and roots a path is,
+/// and the gate judges with the same answers: a path the reach fits is
+/// judged by what it fits, and one it fits as nothing is refused.
+#[test]
+fn the_gates_answers_match_the_reachs_fits() {
+    let r = reach();
+    assert!(matches!(
+        r.template("api", "GET", "/spaces/acme/widgets"),
+        Ok(tehas_ports::Fit::Root)
+    ));
+    assert!(matches!(
+        r.template("api", "GET", "/pins/7"),
+        Ok(tehas_ports::Fit::Exact(row)) if row.method == "GET"
+    ));
+    assert!(r.template("api", "GET", "/nowhere").is_err());
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("7")).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+    let pins = Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/pins/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::Number))],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    };
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![pins], 0), soon(), None)
+        .unwrap();
+    g.request(get("/pins/{id}", &[("id", "7")])).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(refused(g.request(get("/nowhere", &[]))), Rule::Route);
+}
+
+/// An exact write row of the reach carries no body: the gate refuses a
+/// byte from the adapter on it before anything is sent, and sends the
+/// same route whole when it names none.
+#[test]
+fn an_exact_write_takes_no_byte_from_the_adapter() {
+    let r = reach();
+    assert!(matches!(
+        r.template("api", "POST", "/pins/7"),
+        Ok(tehas_ports::Fit::Exact(row)) if row.body.is_none()
+    ));
+    let pins = Route {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/pins/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::Number))],
+        query: vec![],
+        body: Some(1024),
+        write: true,
+        idempotent: false,
+        persisted: None,
+    };
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![pins], 1), soon(), None)
+        .unwrap();
+    let mut with = get("/pins/{id}", &[("id", "7")]);
+    with.method = s("POST");
+    with.body = Some(b"{}".to_vec());
+    assert_eq!(refused(g.request(with)), Rule::Body);
+    let mut without = get("/pins/{id}", &[("id", "7")]);
+    without.method = s("POST");
+    g.request(without).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+/// The edit call is open only where the reach authors a document: with
+/// no authored row the begin is refused, whatever the routes look like.
+#[test]
+fn an_edit_route_without_an_authored_row_is_refused() {
+    let mut r = reach();
+    r.authored = None;
+    let grant = Grant::with_reach(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "HEAD", "PATCH"],
+            Body::Bounded(4096),
+        )
+        .expect("the origin is exact")],
+        &["X-Api-Version"],
+        &["X-Request-Id"],
+        r,
+    )
+    .expect("the grant is made");
+    let limits = Limits::default();
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant,
+        limits,
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], limits.renew),
+    );
+    let t = comment_template(ISSUES, COMMENTS, false);
+    let call = Call {
+        method: s("blueprint-writes.edit_comment"),
+        credential: Credential::Factory,
+        routes: vec![comment_route("GET", &t), comment_route("PATCH", &t)],
+        writes: 1,
+    };
+    assert!(matches!(
+        g.begin(call, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+}
+
+/// The authored row of the reach is the shape the author rule reads: the
+/// words of the row find the author, and an answer shaped otherwise
+/// records nothing and leaves the write refused.
+#[test]
+fn a_comment_write_follows_the_authored_row() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        comment_patch(g, "9").unwrap();
+        assert_eq!(sent(g), ["GET", "PATCH"]);
+    });
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(br#"{"id":9,"author":{"id":4711,"type":"Bot"}}"#)));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+    });
+}
+
+/// A write under a root takes the adapter's word into its path only
+/// where the reach's chosen names the route: the marks route is chosen
+/// and begins with an adapter's mark, a route beside it is not and never
+/// begins.
+#[test]
+fn a_write_under_a_root_takes_the_adapters_word_only_when_chosen() {
+    let begun = gate().begin(
+        call(Credential::Factory, vec![label_route()], 1),
+        soon(),
+        None,
+    );
+    assert!(begun.is_ok(), "the chosen marks route: {begun:?}");
+    let mut wider = label_route();
+    wider.path = s("/spaces/{space}/{project}/items/{item}/stars/{star}");
+    let begun = gate().begin(call(Credential::Factory, vec![wider], 1), soon(), None);
+    assert!(
+        matches!(begun, Err(Begin::Invalid(_))),
+        "an unchosen write of the adapter's word: {begun:?}"
+    );
+}
+
+/// A file of the port's own bound passes the gate whole, in chunks,
+/// where the same bytes read whole are past the answer's cap: the sink's
+/// bytes are the port's `limit` to bound, not the answer's, and nothing
+/// of the file stands in the gate between the wire and the writer. A
+/// call that is no sink keeps the answer's cap: the same 200 read whole
+/// is too large, never passed on.
+#[test]
+fn a_sink_of_20_mib_passes_in_chunks() {
+    let limits = Limits {
+        answer: 1 << 20,
+        ..Limits::default()
+    };
+    let whole = vec![9u8; 20 << 20];
+    let chunks: Vec<Vec<u8>> = whole.chunks(64 << 10).map(<[u8]>::to_vec).collect();
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.wire_mut().chunks = Some(chunks);
+    g.begin(reads(), soon(), None).unwrap();
+    let mut have = Vec::new();
+    let answer = g
+        .request_sink(
+            get("/assets/{asset}", &[("asset", "7")]),
+            1 << 30,
+            &mut have,
+        )
+        .expect("the sink passes its file in chunks");
+    assert_eq!(answer.status, 200);
+    assert!(
+        answer.body.is_empty(),
+        "the bytes are the caller's, not the gate's"
+    );
+    assert_eq!(have, whole, "the file crossed byte for byte");
+    assert_eq!(
+        g.records()[0].got,
+        whole.len() as u64,
+        "the record counts what passed on"
+    );
+
+    // The very same answer, read whole by a call that is no sink, is
+    // past the answer's cap: what a caller without the bound cannot do
+    // is carry a file the answer's cap would refuse.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.wire_mut().script.push_back(Ok(ok(&whole)));
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(g.request(item_path()), Err(Error::TooLarge));
+}
+
+/// The path of an asset, as a sink asks it.
+fn item_path() -> Outbound {
+    get("/assets/{asset}", &[("asset", "7")])
+}
+
+/// The port's own bound cuts the stream, and what was written stays
+/// written: the caller holds a file cut short, not a whole one and not a
+/// lie of one. A caller without the bound cannot grow past it: the read
+/// ends at the chunk that crosses, and the answer is the gate's too
+/// large for the shim to read as a break.
+#[test]
+fn a_sink_stops_at_its_limit() {
+    let mut g = gate();
+    let chunks = vec![vec![3u8; 60], vec![3u8; 60]];
+    g.wire_mut().chunks = Some(chunks.clone());
+    g.begin(reads(), soon(), None).unwrap();
+    let mut have = Vec::new();
+    assert_eq!(
+        g.request_sink(item_path(), 100, &mut have),
+        Err(Error::TooLarge)
+    );
+    // The tail the checker still holds back, the longest secret minus
+    // one, is not written before the cut: what was checked is written,
+    // the rest of the chunk was not passed on.
+    let held_back = FACTORY.len() - 1;
+    assert_eq!(
+        have,
+        vec![3u8; chunks[0].len() - held_back],
+        "the bytes written before the cut stay written"
+    );
+}
+
+/// A secret that straddles two chunks is found before a byte of it is
+/// passed on: the checker holds back, at the tail of what it was given,
+/// the length of the longest secret minus one, so no byte of a token
+/// leaves the gate until the bytes that follow it have been read with
+/// it. The hit ends the call and says the file is not to be used; a
+/// caller without the check would have passed the token on.
+#[test]
+fn a_secret_across_two_chunks_is_found_before_a_byte_of_it_is_passed_on() {
+    let secret = PERSON.as_bytes();
+    // The token straddles the chunks in two halves, and neither half
+    // alone is a token: the first round passes its filler and holds back
+    // the tail, and the second is read with that tail, where the whole
+    // token appears and the stream ends.
+    let half = secret.len() / 2;
+    let first = secret[..half].to_vec();
+    let mut second = secret[half..].to_vec();
+    second.extend_from_slice(b"---trailing---");
+    let mut g = gate();
+    g.wire_mut().chunks = Some(vec![first, second]);
+    let person_call = call(
+        Credential::Person,
+        vec![read_route(), asset_route("api")],
+        0,
+    );
+    g.begin(person_call, soon(), Some(token(PERSON, 3600)))
+        .unwrap();
+    let mut have = Vec::new();
+    assert_eq!(
+        after_send(g.request_sink(item_path(), 1 << 20, &mut have)),
+        Rule::Secret
+    );
+    // The token occupies the stream from offset 17: not one of its
+    // bytes was passed on, and the token itself appears nowhere.
+    assert!(
+        have.len() <= 17,
+        "a byte past the token's first was passed on: {have:?}",
+    );
+    assert!(
+        !have.windows(secret.len()).any(|w| w == secret),
+        "the token was passed on: {have:?}",
+    );
+    assert_eq!(
+        g.records().last().map(|r| r.decision),
+        Some(Decision::RefusedAfterSend(Rule::Secret)),
+        "the call is refused after the send, as a held-back whole answer is"
+    );
+}
+
+/// A call that is no sink keeps its bounds: the request's bound of the
+/// poll stands on it, while the sink call runs to its own longer time,
+/// both short of the deadline the call carries. And no streaming wire
+/// carries a whole read past the answer's cap.
+#[test]
+fn a_call_that_is_no_sink_keeps_its_bounds() {
+    let far = Instant::now() + Duration::from_secs(3600);
+    let mut g = gate();
+    g.begin(reads(), far, None).unwrap();
+    g.request(item("7")).unwrap();
+    let seen = g.wire().seen[0].deadline;
+    assert!(
+        seen <= Instant::now() + Limits::default().request + Duration::from_secs(1),
+        "a call that is no sink answers by the request's bound: {:?}",
+        seen.elapsed(),
+    );
+
+    let mut g = gate();
+    g.wire_mut().chunks = Some(vec![vec![7u8; 8]]);
+    g.begin(reads(), far, None).unwrap();
+    let mut have = Vec::new();
+    g.request_sink(item_path(), 1 << 20, &mut have).unwrap();
+    let seen = g.wire().seen[0].deadline;
+    let left = seen.saturating_duration_since(Instant::now());
+    assert!(
+        left > Duration::from_secs(590) && left <= SINK_CALL_CAP,
+        "a sink call runs to its own cap, not to the served call's: {left:?}",
+    );
+    assert_eq!(have, vec![7u8; 8]);
+}
+
+// The credential rows (tehas-app/tehas-factory#5179): the gate renders
+// them from the call's values, records them by their template, and lets
+// the row's own class say who signs. The rows here stand as a shipped
+// table would write them: the made row asks for the App's own
+// credential, the exchange row takes the token and its end, and the
+// person read goes under the token that row took.
+
+/// The keys of the credential laws: no factory token, and the App's
+/// assertion where the caller's holder has one to give. `app_asks`
+/// counts the questions the gate put.
+struct CredKeys {
+    app: Option<Token>,
+    app_asks: u32,
+}
+
+impl Keys for CredKeys {
+    fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
+        None
+    }
+    fn secret_in(&self, _bytes: &[u8]) -> bool {
+        false
+    }
+    fn app(&mut self, _by: Instant) -> Option<Token> {
+        self.app_asks += 1;
+        self.app.clone()
+    }
+}
+
+const APP_ASSERTION: &str = "assertion-bytes";
+const CODE: &str = "c0d3-exch4nge-code";
+const EXCHANGE_TOKEN: &str = "exch4nge-tok3n";
+
+fn cred_grant(reach: tehas_ports::Reach) -> Grant {
+    Grant::with_reach(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "POST"],
+            Body::Bounded(4096),
+        )
+        .expect("the origin is exact")],
+        &["X-Api-Version"],
+        &["X-Request-Id"],
+        reach,
+    )
+    .expect("the grant is made")
+}
+
+fn cred_gate(app: Option<&str>) -> Gate<FakeWire, CredKeys> {
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        cred_grant(cred_reach()),
+        Limits::default(),
+        FakeWire::default(),
+        CredKeys {
+            app: app.map(|a| token(a, 3600)),
+            app_asks: 0,
+        },
+    )
+}
+
+/// The reach of the credential laws: the made row, which the App signs
+/// and whose path carries the setup code; the exchange row, which the
+/// host fills with the code and whose answer takes the token and its
+/// end; and the person read, which goes under the taken token.
+fn cred_reach() -> tehas_ports::Reach {
+    use std::collections::BTreeMap;
+    use tehas_ports::reach::{Answer, Member, Shape};
+    let row = |method: &str,
+               path: &str,
+               credential: tehas_ports::Class,
+               vars: Vec<(&str, &str)>,
+               body: Option<Shape>,
+               methods: Vec<&str>,
+               take: Vec<(&str, Vec<&str>)>,
+               show: Option<Vec<&str>>| {
+        tehas_ports::Exact {
+            origin: s("api"),
+            method: s(method),
+            path: s(path),
+            vars: vars
+                .into_iter()
+                .map(|(name, ty)| {
+                    (
+                        name.to_string(),
+                        tehas_ports::Var {
+                            ty: ty.to_string(),
+                            source: tehas_ports::Source::Argument,
+                            after: None,
+                        },
+                    )
+                })
+                .collect(),
+            keys: BTreeMap::new(),
+            body,
+            credential,
+            search: None,
+            methods: methods.into_iter().map(str::to_string).collect(),
+            at: None,
+            answer: (!take.is_empty()).then_some(Answer {
+                take: take
+                    .into_iter()
+                    .map(|(word, path)| {
+                        (
+                            word.to_string(),
+                            path.into_iter()
+                                .map(|m| Member::Word(m.to_string()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                equal: BTreeMap::new(),
+                standings: BTreeMap::new(),
+                show: show.map(|s| s.into_iter().map(str::to_string).collect()),
+            }),
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    };
+    let code_var = Shape::Text("{code}".to_string());
+    let mut made_row = row(
+        "POST",
+        "/apps/{code}/token",
+        tehas_ports::Class::App,
+        vec![("code", "code"), ("repo", "repo")],
+        Some(Shape::Map(
+            [
+                ("repository".to_string(), Shape::Text("{repo}".to_string())),
+                (
+                    "scopes".to_string(),
+                    Shape::Text("{permissions}".to_string()),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )),
+        vec!["credentials.app_made"],
+        vec![
+            ("token", vec!["access_token"]),
+            ("project", vec!["repository"]),
+            ("project-id", vec!["id"]),
+            ("permissions", vec!["permissions"]),
+            ("until", vec!["expires_at"]),
+        ],
+        Some(vec![]),
+    );
+    made_row.app = Some(tehas_ports::AppSpec {
+        assertion: "jwt-rs256".to_string(),
+        levels: vec!["read".to_string(), "write".to_string()],
+        beside: BTreeMap::new(),
+    });
+    made_row.grants = Some(
+        [(
+            "read".to_string(),
+            [("metadata".to_string(), "read".to_string())]
+                .into_iter()
+                .collect(),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    made_row.vars.insert(
+        "repo".to_string(),
+        tehas_ports::Var {
+            ty: "repo".to_string(),
+            source: tehas_ports::Source::Instance,
+            after: None,
+        },
+    );
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: s("api"),
+            path: s("/spaces/{owner}/{name}"),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![
+            made_row,
+            row(
+                "POST",
+                "/login/oauth/access_token",
+                tehas_ports::Class::None,
+                vec![("code", "code")],
+                Some(Shape::Map(
+                    [("code".to_string(), code_var)].into_iter().collect(),
+                )),
+                vec!["credentials.signed_in"],
+                vec![
+                    ("token", vec!["access_token"]),
+                    ("until", vec!["expires_at"]),
+                ],
+                Some(vec![]),
+            ),
+            row(
+                "GET",
+                "/user",
+                tehas_ports::Class::Taken,
+                vec![],
+                None,
+                vec!["credentials.signed_in"],
+                vec![("login", vec!["login"])],
+                None,
+            ),
+        ],
+        chosen: vec![],
+        persisted: None,
+        search: None,
+        authored: None,
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
+fn cred_route(method: &str, path: &str, body: Option<u32>) -> Route {
+    Route {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        vars: if path.contains("{code}") {
+            vec![(s("code"), Var::Adapter(Type::Label))]
+        } else {
+            Vec::new()
+        },
+        query: vec![],
+        body,
+        write: method == "POST",
+        idempotent: method == "GET",
+        persisted: None,
+    }
+}
+
+fn cred_call(routes: Vec<Route>) -> Call {
+    cred_call_under("credentials.signed_in", routes)
+}
+
+/// The call as the host enters it under one method name: the row of
+/// the call is the row that names it, with no fallback to a row of
+/// another method at the same place, so each law enters under the
+/// method its own row carries.
+fn cred_call_under(method: &str, routes: Vec<Route>) -> Call {
+    let writes = routes
+        .iter()
+        .filter(|r| r.write)
+        .count()
+        .try_into()
+        .expect("the writes of a call");
+    // The method of a call has one name against the rows, with the
+    // underscore, as the rows and the design have it.
+    Call {
+        method: s(method),
+        credential: Credential::None,
+        routes,
+        writes,
+    }
+}
+
+fn cred_values() -> tehas_ports::reach::edge::Values {
+    cred_values_under(None)
+}
+
+fn cred_values_under(scope: Option<tehas_ports::Scope>) -> tehas_ports::reach::edge::Values {
+    tehas_ports::reach::edge::Values {
+        project: "acme/widgets".to_string(),
+        scope,
+        code: Some(Secret::new(CODE)),
+        back: None,
+        name: None,
+        client: None,
+    }
+}
+
+/// The calendar text a row proves as a token's end, one hour on.
+fn expires_in_an_hour() -> String {
+    tehas_ports::events::rfc3339::text(At::new(now() + 3600)).expect("the calendar text")
+}
+
+/// The decision of the last request of a credential law's gate.
+fn cred_last<K: tehas_adapter_api::http::wire::Keys>(g: &Gate<FakeWire, K>) -> Decision {
+    g.records().last().expect("a record").decision
+}
+
+#[test]
+fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion() {
+    let mut g = cred_gate(Some(APP_ASSERTION));
+    g.begin(
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.arm_credential(cred_values_under(Some(tehas_ports::Scope::Read)));
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"access_token\":\"m4de-tok3n\",\"repository\":\"acme/widgets\",\"id\":7,\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
+            expires_in_an_hour()
+        )
+        .as_bytes(),
+    )));
+    let mut ask = get("/apps/{code}/token", &[]);
+    ask.method = s("POST");
+    g.request(ask).expect("the row leaves");
+    assert_eq!(
+        g.keys().app_asks,
+        1,
+        "the row's own class asks the holder once"
+    );
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential.as_deref(),
+        Some(APP_ASSERTION),
+        "the row that signs is the request call on an App row, not the call's class"
+    );
+    assert!(
+        seen[0].url.contains(CODE),
+        "the code rides the path as sent: {}",
+        seen[0].url
+    );
+    let record = g.records().last().expect("a record");
+    assert_eq!(
+        record.path, "POST /apps/{code}/token",
+        "the row is recorded by its template, the name it was armed under"
+    );
+    assert!(
+        !record.path.contains(CODE),
+        "the setup code that rode the path lands in no line"
+    );
+    g.end();
+}
+
+#[test]
+fn a_holder_with_no_assertion_sends_no_row_that_signs() {
+    let mut g = cred_gate(None);
+    g.begin(
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.arm_credential(cred_values());
+    let mut ask = get("/apps/{code}/token", &[]);
+    ask.method = s("POST");
+    // The row is found by the call's own method, so the refusal below
+    // is the holder's: a class App row goes only under the holder's
+    // assertion, and this holder has none to give.
+    assert_eq!(
+        g.request(ask),
+        Err(Error::Unavailable(WSent::No)),
+        "the row is held unsent for want of the holder's assertion, not refused at the route"
+    );
+    assert!(g.wire().seen.is_empty(), "nothing left the host");
+    assert_eq!(
+        cred_last(&g),
+        Decision::Held,
+        "a holder with nothing to give holds the row unsent"
+    );
+    g.end();
+}
+
+#[test]
+fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
+    let mut g = cred_gate(None);
+    g.begin(
+        cred_call(vec![
+            cred_route("POST", "/login/oauth/access_token", Some(1024)),
+            cred_route("GET", "/user", None),
+        ]),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.arm_credential(cred_values());
+    let exchange_answer = format!(
+        "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
+        expires_in_an_hour()
+    );
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(exchange_answer.as_bytes())));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.method = s("POST");
+    g.request(exchange).expect("the exchange leaves");
+    assert_eq!(
+        g.wire().seen[0].body.as_deref().expect("the filled body"),
+        format!("{{\"code\":\"{CODE}\"}}").as_bytes(),
+        "the code of the call fills the row's body, the component never holds it"
+    );
+    let taken = g.credential_taken().expect("the call took");
+    assert_eq!(
+        taken
+            .secret(tehas_adapter_api::credential::row::TOKEN)
+            .map(|s| s.expose()),
+        Some(EXCHANGE_TOKEN),
+        "the row took its token as a secret"
+    );
+    assert_eq!(
+        tehas_adapter_api::credential::row::until(taken),
+        Some(At::new(now() + 3600)),
+        "the row proved its end as the calendar text, the reader reads the seconds back"
+    );
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"tehas-person","id":77}"#)));
+    g.request(get("/user", &[]))
+        .expect("the person read leaves");
+    assert_eq!(
+        g.wire().seen[1].credential.as_deref(),
+        Some(EXCHANGE_TOKEN),
+        "the row of class taken goes under the token its call took, with the end the row proved read back from its calendar text"
+    );
+    g.end();
+}
+
+#[test]
+fn a_taken_row_before_the_row_that_takes_is_held_unsent() {
+    let mut g = cred_gate(None);
+    g.begin(
+        cred_call(vec![
+            cred_route("POST", "/login/oauth/access_token", Some(1024)),
+            cred_route("GET", "/user", None),
+        ]),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.arm_credential(cred_values());
+    assert!(
+        g.request(get("/user", &[])).is_err(),
+        "a row that goes under a token nothing took cannot go"
+    );
+    assert!(g.wire().seen.is_empty(), "nothing left unsent");
+    assert_eq!(cred_last(&g), Decision::Held);
+    g.end();
+}
+
+#[test]
+fn an_answer_that_proves_nothing_leaves_the_whole_call_unread() {
+    for body in [
+        // A token with a space in it is no token.
+        format!(
+            "{{\"access_token\":\"no token at all\",\"expires_at\":\"{}\"}}",
+            expires_in_an_hour()
+        ),
+        // An end past the day ahead is no end.
+        format!(
+            "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
+            tehas_ports::events::rfc3339::text(At::new(now() + 90_000)).expect("text")
+        ),
+    ] {
+        let mut g = cred_gate(None);
+        g.begin(
+            cred_call(vec![cred_route(
+                "POST",
+                "/login/oauth/access_token",
+                Some(1024),
+            )]),
+            soon(),
+            None,
+        )
+        .expect("the call begins");
+        g.arm_credential(cred_values());
+        g.wire_mut().script.push_back(Ok(ok(body.as_bytes())));
+        let mut exchange = get("/login/oauth/access_token", &[]);
+        exchange.method = s("POST");
+        assert!(
+            matches!(
+                g.request(exchange),
+                Err(Error::RefusedAfterSend(Rule::Body))
+            ),
+            "the row refuses the whole answer: {body}"
+        );
+        assert!(
+            g.credential_unread(),
+            "an answer that proved nothing is read as one the host cannot read whole, never as empty"
+        );
+    }
 }

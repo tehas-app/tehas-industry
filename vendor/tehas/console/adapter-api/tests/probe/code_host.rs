@@ -9,8 +9,8 @@ use tehas_adapter_api::bindings::tehas::adapter::http::Outbound;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    At, Branch, ChangeNo, ChangeToken, CodeHost, CommitId, Cursor, FileName, Login, RepoPath,
-    Review, TagName, Verdict,
+    At, Branch, ChangeNo, CodeHost, CommitId, Cursor, FileName, Login, RepoPath, Review, TagName,
+    Verdict,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
@@ -122,14 +122,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let name = arg(Branch::new(name).map_err(|_| from::MALFORMED))?;
             let answer = code_host(&mut s, &h)?.branch(&name);
             Ok(got(answer, |c| c.map(|c| c.as_str().to_string())))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host.compare",
-        |mut s: Ctx<'_>, (h, base, head): (H, String, String)| {
-            let (base, head) = (commit(base)?, commit(head)?);
-            let answer = code_host(&mut s, &h)?.compare(&base, &head);
-            Ok(got(answer, |c| to::compared(&c)))
         },
     )?;
     i.func_wrap(
@@ -325,14 +317,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 req
             });
             Ok(got(answer, |req| req))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host.changed",
-        |mut s: Ctx<'_>, (h, since): (H, Option<String>)| {
-            let since = since.map(ChangeToken::new);
-            let answer = code_host(&mut s, &h)?.changed(since.as_ref());
-            Ok(got(answer, |(c, t)| (c, t.as_str().to_string())))
         },
     )?;
     i.func_wrap(

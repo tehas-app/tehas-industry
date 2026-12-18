@@ -42,6 +42,7 @@
             "wallMs": {"type": "integer", "minimum": 0},
             "cpuMs": {"type": "integer", "minimum": 0},
             "gh": {"type": "integer", "minimum": 0},
+            "adapter": {"type": "integer", "minimum": 0},
             "writes": {"type": ["integer", "null"], "minimum": 0},
             "starts": {"type": ["integer", "null"], "minimum": 0},
             "kinds": {

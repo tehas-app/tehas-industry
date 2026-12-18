@@ -1,12 +1,13 @@
 //! The lender of the upstream path (plugin spec 10.4, tehas-factory
 //! #4421 G1). With `TEHAS_ADAPTER_UPSTREAM` naming an https upstream,
-//! every port call of the socket carries that socket's permission bound
+//! every port call of the socket carries that socket's scope, one word,
 //! and the addresses the factory resolved for the upstream's name, and
 //! lends no token: on that path no token is minted and none crosses the
 //! socket, and a call the host cannot address is held, never sent. The
-//! mint's narrowing and this bound read one table: `Caller::permissions`
-//! lives here, beside the stamp, because the MCP server and the plugin
-//! gate may take this crate and may not take the mint's own (ops).
+//! mint's narrowing and the host's bound header read one table:
+//! [`permissions`] lives here, beside the stamp, because the MCP server
+//! and the plugin gate may take this crate and may not take the mint's
+//! own (ops).
 //! The resolver is the factory's own: it is asked per call, never
 //! cached, and its answer is kept to the host's reader's caps before it
 //! leaves ([`crate::serve`]'s own rules), so an answer past them caps
@@ -27,39 +28,10 @@ use crate::site::Lender;
 use crate::sockets::Socket;
 use crate::words::unservable;
 
-/// Who asks: the narrowing a token is minted with, and the permission
-/// bound the caller's socket stamps on every port call (#3338, 10.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// The dispatcher, the cycle supervisor and the console: the host's own
-    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
-    /// permissions (`setup::manifest`), written and read.
-    Writer,
-    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
-    /// with what a cycle writes. It reads issues and never writes them or
-    /// their labels. On a read-only instance it writes nothing: the
-    /// container's gh and git configuration stop the writes a cycle means to
-    /// make, and the token stops any other request made with it.
-    Cycle,
-    /// The plugin gate's access questions, identity and access only (spec
-    /// 10.5): whether the repository is public and a collaborator's
-    /// permission, which GitHub answers under Metadata read.
-    Access,
-    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
-    /// contents read and nothing written.
-    Release,
-    /// The adapter's reads: the plugin gate's direct-path mint, and the
-    /// read bound the MCP socket and the plugin gate socket stamp on
-    /// every port call on the upstream path (spec 10.4): TEHAS_REPO's
-    /// contents, issues and pull requests read, nothing written. On the
-    /// upstream path the stamping caller lends no token and asks no
-    /// mint, whatever the socket: no caller on that path gets a token
-    /// from this table.
-    AdapterRead,
-}
-
 /// The host's own token's permissions, and so the app's: its manifest asks
-/// for these (`setup::manifest`), and the token for no more.
+/// for these (`setup::manifest`), and the token for no more. The writer's
+/// scope, and the bound its socket's calls carry: TEHAS_REPO with the app
+/// manifest's permissions, written and read.
 const WRITER: &[(&str, &str)] = &[
     ("contents", "write"),
     ("issues", "write"),
@@ -69,66 +41,62 @@ const WRITER: &[(&str, &str)] = &[
     ("checks", "read"),
     ("statuses", "read"),
 ];
+/// A cycle's container, a planning turn's and a dev session's scope:
+/// TEHAS_REPO with what a cycle writes. It reads issues and never writes
+/// them or their labels.
 const CYCLE: &[(&str, &str)] = &[
     ("contents", "write"),
     ("pull_requests", "write"),
     ("issues", "read"),
 ];
+/// The cycle's scope on a read-only instance: it writes nothing. The
+/// container's gh and git configuration stop the writes a cycle means to
+/// make, and the token stops any other request made with it.
 const CYCLE_READ_ONLY: &[(&str, &str)] = &[
     ("contents", "read"),
     ("pull_requests", "read"),
     ("issues", "read"),
 ];
-const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
-const RELEASE: &[(&str, &str)] = &[("contents", "read")];
+/// The reader's scope, the one the MCP socket and the plugin gate socket
+/// stamp on every port call on the upstream path (spec 10.4): TEHAS_REPO's
+/// contents, issues and pull requests read, nothing written.
 const ADAPTER_READ: &[(&str, &str)] = &[
     ("contents", "read"),
     ("issues", "read"),
     ("pull_requests", "read"),
 ];
+/// The files scope: contents read alone, and nothing written.
+const FILE_READS: &[(&str, &str)] = &[("contents", "read")];
 
-impl Caller {
-    /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows. The mint port takes this one choice
-    /// from the frame: the host's peer check takes any process of the
-    /// instance's login user, as on the direct path where that same
-    /// user reads the App key: the instance group is admitted by the
-    /// socket directory, not by that check. Any process of that user
-    /// can pick either of the cycle's two tables through the frame,
-    /// never a permission wider than the writable one.
-    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Caller::Writer => WRITER,
-            Caller::Cycle if read_only => CYCLE_READ_ONLY,
-            Caller::Cycle => CYCLE,
-            Caller::Access => ACCESS,
-            Caller::Release => RELEASE,
-            Caller::AdapterRead => ADAPTER_READ,
-        }
+/// The permissions `scope` answers with, the one table the mint's
+/// narrowing and the host's bound header read. `read_only` is the
+/// instance's setting, which only the cycle's token follows: the host's
+/// peer check takes any process of the instance's login user, as on the
+/// direct path where that same user reads the App key: the instance group
+/// is admitted by the socket directory, not by that check. Any process of
+/// that user can pick either of the cycle's two tables through the frame,
+/// never a permission wider than the writable one. A scope with no table
+/// answers nothing: a request that names one is held before a socket
+/// opens.
+pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str, &'static str)] {
+    match scope {
+        p::Scope::Full => WRITER,
+        p::Scope::Cycle if read_only => CYCLE_READ_ONLY,
+        p::Scope::Cycle => CYCLE,
+        p::Scope::Read => ADAPTER_READ,
+        p::Scope::Files => FILE_READS,
+        _ => &[],
     }
 }
 
-/// The caller whose bound the socket's port calls carry: writes for the
-/// three writer sockets, reads for the two that serve none (10.5). The
-/// table is the mint's own: a socket can never stamp more than its
-/// caller may be minted.
-fn caller_of(socket: Socket) -> Caller {
+/// The scope the socket's port calls carry: full for the three writer
+/// sockets, read for the two that serve none (10.5). A socket can never
+/// stamp a scope its calls may not be answered with.
+fn caller_of(socket: Socket) -> p::Scope {
     match socket {
-        Socket::Dispatch | Socket::Cycle | Socket::Console => Caller::Writer,
-        Socket::Mcp | Socket::PluginGate => Caller::AdapterRead,
+        Socket::Dispatch | Socket::Cycle | Socket::Console => p::Scope::Full,
+        Socket::Mcp | Socket::PluginGate => p::Scope::Read,
     }
-}
-
-/// The bound `socket` stamps: its caller's permissions, as the pairs the
-/// host reads them in. The bound never follows the instance's read-only
-/// setting: the stamping callers are the writers and the readers, whose
-/// tables it does not touch.
-fn bound(socket: Socket) -> Vec<(String, String)> {
-    caller_of(socket)
-        .permissions(false)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
 }
 
 /// The setting naming the upstream, as the host's own client reads it.
@@ -174,7 +142,7 @@ type Resolve = Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
 
 /// The lender of the upstream path: it lends no token (10.4: the
 /// upstream mints what it mints, and until that port lands, nothing),
-/// stamps the socket's bound, and gives the upstream's resolved
+/// stamps the socket's scope, and gives the upstream's resolved
 /// addresses under the name the host's client dials them by. Its
 /// `Debug` names the socket and the host: there is no token to name.
 pub struct Stamped {
@@ -346,8 +314,8 @@ impl Lender for Stamped {
         None
     }
 
-    fn bound(&self) -> Option<Vec<(String, String)>> {
-        Some(bound(self.socket))
+    fn scope(&self) -> Option<p::Scope> {
+        Some(caller_of(self.socket))
     }
 
     fn resolved(&self, within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {

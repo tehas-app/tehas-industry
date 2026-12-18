@@ -121,6 +121,8 @@ struct Asked {
     history: usize,
     /// How many `notes` reads.
     notes: usize,
+    /// The target of each `list` read that named one.
+    list_targets: Vec<Option<TargetId>>,
 }
 
 /// A tickets handle over a few tickets. A ticket in `unread` reads as
@@ -203,6 +205,18 @@ impl Tickets for StubTickets {
                 sent: Sent::No,
             });
         }
+        self.asked
+            .lock()
+            .unwrap()
+            .list_targets
+            .push(filter.target.clone());
+        if filter.target.is_some() && filter.open.is_none() {
+            // `Join`'s target work: the list of the target. The stub holds
+            // one target, so every ticket is a member of it.
+            return Ok(Whole::new(
+                self.tickets.iter().map(|t| t.digest.clone()).collect(),
+            ));
+        }
         if filter.open != Some(true) {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
@@ -212,9 +226,6 @@ impl Tickets for StubTickets {
         Ok(Whole::new(listed))
     }
     fn recent(&mut self, _: &Filter, _: NonZeroU32) -> Got<Took<TicketDigest>> {
-        unreachable!()
-    }
-    fn recently_closed(&mut self, _: NonZeroU32) -> Got<Took<ClosedTicket>> {
         unreachable!()
     }
     fn count(&mut self, _: &Filter) -> Got<u64> {
@@ -338,14 +349,6 @@ impl Tickets for StubTickets {
     fn targets(&mut self, _: Bound) -> Got<Whole<Target>> {
         Err(unsupported())
     }
-    fn members(&mut self, _: &TargetId, _: Bound) -> Got<Whole<TicketDigest>> {
-        Ok(Whole::new(
-            self.tickets.iter().map(|t| t.digest.clone()).collect(),
-        ))
-    }
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        Err(unsupported())
-    }
     fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<TicketDelta> {
         Err(unsupported())
     }
@@ -398,9 +401,6 @@ impl Blueprints for StubBlueprints {
     fn body_edits(&mut self, _: BlueprintNo, _: Bound) -> Got<Whole<Edit>> {
         Err(unsupported())
     }
-    fn comment_edits(&mut self, _: &CommentId, _: Bound) -> Got<Whole<Edit>> {
-        Err(unsupported())
-    }
     fn search(
         &mut self,
         _: &str,
@@ -417,9 +417,6 @@ impl Blueprints for StubBlueprints {
         Vec::new()
     }
     fn fetch(&mut self, _: &AttachmentId, _: u64, _: &mut dyn std::io::Write) -> Did {
-        Err(unsupported())
-    }
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         Err(unsupported())
     }
     fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<BlueprintDelta> {
@@ -459,9 +456,6 @@ impl CodeHost for StubCodeHost {
         Err(unsupported())
     }
     fn branch(&mut self, _: &Branch) -> Got<Option<CommitId>> {
-        Err(unsupported())
-    }
-    fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
         Err(unsupported())
     }
     fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
@@ -548,9 +542,6 @@ impl CodeHost for StubCodeHost {
         Err(unsupported())
     }
     fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
-        Err(unsupported())
-    }
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         Err(unsupported())
     }
     fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {
@@ -1000,6 +991,22 @@ fn closed_and_target_work_answer_per_item() {
     assert_eq!(target.items().len(), 5);
     assert!(target.items()[2].1.is_err());
     assert!(target.items()[0].1.is_ok());
+}
+
+#[test]
+fn a_split_setups_target_work_is_the_list_of_its_target() {
+    let (t, b, c, l) = handles();
+    let asked = t.asked.clone();
+    let mut board = join_of(t, b, c, l);
+    let target = TargetId::new("t");
+    let work = board.target_work(&ask(), &target, bound()).unwrap();
+    let keys: Vec<TicketKey> = work.items().iter().map(|(k, _)| k.clone()).collect();
+    assert_eq!(keys.len(), 5, "the members of the target");
+    assert_eq!(
+        asked.lock().unwrap().list_targets.as_slice(),
+        [Some(target)],
+        "target work asked the list of its target, once"
+    );
 }
 
 #[test]

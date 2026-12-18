@@ -238,10 +238,6 @@ opaque!(
     Revision
 );
 opaque!(
-    /// Equal tokens mean nothing changed.
-    ChangeToken
-);
-opaque!(
     /// Where a delta read stopped.
     Cursor
 );

@@ -6,18 +6,47 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::Instant;
 
-use tehas_ports::{Sent, Token};
+use tehas_ports::{Scope, Sent, Token};
 
 /// What core sent with the port call in flight beside its token (spec
-/// 5.2, 5.4 and 10.4): the call's request id, the calling socket's
-/// permission bound as pairs of permission and level, and the addresses
-/// core resolved, by name. The gate puts it on each request of the call.
-/// The default is that nothing came.
+/// 5.2, 5.4 and 10.4): the call's request id, the calling socket's scope,
+/// one word, and the addresses core resolved, by name. The gate puts it
+/// on each request of the call. The default is that nothing came.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stamp {
     pub request: Option<[u8; 16]>,
-    pub bound: Option<Vec<(String, String)>>,
+    pub scope: Option<Scope>,
     pub resolved: Vec<(String, Vec<IpAddr>)>,
+}
+
+/// The scope as the frame words it, or None for a scope no frame carries:
+/// [`scope_of`] reads these words back, and nothing else names a scope.
+pub fn scope_word(scope: Scope) -> Option<&'static str> {
+    Some(match scope {
+        Scope::Full => "full",
+        Scope::Cycle => "cycle",
+        Scope::CycleMerge => "cycle-merge",
+        Scope::Session => "session",
+        Scope::Read => "read",
+        Scope::Files => "files",
+        Scope::Agent => "agent",
+        // Unknown and any scope added later travel on no frame.
+        _ => return None,
+    })
+}
+
+/// The scope a frame's word names, or None for a word that names none.
+pub fn scope_of(word: &str) -> Option<Scope> {
+    Some(match word {
+        "full" => Scope::Full,
+        "cycle" => Scope::Cycle,
+        "cycle-merge" => Scope::CycleMerge,
+        "session" => Scope::Session,
+        "read" => Scope::Read,
+        "files" => Scope::Files,
+        "agent" => Scope::Agent,
+        _ => return None,
+    })
 }
 
 /// Whether `name` is a host name as the upstream path takes one: the
@@ -178,10 +207,64 @@ pub trait Keys {
     /// Whether `bytes` hold a secret the host keeps, the factory's
     /// tokens the keys gave among them.
     fn secret_in(&self, bytes: &[u8]) -> bool;
+    /// The length of the longest secret `secret_in` answers true for, so
+    /// a stream checker knows how many bytes to hold back at its tail:
+    /// a secret of this length may begin that far before it is read.
+    /// Zero when the keys keep none.
+    fn longest_secret(&self) -> usize {
+        0
+    }
     /// What core sent with the port call in flight beside its token.
     fn stamp(&self) -> Stamp {
         Stamp::default()
     }
     /// The call in flight failed on the upstream path for `cause`.
     fn failed(&mut self, _cause: Cause) {}
+    /// The App's assertion, signed now by the caller's holder and asked
+    /// over its own connection, for a row of the credential ports that
+    /// signs with it: None where the keys' caller has no holder or
+    /// refuses. Asked once a call, inside a credential call alone, on
+    /// the keys' own connection (tehas-app/tehas-factory#5179).
+    fn app(&mut self, _by: Instant) -> Option<Token> {
+        None
+    }
+    /// The App's client, from the caller's holder, for the exchange
+    /// row alone: None where the caller has no holder or refuses. Once
+    /// a call, as the assertion is.
+    fn client(&mut self, _by: Instant) -> Option<tehas_ports::Client> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scope_of, scope_word};
+    use tehas_ports::Scope;
+
+    /// Each word names one scope and reads back as the very scope it
+    /// names; a word outside the table, and a scope of no word, answer
+    /// nothing.
+    #[test]
+    fn a_scope_word_reads_back_as_its_scope() {
+        for scope in [
+            Scope::Full,
+            Scope::Cycle,
+            Scope::CycleMerge,
+            Scope::Session,
+            Scope::Read,
+            Scope::Files,
+            Scope::Agent,
+        ] {
+            let word = scope_word(scope).expect("a word");
+            assert_eq!(scope_of(word), Some(scope), "{word}");
+            assert!(
+                word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+                "{word} travels as it reads"
+            );
+        }
+        assert_eq!(scope_word(Scope::Unknown), None, "no word for Unknown");
+        for word in ["", "nope", "READ", "read write"] {
+            assert_eq!(scope_of(word), None, "{word:?} names no scope");
+        }
+    }
 }

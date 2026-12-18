@@ -1,1 +1,893 @@
-{"api":1,"entries":[{"plugin":"github","list_serial":1,"entry":{"repo":"tehas-app/tehas-plugin-github","commit":"4110e045f0c9f5b98e68c14f2418a893f6be083d","version":"1.0.0","dist_sha256":"4d5525497ec85dd1e9efa0a43315e44244c68aec3396d0f13cbc875093371ed2","manifest_sha256":"2b503863917caa2c4a84ff10e294d30dadc6ec2c9f130cb0da94515df515ae62","routes_sha256":"cc147782bc01dcc963123e3d45ee919d71071fc79800bdc3750515901f5f10ad","vendor":{},"wasm":{"dist/wasm/adapter.wasm":{"sha256":"1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74","rebuilt":true}},"origins":[{"id":"api","host":"api.github.com","credential":true},{"id":"web","host":"github.com","credential":false},{"id":"assets","host":"release-assets.githubusercontent.com","credential":false},{"id":"objects","host":"objects.githubusercontent.com","credential":false}],"grants":["http"],"policy":"tehas:adapter@2.0.0","tests":"passed","blessed":true,"state":"vetted","at":"2026-12-15T17:16:25Z","by":"tehas-app/tehas-factory release","refusal":null}}]}
+{
+  "api": 1,
+  "entries": [
+    {
+      "plugin": "github",
+      "list_serial": 1,
+      "expires": null,
+      "entry": {
+        "repo": "tehas-app/tehas-plugin-github",
+        "commit": "bdf5a6703d95348c43bec9fbd51fc0bb15750dd1",
+        "version": "2.0.0-alpha.10",
+        "dist_sha256": "7fe99ed4f4b605a1678214680261fa42271e50644246dbee06aa90169d1c91fe",
+        "manifest_sha256": "d0a7eb90caae8537671ad857a4d7c511a74d08d8ceda07a00fb7333282a2dcad",
+        "routes_sha256": "339be1c7cc41e3408f4ac66e408a1cac6e2fc129a9cb1686eee19e7a116f6033",
+        "vendor": {},
+        "wasm": {
+          "dist/wasm/adapter.wasm": {
+            "sha256": "d84bd9b6daa67f96f08eb2a23a16c2cf80d7664acdb835d2d40388af9309e25d",
+            "rebuilt": true
+          }
+        },
+        "origins": [
+          {
+            "id": "api",
+            "host": "api.github.com",
+            "credential": true
+          },
+          {
+            "id": "assets",
+            "host": "release-assets.githubusercontent.com",
+            "credential": false
+          },
+          {
+            "id": "objects",
+            "host": "objects.githubusercontent.com",
+            "credential": false
+          },
+          {
+            "id": "web",
+            "host": "github.com",
+            "credential": false
+          }
+        ],
+        "label": "GitHub",
+        "operations": {
+          "BoardClosed": "8eac5a9af0ba743c185a4a4c5f756ab9b66444dafc16cc6b90d6a17a46c6292b",
+          "BoardClosedClosers": "bf405de84d9b332eac1990f2a65464a0b9fcafa1b6d8aa4e9fe4cea3ba6d704e",
+          "BoardMoreFiles": "f004ad4777d8ca8acaad8d19c7a6a4c87b61a3f4579f5a911d8b25a74d09dc36",
+          "BoardOnePull": "5e4928a224de3f23cb2a63100704b7dec71869725beafc34234dd2bf22b8ed4b",
+          "BoardOnePullClosers": "61fcd161d2f4608fe1035ded41093ad2bca14812ec70565ab1a6c98750a4144c",
+          "BoardPulls": "b4af008b0c7ae776302702d6fe2a377a0797e8da962ffa370967863f562ae811",
+          "BoardPullsFiles": "c4440fc4358cf0bdcbc0d03eadd5fc77a659b063811d5eae65d96eb3650e77b8",
+          "BoardTarget": "a77b42be5e9bcfe6e62fbca1912e2c703ca240f361bab1e0577eb872b2205628",
+          "BoardTargetClosers": "6de878ee8a7e93f4797687dced68d8def6f13b6e8b1b9bec50c4b2f672ba1715",
+          "BodiesHistory": "99383047f3c091bc3c554dd0696c9d86e0d180a35b5a4d275e2ec8468d82c1ec",
+          "BodyEdit": "9f5d3234aeb49890d13c47b71c4ffa4dab17e8797aa1d9c124ffcb1ec4c3a9e4",
+          "Branch": "76817f0fa7a8fb95096788db752c2965f2a5dfdeb7f0dfc264851be999c837ba",
+          "BranchChecks": "5537dff4f1e91728dc217c62260ee32eebd9eacb11adfd6898d81b1ac7ed1897",
+          "ChangeEdits": "9ea2a7f94f2e933c52af3870b72ba4275352d3510a6b9ff47144186a4e61a56f",
+          "ChangeRepository": "5183c850b28e959efeb0cb5d3300f7a467e17c2d75aa69c8eab757a077371139",
+          "ClosedMarked": "0b251647613dd4c9a51ea282d50a07abc156e564ebc4d42bc7e1c404b6428a6d",
+          "ClosedSince": "b371bf5e27e0863fcc14474b5a660fa5506b9b2c6331d6adacbcedaaf14df659",
+          "DeltaIssues": "afa16225d8a91b232468e86b83e1ce0d1928679c14ef9d8d3cb8c642815be565",
+          "DeltaPullsOldest": "bce2c97b7466aca7cb9a10600131c25b241bb4977f590817a0168e9e332f433a",
+          "ForgeIssueTypes": "cc3504c80a39cf5a6fff0707de089ed0dc509e7cb82ced82e3bffe1d1eafcdf3",
+          "ForgeTypeEvents": "0ad9d17913e5b40341cfde78d3707391b52b5e254a8edf56d8bb4faaa3330cfd",
+          "IssueBlockers": "a1b51ee96a871f2fd8628c55ed1e76c1addfe37540471cbc1c5b4011b99205de",
+          "IssueCommentEdits": "1f8340d84e6ffcb959bce3bf17322288a2d65a4590227cba5a1a08e508fa0f4c",
+          "IssueEvents": "b1bbc42b61b3e03031dc8cb965649ac21ce5f93e5b783ac735cc4b67ebfda03a",
+          "IssueEventsLast": "5c91096aec7caa7205aacfee04db1c965c5ab0f8a2fb04ac7a34b7f21af30829",
+          "IssueFirst": "f95214fa6492513c646e49cdee1fec3bc3d7c4e50e1a9db62a124689d59d7e15",
+          "IssueFirstLast": "d6d14b07d071592e15b65d447113f2ba4aad588b899a3674784b73a44c14c337",
+          "IssueFirstWhole": "f349ed81275888dfcb588d27cb83c19908d2154ba17ff55c373ed1482471e4b6",
+          "IssueList": "1433eb6050497298a54b0efbdc374d5ed621f7f34159b2c7be56a60bd4da2560",
+          "IssueMentions": "7290ba211a638ff5c8914e945b62ac3c7fc7478a908eb235e125486a4ad60ded",
+          "IssueParents": "f19b47ccc7684913a603457090019354d9464b6a4a26147b3c635e860f16b27b",
+          "IssueParts": "e462754b08dfe94f79ba7be4e2ace2f1689802b02422644c72e5a098a1a9d597",
+          "IssueTypes": "59a623a45133e072faf3df14677f8333b31d61fcac79c831f8533e471bb1002f",
+          "IssuesWithClosers": "69b9232ab1c42476fdddd1e3a8e25d01e771889e90348ddf53dfbbae303b9421",
+          "Items": "8f222cf32d678444eb5d8aa38f8f3412a7b63d1969a65e8c1a8c7410b2ce0635",
+          "ItemsWithState": "762296b4b6838a6bba6e12948f0fdb61b0d091f778e7d023bd28826b726d9525",
+          "Label": "f9b916451b9f7639d4ded1c9eb5ceca94350937ee4aa86ac9336c0f35dfbc763",
+          "LabelsHeld": "f7bb9cbde50b5f03810e421ee4a5a7a6fb464e9696df00e723098e712e9b633a",
+          "LabelsWithIds": "51178cab1f193c8da559e2a593cb6525f506e1d2303f01b2c8c689d0701c978e",
+          "OneTag": "72d5a1bc8deeb4d45c7cab525a6917c9a905672495ba0b8a5ccf5bac58643afa",
+          "OpenWork": "3f62185957c85dfb305ffd2ff0d872ee3ec9a391b3259b33c749aa4408b953c8",
+          "OpenWorkChanges": "fcab5b8ce0ab9849e8df45829401c1e183e5abdcb644dfa2512ac64d1a51757a",
+          "OpenWorkEvents": "41438530e1ae00107f43c9eec8dc905f536be90e2cdb3af31e26cda8cce36135",
+          "OpenWorkEventsChanges": "2e5dd163c7117914eff08737f3fd6c61291a826fd9dc29f4323dc498a1415e7e",
+          "PullEvents": "791d289593ccda232e31748729edae39eb0483ee453deb569d9f96e1692549e5",
+          "PullEventsLast": "bcde55decc2a1cf4bad0f687b24b03255c9c2a521110902899c373ac6ab11499",
+          "PullsByNumber": "c7a7ca13150f37602fd5eae929b7dcaa534390f34b19bcafacb93641bcbc3cf4",
+          "PullsByNumberBodies": "7db8deb2a8ffb24cf92b55ddcb5bdf008c3d516ac81c5f0198889316aa319772",
+          "PullsByNumberViewer": "83736f0d40c08c5c2164c3340d51924fd3a0a078e5c81c93d4485cea4c270290",
+          "PullsByNumberViewerBodies": "f7959111d76f7f9a8d3c5fe2cbe62fd53e49a652f70d702b820d1f75dfb36928",
+          "PullsList": "9acee8c0ee3148aa0d5acb04b82d77f2d213688bb6a526bb5ca4dd668c4a9d77",
+          "PullsListBodies": "de498ea7fa5f2ddda2e9a70914be8461538a7cd01a3cdd46f07d9daba00281df",
+          "PullsListViewer": "d61461d7905d338b36f24278772818b9b804ba6be850bb93b82e7dce99ac9501",
+          "PullsListViewerBodies": "4e509c7f17ba81417fb71e66270d5d96907882138cec9f4a7230e4730b179ffb",
+          "Repository": "ff0ab818e2afe17c9cbeb7365464706c0c7d884e45e35c6d70bb87b4ff8703ca",
+          "SearchCount": "f2a464c7088d7516deb7ac201a0817b8d10b01d6bbb622869a738134857689a1",
+          "SearchIssues": "4e8ef4c1b1e27ba03e66aa99c2dafe85cd16eda94ef36bb60d434ddaaaefd582",
+          "SearchIssuesPage": "0d1719e3021099168ad740ad80b351edd2f42953175f40b171e9aa1992ebf45e",
+          "Tags": "057072724670f2f05e1c1d1dbf40ee49a75f7840ce07f7d1140019704f04514d",
+          "TagsByTime": "f9c19012183bd42136c704dd8270fdf5cd3ffb6f2426cf7c78c22b7f121ccb87",
+          "Viewer": "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8"
+        },
+        "reach": {
+          "roots": [
+            {
+              "origin": "api",
+              "path": "/repos/{owner}/{repo}",
+              "barred": [
+                "repos",
+                "networks"
+              ]
+            }
+          ],
+          "locators": [
+            "nameWithOwner"
+          ],
+          "exact": [
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/user/{id}",
+              "vars": {
+                "id": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "identity.assignable",
+                "ticket-writes.assign"
+              ]
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/user/{id}",
+              "vars": {
+                "id": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "identity.standing"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "id"
+                  ],
+                  "account-login": [
+                    "login"
+                  ]
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/users/{who}",
+              "vars": {
+                "who": {
+                  "ty": "login",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "factory",
+              "methods": [
+                "identity.account_by_login"
+              ]
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/repos/{owner}/{name}/installation",
+              "vars": {
+                "name": {
+                  "ty": "word",
+                  "source": "instance"
+                },
+                "owner": {
+                  "ty": "word",
+                  "source": "instance"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "app",
+              "methods": [
+                "credentials.mint",
+                "credentials.app"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "account",
+                    "id"
+                  ],
+                  "account-login": [
+                    "account",
+                    "login"
+                  ],
+                  "grant": [
+                    "id"
+                  ],
+                  "granted": [
+                    "permissions"
+                  ]
+                },
+                "equal": {
+                  "repository_selection": "selected"
+                }
+              },
+              "app": {
+                "assertion": "jwt-rs256",
+                "levels": [
+                  "read",
+                  "write",
+                  "admin"
+                ],
+                "beside": {
+                  "metadata": "read"
+                }
+              },
+              "grants": {
+                "agent": {
+                  "contents": "read",
+                  "issues": "write",
+                  "pull_requests": "write"
+                },
+                "files": {
+                  "contents": "read"
+                },
+                "full": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "write",
+                  "metadata": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
+                },
+                "read": {
+                  "contents": "read",
+                  "issues": "read",
+                  "pull_requests": "read"
+                },
+                "session": {
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write"
+                }
+              },
+              "needs": {
+                "contents": "write",
+                "issues": "write",
+                "pull_requests": "write"
+              },
+              "pages": {
+                "sign-in": {
+                  "origin": "github.com",
+                  "path": "/login/oauth/authorize",
+                  "query": {
+                    "allow_signup": "false",
+                    "client_id": "{client-id}",
+                    "redirect_uri": "{back}",
+                    "state": "{state}"
+                  }
+                },
+                "new-app": {
+                  "origin": "github.com",
+                  "path": "/settings/apps/new"
+                },
+                "new-app-group": {
+                  "origin": "github.com",
+                  "path": "/organizations/{owner}/settings/apps/new"
+                },
+                "install": {
+                  "origin": "github.com",
+                  "path": "/apps/{login}/installations/new"
+                },
+                "app": {
+                  "origin": "github.com",
+                  "path": "/settings/apps/{login}"
+                },
+                "app-group": {
+                  "origin": "github.com",
+                  "path": "/organizations/{owner}/settings/apps/{login}"
+                },
+                "home": {
+                  "origin": "github.com",
+                  "path": "/"
+                }
+              },
+              "form": {
+                "field": "config",
+                "state": "state",
+                "body": {
+                  "default_permissions": "{scope}",
+                  "name": "tehas"
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "POST",
+              "path": "/app/installations/{grant}/access_tokens",
+              "vars": {
+                "grant": {
+                  "ty": "number",
+                  "source": "taken"
+                },
+                "name": {
+                  "ty": "text(100)",
+                  "source": "instance"
+                }
+              },
+              "keys": {},
+              "body": {
+                "permissions": "{scope}",
+                "repository": "{name}"
+              },
+              "credential": "app",
+              "methods": [
+                "credentials.mint"
+              ],
+              "answer": {
+                "take": {
+                  "permissions": [
+                    "permissions"
+                  ],
+                  "project": [
+                    "repository",
+                    "full_name"
+                  ],
+                  "project-id": [
+                    "repository",
+                    "id"
+                  ],
+                  "token": [
+                    "token"
+                  ],
+                  "until": [
+                    "expires_at"
+                  ]
+                },
+                "equal": {
+                  "repository_selection": "selected"
+                },
+                "show": [
+                  "expires_at"
+                ]
+              },
+              "app": {
+                "assertion": "jwt-rs256",
+                "levels": [
+                  "read",
+                  "write",
+                  "admin"
+                ],
+                "beside": {
+                  "metadata": "read"
+                }
+              },
+              "grants": {
+                "agent": {
+                  "contents": "read",
+                  "issues": "write",
+                  "pull_requests": "write"
+                },
+                "files": {
+                  "contents": "read"
+                },
+                "full": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "write",
+                  "metadata": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
+                },
+                "read": {
+                  "contents": "read",
+                  "issues": "read",
+                  "pull_requests": "read"
+                },
+                "session": {
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write"
+                }
+              },
+              "needs": {
+                "contents": "write",
+                "issues": "write",
+                "pull_requests": "write"
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/app",
+              "vars": {},
+              "keys": {},
+              "body": null,
+              "credential": "app",
+              "methods": [
+                "credentials.app"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "id"
+                  ],
+                  "account-login": [
+                    "slug"
+                  ],
+                  "login": [
+                    "slug"
+                  ]
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/users/{account-login}",
+              "vars": {
+                "account-login": {
+                  "ty": "login",
+                  "source": "taken",
+                  "after": "[bot]"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "credentials.app"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "id"
+                  ],
+                  "account-login": [
+                    "login"
+                  ]
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/app/installations",
+              "vars": {},
+              "keys": {},
+              "body": null,
+              "credential": "app",
+              "methods": [
+                "credentials.app"
+              ]
+            },
+            {
+              "origin": "web",
+              "method": "POST",
+              "path": "/login/oauth/access_token",
+              "vars": {
+                "back": {
+                  "ty": "link",
+                  "source": "taken"
+                },
+                "client-id": {
+                  "ty": "client",
+                  "source": "holder"
+                },
+                "client-secret": {
+                  "ty": "client",
+                  "source": "holder"
+                },
+                "code": {
+                  "ty": "code",
+                  "source": "taken"
+                }
+              },
+              "keys": {},
+              "body": {
+                "client_id": "{client-id}",
+                "client_secret": "{client-secret}",
+                "code": "{code}",
+                "redirect_uri": "{back}"
+              },
+              "credential": "none",
+              "methods": [
+                "credentials.signed_in"
+              ],
+              "answer": {
+                "take": {
+                  "lasts": [
+                    "expires_in"
+                  ],
+                  "token": [
+                    "access_token"
+                  ]
+                },
+                "show": [
+                  "error"
+                ]
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/user",
+              "vars": {},
+              "keys": {},
+              "body": null,
+              "credential": "taken",
+              "methods": [
+                "credentials.signed_in"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "id"
+                  ],
+                  "account-login": [
+                    "login"
+                  ]
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "POST",
+              "path": "/app-manifests/{code}/conversions",
+              "vars": {
+                "code": {
+                  "ty": "code",
+                  "source": "taken"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "credentials.app_made"
+              ],
+              "answer": {
+                "take": {
+                  "app": [
+                    "id"
+                  ],
+                  "client-id": [
+                    "client_id"
+                  ],
+                  "client-secret": [
+                    "client_secret"
+                  ],
+                  "key": [
+                    "pem"
+                  ],
+                  "login": [
+                    "slug"
+                  ]
+                },
+                "show": []
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/repos/{owner}/{name}/collaborators/{account-login}/permission",
+              "vars": {
+                "account-login": {
+                  "ty": "login",
+                  "source": "taken"
+                },
+                "name": {
+                  "ty": "word",
+                  "source": "instance"
+                },
+                "owner": {
+                  "ty": "word",
+                  "source": "instance"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "taken",
+              "methods": [
+                "credentials.standing_permission"
+              ],
+              "answer": {
+                "take": {
+                  "account-id": [
+                    "user",
+                    "id"
+                  ],
+                  "account-login": [
+                    "user",
+                    "login"
+                  ],
+                  "level": [
+                    "role_name"
+                  ]
+                }
+              }
+            },
+            {
+              "origin": "api",
+              "method": "GET",
+              "path": "/users/{group}",
+              "vars": {
+                "group": {
+                  "ty": "login",
+                  "source": "argument"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "credentials.is_group"
+              ]
+            }
+          ],
+          "chosen": [
+            {
+              "method": "PATCH",
+              "path": "/repos/{owner}/{repo}/labels/{name}"
+            },
+            {
+              "method": "DELETE",
+              "path": "/repos/{owner}/{repo}/issues/{no}/labels/{name}"
+            },
+            {
+              "method": "DELETE",
+              "path": "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{issue_id}",
+              "carried": {
+                "variable": "issue_id",
+                "read": "issues.get",
+                "field": "id",
+                "read_arg": "number",
+                "write_arg": "no"
+              }
+            }
+          ],
+          "persisted": {
+            "origin": "api",
+            "path": "/graphql"
+          },
+          "search": {
+            "scope": "repo",
+            "plain": [
+              "is",
+              "in",
+              "label",
+              "no",
+              "sort",
+              "state"
+            ],
+            "dated": [
+              "closed",
+              "created",
+              "updated"
+            ],
+            "refused": [
+              "AND",
+              "NOT",
+              "OR"
+            ],
+            "field": "search",
+            "argument": "query",
+            "key": "q",
+            "order": {
+              "order": [
+                "asc",
+                "desc"
+              ],
+              "sort": [
+                "created",
+                "updated"
+              ]
+            }
+          },
+          "authored": {
+            "path": "/repos/{owner}/{repo}/issues/comments/{id}",
+            "write": "PATCH",
+            "id": [
+              "id"
+            ],
+            "author": [
+              "user",
+              "id"
+            ],
+            "kind": [
+              "user",
+              "type"
+            ],
+            "own": "Bot"
+          },
+          "answers": {
+            "data": "data",
+            "roots": {
+              "nodes": "ids",
+              "repository": "own",
+              "search": "found",
+              "viewer": "self"
+            },
+            "identity": {
+              "at": [
+                "repository",
+                "headRepository",
+                "baseRepository"
+              ],
+              "number": "databaseId",
+              "name": "nameWithOwner"
+            },
+            "references": [
+              "closingIssuesReferences",
+              "closers",
+              "closedByPullRequestsReferences",
+              "blockedBy",
+              "subIssues",
+              "parent",
+              "source",
+              "closer",
+              "blockingIssue",
+              "repository"
+            ],
+            "accounts": [
+              "author",
+              "editor",
+              "actor",
+              "assignee",
+              "assignees",
+              "mergedBy",
+              "tagger"
+            ],
+            "account_keys": [
+              "__typename",
+              "login",
+              "databaseId",
+              "date"
+            ],
+            "self_keys": [
+              "login",
+              "databaseId",
+              "__typename"
+            ],
+            "stub_keys": [
+              "__typename",
+              "number",
+              "state",
+              "merged",
+              "url",
+              "repository",
+              "baseRepository"
+            ],
+            "bare_keys": [
+              "__typename",
+              "oid"
+            ],
+            "connection": [
+              "totalCount",
+              "pageInfo",
+              "nodes"
+            ],
+            "items": "nodes",
+            "linked": [
+              "issue",
+              "pullRequest",
+              "issues",
+              "pullRequests",
+              "issueOrPullRequest",
+              "labels",
+              "label",
+              "milestone",
+              "issueType",
+              "issueTypes",
+              "timelineItems",
+              "events",
+              "renames",
+              "closes",
+              "mentions",
+              "files",
+              "userContentEdits",
+              "comments",
+              "ref",
+              "refs",
+              "target",
+              "checkSuites",
+              "checkRuns",
+              "app",
+              "workflowRun",
+              "workflow",
+              "status",
+              "contexts",
+              "commit",
+              "mergeCommit",
+              "afterCommit",
+              "s0",
+              "s1",
+              "s2",
+              "s3",
+              "s4",
+              "s5",
+              "s6",
+              "s7",
+              "s8",
+              "s9"
+            ],
+            "cut": "closedByPullRequestsReferences"
+          },
+          "headers": {
+            "read": [
+              "x-ratelimit-remaining",
+              "x-ratelimit-reset"
+            ],
+            "request_id": "x-github-request-id"
+          }
+        },
+        "docs": "https://github.com/tehas-app/tehas-plugin-github/blob/v2.0.0/docs/app-setup.md",
+        "git_root": "https://github.com/",
+        "container_hosts": [
+          "github.com",
+          "api.github.com",
+          "codeload.github.com",
+          "objects.githubusercontent.com"
+        ],
+        "kit_sha256": null,
+        "kit_names": null,
+        "token_shapes": [
+          {
+            "prefix": "ghp_",
+            "rest": "alnum",
+            "least": 16
+          },
+          {
+            "prefix": "gho_",
+            "rest": "alnum",
+            "least": 16
+          },
+          {
+            "prefix": "ghs_",
+            "rest": "alnum",
+            "least": 16
+          },
+          {
+            "prefix": "ghu_",
+            "rest": "alnum",
+            "least": 16
+          },
+          {
+            "prefix": "ghr_",
+            "rest": "alnum",
+            "least": 16
+          },
+          {
+            "prefix": "github_pat_",
+            "rest": "word",
+            "least": 16
+          }
+        ],
+        "grants": [
+          "http"
+        ],
+        "policy": "tehas:adapter@3.0.0",
+        "tests": "passed",
+        "blessed": true,
+        "state": "vetted",
+        "at": "2026-12-15T17:16:25Z",
+        "by": "tehas-app/tehas-factory release",
+        "refusal": null
+      }
+    }
+  ]
+}

@@ -6601,7 +6601,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "carry.rs",
-        "f940f5911dd628ccde2c1d9f0be68ef70c9d85318835be37f97a4a14d504f9ae",
+        "3095f54be8de0d8199314e19677c5aa931044ebc4a7e8e3ef1b1a80509742794",
     ),
     (
         "checkout.rs",
@@ -6609,7 +6609,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "entry.rs",
-        "b5f0480a83bd92aa6e8b8e2470bc1c60942db8dcd1fc5770d89119c6fcea79e9",
+        "55a794e5776d01ffb67d140427269539b22f4e006bdb6ba197e4f8c5295aafb4",
     ),
     (
         "files.rs",
@@ -6641,7 +6641,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "6e9653b8270ce3b03db0ff4cacbeab64ab6bc748ce7cbfa62b942be95e56bc26",
+        "556f3aca78f1a12c97b3032d519258efed50bd98afdc5697a7973a3ae0e179fe",
     ),
     (
         "pages.rs",
@@ -6657,7 +6657,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "b34d717bf1b69d658839a321e2fa3f9b6b90e73d49e5569990d8047eec25e5cf",
+        "ca5cf3cdc1d038f3113c3083e674e29da2036f8b3a742645f24af2a3a559cf9d",
     ),
     (
         "rehearsal.rs",
@@ -6665,15 +6665,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "b1a7430356800e5bd16c1dc25fc774911e4938dd19eca651679fd7ffe5f7f941",
+        "865567a23c64ae529a77c3ad112eb23bd93baa9d4cbb7ea79e48e232c4f34313",
     ),
     (
         "report.rs",
-        "963d8bffc4f25c6eb667156999716173544066e5e237f6d796d58790457424eb",
+        "7fc3084f54b55b9970de77a8b76d3a768bf419c5c46a4adea359ea1a298853a5",
     ),
     (
         "retired.list",
-        "c515201b511dd85b383acf8f27e78f57cc87e7b3dce41e652da3a6406861a46d",
+        "f72ecd858de0b8248288ef5dea7d7a08d7f8ca24a2d39836ff56604509b146a6",
     ),
     (
         "run.rs",
@@ -6681,11 +6681,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sandbox.rs",
-        "c17692ebe8c98959b9945e8e2baedfec69619a4bd6cbc5b4a1ba7ad76901a106",
+        "db6afac21f39aaeb98d5c96e982216eb37f63492a259313304aa159c8b1b038b",
     ),
     (
         "sources.rs",
-        "ab730290b4504fd041901e651a5b84dbe773bdf6cea30205cfa22d6a9f6a6450",
+        "2bf4a40ea062f550e1fadda5d44f0e57107c308856a07c729e465998c67c4ff1",
     ),
     (
         "steps.rs",

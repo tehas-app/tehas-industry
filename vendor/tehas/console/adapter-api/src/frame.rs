@@ -1,4 +1,4 @@
-//! The wire profile, version 1 (plugin spec 10.2): each frame is a 4-byte
+//! The wire profile, version 2 (plugin spec 10.2): each frame is a 4-byte
 //! big-endian length, then a CBOR map with `v`, `seq`, `call`, `kind` and
 //! the body. The codec is a strict minimal CBOR subset written by hand, so
 //! it is a pure function over bytes with no dependency and nothing the
@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 /// The profile's version, 10.2.
-pub const PROTOCOL_V: i64 = 1;
+pub const PROTOCOL_V: i64 = 2;
 /// The most bytes of one frame's CBOR, 10.2.
 pub const MAX_FRAME: usize = 1 << 20;
 /// The most bytes of one chunk of a stream, 10.2.
@@ -36,8 +36,8 @@ pub enum Kind {
     /// A port method: its typed arguments, the write's intent, the
     /// caller's deadline and `Site::until`, the token's handle under
     /// `token`, the call's request id under `request`, the calling
-    /// socket's permission bound under `permissions` and the addresses
-    /// core resolved under `resolved`.
+    /// socket's one scope word under `scope` and the addresses core
+    /// resolved under `resolved`.
     Call,
     /// A piece of a stream.
     Chunk,

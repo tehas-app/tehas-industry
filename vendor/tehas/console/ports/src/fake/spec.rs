@@ -527,6 +527,7 @@ pub struct ChangeSpec {
     pub(crate) state: Option<ChangeState>,
     pub(crate) merge_state: Option<Mergeable>,
     pub(crate) fork: bool,
+    pub(crate) authorless: bool,
 }
 
 impl ChangeSpec {
@@ -629,6 +630,14 @@ impl ChangeSpec {
     /// head is no branch of this one.
     pub fn fork(mut self, yes: bool) -> Self {
         self.fork = yes;
+        self
+    }
+
+    /// The site holds no author for it: the digest's author and its
+    /// relation answer as they do for a change the site gives no person
+    /// for, whatever `author` was given beside this.
+    pub fn authorless(mut self, yes: bool) -> Self {
+        self.authorless = yes;
         self
     }
 }

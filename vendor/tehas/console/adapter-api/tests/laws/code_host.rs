@@ -7,7 +7,7 @@
 use std::num::NonZeroU32;
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, Status, StatusState, World};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -459,8 +459,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             }
         }
         let base = w.head("main").unwrap();
-        let head = w.head("work").unwrap();
-        assert_eq!(through.compare(&base, &head), direct.compare(&base, &head));
         assert_eq!(through.checks(&base, None), direct.checks(&base, None));
         let path = RepoPath::new("VERSION").unwrap();
         for rev in [
@@ -522,8 +520,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             direct.recent_releases(n32(1))
         );
         assert_eq!(through.latest_release(), direct.latest_release());
-        let token = direct.changed(None).unwrap().1;
-        assert_eq!(through.changed(Some(&token)), direct.changed(Some(&token)));
         assert_eq!(through.delta(None, b(50)), direct.delta(None, b(50)));
         for cite in [
             Cite::Change(Ref::Here(cn(n))),

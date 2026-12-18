@@ -970,42 +970,14 @@ impl tehas_ports::Identity for StandingSeen {
         self.seen.lock().unwrap().push(who.clone());
         self.inner.standing(who)
     }
-    fn account(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(
         &mut self,
         login: &tehas_ports::Login,
     ) -> tehas_ports::Got<tehas_ports::Account> {
         self.inner.account_by_login(login)
     }
-    fn is_organisation(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
-        self.inner.is_organisation(name)
-    }
     fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
         self.inner.assignable(who)
-    }
-    fn token(&mut self, scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Token> {
-        self.inner.token(scope)
-    }
-    fn token_over(
-        &mut self,
-        scope: tehas_ports::Scope,
-        projects: &[tehas_ports::ProjectName],
-    ) -> tehas_ports::Got<tehas_ports::Token> {
-        self.inner.token_over(scope, projects)
-    }
-    fn sign_in_link(
-        &self,
-        state: &tehas_ports::SignInState,
-    ) -> tehas_ports::Got<tehas_ports::WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(
-        &mut self,
-        code: &tehas_ports::SignInCode,
-    ) -> tehas_ports::Got<(tehas_ports::Account, tehas_ports::Secret)> {
-        self.inner.signed_in(code)
     }
 }
 

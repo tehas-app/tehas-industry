@@ -1572,7 +1572,6 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
             FACTORY.to_owned(),
             Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
         )]),
-        None,
     );
     // Public stays public: no cookie, and the framed view answers.
     let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;

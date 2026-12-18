@@ -65,6 +65,14 @@ pub trait Given {
     /// comment write. The data that carries no gate says nothing.
     fn owner(&mut self, _bot: Option<std::num::NonZeroU64>) {}
 
+    /// Whether the handle the entry comes on is a stranger's: opened as
+    /// `Actor::Anonymous`, so every call of it begins with no credential
+    /// and no writes. The shim knows the actor and says so here, as it
+    /// says the bot's id, before every port call entry's `bounded`, true
+    /// for a stranger's entry and false for every other. The data that
+    /// keeps no gate says nothing.
+    fn stranger(&mut self, _bare: bool) {}
+
     /// Whether the gate has made a request that left the host in the call
     /// now in flight, counted since the call entered. A late call that
     /// made one answers `sent maybe`, for a retry could send it again.

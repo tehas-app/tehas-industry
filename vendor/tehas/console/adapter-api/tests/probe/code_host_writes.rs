@@ -8,7 +8,7 @@
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
-use tehas_ports::{ChangeNo, CodeHostWrites, CommitId, FileName, Marker, ReleaseId};
+use tehas_ports::{ChangeNo, CodeHostWrites, CommitId, Marker};
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::{arg, got, Ctx, HeldCodeHostWrites, Host};
@@ -144,46 +144,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let name = arg(tehas_ports::TagName::new(name).map_err(|_| from::MALFORMED))?;
             let at = commit(at)?;
             let answer = writes(&mut s, &h)?.tag(&name, &at);
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host-writes.set-status",
-        |mut s: Ctx<'_>, (h, at, status): (H, String, w::Status)| {
-            let at = commit(at)?;
-            let status = arg(from::status(status))?;
-            let answer = writes(&mut s, &h)?.set_status(&at, &status);
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host-writes.new-release",
-        |mut s: Ctx<'_>, (h, new): (H, w::NewRelease)| {
-            let new = arg(from::new_release(new))?;
-            let answer = writes(&mut s, &h)?.new_release(&new);
-            Ok(got(answer, |p| to::posted_release_id(&p)))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host-writes.upload",
-        |mut s: Ctx<'_>, (h, release, name, file): (H, String, String, w::Sum)| {
-            let name = arg(FileName::new(name).map_err(|_| from::MALFORMED))?;
-            let file = arg(from::sum(file))?;
-            super::eager(s.data());
-            let files = super::given(s.data_mut(), std::slice::from_ref(&file))?;
-            let answer = s.data_mut().handle::<Handles>(h.rep())?.upload(
-                &ReleaseId::new(release),
-                &name,
-                &file,
-                &files,
-            );
-            Ok(got(answer, |()| ()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]code-host-writes.publish-release",
-        |mut s: Ctx<'_>, (h, release): (H, String)| {
-            let answer = writes(&mut s, &h)?.publish_release(&ReleaseId::new(release));
             Ok(got(answer, |()| ()))
         },
     )?;

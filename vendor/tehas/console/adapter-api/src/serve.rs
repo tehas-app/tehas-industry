@@ -35,7 +35,7 @@ use tehas_ports as p;
 
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
-use crate::lend::{handle_of, links_of, Desk, RENEW};
+use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -63,9 +63,6 @@ const MAX_HANDLES: usize = 32;
 /// The method word of a `call` that lets a handle go (#4447).
 const DROP: &str = "drop";
 
-/// The most permissions a call's bound names.
-const BOUND_ENTRIES: usize = 16;
-
 /// The most names a call's addresses are given for, and the most
 /// addresses of one name. The stamp's own resolver step caps its answer
 /// to the same number, so an answer is capped and never refused as
@@ -87,13 +84,14 @@ fn bot_of(body: &Body) -> Result<Option<std::num::NonZeroU64>, p::Outcome> {
 }
 
 /// What core sent with a call beside its token, read from its frame: the
-/// call's request id, 16 bytes; the calling socket's permission bound, a
-/// map of at most 16 permissions, each `[a-z_]{1,40}`, to `read` or
-/// `write`; and the addresses core resolved, a map of at most 8 lower
-/// case names to at most 16 addresses each. An entry that does not read
-/// is `Refused(Invalid)`. The socket decides, never the frame text: a
-/// write level on a socket that serves no writes is `Forbidden`.
-fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
+/// call's request id, 16 bytes; the calling socket's scope, one word of
+/// the credential port's scope set; and the addresses core resolved, a
+/// map of at most 8 lower case names to at most 16 addresses each. An
+/// entry that does not read is `Refused(Invalid)`. The socket decides,
+/// never the frame text: on a socket that serves no writes only the two
+/// reading words stand, `read` and `files`, and they answer with read
+/// levels alone; any other scope on such a socket is `Forbidden`.
+fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
     let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
     let request = match body.get("request") {
         None => None,
@@ -103,44 +101,41 @@ fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
                 .ok_or_else(invalid)?,
         ),
     };
-    let bound = match body.get("permissions") {
+    let scope = match body.get("scope") {
         None => None,
-        Some(item) => Some(bound_of(&item).ok_or_else(invalid)?),
+        Some(item) => Some(
+            item.text()
+                .and_then(crate::words::scope_of)
+                .ok_or_else(invalid)?,
+        ),
     };
     let resolved = match body.get("resolved") {
         None => Vec::new(),
         Some(item) => resolved_of(&item).ok_or_else(invalid)?,
     };
-    let writes = sockets::serves(socket, Port::TicketWrites);
-    if !writes && bound.iter().flatten().any(|(_, level)| level != "read") {
-        return Err(p::Outcome::Forbidden);
+    match serve {
+        sockets::Serve::Caller(socket) => {
+            let writes = sockets::serves(socket, Port::TicketWrites);
+            if !writes
+                && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files))
+            {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
+        // The agent's two words are held at the reading of the frame,
+        // before any credential of it is read; the stamp keeps what
+        // passed, and nothing else ever becomes one.
+        sockets::Serve::Agent => {
+            if scope.is_some_and(|scope| !matches!(scope, p::Scope::Agent | p::Scope::Read)) {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
     }
     Ok(Stamp {
         request,
-        bound,
+        scope,
         resolved,
     })
-}
-
-/// The pairs of a bound's map, or None where it does not read.
-fn bound_of(item: &Item) -> Option<Vec<(String, String)>> {
-    let Item::Map(entries) = item else {
-        return None;
-    };
-    if entries.is_empty() || entries.len() > BOUND_ENTRIES {
-        return None;
-    }
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for (name, level) in entries {
-        let named = (1..=40).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let level = level.text().filter(|l| matches!(*l, "read" | "write"))?;
-        if !named || pairs.iter().any(|(n, _)| n == name) {
-            return None;
-        }
-        pairs.push((name.clone(), level.to_string()));
-    }
-    Some(pairs)
 }
 
 /// The addresses of a call's map, by name, or None where it does not
@@ -221,12 +216,117 @@ fn out<R: Serialize>(answer: &R) -> Answer {
         .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
 }
 
-/// A stream's method: the bytes it wrote, and its own answer.
-fn streamed(run: impl FnOnce(&mut Vec<u8>) -> p::Did) -> Answer {
-    let mut bytes = Vec::new();
-    let did = run(&mut bytes);
-    let (item, _) = out(&did)?;
-    Ok((item, bytes))
+/// A stream's method: the bytes it wrote, and its own answer. Where the
+/// call has a live writer, the bytes go out on the line as they come and
+/// nothing is held here; where it has none, they are gathered and sent
+/// after the answer, as ever. What was written stays written whichever
+/// way, whatever the method's own end says (tehas-app/tehas-factory#5174).
+fn streamed(
+    stream: Option<&mut StreamOut<'_, '_>>,
+    run: impl FnOnce(&mut dyn std::io::Write) -> p::Did,
+) -> Answer {
+    match stream {
+        // The bytes go out on the line as they come; the end carries the
+        // method's own answer alone.
+        Some(line) => {
+            let did = run(line);
+            line.finish();
+            let (item, _) = out(&did)?;
+            Ok((item, Vec::new()))
+        }
+        None => {
+            let mut bytes = Vec::new();
+            let did = run(&mut bytes);
+            let (item, _) = out(&did)?;
+            Ok((item, bytes))
+        }
+    }
+}
+
+/// The line's own end of a stream: the writer a sink's bytes are made
+/// into, so the file goes out chunk to chunk under the profile's credit
+/// instead of being held here until it is whole. A chunk the line will
+/// not take breaks the call: the bytes written before it stay written,
+/// and the connection ends with the call.
+struct StreamOut<'a, 'b> {
+    peer: &'b mut Peer<'a>,
+    call: u64,
+    buf: Vec<u8>,
+    /// The chunks sent on this call whose ack has not come home: held
+    /// across the writes, so the line runs at its credit instead of one
+    /// chunk to an ack.
+    unacked: usize,
+}
+
+impl StreamOut<'_, '_> {
+    /// The call's stream is over: what is left of a chunk goes out, and
+    /// every credit owed comes home before the answer's end. A line
+    /// already broken is not waited on again.
+    fn finish(&mut self) {
+        if !self.peer.stream_broke {
+            let _ = std::io::Write::flush(self);
+        }
+    }
+
+    /// One chunk out, waiting for an ack only where the line already
+    /// holds the profile's unacked count: the credit is the stream's
+    /// across the whole call, so the chunks run ahead of their acks to
+    /// the bound of four and no further.
+    fn give(&mut self, chunk: Vec<u8>) -> Option<()> {
+        while self.unacked >= frame::MAX_UNACKED {
+            let ack = self.peer.credit(self.call)?;
+            if ack.kind != Kind::Ack || ack.call != self.call {
+                return None;
+            }
+            self.unacked -= 1;
+        }
+        self.peer.send(Kind::Chunk, self.call, Body::bytes(chunk))?;
+        self.unacked += 1;
+        Some(())
+    }
+
+    /// The line's last credit: every chunk owed comes home before the
+    /// answer's end.
+    fn drain(&mut self) -> Option<()> {
+        while self.unacked > 0 {
+            let ack = self.peer.credit(self.call)?;
+            if ack.kind != Kind::Ack || ack.call != self.call {
+                return None;
+            }
+            self.unacked -= 1;
+        }
+        Some(())
+    }
+}
+
+impl std::io::Write for StreamOut<'_, '_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        while self.buf.len() >= frame::MAX_CHUNK {
+            let chunk: Vec<u8> = self.buf.drain(..frame::MAX_CHUNK).collect();
+            if self.give(chunk).is_none() {
+                self.buf.clear();
+                self.peer.stream_broke = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            if self.give(chunk).is_none() {
+                self.peer.stream_broke = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
+        }
+        if self.drain().is_none() {
+            self.peer.stream_broke = true;
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        Ok(())
+    }
 }
 
 /// The files a write sent with its call, by sum: the adapter's `Blobs`.
@@ -299,10 +399,6 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
             let (filter, first): (p::Filter, _) = arg(a)?;
             out(&h.recent(&filter, first))
         }
-        "recently-closed" => {
-            let (first,) = arg(a)?;
-            out(&h.recently_closed(first))
-        }
         "count" => {
             let (filter,): (p::Filter,) = arg(a)?;
             out(&h.count(&filter))
@@ -361,14 +457,6 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
         "targets" => {
             let (bound,) = arg(a)?;
             out(&h.targets(bound))
-        }
-        "members" => {
-            let (target, bound): (p::TargetId, p::Bound) = arg(a)?;
-            out(&h.members(&target, bound))
-        }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::Tickets::changed(h, since.as_ref()))
         }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
@@ -434,17 +522,9 @@ fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer 
             ) = arg(a)?;
             out(&h.edit(&key, title.as_deref(), text.as_deref(), &markers, &since))
         }
-        "reopen" => {
-            let (key,): (p::TicketKey,) = arg(a)?;
-            out(&h.reopen(&key))
-        }
         "set-kind" => {
             let (key, kind): (p::TicketKey, Option<p::Kind>) = arg(a)?;
             out(&h.set_kind(&key, kind.as_ref()))
-        }
-        "set-priority" => {
-            let (key, priority): (p::TicketKey, p::Priority) = arg(a)?;
-            out(&h.set_priority(&key, priority))
         }
         "wait-on" => {
             let (key, on): (p::TicketKey, p::Item) = arg(a)?;
@@ -462,10 +542,6 @@ fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer 
             let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
             out(&h.add_part(&parent, &child))
         }
-        "remove-part" => {
-            let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
-            out(&h.remove_part(&parent, &child))
-        }
         "new-target" => {
             let (title, due): (String, Option<p::At>) = arg(a)?;
             out(&h.new_target(&title, due))
@@ -482,7 +558,12 @@ fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer 
     }
 }
 
-fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
+fn blueprints(
+    h: &mut dyn p::Blueprints,
+    method: &str,
+    a: &Item,
+    stream: Option<&mut StreamOut<'_, '_>>,
+) -> Answer {
     match method {
         "blueprint" => {
             let (no, depth): (p::BlueprintNo, p::Depth) = arg(a)?;
@@ -504,10 +585,6 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
             let (no, bound): (p::BlueprintNo, p::Bound) = arg(a)?;
             out(&h.body_edits(no, bound))
         }
-        "comment-edits" => {
-            let (id, bound): (p::CommentId, p::Bound) = arg(a)?;
-            out(&h.comment_edits(&id, bound))
-        }
         "body-edits-of" => {
             let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
             out(&h.body_edits_of(&nos, bound))
@@ -515,10 +592,6 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
         "body-edits-together" => {
             let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
             out(&h.body_edits_together(&nos, bound))
-        }
-        "comment-edits-of" => {
-            let (ids, bound): (Vec<p::CommentId>, p::Bound) = arg(a)?;
-            out(&h.comment_edits_of(&ids, bound))
         }
         "search" => {
             let (words, within, open, first): (String, p::Within, Option<bool>, _) = arg(a)?;
@@ -534,11 +607,7 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
         }
         "fetch" => {
             let (id, limit): (p::AttachmentId, u64) = arg(a)?;
-            streamed(|into| h.fetch(&id, limit, into))
-        }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::Blueprints::changed(h, since.as_ref()))
+            streamed(stream, |into| h.fetch(&id, limit, into))
         }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
@@ -548,9 +617,17 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
     }
 }
 
-fn blueprint_writes(h: &mut dyn p::BlueprintWrites, method: &str, a: &Item) -> Answer {
+fn blueprint_writes(
+    h: &mut dyn p::BlueprintWrites,
+    method: &str,
+    a: &Item,
+    stream: Option<&mut StreamOut<'_, '_>>,
+) -> Answer {
     match method {
-        "open" => {
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        "open-blueprint" => {
             let (new,): (p::NewBlueprint,) = arg(a)?;
             out(&h.open(&new))
         }
@@ -573,30 +650,28 @@ fn blueprint_writes(h: &mut dyn p::BlueprintWrites, method: &str, a: &Item) -> A
                 arg(a)?;
             out(&h.edit_comment(&id, &body, &markers, &since))
         }
-        "close" => {
-            let (no, done): (p::BlueprintNo, bool) = arg(a)?;
-            out(&h.close(no, done))
-        }
-        _ => blueprints(h, method, a),
+        _ => blueprints(h, method, a, stream),
     }
 }
 
-fn code_host(h: &mut dyn p::CodeHost, method: &str, a: &Item) -> Answer {
+fn code_host(
+    h: &mut dyn p::CodeHost,
+    method: &str,
+    a: &Item,
+    stream: Option<&mut StreamOut<'_, '_>>,
+) -> Answer {
     match method {
         "facts" => out(&h.facts()),
         "branch" => {
             let (name,): (p::Branch,) = arg(a)?;
             out(&h.branch(&name))
         }
-        "compare" => {
-            let (base, head): (p::CommitId, p::CommitId) = arg(a)?;
-            out(&h.compare(&base, &head))
-        }
         "file" => {
             let (path, at, limit): (p::RepoPath, p::Rev, u64) = arg(a)?;
-            streamed(|into| {
+            streamed(stream, |into| {
                 let bytes = h.file(&path, &at, limit)?;
-                into.extend_from_slice(&bytes);
+                into.write_all(&bytes)
+                    .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
                 Ok(())
             })
         }
@@ -667,15 +742,11 @@ fn code_host(h: &mut dyn p::CodeHost, method: &str, a: &Item) -> Answer {
         }
         "download" => {
             let (tag, file, limit): (p::TagName, p::FileName, u64) = arg(a)?;
-            streamed(|into| h.download(&tag, &file, limit, into))
+            streamed(stream, |into| h.download(&tag, &file, limit, into))
         }
         "archive" => {
             let (at, limit): (p::CommitId, u64) = arg(a)?;
-            streamed(|into| h.archive(&at, limit, into))
-        }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::CodeHost::changed(h, since.as_ref()))
+            streamed(stream, |into| h.archive(&at, limit, into))
         }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
@@ -696,6 +767,7 @@ fn code_host_writes(
     method: &str,
     a: &Item,
     blobs: Option<&Item>,
+    stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
         "open-change" => {
@@ -739,23 +811,7 @@ fn code_host_writes(
             let (name, at): (p::TagName, p::CommitId) = arg(a)?;
             out(&h.tag(&name, &at))
         }
-        "set-status" => {
-            let (at, status): (p::CommitId, p::Status) = arg(a)?;
-            out(&h.set_status(&at, &status))
-        }
-        "new-release" => {
-            let (new,): (p::NewRelease,) = arg(a)?;
-            out(&h.new_release(&new))
-        }
-        "upload" => {
-            let (release, name, file): (p::ReleaseId, p::FileName, p::Sum) = arg(a)?;
-            out(&h.upload(&release, &name, &file, &Held::of(blobs)))
-        }
-        "publish-release" => {
-            let (release,): (p::ReleaseId,) = arg(a)?;
-            out(&h.publish_release(&release))
-        }
-        _ => code_host(h, method, a),
+        _ => code_host(h, method, a, stream),
     }
 }
 
@@ -766,29 +822,19 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
             let (who,): (p::AccountId,) = arg(a)?;
             out(&h.standing(&who))
         }
-        "account" => {
-            let (who,): (p::AccountId,) = arg(a)?;
-            out(&h.account(&who))
-        }
         "account-by-login" => {
             let (login,): (p::Login,) = arg(a)?;
             out(&h.account_by_login(&login))
-        }
-        "is-organisation" => {
-            let (name,): (p::Login,) = arg(a)?;
-            out(&h.is_organisation(&name))
         }
         "assignable" => {
             let (who,): (p::AccountId,) = arg(a)?;
             out(&h.assignable(&who))
         }
-        "sign-in-link" => {
-            let (state,): (p::SignInState,) = arg(a)?;
-            out(&h.sign_in_link(&state))
-        }
         "public" => out(&h.public()),
-        // `token`, `token_over` and `signed_in` carry a secret, which never
-        // crosses the socket (10.2): they are no method of the wire.
+        // `token`, `token_over`, `sign_in_link` and `signed_in` left the
+        // identity port with the credential port, which answers them
+        // from its own rows (tehas-app/tehas-factory#5179): they are no
+        // method of this wire.
         _ => reports(h, method),
     }
 }
@@ -827,22 +873,49 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
 /// the token of the call in flight, and the handles it opened.
 struct Peer<'a> {
     desk: &'a Desk,
-    socket: Socket,
+    socket: sockets::Serve,
     site: &'a dyn p::Site,
     /// The host's minter for the mint port: some where the host has an
     /// upstream to mint through, none on the direct path, where the port
     /// answers the refusal the wire gives with no upstream (#4421 G2a).
-    minter: Option<&'a dyn crate::mint::Minter>,
+    minter: Option<&'a dyn crate::credential::Minter>,
+    /// The host's answer to the credential port: some on the adapter
+    /// host, none where the socket's host answers none of the five
+    /// calls (tehas-app/tehas-factory#5179).
+    credential: Option<&'a dyn crate::credential::CredentialHost>,
+    /// Whether this connection has been answered on the credential port,
+    /// and whether it has been answered on any other: the first call
+    /// decides what the connection serves, and a connection that asks
+    /// the credential port serves nothing else.
+    asked_credential: bool,
+    served_other: bool,
+    /// Set when a credential call has been answered: the host closes
+    /// the connection as its end goes out, so the holder's trust never
+    /// reaches a second call.
+    close_after: bool,
     /// The stamp of the call in flight, kept beside the peer so the mint
     /// branch can name the request and the resolved addresses on the
     /// call's upstream request.
     stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
+    /// The handles this connection opened as a person: a frame may carry
+    /// a person's credential on one of these alone, so the socket can
+    /// refuse a borrowed credential before anything runs.
+    persons: BTreeSet<u64>,
+    /// The handle the call in flight runs on, and its port: it stands
+    /// out of `open` for the length of the call, so that a stream's line
+    /// can reach the peer, and a drop of it read mid call must still be
+    /// held until the call has ended.
+    in_call: Option<(u64, Port)>,
     next: u64,
     /// The handles dropped while a stream waited for its credit, each
     /// held on this connection and named once: they are freed once that
     /// call has ended, never before, and they are never more than `open`.
     later: BTreeSet<u64>,
+    /// Set by a live stream whose line went away: the bytes written
+    /// before it stay written, the answer is never sent after it, and
+    /// the connection ends with the call (tehas-app/tehas-factory#5174).
+    stream_broke: bool,
 }
 
 impl Peer<'_> {
@@ -896,6 +969,48 @@ impl Peer<'_> {
     /// not read refuses the call before anything runs.
     fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
         let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        // The agent's socket holds its own two laws before anything of
+        // the call is read: it knows the scope words of the agent alone
+        // (or none, as the preflight of `realms` carries none), and it
+        // carries no person's credential at all. A frame that breaks
+        // either is refused here, before the token or the person member
+        // is read and before the desk holds aught.
+        if self.socket == sockets::Serve::Agent {
+            if body.get("person").is_some() {
+                return (Err(p::Outcome::Forbidden), None);
+            }
+            if let Some(item) = body.get("scope") {
+                if !item
+                    .text()
+                    .is_some_and(|word| sockets::AGENT_SCOPES.contains(&word))
+                {
+                    return (Err(p::Outcome::Forbidden), None);
+                }
+            }
+            // A frame of no scope word stands as the `realms` preflight
+            // alone: any other call of no word ends Forbidden here.
+            if body.get("scope").is_none()
+                && (body.text("port"), body.text("method")) != (Some("site"), Some("realms"))
+            {
+                return (Err(p::Outcome::Forbidden), None);
+            }
+        }
+        // A call carries one credential: the factory's token, or a
+        // person's, never both. A person's is judged whole here, before
+        // the desk holds it and before the call is answered.
+        let person = match (body.get("token"), body.get("person")) {
+            (Some(_), Some(_)) => return (Err(invalid()), None),
+            (None, Some(item)) => match person_of(&item) {
+                Some(person) => Some(person),
+                None => return (Err(invalid()), None),
+            },
+            _ => None,
+        };
+        if person.is_some() {
+            if let Err(outcome) = self.person_law(body) {
+                return (Err(outcome), None);
+            }
+        }
         let carried = match body.get("token") {
             None => Ok(None),
             Some(item) => handle_of(&item).map(Some).ok_or_else(invalid),
@@ -911,10 +1026,50 @@ impl Peer<'_> {
             Err(outcome) => return (Err(outcome), None),
         };
         self.stamp = Some(stamp.clone());
-        self.desk.open(call, lent, links, bot, stamp);
-        let answer = self.answer(body);
+        self.desk.open(
+            call,
+            lent,
+            links,
+            bot,
+            stamp,
+            person.map(|(_, token, _)| token),
+        );
+        self.stream_broke = false;
+        let answer = self.answer(body, call);
         let cause = self.desk.close();
         (answer, cause)
+    }
+
+    /// A frame that carries a person's credential is judged whole before
+    /// anything of the call runs: it comes on the console socket alone,
+    /// and it asks one of the ten methods a person serves, or the open of
+    /// a handle on a port of that list. An open names no handle yet; a
+    /// call names one this connection opened as a person, and no other:
+    /// a handle that is not one is not what was agreed. Another socket,
+    /// another method: forbidden.
+    fn person_law(&self, body: &Body) -> Result<(), p::Outcome> {
+        let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        let port = body
+            .text("port")
+            .and_then(Port::parse)
+            .ok_or_else(invalid)?;
+        let method = body.text("method").unwrap_or_default();
+        if self.socket != sockets::Serve::Caller(Socket::Console) {
+            return Err(p::Outcome::Forbidden);
+        }
+        if !serves_person(port.name(), method) {
+            return Err(p::Outcome::Forbidden);
+        }
+        if method != crate::lend::PERSON_OPEN {
+            let handle = body
+                .int("handle")
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(invalid)?;
+            if !self.persons.contains(&handle) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
     }
 
     /// The next frame a stream waits on for its credit, within one
@@ -948,10 +1103,10 @@ impl Peer<'_> {
     fn held(&self, body: &Body) -> Option<u64> {
         let port = body.text("port").and_then(Port::parse)?;
         let handle = body.int("handle").and_then(|n| u64::try_from(n).ok())?;
-        self.open
-            .get(&handle)
-            .is_some_and(|o| o.port() == port)
-            .then_some(handle)
+        let in_call = self
+            .in_call
+            .is_some_and(|(number, on)| number == handle && on == port);
+        (in_call || self.open.get(&handle).is_some_and(|o| o.port() == port)).then_some(handle)
     }
 
     /// A drop (#4447): the handle it names, if held, is removed, which
@@ -962,6 +1117,7 @@ impl Peer<'_> {
     fn let_go(&mut self, body: &Body) {
         if let Some(handle) = self.held(body) {
             self.open.remove(&handle);
+            self.persons.remove(&handle);
         }
     }
 
@@ -969,11 +1125,13 @@ impl Peer<'_> {
     fn settle(&mut self) {
         for handle in std::mem::take(&mut self.later) {
             self.open.remove(&handle);
+            self.persons.remove(&handle);
         }
     }
 
-    /// One call: its answer, from the site or the handle it names.
-    fn answer(&mut self, body: &Body) -> Answer {
+    /// One call: its answer, from the site or the handle it names. The
+    /// call's number rides its stream, which goes out as the method runs.
+    fn answer(&mut self, body: &Body, call: u64) -> Answer {
         // 10.6: a call carries its clock keys with it, and they hold on
         // the host's side as on the caller's: at or past the earlier of
         // the two, the call is not made and answers the ports' timeout
@@ -994,11 +1152,26 @@ impl Peer<'_> {
             .text("port")
             .and_then(Port::parse)
             .ok_or(p::Outcome::Refused(p::Refusal::Unsupported))?;
-        if !sockets::serves(self.socket, port) {
+        if !self.socket.serves(port) {
             return Err(p::Outcome::Forbidden);
         }
         let method = body.text("method").unwrap_or_default().to_string();
         let args = body.get("args").unwrap_or(Item::Null);
+        if port == Port::Credential {
+            // The first call decides: a connection that asks the
+            // credential port serves nothing else, and one that has
+            // served anything else never asks it (10.5, #5179).
+            if self.served_other {
+                return Err(p::Outcome::Forbidden);
+            }
+            self.asked_credential = true;
+            self.close_after = true;
+            return self.credential_call(&method, &args, body, at);
+        }
+        if self.asked_credential {
+            return Err(p::Outcome::Forbidden);
+        }
+        self.served_other = true;
         if port == Port::Site {
             return self.site_call(&method, &args);
         }
@@ -1014,24 +1187,82 @@ impl Peer<'_> {
             .int("handle")
             .and_then(|n| u64::try_from(n).ok())
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
-        let Some(open) = self.open.get_mut(&handle) else {
+        // The handle leaves the map for the call: a stream writes to the
+        // line while its method runs, and the writer reaches the peer
+        // that the map itself holds.
+        let Some(mut open) = self.open.remove(&handle) else {
             return Err(p::Outcome::Refused(p::Refusal::Invalid));
         };
         if open.port() != port {
             // A handle answers on its own port alone.
+            self.open.insert(handle, open);
             return Err(p::Outcome::Forbidden);
         }
+        self.in_call = Some((handle, port));
         let blobs = body.get("blobs");
-        match open {
+        // A sink's bytes go out on the line as the handle's read makes
+        // them: the file never stands whole in this process (10.2).
+        let mut out = StreamOut {
+            peer: self,
+            call,
+            buf: Vec::new(),
+            unacked: 0,
+        };
+        let answer = match &mut open {
             Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
             Open::TicketWrites(h) => ticket_writes(h.as_mut(), &method, &args),
-            Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args),
-            Open::BlueprintWrites(h) => blueprint_writes(h.as_mut(), &method, &args),
-            Open::CodeHost(h) => code_host(h.as_mut(), &method, &args),
-            Open::CodeHostWrites(h) => code_host_writes(h.as_mut(), &method, &args, blobs.as_ref()),
+            Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args, Some(&mut out)),
+            Open::BlueprintWrites(h) => {
+                blueprint_writes(h.as_mut(), &method, &args, Some(&mut out))
+            }
+            Open::CodeHost(h) => code_host(h.as_mut(), &method, &args, Some(&mut out)),
+            Open::CodeHostWrites(h) => {
+                code_host_writes(h.as_mut(), &method, &args, blobs.as_ref(), Some(&mut out))
+            }
             Open::Identity(h) => identity(h.as_mut(), &method, &args),
             Open::Board(h) => board(h.as_mut(), &method, &args),
-        }
+        };
+        drop(out);
+        self.in_call = None;
+        self.open.insert(handle, open);
+        answer
+    }
+
+    /// One credential call: the frame's method and typed arguments, and
+    /// the `for` entry, read together and handed to the host's answer.
+    /// A host that answers the port on this socket none at all is
+    /// Forbidden, as a port the socket does not serve is; a method of
+    /// no word, and arguments that do not read, are refused before
+    /// anything runs (tehas-app/tehas-factory#5179).
+    fn credential_call(
+        &mut self,
+        method: &str,
+        args: &Item,
+        body: &Body,
+        at: Option<p::At>,
+    ) -> Answer {
+        let refused = |r| Err(p::Outcome::Refused(r));
+        // The agent's socket holds no answer to the credential port: the
+        // port is not its table's, and the host gives this peer no desk.
+        let sockets::Serve::Caller(socket) = self.socket else {
+            return Err(p::Outcome::Forbidden);
+        };
+        let Some(host) = self.credential else {
+            return Err(p::Outcome::Forbidden);
+        };
+        let Some(method) = crate::credential::Method::parse(method) else {
+            return refused(p::Refusal::Unsupported);
+        };
+        let Some(args) = crate::credential::Args::read(method, args) else {
+            return refused(p::Refusal::Invalid);
+        };
+        // A credential call names its stamp as every call does; the
+        // desk does not answer with it, so it is checked and kept.
+        self.stamp
+            .as_ref()
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        host.credential(socket, method, &args, body.text("for"), at, self.desk)
+            .map(|item| (item, Vec::new()))
     }
 
     /// The cycle mint (#4421 G2a): the host makes the one request of its
@@ -1047,7 +1278,7 @@ impl Peer<'_> {
             // The direct path's named refusal: the same unsent end the
             // host's own minter gives with no upstream, made by the one
             // function that owns the mint's ends (#4421 G2a).
-            return Err(crate::mint::outcome(Fault::Unavailable(p::Sent::No)));
+            return Err(crate::credential::outcome(Fault::Unavailable(p::Sent::No)));
         };
         let (read_only,): (bool,) = arg(args)?;
         let stamp = self
@@ -1055,7 +1286,7 @@ impl Peer<'_> {
             .as_ref()
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
         match minter.cycle(read_only, stamp, at.map(|a| a.secs())) {
-            Ok(token) => Ok((crate::mint::item(&token), Vec::new())),
+            Ok(token) => Ok((crate::credential::item(&token), Vec::new())),
             Err(fault) => {
                 if let Fault::Upstream(_, cause) = &fault {
                     // The named cause rides the unavailable end, as it
@@ -1064,7 +1295,7 @@ impl Peer<'_> {
                     let mut keys = self.desk.clone();
                     keys.failed(*cause);
                 }
-                Err(crate::mint::outcome(fault))
+                Err(crate::credential::outcome(fault))
             }
         }
     }
@@ -1095,6 +1326,26 @@ impl Peer<'_> {
                 // them, and nowhere else.
                 Ok((meter_rows(&self.site.meter()), Vec::new()))
             }
+            "names-in" => {
+                let (text,): (String,) = arg(args)?;
+                out(&self.site.names_in(&text))
+            }
+            "project-of" => {
+                let (remote,): (p::GitRemote,) = arg(args)?;
+                out(&self.site.project_of(&remote))
+            }
+            "page" => {
+                let (page,): (p::SitePage,) = arg(args)?;
+                out(&self.site.page(&page))
+            }
+            "holds-marker" => {
+                let (text,): (String,) = arg(args)?;
+                out(&self.site.holds_marker(&text))
+            }
+            "commit-email" => {
+                let (who,): (p::Account,) = arg(args)?;
+                out(&self.site.commit_email(&who))
+            }
             _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         }
     }
@@ -1114,6 +1365,22 @@ impl Peer<'_> {
             .get("by")
             .and_then(|by| decode(&by).ok())
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        if self.socket == sockets::Serve::Agent {
+            // The host holds the actor of its own socket, word and
+            // actor agreed, no writes for the read actor, before the site.
+            let ours = match by {
+                p::Actor::Ours(scope @ (p::Scope::Agent | p::Scope::Read)) => scope,
+                _ => return Err(p::Outcome::Forbidden),
+            };
+            let word = self.stamp.as_ref().and_then(|s| s.scope);
+            if word.is_some_and(|w| w != ours) {
+                return Err(p::Outcome::Forbidden);
+            }
+            if ours == p::Scope::Read && matches!(port, Port::TicketWrites | Port::BlueprintWrites)
+            {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
         let caller = crate::typed::caller(body.text("caller").unwrap_or_default());
         let view;
         let site: &dyn p::Site = match at {
@@ -1132,10 +1399,15 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
-            Port::Site | Port::Mint => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            Port::Site | Port::Mint | Port::Credential => {
+                return Err(p::Outcome::Refused(p::Refusal::Unsupported))
+            }
         };
         let handle = self.next;
         self.next += 1;
+        if matches!(by, p::Actor::Person(_)) {
+            self.persons.insert(handle);
+        }
         self.open.insert(handle, open);
         Ok((Item::Int(handle as i64), Vec::new()))
     }
@@ -1157,7 +1429,52 @@ pub fn answer_with(
     socket: Socket,
     site: &dyn p::Site,
     desk: &Desk,
-    mint: Option<&dyn crate::mint::Minter>,
+    mint: Option<&dyn crate::credential::Minter>,
+) {
+    answer_credentials(stream, socket, site, desk, mint, None);
+}
+
+/// As [`answer_with`], with the host's answer to the credential port:
+/// `Some` on the adapter host, whose peer check admits the instance's
+/// own processes, none elsewhere. A connection that asks the credential
+/// port is closed when its call ends: the holder's questions are asked
+/// inside that call alone (tehas-app/tehas-factory#5179).
+pub fn answer_credentials(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
+) {
+    answer_at(
+        stream,
+        sockets::Serve::Caller(socket),
+        site,
+        desk,
+        mint,
+        credential,
+    );
+}
+
+/// Answer one agent connection: the socket the host binds in the folder
+/// of the agent's own where the unit names the agent's uid, and whose
+/// peer check admits that uid and root alone. The connection is given no
+/// minter and no credential answer: the agent's socket serves neither
+/// port, on any frame, and holds no mint or credential material of its
+/// own. The scope words it knows are the agent's two, held before any
+/// credential of a frame is read.
+pub fn answer_agent(stream: UnixStream, site: &dyn p::Site, desk: &Desk) {
+    answer_at(stream, sockets::Serve::Agent, site, desk, None, None);
+}
+
+fn answer_at(
+    stream: UnixStream,
+    socket: sockets::Serve,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
 ) {
     desk.attach(stream);
     let mut peer = Peer {
@@ -1165,10 +1482,17 @@ pub fn answer_with(
         socket,
         site,
         minter: mint,
+        credential,
+        asked_credential: false,
+        served_other: false,
+        close_after: false,
         stamp: None,
         open: HashMap::new(),
+        persons: BTreeSet::new(),
+        in_call: None,
         next: 0,
         later: BTreeSet::new(),
+        stream_broke: false,
     };
     peer.serve();
     // The handles go first, then the connection, whoever else holds the
@@ -1194,9 +1518,11 @@ impl Peer<'_> {
                 continue;
             }
             let (answer, cause) = self.lent(call, &frame.body);
-            if self.desk.broken() {
-                // A renewal left the connection out of step: closed,
-                // unanswered.
+            if self.desk.broken() || self.stream_broke {
+                // A renewal left the connection out of step, or a live
+                // stream lost its line: closed, unanswered. What the
+                // stream wrote before it broke stays written.
+                self.settle();
                 return;
             }
             let sent = match answer {
@@ -1219,6 +1545,12 @@ impl Peer<'_> {
                 return;
             }
             self.settle();
+            if self.close_after {
+                // The credential call's end went out: the host closes,
+                // so the holder's trust ends with the call it was
+                // asked in (#5179).
+                return;
+            }
         }
     }
 }
@@ -1281,7 +1613,11 @@ impl Served {
         // whatever the umask.
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&dir)?;
-        Served::start(&dir, site)
+        // The whole directory is this helper's: a bind that fails takes
+        // it away too, so no folder stands without a guard to end it.
+        Served::start(&dir, site).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     /// The name and value a program under test is given, so it takes its
@@ -1309,10 +1645,10 @@ impl Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        for name in sockets::NAMES {
-            let _ = std::fs::remove_file(self.dir.join(name));
-        }
-        let _ = std::fs::remove_dir(&self.dir);
+        // The folder goes whole, sockets and all: what a run left in it
+        // must not outlive the guard, on the failure path as on the
+        // passing one.
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1372,6 +1708,21 @@ impl p::Site for ServedSite {
     fn marker_text(&self, marker: &p::Marker) -> String {
         self.site.marker_text(marker)
     }
+    fn names_in(&self, text: &str) -> Vec<p::Named> {
+        self.site.names_in(text)
+    }
+    fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
+        self.site.project_of(remote)
+    }
+    fn page(&self, page: &p::SitePage) -> Option<p::WebLink> {
+        self.site.page(page)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site.holds_marker(text)
+    }
+    fn commit_email(&self, who: &p::Account) -> Option<String> {
+        self.site.commit_email(who)
+    }
     fn until(&self, until: p::At) -> Arc<dyn p::Site> {
         self.site.until(until)
     }
@@ -1395,7 +1746,19 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
                     let site = make(&desk);
-                    answer(stream, socket, site.as_ref(), &desk);
+                    // A served socket answers what its table promises, so
+                    // the builds that read their sockets' port sets wire
+                    // the laws' credential host; the others answer the
+                    // port as they did before it was served anywhere.
+                    #[cfg(any(feature = "test-ports", test))]
+                    let credential: Option<
+                        &dyn crate::credential::CredentialHost,
+                    > = Some(&LawCred);
+                    #[cfg(not(any(feature = "test-ports", test)))]
+                    let credential: Option<
+                        &dyn crate::credential::CredentialHost,
+                    > = None;
+                    answer_credentials(stream, socket, site.as_ref(), &desk, None, credential);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);
@@ -1407,13 +1770,51 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
     }
 }
 
+/// The laws' answer to the credential port, wired into [`accept`] by the
+/// builds that read their sockets' port sets: the sign-in is the call the
+/// table rules answered on every socket that serves the port at all, the
+/// plugin gate among them, so a served socket answers what its table
+/// promises and the other four stay the desk's alone
+/// (tehas-app/tehas-factory#5179). The mains' laws of their sockets' port
+/// sets read the table through this answer; the desk's own laws of the
+/// rest are the adapter crate's.
+#[cfg(any(feature = "test-ports", test))]
+struct LawCred;
+
+#[cfg(any(feature = "test-ports", test))]
+impl crate::credential::CredentialHost for LawCred {
+    fn credential(
+        &self,
+        _socket: Socket,
+        method: crate::credential::Method,
+        _args: &crate::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<p::At>,
+        _desk: &Desk,
+    ) -> Result<Item, p::Outcome> {
+        match method {
+            crate::credential::Method::SignedIn => {
+                Ok(crate::credential::end_signed_in(&p::SignedIn::new(
+                    p::Account::new(
+                        p::Realm::CodeHost,
+                        p::Login::new("law"),
+                        p::AccountKind::Person,
+                    ),
+                    p::Token::new(p::Secret::new("law-token"), p::At::new(4_000_000_000)),
+                )))
+            }
+            _ => Err(p::Outcome::Forbidden),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::{Calls, Connection as Direction, MAX_UNACKED};
     use std::io::Write as _;
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::Site as _;
+    use tehas_ports::{Credentials as _, Site as _};
 
     /// The caller's end of a pair, writing frames by hand.
     struct Caller {
@@ -1453,7 +1854,8 @@ mod tests {
             self.calls.close(call);
         }
 
-        fn chunk(&mut self) {
+        /// One frame in, held to the profile.
+        fn take(&mut self) -> Frame {
             let mut head = [0u8; 4];
             self.stream.read_exact(&mut head).expect("a frame");
             let mut buffer = vec![0u8; 4 + u32::from_be_bytes(head) as usize];
@@ -1463,7 +1865,11 @@ mod tests {
             self.in_bound
                 .take(&frame, &mut self.calls)
                 .expect("in profile");
-            assert_eq!(frame.kind, Kind::Chunk);
+            frame
+        }
+
+        fn chunk(&mut self) {
+            assert_eq!(self.take().kind, Kind::Chunk);
         }
     }
 
@@ -1483,13 +1889,20 @@ mod tests {
         desk.attach(host);
         let mut peer = Peer {
             desk: &desk,
-            socket: Socket::Dispatch,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
             site,
             minter: None,
             stamp: None,
             open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
             next: 1,
             later: Default::default(),
+            stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
         };
         let by = p::Actor::Ours(p::Scope::Full);
         let handle = site
@@ -1552,5 +1965,1117 @@ mod tests {
             held,
             "the handle is held through its call, not freed at once"
         );
+    }
+
+    /// The host's end of a sink's stream: the download goes out on the
+    /// line as the handle reads it, chunk frames going out and being
+    /// acked before the call ends, and what the caller reassembles is
+    /// the fake's own file byte for byte. The answer carries no bytes:
+    /// the file never stands whole on either side (10.2).
+    #[test]
+    fn a_sinks_answer_goes_out_chunk_by_chunk_before_the_call_ends() {
+        let whole: Vec<u8> = (0..(2 * frame::MAX_CHUNK + 1000))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let world = World::split().release("v1", &[("tehas.tar.gz", &whole)]);
+        let site = FakeSite::new(&world);
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::new(RENEW);
+        desk.attach(host);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+        };
+        let by = p::Actor::Ours(p::Scope::Full);
+        let handle = site
+            .code_host(&by, p::Caller::new("test.serve"))
+            .expect("a handle");
+        peer.open.insert(0, Open::CodeHost(handle));
+        let mut caller = Caller {
+            stream: theirs,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        };
+        let args = encode(&(
+            p::TagName::new("v1").expect("a tag"),
+            p::FileName::new("tehas.tar.gz").expect("a name"),
+            1u64 << 20,
+        ))
+        .expect("an ask in the subset");
+        let body = Body::map(vec![
+            ("port".to_string(), Item::Text("code-host".to_string())),
+            ("method".to_string(), Item::Text("download".to_string())),
+            ("handle".to_string(), Item::Int(0)),
+            ("args".to_string(), args),
+        ]);
+        let (answer, have, chunks) = std::thread::scope(|s| {
+            let server = s.spawn(|| peer.answer(&body, 0));
+            let mut have = Vec::new();
+            let mut chunks = 0;
+            // The chunks are read off the line as they come: every one
+            // of them is read and acked before the call's end is known.
+            loop {
+                let frame = caller.take();
+                assert_eq!(frame.kind, Kind::Chunk, "the end came before its stream");
+                have.extend_from_slice(frame.body.item_of().bytes().expect("chunk bytes"));
+                chunks += 1;
+                caller.put(Kind::Ack, 0, Body::empty());
+                if have.len() == whole.len() {
+                    break;
+                }
+            }
+            let answer = server.join().expect("the call ends");
+            (answer, have, chunks)
+        });
+        assert_eq!(chunks, 3, "the file crossed as a stream of three chunks");
+        assert_eq!(have, whole, "the file read back byte for byte");
+        let (item, bytes) = answer.expect("the call answered");
+        assert!(bytes.is_empty(), "the answer carries no bytes of its own");
+        let did: p::Did = decode(&item).expect("the method's answer");
+        assert_eq!(did, Ok(()), "the answer is the download's own");
+        assert!(!peer.stream_broke, "the line held to the end");
+    }
+
+    /// The caller's lender for these laws: a credential call asks the
+    /// host for its answer, and lends nothing of its own.
+    struct NoLend;
+    impl crate::site::Lender for NoLend {
+        fn lend(&self) -> Option<p::Token> {
+            None
+        }
+    }
+
+    /// The App's long-lived credentials a caller of these laws holds,
+    /// counted: what it gives is fixed, and each of its questions is
+    /// counted as the holder answers it.
+    struct Holder {
+        assertion: Option<p::Token>,
+        client: Option<p::Client>,
+        asked: std::sync::Mutex<(u32, u32)>,
+    }
+
+    impl Holder {
+        fn holding(assertion: Option<&str>, client: Option<&str>) -> Self {
+            Holder {
+                assertion: assertion
+                    .map(|s| p::Token::new(p::Secret::new(s), p::At::new(4_000_000_000))),
+                client: client
+                    .map(|c| p::Client::new(c.to_string(), p::Secret::new(format!("{c}-secret")))),
+                asked: std::sync::Mutex::new((0, 0)),
+            }
+        }
+    }
+
+    impl p::CredentialHolder for Holder {
+        fn assertion(&self) -> Option<p::Token> {
+            self.asked.lock().unwrap().0 += 1;
+            self.assertion.clone()
+        }
+        fn client(&self) -> Option<p::Client> {
+            self.asked.lock().unwrap().1 += 1;
+            self.client.clone()
+        }
+    }
+
+    /// The host's answer to the credential port, of the laws' own: it
+    /// records every call it is asked and, where it asks, puts the
+    /// caller's holder questions to the call's desk, recording what came
+    /// back. In its plain mode it answers `is-group` alone; in its full
+    /// mode it answers all five, the shape of each answer read back
+    /// elsewhere (the laws here assert only the end's arm).
+    struct CredDesk {
+        seen: std::sync::Mutex<Vec<(String, Option<String>)>>,
+        asks_holder: bool,
+        answers_all: bool,
+        got_app: std::sync::Mutex<Option<String>>,
+        got_app_twice: std::sync::Mutex<Option<bool>>,
+        got_client: std::sync::Mutex<Option<String>>,
+    }
+
+    impl CredDesk {
+        fn plain() -> Self {
+            CredDesk {
+                seen: std::sync::Mutex::new(Vec::new()),
+                asks_holder: false,
+                answers_all: false,
+                got_app: std::sync::Mutex::new(None),
+                got_app_twice: std::sync::Mutex::new(None),
+                got_client: std::sync::Mutex::new(None),
+            }
+        }
+        fn asking() -> Self {
+            CredDesk {
+                asks_holder: true,
+                ..CredDesk::plain()
+            }
+        }
+        fn full() -> Self {
+            CredDesk {
+                answers_all: true,
+                ..CredDesk::plain()
+            }
+        }
+    }
+
+    impl crate::credential::CredentialHost for CredDesk {
+        fn credential(
+            &self,
+            _socket: Socket,
+            method: crate::credential::Method,
+            args: &crate::credential::Args,
+            for_project: Option<&str>,
+            _at: Option<p::At>,
+            desk: &Desk,
+        ) -> Result<Item, p::Outcome> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((method.word().to_string(), for_project.map(str::to_string)));
+            if self.asks_holder {
+                let by = Instant::now() + Duration::from_secs(10);
+                let mut keys = desk.clone();
+                let once = keys.app(by);
+                let twice = keys.app(by);
+                *self.got_app.lock().unwrap() = once.map(|t| t.secret.expose().to_string());
+                *self.got_app_twice.lock().unwrap() = Some(twice.is_some());
+                *self.got_client.lock().unwrap() = keys.client(by).map(|c| c.id.clone());
+            }
+            match method {
+                crate::credential::Method::IsGroup => {
+                    Ok(Item::Bool(args.name.as_deref() == Some("tehas-bot")))
+                }
+                _ if self.answers_all => Ok(Item::Bool(true)),
+                _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            }
+        }
+    }
+
+    /// A socket directory of the laws: made 0700, and taken away whole
+    /// with everything in it when it goes out of scope, so a law that
+    /// fails part way leaves no folder behind.
+    struct SockDir {
+        dir: PathBuf,
+    }
+
+    impl SockDir {
+        fn new() -> SockDir {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "ad-{}-c{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            // The host's own directory: no group or other may write to
+            // it, whatever the umask.
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(&dir)
+                .expect("the socket directory");
+            SockDir { dir }
+        }
+    }
+
+    impl Drop for SockDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// One socket of a directory of the laws, answered from the fake site
+    /// and the credential desk `cred`: the caller works on the path
+    /// inside `ask`, and the answer says whether the host closed the
+    /// connection once the call's end went out, which it must, so the
+    /// holder's trust never reaches a second call
+    /// (tehas-app/tehas-factory#5179).
+    fn socket_answered_by(
+        socket: Socket,
+        cred: Option<&dyn crate::credential::CredentialHost>,
+        calls: usize,
+        ask: impl FnOnce(&Path),
+    ) -> bool {
+        let socks = SockDir::new();
+        let dir = &socks.dir;
+        let listener = sockets::bind(dir)
+            .expect("the sockets bind")
+            .into_bound()
+            .into_iter()
+            .find(|(bound, _)| *bound == socket)
+            .map(|(_, listener)| listener)
+            .expect("the socket the law asks");
+        let world = World::same_item();
+        let site = FakeSite::new(&world);
+        let closed = std::thread::scope(|s| {
+            let host = s.spawn(|| {
+                // One connection answered per call the law makes: the
+                // loop ends when every one of them has closed.
+                for _ in 0..calls {
+                    let (stream, _) = listener.accept().expect("a connection");
+                    let desk = Desk::new(RENEW);
+                    answer_credentials(stream, socket, &site, &desk, None, cred);
+                }
+            });
+            ask(dir);
+            // The answer loop returns only when the connection ends:
+            // its end is the host's own witness that it closed.
+            host.join().is_ok()
+        });
+        closed
+    }
+
+    #[test]
+    fn a_credential_call_is_answered_by_the_host_and_its_connection_closes_with_it() {
+        let desk = CredDesk::plain();
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 2, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert_eq!(
+                creds.is_group(&p::Login::new("tehas-bot")),
+                Ok(true),
+                "the host's answer, read back as a truth"
+            );
+            assert_eq!(
+                creds.is_group(&p::Login::new("stranger")),
+                Ok(false),
+                "every call is a connection of its own"
+            );
+        });
+        assert!(closed, "the host closed the connection as the end went out");
+        assert_eq!(
+            desk.seen.lock().unwrap().as_slice(),
+            &[
+                ("is-group".to_string(), None),
+                ("is-group".to_string(), None),
+            ],
+            "the frames name the method, and no `for` rides a nameless caller"
+        );
+    }
+
+    #[test]
+    fn the_host_asks_the_holders_questions_inside_the_call_and_each_once() {
+        let holder = Arc::new(Holder::holding(Some("assertion-bytes"), Some("client-id")));
+        let desk = CredDesk::asking();
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                Some(holder.clone()),
+            );
+            assert_eq!(creds.is_group(&p::Login::new("tehas-bot")), Ok(true));
+        });
+        assert!(closed, "one call, one connection, closed");
+        assert_eq!(
+            desk.got_app.lock().unwrap().as_deref(),
+            Some("assertion-bytes"),
+            "the assertion the holder signed comes back to the host"
+        );
+        assert_eq!(
+            *desk.got_app_twice.lock().unwrap(),
+            Some(false),
+            "the same question is asked once a call"
+        );
+        assert_eq!(
+            desk.got_client.lock().unwrap().as_deref(),
+            Some("client-id"),
+            "the client rides the same call's callback frames"
+        );
+        assert_eq!(
+            *holder.asked.lock().unwrap(),
+            (1, 1),
+            "the holder is asked each kind once, never twice"
+        );
+    }
+
+    #[test]
+    fn a_caller_with_no_holder_refuses_the_hosts_questions() {
+        let desk = CredDesk::asking();
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert_eq!(creds.is_group(&p::Login::new("tehas-bot")), Ok(true));
+        });
+        assert!(closed);
+        assert!(
+            desk.got_app.lock().unwrap().is_none() && desk.got_client.lock().unwrap().is_none(),
+            "a caller with no holder answers refused, and the host keeps nothing"
+        );
+    }
+
+    #[test]
+    fn a_host_that_answers_none_of_the_five_refuses_the_port_before_anything_runs() {
+        let closed = socket_answered_by(Socket::PluginGate, None, 1, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert_eq!(
+                creds.is_group(&p::Login::new("tehas-bot")),
+                Err(p::Outcome::Forbidden),
+                "a port the host does not answer is Forbidden, as one the socket does not serve is"
+            );
+        });
+        assert!(closed);
+    }
+
+    #[test]
+    fn the_for_entry_rides_the_frame_of_a_named_project_alone() {
+        let desk = CredDesk::plain();
+        socket_answered_by(Socket::PluginGate, Some(&desk), 2, |dir| {
+            let mut named = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            )
+            .of(&p::RepoName::new("acme/widgets").expect("a repository"));
+            let mut own = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert!(named.is_group(&p::Login::new("tehas-bot")).is_ok());
+            assert!(own.is_group(&p::Login::new("tehas-bot")).is_ok());
+        });
+        assert_eq!(
+            desk.seen.lock().unwrap().as_slice(),
+            &[
+                ("is-group".to_string(), Some("acme/widgets".to_string())),
+                ("is-group".to_string(), None),
+            ],
+            "the `for` entry rides the frame of the caller that names a project, and no other"
+        );
+    }
+
+    /// The credential port's five calls, in the order the laws walk them.
+    const FIVE: [crate::credential::Method; 5] = [
+        crate::credential::Method::App,
+        crate::credential::Method::IsGroup,
+        crate::credential::Method::Mint,
+        crate::credential::Method::SignedIn,
+        crate::credential::Method::AppMade,
+    ];
+
+    /// The frame arguments of one method: `app` takes nothing,
+    /// `is-group` a name, `mint` a scope, `signed-in` a code and a
+    /// back, `app-made` an app-made code.
+    fn credential_args(method: crate::credential::Method) -> crate::credential::Args {
+        use crate::credential::Method;
+        crate::credential::Args {
+            scope: matches!(method, Method::Mint).then_some(p::Scope::Read),
+            name: matches!(method, Method::IsGroup).then(|| "tehas-bot".to_string()),
+            code: matches!(method, Method::SignedIn | Method::AppMade)
+                .then(|| p::Secret::new("law-code")),
+            back: matches!(method, Method::SignedIn).then(|| "https://back.test/".to_string()),
+        }
+    }
+
+    /// One credential call of `method` on `socket` of `dir`, a connection
+    /// of its own as every credential call is: the end the host gave.
+    fn credential_end(
+        dir: &Path,
+        socket: Socket,
+        method: crate::credential::Method,
+    ) -> Result<crate::caller::End, p::Outcome> {
+        use crate::caller::Connection;
+        let mut conn = Connection::connect(dir, socket).expect("the host is up");
+        conn.call(
+            Port::Credential,
+            method.word(),
+            vec![("args".to_string(), credential_args(method).item())],
+            None,
+            None,
+            &mut |_| None,
+        )
+    }
+
+    #[test]
+    fn the_cycle_and_console_sockets_answer_all_five_credential_calls() {
+        // The answered half of the socket rule: the table holds the
+        // credential port on the cycle's and the console's sockets, and
+        // each of the five calls served there comes back answered
+        // (tehas-app/tehas-factory#5179). The reading of each answer is
+        // the laws' elsewhere: the rule holds to the end's arm.
+        for socket in [Socket::Cycle, Socket::Console] {
+            let desk = CredDesk::full();
+            let closed = socket_answered_by(socket, Some(&desk), 5, |dir| {
+                for method in FIVE {
+                    let ended = credential_end(dir, socket, method);
+                    assert!(
+                        matches!(ended, Ok(crate::caller::End::Answer(_))),
+                        "the {socket:?}'s {} call came back {ended:?}",
+                        method.word()
+                    );
+                }
+            });
+            assert!(closed, "each {socket:?} connection closed with its end");
+            assert_eq!(
+                desk.seen.lock().unwrap().len(),
+                5,
+                "every call of the five reached the desk on the {socket:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dispatch_and_mcp_sockets_refuse_the_credential_port_whole() {
+        // The refused half of the rule: those sockets serve the port not
+        // at all, and the refusal runs before the desk is asked, so the
+        // stub's record stays empty (tehas-app/tehas-factory#5179).
+        for socket in [Socket::Dispatch, Socket::Mcp] {
+            let desk = CredDesk::plain();
+            let closed = socket_answered_by(socket, Some(&desk), 5, |dir| {
+                for method in FIVE {
+                    let ended = credential_end(dir, socket, method);
+                    assert_eq!(
+                        ended,
+                        Ok(crate::caller::End::Outcome(p::Outcome::Forbidden, None)),
+                        "the {socket:?} refuses the credential port's every call",
+                    );
+                }
+            });
+            assert!(closed, "each {socket:?} connection closed with its end");
+            assert!(
+                desk.seen.lock().unwrap().is_empty(),
+                "nothing of the refused calls reached the desk on the {socket:?}"
+            );
+        }
+    }
+
+    /// The peer of one gate-socket connection, held by hand so a law
+    /// can set what its earlier calls served.
+    fn gate_peer<'a>(
+        site: &'a dyn p::Site,
+        desk: &'a Desk,
+        credential: Option<&'a dyn crate::credential::CredentialHost>,
+    ) -> Peer<'a> {
+        Peer {
+            desk,
+            socket: sockets::Serve::Caller(Socket::PluginGate),
+            site,
+            minter: None,
+            credential,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: BTreeSet::new(),
+            stream_broke: false,
+        }
+    }
+
+    fn credential_frame(method: &str, args: Item) -> Body {
+        Body::map(vec![
+            ("port".to_string(), Item::Text("credential".to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+            ("args".to_string(), args),
+        ])
+    }
+
+    #[test]
+    fn the_first_call_decides_what_the_connection_serves() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let stub = CredDesk::plain();
+        let mut peer = gate_peer(&site, &desk, Some(&stub));
+        // A connection that asked the credential port serves nothing
+        // else on it: every other port is Forbidden afterwards.
+        peer.asked_credential = true;
+        let realms = Body::map(vec![
+            ("port".to_string(), Item::Text("site".to_string())),
+            ("method".to_string(), Item::Text("realms".to_string())),
+        ]);
+        let (answer, _) = peer.lent(1, &realms);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "the credential call's connection answers no handle's port"
+        );
+        // And the other way round: one that served a handle's port
+        // never asks the credential one.
+        let mut peer = gate_peer(&site, &desk, Some(&stub));
+        peer.served_other = true;
+        let (answer, _) = peer.lent(
+            2,
+            &credential_frame(
+                "is-group",
+                Item::Map(vec![(
+                    "name".to_string(),
+                    Item::Text("tehas-bot".to_string()),
+                )]),
+            ),
+        );
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "no credential call ever opens on a connection that served another port"
+        );
+        assert!(
+            stub.seen.lock().unwrap().is_empty(),
+            "the refused calls asked nothing of the host"
+        );
+    }
+
+    /// The world of the person laws: one person the calls may open a
+    /// handle as, beside the plain world.
+    fn person_world() -> World {
+        World::same_item().person("law-person", "law-person")
+    }
+
+    /// One connection's peer on `socket`, and the number of a handle it
+    /// opened as the person `law-person` on `port`: opened through the
+    /// peer's own open, as every handle of a connection is.
+    fn person_peer<'a>(
+        site: &'a dyn p::Site,
+        desk: &'a Desk,
+        socket: Socket,
+        port: Port,
+    ) -> (Peer<'a>, u64) {
+        let mut peer = Peer {
+            desk,
+            socket: sockets::Serve::Caller(socket),
+            site,
+            minter: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: BTreeSet::new(),
+            stream_broke: false,
+        };
+        let by = crate::typed::encode(&p::Actor::Person(p::PersonKey::new("law-person")))
+            .expect("the actor crosses");
+        let body = Body::map(vec![
+            ("by".to_string(), by),
+            ("caller".to_string(), Item::Text("test.serve".to_string())),
+        ]);
+        let number = match peer.open(port, &body, None) {
+            Ok((Item::Int(n), _)) if n >= 0 => n as u64,
+            other => panic!("the open answered {other:?}"),
+        };
+        (peer, number)
+    }
+
+    /// The person member a frame carries, as the caller's side writes it.
+    fn person_member(secret: &str) -> Item {
+        Item::Map(vec![
+            ("id".to_string(), Item::Int(0)),
+            ("secret".to_string(), Item::Text(secret.to_string())),
+            ("until".to_string(), Item::Int(now_secs() + 3600)),
+            ("who".to_string(), Item::Text("7".to_string())),
+        ])
+    }
+
+    /// One call frame carrying `members` beside its port, method and
+    /// handle.
+    fn call_body(port: &str, method: &str, handle: u64, mut members: Vec<(String, Item)>) -> Body {
+        let mut body = vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+            ("handle".to_string(), Item::Int(handle as i64)),
+        ];
+        body.append(&mut members);
+        Body::map(body)
+    }
+
+    #[test]
+    fn a_frame_carrying_both_credentials_is_refused_before_anything_runs() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, Port::Identity);
+        let before = site.meter().len();
+        let mut members = vec![("person".to_string(), person_member("both-person"))];
+        let token = Item::Map(vec![
+            ("id".to_string(), Item::Int(0)),
+            ("secret".to_string(), Item::Text("both-factory".to_string())),
+            ("until".to_string(), Item::Int(now_secs() + 3600)),
+        ]);
+        members.push(("token".to_string(), token));
+        let body = call_body("identity", "me", handle, members);
+        let (answer, _) = peer.lent(1, &body);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "a call carries one credential, never two"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_persons_credential_on_a_factory_handle_is_refused() {
+        let world = World::same_item();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        // A handle opened as the factory: the person's credential has no
+        // handle of theirs to ride.
+        let mut peer = gate_peer(&site, &desk, None);
+        peer.socket = sockets::Serve::Caller(Socket::Console);
+        let by = crate::typed::encode(&p::Actor::Ours(p::Scope::Full)).expect("the actor crosses");
+        let body = Body::map(vec![
+            ("by".to_string(), by),
+            ("caller".to_string(), Item::Text("test.serve".to_string())),
+        ]);
+        let handle = match peer.open(Port::Tickets, &body, None) {
+            Ok((Item::Int(n), _)) if n >= 0 => n as u64,
+            other => panic!("the open answered {other:?}"),
+        };
+        let before = site.meter().len();
+        let frame = call_body(
+            "tickets",
+            "what-is",
+            handle,
+            vec![("person".to_string(), person_member("borrowed-person"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "a person's credential belongs to a handle opened as that person alone"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_persons_credential_off_the_console_socket_is_forbidden() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        // The very same frame on the cycle's socket: the method is on the
+        // list, and the socket is not the console's.
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Cycle, Port::Identity);
+        let before = site.meter().len();
+        let frame = call_body(
+            "identity",
+            "me",
+            handle,
+            vec![("person".to_string(), person_member("wrong-socket"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "a person's calls are served on the console socket alone"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_method_off_the_ten_is_forbidden_before_anything_is_sent() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, Port::Tickets);
+        let before = site.meter().len();
+        let frame = call_body(
+            "tickets",
+            "changes",
+            handle,
+            vec![("person".to_string(), person_member("off-list"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "the ten are served and nothing else"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn the_ten_are_answered_under_a_persons_credential() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let before = site.meter().len();
+        for (n, (port, method)) in crate::lend::PERSON_METHODS.iter().enumerate() {
+            let parsed = Port::parse(port).expect("a port of the list");
+            let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, parsed);
+            let frame = call_body(
+                port,
+                method,
+                handle,
+                vec![(
+                    "person".to_string(),
+                    person_member(&format!("law-person-{n}")),
+                )],
+            );
+            let (answer, _) = peer.lent(n as u64 + 1, &frame);
+            assert!(
+                !matches!(answer, Err(p::Outcome::Forbidden)),
+                "{port}.{method} is one of the ten: {answer:?}"
+            );
+            assert!(
+                desk.person().is_none(),
+                "{port}.{method}: the person's token went with the call's end"
+            );
+        }
+        assert!(
+            site.meter().len() > before,
+            "the ten reached the site their call names"
+        );
+    }
+
+    #[test]
+    fn a_credential_frame_of_no_word_or_of_unreadable_arguments_is_refused_before_the_host() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let stub = CredDesk::plain();
+        let mut peer = gate_peer(&site, &desk, Some(&stub));
+        let (answer, _) = peer.lent(1, &credential_frame("token", Item::Map(vec![])));
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            "the old words are gone: no method of that word stands"
+        );
+        let (answer, _) = peer.lent(2, &credential_frame("is-group", Item::Map(vec![])));
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "an argument of the method's own list that does not read refuses the call"
+        );
+        assert!(
+            stub.seen.lock().unwrap().is_empty(),
+            "both refusals ran before the host was asked"
+        );
+    }
+
+    /// The peer of one agent-socket connection: the host's own socket,
+    /// answered with no minter and no credential desk, as
+    /// [`answer_agent`] gives every agent connection.
+    fn agent_peer<'a>(site: &'a dyn p::Site, desk: &'a Desk) -> Peer<'a> {
+        Peer {
+            desk,
+            socket: sockets::Serve::Agent,
+            site,
+            minter: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: BTreeSet::new(),
+            stream_broke: false,
+        }
+    }
+
+    /// A site frame of `port` and `method`, with `members` beside them.
+    fn agent_body(port: &str, method: &str, members: Vec<(String, Item)>) -> Body {
+        let mut body = vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+        ];
+        let mut members = members;
+        body.append(&mut members);
+        Body::map(body)
+    }
+
+    /// The socket decides the port set, never the frame: the agent's
+    /// socket serves the settled eight and no other port, and a call of
+    /// an unserved one ends Forbidden before the site sees aught. What
+    /// it serves it answers whole: an open of a tickets handle comes
+    /// back as a handle.
+    #[test]
+    fn the_agents_socket_serves_the_settled_ports_and_no_other() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let settled = [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "identity",
+            "board",
+        ];
+        for port in [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "code-host-writes",
+            "identity",
+            "board",
+            "mint",
+            "credential",
+        ] {
+            let mut peer = agent_peer(&site, &desk);
+            let before = site.meter().len();
+            let word = ("scope".to_string(), Item::Text("agent".to_string()));
+            let (answer, _) = peer.lent(1, &agent_body(port, "realms", vec![word]));
+            if settled.contains(&port) {
+                assert!(
+                    !matches!(answer, Err(p::Outcome::Forbidden)),
+                    "{port} is one of the agent's ports: {answer:?}"
+                );
+            } else {
+                assert_eq!(
+                    answer.map(|(item, _)| item),
+                    Err(p::Outcome::Forbidden),
+                    "the agent's socket serves no {port}"
+                );
+                assert_eq!(site.meter().len(), before, "the {port} call ran nothing");
+            }
+        }
+        let mut peer = agent_peer(&site, &desk);
+        let by = crate::typed::encode(&p::Actor::Ours(p::Scope::Agent)).expect("the actor crosses");
+        let (answer, _) = peer.lent(
+            2,
+            &agent_body(
+                "tickets",
+                "open",
+                vec![
+                    ("scope".to_string(), Item::Text("agent".to_string())),
+                    ("by".to_string(), by),
+                    ("caller".to_string(), Item::Text("test.serve".to_string())),
+                ],
+            ),
+        );
+        assert!(
+            matches!(answer, Ok((Item::Int(_), _))),
+            "an open on a served port is answered: {answer:?}"
+        );
+    }
+
+    /// The scope words the socket knows are exactly the settled ones:
+    /// the agent's two stand, absence stands (the preflight of `realms`
+    /// stamps nothing, and absence widens nothing), and every other
+    /// word the host knows or does not know ends Forbidden before the
+    /// site sees aught.
+    #[test]
+    fn the_scope_words_of_the_agents_socket_are_the_settled_ones() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body("site", "realms", Vec::new()));
+        assert!(
+            answer.is_ok(),
+            "a frame of no scope word is answered: {answer:?}"
+        );
+        for word in sockets::AGENT_SCOPES {
+            let mut peer = agent_peer(&site, &desk);
+            let (answer, _) = peer.lent(
+                1,
+                &agent_body(
+                    "site",
+                    "realms",
+                    vec![("scope".to_string(), Item::Text(word.to_string()))],
+                ),
+            );
+            assert!(
+                answer.is_ok(),
+                "{word} is one of the agent's two words: {answer:?}"
+            );
+        }
+        for word in [
+            "full",
+            "cycle",
+            "cycle-merge",
+            "session",
+            "files",
+            "zebra",
+            "READ",
+            "",
+        ] {
+            let mut peer = agent_peer(&site, &desk);
+            let before = site.meter().len();
+            let (answer, _) = peer.lent(
+                1,
+                &agent_body(
+                    "site",
+                    "realms",
+                    vec![("scope".to_string(), Item::Text(word.to_string()))],
+                ),
+            );
+            assert_eq!(
+                answer.map(|(item, _)| item),
+                Err(p::Outcome::Forbidden),
+                "the host holds the scope: {word:?} is no agent's word"
+            );
+            assert_eq!(site.meter().len(), before, "the refused word ran nothing");
+        }
+    }
+
+    /// A person's credential is refused on the agent's socket whole,
+    /// before the frame's person member is read: the call is never made,
+    /// the desk never holds the credential, and the refusal names none
+    /// of its material.
+    #[test]
+    fn a_persons_credential_is_refused_on_the_agents_socket_before_anything_runs() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let before = site.meter().len();
+        let frame = agent_body(
+            "identity",
+            "me",
+            vec![
+                ("handle".to_string(), Item::Int(0)),
+                ("person".to_string(), person_member("agent-borrowed")),
+            ],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        let shown = format!("{answer:?}");
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "a person's credential is refused on the agent's socket whole"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+        assert!(
+            desk.person().is_none(),
+            "no credential of the frame was held"
+        );
+        assert!(
+            !shown.contains("agent-borrowed"),
+            "the refusal carries no credential material: {shown}"
+        );
+    }
+
+    /// The agent's connection is given no mint and no credential answer
+    /// by construction: both end as the plain Forbidden of an unserved
+    /// port, not as the direct path's named refusal.
+    #[test]
+    fn the_agents_connection_holds_no_mint_and_no_credential_answer() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body("mint", "cycle", Vec::new()));
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "no mint stands on the agent's socket"
+        );
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(
+            2,
+            &credential_frame(
+                "is-group",
+                Item::Map(vec![(
+                    "name".to_string(),
+                    Item::Text("tehas-bot".to_string()),
+                )]),
+            ),
+        );
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "no credential call stands on the agent's socket"
+        );
+    }
+    fn agent_open_forbidden(word: Option<&str>, by: &p::Actor, port: &str) {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let before = site.meter().len();
+        let by_item = crate::typed::encode(by).expect("the actor crosses");
+        let mut members = vec![("by".to_string(), by_item)];
+        if let Some(w) = word {
+            members.push(("scope".to_string(), Item::Text(w.to_string())));
+        }
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
+        assert_eq!(site.meter().len(), before, "the refused open ran nothing");
+    }
+
+    fn ours(scope: p::Scope) -> p::Actor {
+        p::Actor::Ours(scope)
+    }
+
+    fn person_actor() -> p::Actor {
+        p::Actor::Person(p::PersonKey::new("law-person"))
+    }
+
+    #[test]
+    fn the_full_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Full), "ticket-writes");
+    }
+
+    #[test]
+    fn the_cycle_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Cycle), "ticket-writes");
+    }
+
+    #[test]
+    fn the_cycle_merge_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::CycleMerge), "ticket-writes");
+    }
+
+    #[test]
+    fn the_session_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Session), "ticket-writes");
+    }
+
+    #[test]
+    fn the_files_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Files), "ticket-writes");
+    }
+
+    #[test]
+    fn the_person_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &person_actor(), "ticket-writes");
+    }
+
+    #[test]
+    fn the_agents_word_and_actor_must_agree() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Agent), "tickets");
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Read), "tickets");
+    }
+
+    #[test]
+    fn the_read_actor_opens_no_ticket_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "ticket-writes");
+    }
+
+    #[test]
+    fn the_read_actor_opens_no_blueprint_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "blueprint-writes");
+    }
+
+    /// A frame of no scope word is refused outside the realms preflight.
+    #[test]
+    fn the_agents_socket_admits_no_word_but_the_realms_preflight() {
+        agent_open_forbidden(None, &ours(p::Scope::Agent), "ticket-writes");
     }
 }

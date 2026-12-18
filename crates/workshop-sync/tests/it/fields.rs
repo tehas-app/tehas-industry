@@ -337,7 +337,10 @@ async fn keep_writes_the_changes_as_the_app() {
 }
 
 /// The start order is the one signal of order the factory gets (#822): the
-/// pass writes a ticket's kind and links, never its priority.
+/// pass writes a ticket's kind and links. A priority write left the ports'
+/// write interface with the eleventh alpha, so none can stand at all: the
+/// law holds the writes the pass does make, which are kinds and links
+/// alone.
 #[tokio::test]
 async fn keep_writes_no_priority() {
     let mut i = node(5, "fix: x");
@@ -346,12 +349,6 @@ async fn keep_writes_no_priority() {
     let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert_eq!(r.written, [6]);
     assert_eq!(p.writes(), ["kind #6 Bug"]);
-    assert!(
-        !p.world
-            .wrote()
-            .iter()
-            .any(|w| matches!(w.what, Write::SetPriority { .. }))
-    );
 }
 
 #[tokio::test]

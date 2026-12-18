@@ -61,7 +61,7 @@ fn through(w: &World, lie: Lie) -> (Adapter, Box<dyn Tickets + Send>) {
 type Adapter = tehas_adapter_api::Adapter<probe::Host>;
 
 #[test]
-fn tickets_recent_and_recently_closed_are_newest_updated_first() {
+fn tickets_recent_is_newest_updated_first() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("oldest").mark(Mark::Epic));
         w.advance(10);
@@ -89,11 +89,6 @@ fn tickets_recent_and_recently_closed_are_newest_updated_first() {
                 b(50),
             ));
         }
-        ok(laws::tickets::recently_closed_is_newest_updated_first(
-            h.as_mut(),
-            n32(2),
-            b(50),
-        ));
     }
 }
 
@@ -547,10 +542,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             direct.closed_since(&closed, At::new(0), b(50))
         );
         assert_eq!(
-            through.recently_closed(n32(5)),
-            direct.recently_closed(n32(5))
-        );
-        assert_eq!(
             through.search("whole", Within::Everything, Some(true), n32(5)),
             direct.search("whole", Within::Everything, Some(true), n32(5))
         );
@@ -562,10 +553,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
         assert_eq!(through.kinds(), direct.kinds());
         assert_eq!(through.marks(b(50)), direct.marks(b(50)));
         assert_eq!(through.targets(b(50)), direct.targets(b(50)));
-        assert_eq!(
-            through.members(&TargetId::new("t1"), b(50)),
-            direct.members(&TargetId::new("t1"), b(50))
-        );
         let notes = direct.notes(&w.key(3), Window::Whole(b(50))).unwrap();
         for note in &notes.items {
             assert_eq!(
@@ -573,9 +560,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
                 direct.note_edits(&note.id, b(50))
             );
         }
-        let token = direct.changed(None).unwrap().1;
-        assert_eq!(through.changed(None).map(|c| c.0), Ok(true));
-        assert_eq!(through.changed(Some(&token)), direct.changed(Some(&token)));
         assert_eq!(through.delta(None, b(50)), direct.delta(None, b(50)));
         let cursor = direct.delta(None, b(1)).unwrap().next;
         assert_eq!(
@@ -735,7 +719,6 @@ fn every_list_is_held_to_what_was_asked() {
         let author = direct.ticket(&w.key(1), Depth::All, None).unwrap();
         let author = author.digest.author.and_then(|a| a.id).unwrap();
         let key = w.key(1);
-        let t1 = TargetId::new("t1");
         macro_rules! both_ways {
             ($what:expr, $of:ident, |$h:ident, $n:ident| $read:expr) => {
                 held(
@@ -765,9 +748,7 @@ fn every_list_is_held_to_what_was_asked() {
         ));
         both_ways!("marks", of_whole, |h, n| h.marks(b(n)));
         both_ways!("targets", of_whole, |h, n| h.targets(b(n)));
-        both_ways!("members", of_whole, |h, n| h.members(&t1, b(n)));
         both_ways!("recent", of_took, |h, n| h.recent(&all, n32(n)));
-        both_ways!("recently_closed", of_took, |h, n| h.recently_closed(n32(n)));
         both_ways!("search", of_took, |h, n| h.search(
             "whole",
             Within::Everything,

@@ -2357,9 +2357,6 @@ mod tests {
             fn branch(&mut self, _: &Branch) -> Got<Option<CommitId>> {
                 Err(no())
             }
-            fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
-                Err(no())
-            }
             fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
                 Err(no())
             }
@@ -2400,9 +2397,6 @@ mod tests {
                 Err(no())
             }
             fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
-                Err(no())
-            }
-            fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
                 Err(no())
             }
             fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {
