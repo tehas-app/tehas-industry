@@ -338,7 +338,7 @@ mod tests {
             r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,
         ) + &format!(
             r#""origins":[{{"id":"api","host":"api.test","credential":true}}]"#,
-        ) + if fields.is_empty() {
+        ) + &if fields.is_empty() {
             String::new()
         } else {
             format!(",{fields}")
