@@ -2379,7 +2379,7 @@ async fn start_shipped(addr: SocketAddr) -> Running {
                 ("assets.githubusercontent.com".to_owned(), false),
                 ("objects.githubusercontent.com".to_owned(), false),
                 ("github.com".to_owned(), false),
-                (ELSEWHERE.to_owned(), true),
+                (ELSEWHERE.to_owned(), false),
             ]),
             own_app: false,
             row: false,
@@ -2427,7 +2427,7 @@ async fn a_version_two_read_of_a_factory_walks_the_shipped_entry_to_the_wire() {
     let run = start_shipped(sup.addr).await;
     let got = send_a(
         &run,
-        &adapter_get("api.github.com/users/octocat", READ_LIST, FAR),
+        &adapter_v2("api.github.com/users/octocat", "read", FAR),
     )
     .await;
     assert_eq!(status_of(&got), 200, "{got}");
@@ -2449,12 +2449,36 @@ async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves(
     let run = start_shipped(sup.addr).await;
     let got = send_a(
         &run,
-        &adapter_get("api.github.com/repos/acme/web/issues", READ_LIST, FAR),
+        &adapter_v2("api.github.com/repos/acme/web/issues", "read", FAR),
     )
     .await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// A folder file of the own project walks the shipped root to the wire:
+/// the contents path of a folder called repos stands on the root, mints
+/// with the factory's App and leaves with its token alone, as the host
+/// of the entry reads the same file at home.
+#[tokio::test]
+async fn a_folder_of_the_own_project_walks_the_shipped_root_to_the_wire() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let got = send_a(
+        &run,
+        &adapter_v2("api.github.com/repos/acme/web/contents/src/repos/x", "read", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1, "one request left for the wire");
+    assert_eq!(
+        out[0].header("authorization"),
+        Some(format!("Bearer {MINTED}1").as_bytes()),
+        "the minted token of that factory, and nothing of its own"
+    );
+    assert_eq!(out[0].header("host"), Some(SHIPPED_API.as_bytes()));
 }
 
 /// A row is filled on the factory's one repository: the same path under
@@ -2464,37 +2488,48 @@ async fn a_project_of_another_factory_is_not_a_row_and_leaves_nothing() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
     let target = format!("{API}{}", repo_path("beta/web", "/issues?state=open"));
-    let got = send_a(&run, &adapter_get(&target, READ_LIST, FAR)).await;
+    let got = send_a(&run, &adapter_v2(&target, "read", FAR)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
 }
 
-/// The row of a credential call stays closed to a factory: the shipped
-/// entry's mint path answers no factory read, and nothing leaves.
+/// A row of a credential call stays closed to a factory: the entry's
+/// list of installations belongs to the app's class, stands on no row
+/// of the factory's and on no root, and answers no factory read; the
+/// installation record of the own project is a plain word past the
+/// root and stands there, so this asks the list. Nothing leaves.
 #[tokio::test]
-async fn the_mint_row_of_the_shipped_entry_stays_closed_to_a_factory() {
+async fn a_credential_row_of_the_shipped_entry_stays_closed_to_a_factory() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
     let got = send_a(
         &run,
-        &adapter_get("api.github.com/repos/acme/web/installation", READ_LIST, FAR),
+        &adapter_v2("api.github.com/app/installations", "read", FAR),
     )
     .await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
 }
 
-/// The factory's own list lets a host through that the entry names no
-/// origin for: the map through the entry's origins reaches nothing for it,
-/// and it is refused.
+/// The factory's own list lets a host through without the credential
+/// that the entry names no origin for, asked of the none class so no
+/// mint is asked first: the map through the entry's origins reaches
+/// nothing for it, and it is refused.
 #[tokio::test]
 async fn a_host_the_entry_does_not_name_is_refused_and_nothing_leaves() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
     let got = send_a(
         &run,
-        &adapter_get(&format!("{ELSEWHERE}/users/octocat"), READ_LIST, FAR),
+        &request_v2(
+            "GET",
+            "none",
+            &format!("{ELSEWHERE}/users/octocat"),
+            "",
+            "",
+            FAR,
+        ),
     )
     .await;
     assert_eq!(status_of(&got), 503, "{got}");
