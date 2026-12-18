@@ -1156,7 +1156,9 @@ struct SignIn {
 /// The one, read from `dir` as the settings' writes name it.
 fn read_sign_in(dir: &Path) -> SignIn {
     SignIn {
-        app_key: workshop::secret(&dir.join(settings::GITHUB_APP_KEY)),
+        // Both spellings of the key file, the new one first: the owner's
+        // hand renames these, and the read works either way until 2.3.
+        app_key: settings::app_secret_file(dir, settings::AppSecret::Key),
     }
 }
 
@@ -1195,14 +1197,21 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
             return Err(ExitCode::from(78));
         }
     };
-    let left: Vec<&'static str> = [
-        settings::GITHUB_APP_KEY,
-        settings::GITHUB_CLIENT_ID,
-        settings::GITHUB_CLIENT_SECRET,
-    ]
-    .into_iter()
-    .filter(|n| std::fs::symlink_metadata(s.secrets.join(n)).is_ok())
-    .collect();
+    // The sign-in secrets under either spelling of their owner-held pairs:
+    // the owner's hand renames them, and no file of either spelling belongs
+    // beside the user until 2.3.
+    let mut names: Vec<&'static str> = Vec::new();
+    for secret in [
+        settings::AppSecret::Key,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        names.extend(secret.names());
+    }
+    let left: Vec<&'static str> = names
+        .into_iter()
+        .filter(|n| std::fs::symlink_metadata(s.secrets.join(n)).is_ok())
+        .collect();
     let problems = serve_refusal(getuid().as_raw(), &left);
     if !problems.is_empty() {
         for p in problems {

@@ -1593,7 +1593,7 @@ impl Dirs {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[adapter]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
             ),
@@ -4645,7 +4645,7 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
     std::fs::write(
         d.repo.join("industry.toml"),
         format!(
-            "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
+            "[adapter]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
              release_repo = \"tehas-app/tehas-factory\"\n\n\
              [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
              [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\

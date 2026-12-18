@@ -5,7 +5,7 @@
 # The one GitHub App industry acts as, for every factory, the workshop and
 # millwright. Its key is the secret INDUSTRY_GITHUB_APP_KEY,
 # the base64 of its .pem; the installation is looked up per repository.
-[github]
+[adapter]
 app_id = 123456
 
 [backend]

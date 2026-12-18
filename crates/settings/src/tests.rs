@@ -662,3 +662,64 @@ fn each_line_names_what_it_sets_only_as_a_command_of_assignments() {
     assert_eq!(names, want);
     assert_eq!(got.iter().map(|(l, _)| *l).collect::<String>(), text);
 }
+
+/// The run says a secret pair's notice once: the first read of the old
+/// spelling says the line, and every read after it says nothing more. The
+/// Installation pair stands free here: none of these checks read its
+/// secret, so this law holds its first read.
+#[test]
+fn a_secret_pair_notice_is_said_once_per_run() {
+    assert!(
+        secret_notice(AppSecret::Installation),
+        "the first read says it"
+    );
+    assert!(
+        !secret_notice(AppSecret::Installation),
+        "a read after it says nothing"
+    );
+}
+
+/// Each App secret pair has its one deprecation notice, in the carry
+/// module's words: it names the variable under its old spelling, the name
+/// it became, the release that reads it and the one that stops. The line
+/// holds no value a read could have met: a sentinel set under the old
+/// spelling answers the read and enters no pair's line.
+#[test]
+fn every_secret_pair_notices_with_both_spellings_and_no_value() {
+    let all = [
+        AppSecret::Id,
+        AppSecret::Key,
+        AppSecret::Installation,
+        AppSecret::ClientId,
+        AppSecret::ClientSecret,
+    ];
+    for which in all {
+        let [new, old] = which.names();
+        let n = which.notice();
+        assert!(n.starts_with("variable"), "{n}");
+        assert!(
+            n.contains(&format!("`{old}`")),
+            "{n} names the old spelling"
+        );
+        assert!(n.contains(&format!("`{new}`")), "{n} names the new one");
+        assert!(n.contains(carry::DEPRECATED_IN), "{n}");
+        assert!(n.contains(carry::REMOVED_IN), "{n}");
+    }
+    // The line names the variable, never a value it holds.
+    let sentinel = "sentinel-value-no-notice-holds-it";
+    for which in all {
+        let [_, old] = which.names();
+        let secrets = format!("{old}={sentinel}\n");
+        assert_eq!(
+            app_secret(&secrets, which).as_deref(),
+            Some(sentinel),
+            "the old spelling answers the read"
+        );
+        for other in all {
+            assert!(
+                !other.notice().contains(sentinel),
+                "a notice holds no value"
+            );
+        }
+    }
+}

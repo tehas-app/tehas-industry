@@ -1,5 +1,10 @@
-//! `cargo xtask surface` writes `api/surface-2.1.txt`: every public name of
-//! industry 2.1, one per line with its kind first, sorted. The list of 2.0,
+//! `cargo xtask surface` writes the surface list of the line this tree is
+//! on: `api/surface-2.2.txt` here, every public name of industry 2.2, one
+//! per line with its kind first, sorted. The line is the `major.minor` of
+//! the version in `crates/industry/Cargo.toml`, and [`file`] names each
+//! line's list; a tree on a line the tool has no list for stops. Once a
+//! line has released, its list stands as released: only a tree of that
+//! line writes it. The list of 2.0,
 //! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
 //! written again; `api/surface-2.1-departures.txt` names, by hand, each of
 //! its names 2.1 removes (#2263). It reads them
@@ -36,15 +41,65 @@ pub use usage::commands as usage_commands;
 
 use code::{VisitNode, literals, matched_literals};
 
-/// The surface list the generator writes, from the repository's root.
-pub const FILE: &str = "api/surface-2.1.txt";
+/// The surface list of the 2.1 line, from the repository's root: the list
+/// 2.1 released, written only by a tree of that line.
+pub const FILE_2_1: &str = "api/surface-2.1.txt";
+
+/// The surface list of the 2.2 line.
+pub const FILE_2_2: &str = "api/surface-2.2.txt";
+
+/// The manifest whose version names the line this tree releases: the
+/// version industry's releases carry.
+const INDUSTRY_MANIFEST: &str = "crates/industry/Cargo.toml";
+
+/// The released minor of this tree: the `major.minor` of the version in
+/// [`INDUSTRY_MANIFEST`]. A version that is missing or malformed stops the
+/// step: no list is written to a file the tree does not name.
+pub fn released_minor(root: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join(INDUSTRY_MANIFEST))
+        .map_err(|e| format!("{INDUSTRY_MANIFEST}: {e}"))?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("version = \""))
+        .ok_or_else(|| format!("{INDUSTRY_MANIFEST}: no version line"))?;
+    let version = line
+        .strip_prefix("version = \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or_else(|| format!("{INDUSTRY_MANIFEST}: {line:?} is no version line"))?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let ok = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        [major, minor, patch, ..] if ok(major) && ok(minor) && !patch.is_empty() => {
+            Ok(format!("{major}.{minor}"))
+        }
+        _ => Err(format!(
+            "{INDUSTRY_MANIFEST}: {version:?} is no version like 2.2.0-alpha.8"
+        )),
+    }
+}
+
+/// The surface list of the line `minor`, or nothing when the tool has no
+/// list for it: such a line adds its constant and its arm here, rather
+/// than have a tree write a list no law reads.
+pub fn file(minor: &str) -> Option<&'static str> {
+    match minor {
+        "2.1" => Some(FILE_2_1),
+        "2.2" => Some(FILE_2_2),
+        _ => None,
+    }
+}
 
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
-/// What the file says first, before its names.
-const HEADER: &str = "\
-# The public surface of industry 2.1: one name per line, its kind first.
+/// What the file says first, before its names: its own sentence names the
+/// line the file describes, the rest names the tool that writes the file
+/// and the law that checks it.
+fn header(minor: &str) -> String {
+    format!(
+        "\
+# The public surface of industry {minor}: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when this file is not
@@ -52,7 +107,9 @@ const HEADER: &str = "\
 # from the code without its line in api/surface-2.1-departures.txt.
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
-";
+"
+    )
+}
 
 /// Why a name the code has is not on the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,9 +416,9 @@ pub fn names(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The file's text for `names`.
-pub fn text(names: &BTreeSet<String>) -> String {
-    let mut out = String::from(HEADER);
+/// The file's text for `names`, describing the line `minor`.
+pub fn text(minor: &str, names: &BTreeSet<String>) -> String {
+    let mut out = header(minor);
     out.push('\n');
     for n in names {
         out.push_str(n);

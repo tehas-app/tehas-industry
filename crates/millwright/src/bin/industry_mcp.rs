@@ -408,7 +408,7 @@ fn millwright() -> Result<Millwright, String> {
             )
         })?;
     // Each factory's bot is the same app unless the factory has one of its
-    // own (`[github]` in its `factory.toml`): tehas acts as it too. A park
+    // own (`[adapter]` in its `factory.toml`): tehas acts as it too. A park
     // is told from millwright's own comments by
     // its marker, which the index reads into park_sig. The factories'
     // `instance.env` no longer names a bot.

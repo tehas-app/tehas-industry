@@ -74,7 +74,7 @@ or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
 App (see "The industry's GitHub App") and waits for the pull request that adds
-its `[github] app_id`, asks for each token the settings name,
+its `[adapter] app_id`, asks for each token the settings name,
 generates each factory's gateway key, starts the units and checks them. A
 second run changes nothing that is right. `init --preseed FILE` takes the
 answers from a file (`init --dump` prints one) and asks nothing: it finishes
@@ -687,7 +687,7 @@ Each pass files a new draft as an issue labelled `om` and `om:p1`, `om:p2`
 or `om:p3`, as the industry's App, after the neutral pass, with no `tehas:`
 label: a person approves it as any ticket. An elevation comments on the
 same issue and adds its priority label. `journalctl -u industry-om` says
-what was filed. A factory with its own `[github]` app is skipped in this
+what was filed. A factory with its own `[adapter]` app is skipped in this
 version. Spec: `docs/specs/2026-11-21-om-intake.md`.
 
 ### What the image lacks
@@ -723,7 +723,7 @@ factory's own app" below); everything else stays on industry's. The settings
 name it:
 
 ```toml
-[github]
+[adapter]
 app_id = 5452597
 ```
 
@@ -752,14 +752,14 @@ as the secret `INDUSTRY_GITHUB_APP_KEY`, and when the settings have
 `[workshop]` its client ID and client secret, read from the app's page, are
 stored as `INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET`,
 each with `printf '%s' "$VALUE" | sudo industry secrets set NAME`. The
-`[github]` lines carry the app's ID, and the ID is kept nowhere else, so on
+`[adapter]` lines carry the app's ID, and the ID is kept nowhere else, so on
 a first run:
 
 1. Add the lines to `industry.toml` in a pull request on the settings
    repository, and merge it.
 2. Once the merge has reached the host (`sudo systemctl start
    industry-pull`), run `sudo industry init` again. Until then `init` says
-   `waiting for [github] app_id in industry.toml`, and nothing acts as the
+   `waiting for [adapter] app_id in industry.toml`, and nothing acts as the
    app.
 
 Repositories under a second owner need the app installed there too.
@@ -875,7 +875,7 @@ need. A factory may act as an app of its own, with its own budget and a key
 that reaches only its own repositories. It is optional: a factory without one
 acts as industry's app, and an industry may run on one app alone.
 
-| | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
+| | Industry's app (`[adapter]` in `industry.toml`) | A factory's own app (`[adapter]` in its `factory.toml`) |
 | --- | --- | --- |
 | Acts for | sign-in (workshop, chat, Obeya), the millwright, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
 | Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
@@ -897,11 +897,11 @@ and no sign-in callback, and install it under "Only select repositories"
 on the factory's repositories alone. Store its key in the factory's layer,
 never `industry.env` (`factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
 there), with `printf '%s' "$KEY" | sudo industry secrets set
-INDUSTRY_FACTORY_APP_KEY --factory acme-web`. The `[github]` lines name
+INDUSTRY_FACTORY_APP_KEY --factory acme-web`. The `[adapter]` lines name
 the app in the factory's `factory.toml`:
 
 ```toml
-[github]
+[adapter]
 app_id = 77
 slug = "acme-web"
 ```
@@ -917,14 +917,14 @@ the millwright and the sign-in still need it there.
 
 #### Names that are no longer used
 
-Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
+Industry acts as the one app of `[adapter]`, never as a user: `GH_TOKEN` in
 `industry.env` or a factory's layer is refused with 78, so a host stops
 before it touches a machine.
 
 `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer, is not
 read: `industry upgrade` unsets it, and `factory create` never pushes it to
 a factory (tehas v0.27.0 refuses it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
-until `[github] app_id` was merged, is not read. The move into `[github]
+until `[github] app_id` was merged, is not read. The move into `[adapter]
 app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
 The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`
 first, and the secret stays until the next upgrade or `industry secrets

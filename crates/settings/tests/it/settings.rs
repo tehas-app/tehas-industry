@@ -12,7 +12,7 @@ use settings::{
 };
 
 const INDUSTRY: &str = r#"
-[github]
+[adapter]
 app_id = 1
 
 [backend]
@@ -7267,7 +7267,7 @@ fn a_1_0_engineer_section_is_ignored_with_a_note() {
     }
 }
 
-// --- One GitHub App: `[github]` ----------------------------------------------
+// --- One GitHub App: `[adapter]` ----------------------------------------------
 
 #[test]
 fn github_section_reads_app_id() {
@@ -7293,25 +7293,25 @@ fn github_section_reads_app_id() {
 fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
-    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&repo, "[adapter]\napp_id = 1\n", "");
     let s = repo
         .load()
-        .expect("a missing [github] is no load error, as in 1.0");
+        .expect("a missing [adapter] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
+    let warn = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // [github] app_id is the one place: the refusal names the settings repository.
+    // [adapter] app_id is the one place: the refusal names the settings repository.
     let e = settings::app_id(&s).unwrap_err();
     assert!(e.contains("settings repository"), "{e}");
     assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
-    rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&bare, "[adapter]\napp_id = 1\n", "");
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
@@ -7385,10 +7385,287 @@ fn app_key_reads_the_apps_name_alone() {
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
         "new"
     );
+    // A host with neither spelling is a fresh one: the refusal names the
+    // new spelling alone, the one 2.3 keeps reading.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
+    );
+}
+
+// --- The carry of old public names (2.2 reads, 2.3 stops) --------------------
+
+/// The settings file's table row of the carry table, `(kind, old, new)`.
+/// The laws of the carry read their names from the table they prove, never
+/// from a copy of them.
+fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .expect("the carry table carries the settings file's table row")
+}
+
+/// The notice line the carry table gives for the settings' table row, with
+/// the load's own prefix: the one line a person sees when a file still uses
+/// the old name.
+fn carry_note(file: &str) -> String {
+    let (kind, old, _) = carried_table_row();
+    format!(
+        "{file}: {}",
+        settings::carry::notice(kind, old).expect("the row has its notice")
+    )
+}
+
+/// One law per row of the carry table, driven by the table itself: each
+/// carried old name answers with its new one, and its notice is the one
+/// line the release that still reads it says. A name the table does not
+/// carry is no old name at all.
+#[test]
+fn every_carried_name_answers_with_its_new_one_and_its_notice() {
+    assert!(!settings::carry::CARRY.is_empty(), "the table carries rows");
+    for (kind, old, new) in settings::carry::CARRY {
+        assert_eq!(settings::carry::current(kind, old), Some(*new), "{old}");
+        let n = settings::carry::notice(kind, old).expect("a carried name has its notice");
+        assert_eq!(
+            n,
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                settings::carry::DEPRECATED_IN,
+                settings::carry::REMOVED_IN
+            ),
+            "{old}"
+        );
+        // The new name is not itself an old name, and other kinds read
+        // nothing from the row.
+        assert_eq!(settings::carry::current(kind, new), None, "{new}");
+        assert!(settings::carry::notice("word", old).is_none(), "{old}");
+    }
+}
+
+/// The settings file's carried table row: an industry.toml that still holds
+/// the table under its old name reads as the same settings under the new
+/// one, byte-equal apart from the one notice line.
+#[test]
+fn a_carried_github_section_reads_as_adapter_and_says_so() {
+    let now = Repo::new();
+    now.factory("acme-web");
+    let now = now.load().unwrap();
+    assert!(now.notes.is_empty(), "{:?}", now.notes);
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    rewrite_industry(
+        &repo,
+        &format!("{new}\napp_id = 1\n"),
+        &format!("{old}\napp_id = 1\n"),
+    );
+    let carried = repo.load().unwrap();
+    // The same input, the same answers: every field of the settings, and
+    // the ID the commands act as.
+    assert_eq!(carried.github, now.github);
+    assert_eq!(settings::app_id(&carried).unwrap(), 1);
+    assert_eq!(
+        carried.notes.len(),
+        now.notes.len() + 1,
+        "{:?}",
+        carried.notes
+    );
+    assert!(
+        carried
+            .notes
+            .iter()
+            .any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        carried.notes
+    );
+    // The table under its new name says nothing: it is not deprecated.
+    let clean = Repo::new();
+    clean.factory("acme-web");
+    assert!(
+        !clean
+            .load()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.contains("deprecated")),
+        "the new name is no notice's subject"
+    );
+}
+
+/// Both tables at once: the load takes the new name's table, the new name
+/// wins, and the old one is still said as deprecated.
+#[test]
+fn both_tables_stand_with_the_new_name_winning_and_the_old_still_said() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.0.join("industry.toml")).unwrap();
+    let (_, old, _) = carried_table_row();
+    repo.write("industry.toml", &format!("{text}\n{old}\napp_id = 2\n"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert!(
+        s.notes.iter().any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// A factory's carried table in its `factory.toml`, the same row of the
+/// carry table read at the factory's file.
+#[test]
+fn a_carried_factory_github_section_reads_as_adapter_and_says_so() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, _) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n{old}\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!((app.app_id, app.login().as_str()), (77, "acme-web[bot]"));
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// The owner-held App secrets stand in one place: the five pairs, each old
+/// spelling beside its new one. A pair nothing reads today still stands
+/// there, so its reader finds the pair, the notice and the removal date.
+#[test]
+fn the_five_secret_pairs_stand_in_one_place() {
+    assert_eq!(
+        settings::APP_SECRET_PAIRS,
+        [
+            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
+            (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
+            (
+                "INDUSTRY_GITHUB_APP_INSTALLATION",
+                settings::ADAPTER_APP_INSTALLATION
+            ),
+            (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
+            (
+                settings::GITHUB_CLIENT_SECRET,
+                settings::ADAPTER_CLIENT_SECRET
+            ),
+        ],
+        "every pair old-then-new, in the one table"
+    );
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert!(
+            settings::APP_SECRET_PAIRS.contains(&(old, new)),
+            "{new} answers to {old} in the table"
+        );
+    }
+}
+
+/// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
+/// both spellings, the new name winning when both are set. A value of spaces
+/// only is unset, as the load has always read it.
+#[test]
+fn app_secrets_read_both_spellings_and_the_new_name_wins() {
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert_ne!(new, old, "a pair holds two spellings");
+        assert_eq!(
+            settings::app_secret("INDUSTRY_GATEWAY_KEY_X=a\n", which),
+            None
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
+            Some("old"),
+            "the old spelling still speaks until 2.3"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{new}=new\n"), which).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n{new}=new\n"), which).as_deref(),
+            Some("new"),
+            "the new name wins"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=  \n{new}= \n"), which),
+            None,
+            "a value of spaces only is unset, both spellings"
+        );
+    }
+    // The key's pair is what `app_key` reads; where the old spelling speaks
+    // it goes on with its notice, and a host with neither is refused under
+    // the new spelling alone, the one 2.3 keeps reading.
+    assert_eq!(
+        settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
+        "new"
+    );
+    assert_eq!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=only-new\n").unwrap(),
+        "only-new"
+    );
+    assert!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=  \nINDUSTRY_GITHUB_APP_KEY=old\n").unwrap()
+            == "old",
+        "a new name of spaces only does not hide the old one"
+    );
+    let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+}
+
+/// The same pair read from files: the file of the new name under the folder
+/// wins over the old one's, and a folder with neither is a fresh host's,
+/// refused with the new name alone.
+#[test]
+fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
+    let dir = testing::TestDir::new("settings-app-secret-files");
+    let [new, old] = settings::AppSecret::Key.names();
+    let put = |name: &str, value: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, value).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    };
+    let rm = |name: &str| {
+        let _ = std::fs::remove_file(dir.path().join(name));
+    };
+    rm(new);
+    rm(old);
+    let e = settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap_err();
+    assert!(e.contains(new), "neither file: the new name is said: {e}");
+    put(old, "old\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old",
+        "the file's trailing newline is trimmed, as the load reads it"
+    );
+    put(new, "new\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "new"
+    );
+    rm(new);
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old"
     );
 }
 
@@ -7656,7 +7933,7 @@ fn the_workshops_models_need_a_server_too() {
     );
 }
 
-// --- A factory's own app: `[github]` in factory.toml -------------------------
+// --- A factory's own app: `[adapter]` in factory.toml -------------------------
 
 #[test]
 fn a_factory_may_name_an_app_of_its_own() {
@@ -7665,7 +7942,7 @@ fn a_factory_may_name_an_app_of_its_own() {
     assert_eq!(repo.load().unwrap().factories["acme-web"].app, None);
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let app = repo.load().unwrap().factories["acme-web"]
         .app
@@ -7681,7 +7958,7 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
     let github = |lines: &str| {
         repo.write(
             "factories/acme-web/factory.toml",
-            &format!("{FACTORY}\n[github]\n{lines}"),
+            &format!("{FACTORY}\n[adapter]\n{lines}"),
         );
     };
     github("app_id = 0\nslug = \"acme-web\"\n");
@@ -7713,7 +7990,7 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
     repo.factory("acme-web").factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let s = repo.load().unwrap();
     assert_eq!(s.bot_of("acme-web", "acme-industry[bot]"), "acme-web[bot]");

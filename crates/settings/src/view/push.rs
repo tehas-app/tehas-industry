@@ -72,7 +72,7 @@ pub fn files(f: &Factory, gateway_models: bool) -> Vec<String> {
     files
 }
 
-/// The ID of the app factory `f` acts as: its own `[github]`, else
+/// The ID of the app factory `f` acts as: its own `[adapter]`, else
 /// industry's ([`app_id`]). `factory create`, `factory upgrade` and `cargo
 /// xtask config-check --render` all ask here, and none reads a secret for it.
 pub fn acting_app_id(s: &Settings, f: &Factory) -> Result<u64, String> {
@@ -180,7 +180,7 @@ pub(crate) const HOST_ADDR_ANY: &str = "0.0.0.0";
 pub struct Pushed<'a> {
     /// The factory's [`Settings::model_lines`](crate::Settings::model_lines).
     pub models: &'a [(String, String)],
-    /// The app the factory acts as: its own `[github]`, else industry's.
+    /// The app the factory acts as: its own `[adapter]`, else industry's.
     pub app_id: u64,
     /// The login of industry's app, when the factory acts as an app of its
     /// own ([`Factory::app`](crate::Factory::app)) and trusts industry's as its millwright: due

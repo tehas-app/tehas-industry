@@ -537,9 +537,15 @@ put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:worksho
 say take the gateway key out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
 say take the App's key out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_APP_KEY.new [stream, within 1800s, limit 1710s]
+say take the App's key out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_APP_KEY.new [stream, within 1800s, limit 1710s]
 say take the App's client id out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_ID.new [stream, within 1800s, limit 1710s]
+say take the App's client id out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new [stream, within 1800s, limit 1710s]
+say take the App's client secret out of workshop's secrets
+exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_SECRET /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_SECRET.new [stream, within 1800s, limit 1710s]
 say take the App's client secret out of workshop's secrets
 exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_SECRET.new [stream, within 1800s, limit 1710s]
 say take away 1.x's industry-patrol on the host

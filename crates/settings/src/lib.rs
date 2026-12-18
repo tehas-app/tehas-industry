@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! # industry.toml
-//! [github]
+//! [adapter]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
 //!                        # factory, the workshop and millwright.
 //!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
@@ -361,6 +361,10 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
+/// Old public names kept for one release, written by the rename codemod
+/// from its reviewed map: a reader meets an old name, answers with the new
+/// one and says so until the release that stops reading it.
+pub mod carry;
 mod checkout;
 mod edit;
 pub mod envfile;
@@ -661,7 +665,7 @@ pub struct Settings {
     /// `[models]`: the model of each role for every factory on industry's
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
-    /// The GitHub App industry acts as, when `[github]` is there.
+    /// The GitHub App industry acts as, when `[adapter]` is there.
     pub github: Option<Github>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
@@ -678,7 +682,7 @@ pub type Refused = BTreeMap<String, Vec<String>>;
 
 impl Settings {
     /// The login factory `name` posts as: its own app's when its
-    /// `factory.toml` has `[github]`, else `industry`, industry's app's.
+    /// `factory.toml` has `[adapter]`, else `industry`, industry's app's.
     pub fn bot_of(&self, name: &str, industry: &str) -> String {
         self.factories
             .get(name)
@@ -1197,7 +1201,7 @@ const WIZARD: &str = "wizard";
 /// factories = ["acme-web"]        # the factories it decides for
 /// ```
 ///
-/// It acts as the app in `[github]`, and its key for the gateway is
+/// It acts as the app in `[adapter]`, and its key for the gateway is
 /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Millwright {
@@ -1217,7 +1221,7 @@ pub struct Decides {
 /// Millwright's name as the gateway's caller.
 pub const MILLWRIGHT: &str = "millwright";
 
-/// `[github]`: the one GitHub App industry acts as. Its private key is a
+/// `[adapter]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Github {
@@ -1238,10 +1242,137 @@ pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
 pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// The variable in a factory's own secrets layer, `<factory>.env`, that
-/// holds the private key of the factory's own app (`[github] app_id` in its
+/// holds the private key of the factory's own app (`[adapter] app_id` in its
 /// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
+
+/// The new spellings of the App's secret names. The old ones stand beside
+/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
+/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
+/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
+pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
+pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
+pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
+
+/// The owner-held App secrets: the old spelling of each name and its new
+/// one, the five pairs in one place. The renaming is the owner's own hand,
+/// not the codemod's: until that word and for one release after it, industry
+/// reads both spellings and the new name wins. A different word of the owner
+/// moves this table and nothing else. A pair nothing reads today still stands
+/// here: a reader of it will find the pair, the notice and the removal date.
+pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
+    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+    (GITHUB_APP_KEY, ADAPTER_APP_KEY),
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+    (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
+    (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
+];
+
+/// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppSecret {
+    /// The app's ID.
+    Id,
+    /// The app's private key.
+    Key,
+    /// The installation to mint under.
+    Installation,
+    /// The sign-in client's id.
+    ClientId,
+    /// The sign-in client's secret.
+    ClientSecret,
+}
+
+impl AppSecret {
+    /// Both spellings of the name, the new one first: a reader takes
+    /// whichever is set, and the new name wins.
+    pub fn names(self) -> [&'static str; 2] {
+        let i = match self {
+            AppSecret::Id => 0,
+            AppSecret::Key => 1,
+            AppSecret::Installation => 2,
+            AppSecret::ClientId => 3,
+            AppSecret::ClientSecret => 4,
+        };
+        let (old, new) = APP_SECRET_PAIRS[i];
+        [new, old]
+    }
+
+    /// The one line the run says when a loader reads the pair's old
+    /// spelling: the carry module's notice when it carries the name, and
+    /// the carry's own words when it does not. The line names the
+    /// variable, the name it became, the release that reads it and the
+    /// one that stops, and never any value it holds.
+    pub(crate) fn notice(self) -> String {
+        let [new, old] = self.names();
+        carry::notice("variable", old).unwrap_or_else(|| {
+            format!(
+                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+    }
+}
+
+/// The old spellings whose notice this run has said: a loader that reads
+/// an old name says the carry's notice once, whatever the number of reads,
+/// so a person sees one notice per old name per run. True when this read
+/// said it. The line names the variable, never a value.
+pub(crate) fn secret_notice(which: AppSecret) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static SAID: LazyLock<Mutex<HashSet<&'static str>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let [_, old] = which.names();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.insert(old) {
+        return false;
+    }
+    eprintln!("{}", which.notice());
+    true
+}
+
+/// The value of an App secret from the secrets text: the new name's when it
+/// is set, else the old one's. A value of spaces only is unset, as the load
+/// has always read it.
+pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
+    let [new, old] = which.names();
+    let filled = |n: &str| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty());
+    if let Some(v) = filled(new) {
+        return Some(v);
+    }
+    let v = filled(old)?;
+    // The old spelling answered: the run says the carry's notice for it,
+    // once per name, naming the variable and never its value.
+    secret_notice(which);
+    Some(v)
+}
+
+/// The value of an App secret kept as its own file under `dir`: the file of
+/// the new name when it is there, else the old one's. A folder with neither
+/// is a fresh host's: the error names the new file, the one 2.3 keeps.
+pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
+    let [new, old] = which.names();
+    // The new name's file, when it stands, answers; a broken one there is a
+    // failure, not a cue to take the old one. The old file answers while it
+    // stands, as it has until the owner's hand renames it. A folder with
+    // neither is a fresh host's: the refusal names the new spelling alone,
+    // the one 2.3 keeps reading.
+    if dir.join(new).exists() {
+        secrets::secret(&dir.join(new))
+    } else if dir.join(old).exists() {
+        // The old name's file stands alone: the run says the carry's
+        // notice for it, once per name, naming the variable.
+        secret_notice(which);
+        secrets::secret(&dir.join(old))
+    } else {
+        secrets::secret(&dir.join(new))
+    }
+}
 
 /// The token a factory's cycles used before tehas v0.27.0, which refuses it.
 /// `factory create` leaves it out of the factory's tokens, and
@@ -1267,36 +1398,58 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
         .iter()
         .filter(|(name, _)| name == "GH_TOKEN")
         .map(|_| {
-            "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
+            "GH_TOKEN is refused: industry acts as the app in [adapter], never as a user; take it out"
                 .to_owned()
         })
         .collect()
 }
 
-/// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
+/// What load says of settings that need the app and have no `[adapter]`.
+const NO_GITHUB_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; add it in the settings repository and let the merge reach this host";
+pub const NO_GITHUB: &str = "industry.toml has no [adapter]: industry acts as one GitHub App, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
-/// The ID of the app industry acts as: `[github] app_id`, else
+/// The settings file's table kept by the carry: read until 2.3 with the
+/// notice the carry table owns. The load takes the new name; when a file
+/// holds both tables the new name wins, and the notice still says the old
+/// one should come out. The pair of fields stands beside each table the map
+/// carries, and the notice's old name comes from the table itself.
+fn carried_adapter<T>(file: &str, now: Option<T>, old: Option<T>) -> (Option<T>, Vec<String>) {
+    let notes = old
+        .is_some()
+        .then(|| {
+            carry::CARRY
+                .iter()
+                .find(|(kind, _, _)| *kind == "setting")
+                .and_then(|(_, old_name, _)| carry::notice("setting", old_name))
+                .map(|n| format!("{file}: {n}"))
+        })
+        .flatten()
+        .into_iter()
+        .collect();
+    (now.or(old), notes)
+}
+
+/// The ID of the app industry acts as: `[adapter] app_id`, else
 /// [`NO_GITHUB`]. The one place every command and part gets the ID.
 pub fn app_id(s: &Settings) -> Result<u64, String> {
     github_app_id(s.github)
 }
 
-/// [`app_id`] of `github`, the settings' `[github]`, for a view that keeps
+/// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
 fn github_app_id(github: Option<Github>) -> Result<u64, String> {
     github.map(|g| g.app_id).ok_or_else(|| NO_GITHUB.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`GITHUB_APP_KEY`].
+/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
+/// is a fresh one: the refusal names the new spelling alone, the one 2.3
+/// keeps reading.
 pub fn app_key(secrets: &str) -> Result<String, String> {
-    envfile::value_of(secrets, GITHUB_APP_KEY)
-        .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+    app_secret(secrets, AppSecret::Key)
+        .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
 }
 
 /// The private key of a factory's own app from `secrets` (the factory's
@@ -1306,7 +1459,7 @@ pub fn factory_app_key(secrets: &str, factory: &str) -> Result<String, String> {
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             format!(
-                "{factory} has [github] app_id and {FACTORY_APP_KEY} is not in its secrets: \
+                "{factory} has [adapter] app_id and {FACTORY_APP_KEY} is not in its secrets: \
                  sudo industry secrets set {FACTORY_APP_KEY} --factory {factory}"
             )
         })
@@ -1914,7 +2067,7 @@ pub struct Factory {
     pub remanufacture: Remanufacture,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
-    /// Its own `[github]`: the GitHub App it acts as in place of
+    /// Its own `[adapter]`: the GitHub App it acts as in place of
     /// industry's, with its own installation and rate budget. Its key is
     /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
     /// industry's app.
@@ -1953,7 +2106,7 @@ pub struct Factory {
     pub adapter_origins: BTreeMap<String, bool>,
 }
 
-/// A factory's own `[github]`: its app's ID and slug. The slug is written
+/// A factory's own `[adapter]`: its app's ID and slug. The slug is written
 /// down, not looked up, because the hosts that need the factory's login
 /// (the workshop's chat) hold no key of the factory's; `factory create`
 /// checks it against GitHub's answer for the key.
@@ -2237,7 +2390,12 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    github: Option<GithubFile>,
+    adapter: Option<GithubFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<GithubFile>,
     /// The concierge's table, with its limits and factories.
     #[serde(rename = "concierge")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2565,7 +2723,12 @@ struct FactoryFile {
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
-    github: Option<FactoryGithubFile>,
+    adapter: Option<FactoryGithubFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<FactoryGithubFile>,
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
     adapter_spki: Option<Vec<String>>,
@@ -2601,7 +2764,7 @@ struct FactorySandboxFile {
     enabled: Option<bool>,
 }
 
-/// A factory's `[github]` as written.
+/// A factory's `[adapter]` as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FactoryGithubFile {
@@ -4218,7 +4381,9 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = ignored;
     let workshop_file = file.workshop;
-    let github = file.github.map(|g| {
+    let (adapter, carried) = carried_adapter("industry.toml", file.adapter, file.github_carried);
+    notes.extend(carried);
+    let github = adapter.map(|g| {
         if g.app_id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
         }
@@ -4309,7 +4474,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
         // without an app waits for the pull request that
-        // adds `[github]`, and each command that acts as the app asks for
+        // adds `[adapter]`, and each command that acts as the app asks for
         // it by [`app_id`].
         notes.push(NO_GITHUB_NOTE.to_owned());
     }
@@ -4932,7 +5097,7 @@ struct Given<'a> {
     models: &'a RoleModels,
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
-    /// Industry's `[github]`.
+    /// Industry's `[adapter]`.
     github: Option<Github>,
     /// How many plugins `[[plugin]]` offers: the factory's
     /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
@@ -5122,7 +5287,7 @@ fn factory(
     let Some(file) = file else {
         return Err(problems);
     };
-    let ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
+    let mut ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
     if !is_tag(&file.tag) {
         problems.push(format!(
             "{at}/factory.toml: tag {:?} is not a release tag (vX.Y.Z)",
@@ -5279,7 +5444,13 @@ fn factory(
             Remanufacture::default()
         }
     };
-    let app = file.github.map(|g| FactoryGithub {
+    let (app_file, carried) = carried_adapter(
+        &format!("{at}/factory.toml"),
+        file.adapter,
+        file.github_carried,
+    );
+    ignored.extend(carried);
+    let app = app_file.map(|g| FactoryGithub {
         app_id: g.app_id,
         slug: g.slug,
     });
@@ -5289,7 +5460,7 @@ fn factory(
             problems.push(format!("{at}/factory.toml: github app_id 0 is not an ID"));
         } else if given.github.is_some_and(|i| i.app_id == id) {
             problems.push(format!(
-                "{at}/factory.toml: github app_id {id} is industry's own app; take [github] out to act as it"
+                "{at}/factory.toml: github app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
         if !is_login(&g.slug) {

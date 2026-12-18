@@ -93,7 +93,7 @@ pub struct Obeya {
     pub gateway: Option<Gateway>,
     /// `[backend] image`, the Incus image its container starts from.
     pub image: String,
-    /// `[github]`, when industry.toml has it.
+    /// `[adapter]`, when industry.toml has it.
     github: Option<Github>,
 }
 

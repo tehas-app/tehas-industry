@@ -2311,7 +2311,7 @@ fn the_settings_take(cert: &std::path::Path) -> Result<(), String> {
     std::fs::write(
         repo.join(&files[0].0),
         format!(
-            "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"git@github.com:acme/tehas.git\"\n\n\
+            "[adapter]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"git@github.com:acme/tehas.git\"\n\n\
              [pool.main]\nceiling = 4\nservers = [{{ url = \"http://fleet.example/v1\" }}]\n\n\
              [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n\n\
              [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n\

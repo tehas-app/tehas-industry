@@ -1704,7 +1704,7 @@ pub struct Setup {
     pub endpoint: String,
     /// Where the app's key is on the machine for `tehas setup` to install.
     pub app_key: Option<String>,
-    /// The industry's app (`[github] app_id`), which `tehas setup` is told
+    /// The industry's app (`[adapter] app_id`), which `tehas setup` is told
     /// to act as; tehas looks its installation up itself.
     pub app_id: Option<u64>,
 }

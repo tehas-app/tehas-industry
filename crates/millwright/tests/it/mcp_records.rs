@@ -32,7 +32,7 @@ fn settings_dir_as(name: &str, bot: &str) -> TestDir {
     // The path is written into the settings, which require an absolute one.
     let toml = format!(
         r#"
-[github]
+[adapter]
 app_id = 123456
 
 [backend]
@@ -1101,7 +1101,7 @@ fn the_factorys_own_app_is_known_by_its_bot_id_never_its_login() {
         let dir = settings_dir_as(name, "acme-own[bot]");
         std::fs::write(
             dir.join("factories/acme-web/factory.toml"),
-            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[github]\napp_id = 9\nslug = \"acme-own\"\n",
+            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[adapter]\napp_id = 9\nslug = \"acme-own\"\n",
         )
         .unwrap();
         let db = index(&dir);

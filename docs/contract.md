@@ -58,8 +58,10 @@ for them.
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /annex/obeya/f/<factory>/skills` ("What is building").
-- A public name is one line of `api/surface-2.1.txt`. A name that is not
-  there is internal or building, and may change in any release.
+- A public name is one line of `api/surface-2.2.txt`, the list of the
+  release the tree is on; `api/surface-2.1.txt` is 2.1's list, kept as that
+  release has it and never written again. A name that is not there is
+  internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
   release has it and never written again. `api/surface-1.0.txt`, the 1.x
   list, is in git's history from before I9.
@@ -134,11 +136,12 @@ supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
-`api/surface-2.1.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.2.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current. `api/surface-2.0.txt` is industry 2.0's list as v2.0.2
-released it, and is never written again. `api/surface-2.1-departures.txt`
+is current. `api/surface-2.1.txt` is 2.1's list, kept as that release has
+it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
+v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
 has it, a tab, and the issue that removes it.
 
@@ -766,7 +769,7 @@ generator's `NOT_PUBLIC` as building.
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and
   `mint/cycle` take an installation token the gateway mints as
-  industry's App (`[github]` in industry.toml with
+  industry's App (`[adapter]` in industry.toml with
   `INDUSTRY_GITHUB_APP_KEY` in industry's secrets), narrowed to the
   factory's one repository and to exactly the permissions
   `Tehas-Permissions` names. Those names are GitHub's repository
@@ -870,7 +873,7 @@ generator's `NOT_PUBLIC` as building.
   The fetch route, `adapter` to any host but GitHub's API, `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
   are answered `503` with `Tehas-Upstream-Error: not-served`. A factory
-  with an App of its own (`[github]` in its factory.toml) is answered
+  with an App of its own (`[adapter]` in its factory.toml) is answered
   `503` with
   `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. Each `400`
   the listener answers itself, a request not of the protocol's form,
@@ -1488,7 +1491,7 @@ usage text names some of them where it describes a command.
   setting may name one of them for a live key. `GH_CYCLE_TOKEN`, warned
   of in 1.0, is unset by 2.0's `industry upgrade`, and `factory create`
   never pushes it. 2.0 reads the app's ID from
-  `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `[adapter] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - 2.0's names for Obeya's settings, `[obeya]` (its `.limits` and
   `.release` inside it) and `[workshop] obeya`, are refused with 78 since
@@ -1970,7 +1973,7 @@ factory's `instance.env`, which tehas 2.0 loads with a warning.
 
 ### The per-role apps' refusals are gone
 
-Industry acts as the one app of `[github]`. 1.0 refused the settings and
+Industry acts as the one app of `[adapter]`. 1.0 refused the settings and
 secrets of the per-role apps before it, each with a fix. 2.0 drops the
 refusals (#1598).
 
@@ -2240,7 +2243,7 @@ sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
 routes, so they are not affected. The distinctive names are in
 `retired.names`.
 
-### The app's ID is `[github] app_id` alone
+### The app's ID is `[adapter] app_id` alone
 
 1.0 read the app's ID from `[github] app_id`, else, while `industry.toml`
 had no `[github]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
@@ -2960,7 +2963,7 @@ note, as `[[app]]` and `app = []` do.
 
 `industry upgrade` no longer edits `industry.toml` or `factory.toml` for
 them. Its one change there is the move of `INDUSTRY_GITHUB_APP_ID` into
-`[github] app_id`. In a factory's `instance.env` it keeps every line tehas
+`[adapter] app_id`. In a factory's `instance.env` it keeps every line tehas
 2.0 loads with a warning (energy use, a cycle's attachments, the review
 loop, the wiki, the prototype lab, outsource, the millwright's grant, the
 host panel and the spec mark), since tehas 1.x still reads them, and drops

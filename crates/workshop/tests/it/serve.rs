@@ -1449,18 +1449,18 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     );
 }
 
-/// The settings of `s` with no `[github]`, as a host has them before the
-/// `[github]` pull request is merged.
+/// The settings of `s` with no `[adapter]`, as a host has them before the
+/// `[adapter]` pull request is merged.
 fn without_github(s: &Setup) {
     let toml = s.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml)
         .unwrap()
-        .replace("[github]\napp_id = 123456\n", "");
-    assert!(!text.contains("[github]"));
+        .replace("[adapter]\napp_id = 123456\n", "");
+    assert!(!text.contains("[adapter]"));
     std::fs::write(&toml, text).unwrap();
 }
 
-/// The app's ID is `[github] app_id` alone: the file a 1.0.x `workshop
+/// The app's ID is `[adapter] app_id` alone: the file a 1.0.x `workshop
 /// create` left beside the key is not read.
 #[tokio::test]
 async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id() {
@@ -1476,7 +1476,7 @@ async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("has no [github]"), "{err}");
+    assert!(err.contains("has no [adapter]"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 

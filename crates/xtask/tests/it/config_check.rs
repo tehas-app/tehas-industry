@@ -421,7 +421,7 @@ fn nothing_is_rendered_for_an_instance_that_fails() {
     let dir = checkout(&["example-org"]);
     let toml = dir.join("example-org/industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, text.replace("[github]\napp_id = 2\n", "")).unwrap();
+    std::fs::write(&toml, text.replace("[adapter]\napp_id = 2\n", "")).unwrap();
     let out = scratch.join("render-no-app");
     let checked = xtask::config_check(&dir, &scratch.join("copies-no-app"), Some(&out));
     assert!(checked.failed, "{:#?}", checked.lines);
@@ -429,7 +429,7 @@ fn nothing_is_rendered_for_an_instance_that_fails() {
         checked
             .lines
             .iter()
-            .any(|l| l.starts_with("fail example-org: web: industry.toml has no [github]")),
+            .any(|l| l.starts_with("fail example-org: web: industry.toml has no [adapter]")),
         "{:#?}",
         checked.lines
     );
