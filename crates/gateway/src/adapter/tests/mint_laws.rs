@@ -386,8 +386,8 @@ async fn start_reaching(
     let holder = Arc::new(Holder::new(app, client));
     ready.minter = Arc::new(Minter::new(Arc::clone(&holder), API));
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
-    ready.table = table;
-    ready.entry_origins = table.as_ref().map(|_| {
+    // The origins map is made before the table moves into the listener.
+    let entry_origins = table.as_ref().map(|_| {
         Arc::new(BTreeMap::from([
             (API.to_owned(), API.to_owned()),
             (ELSEWHERE.to_owned(), ELSEWHERE.to_owned()),
@@ -397,6 +397,8 @@ async fn start_reaching(
             ),
         ]))
     });
+    ready.table = table;
+    ready.entry_origins = entry_origins;
     let records = ready.records.clone();
     let live = Arc::clone(&ready.live);
     let folder = dir.path().to_path_buf();
@@ -2538,6 +2540,7 @@ async fn an_entry_the_reader_refuses_stops_the_listener_with_its_reason() {
         port_site::entry::SHIPPED_PIN,
         port_site::entry::SHIPPED_WORLD,
     )
-    .expect_err("a revoked entry stops the listener");
+    .err()
+    .expect("a revoked entry stops the listener");
     assert!(why.contains("not vetted"), "{why}");
 }
