@@ -2,11 +2,28 @@
 //! their suppliers, "What an upstream must do" of tehas-factory's operator
 //! spec (revision 14, part 10.4), in both its versions: a 2.1 factory
 //! speaks version 1 and a 2.2 factory version 2, and the fixed table of
-//! [`mint`] serves version 1 on the same code. It is a listener of its own, on
-//! `[gateway] adapter_listen`, apart from the pool listener, whose routes
-//! and answers it does not touch. It takes mutual TLS alone ([`tls`]): a
-//! connection is bound to the one factory whose `adapter_spki` holds its
-//! client certificate's key, and to that factory's one repository.
+//! [`mint`] serves version 1 on the same code. It is a listener of its own,
+//! apart from the pool listener, whose routes and answers it does not
+//! touch, and every industry has it: where the settings name
+//! `[gateway] adapter_listen`, `adapter_name` and the certificate files,
+//! those are used; where they name none, it stands on the gateway's own
+//! listen address at port 8481 under the name `adapter.industry.internal`
+//! with the certificate industry makes itself, and with no `[gateway]` at
+//! all it runs alone on the loopback address, the rows of the host itself
+//! being its only clients. It takes mutual TLS alone
+//! ([`tls`]): a connection is bound to the one factory whose
+//! `adapter_spki` holds its client certificate's key, and to that
+//! factory's one repository.
+//!
+//! The rows file root writes beside that certificate adds to the pins
+//! without a restart ([`tls::LivePins`]): each row binds as
+//! `industry:<id>` on its own repository, and each made pin of the file's
+//! factory list binds as its factory, never as a row. A request looks at
+//! the file's time again rather than trusting an earlier read; a client
+//! that shows a key the last read did not see reads it again before it is
+//! refused; a pin that is gone between the reads ends the connections it
+//! stands for, and a file that does not read keeps the old rows and says
+//! so. A pin the settings and the file both claim stops the start.
 //!
 //! A connection carries one request: keep alive is off. Its first line is
 //! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
@@ -22,7 +39,10 @@
 //! is false, and any other host, in every class, is refused with `403` and
 //! `Tehas-Upstream-Error: destination`; an empty list refuses everything.
 //! A `none` or `person` request that passes is forwarded ([`forward`]),
-//! and the supplier's answer, or the upstream's own failure, goes back.
+//! and the supplier's answer, or the upstream's own failure, goes back. A
+//! sink call — one whose `Tehas-Port-Method` names `download`, `archive`
+//! or `fetch` — rides on as a stream: what the supplier produces goes to
+//! the factory as it comes, not as stored pieces.
 //!
 //! The mint and the sign-in exchange are here again, on the credential
 //! port's shape: the listener holds industry's App and its sign-in client
@@ -47,11 +67,15 @@
 //! the answer is known still leaves its line, with the status
 //! [`FACTORY_GONE`], since the supplier may have had it.
 //!
-//! The listener caps its connections (#2487): [`CONNECTIONS_MAX`] open at
-//! once, of which one factory holds [`CONNECTIONS_PER_FACTORY_MAX`] at
-//! most. Past the whole cap a connection is closed at the door, before its
-//! bytes are read; past a factory's cap, after its handshake and before
-//! its first line, without an answer. The record queue holds
+//! The listener caps its connections (#2487) in rooms of their own: the
+//! factories it binds from the settings hold [`CONNECTIONS_MAX`] open at
+//! once, of which one factory holds
+//! [`CONNECTIONS_PER_FACTORY_MAX`] at most, and the rows hold
+//! [`ROWS_MAX`] at once, of which one row holds [`ROWS_PER_ROW_MAX`] at
+//! most — neither pays for the other. Past both rooms' number a
+//! connection is closed at the door, before its bytes are read; past a
+//! room or a share of one, after the handshake and before the first line,
+//! without an answer. The record queue holds
 //! [`RECORDS_QUEUE`] lines: a request whose line finds no room is refused
 //! with a `503` and `Tehas-Upstream-Error: busy` rather than answered with
 //! its line lost, so a refused request of that kind leaves no line of its
@@ -80,14 +104,14 @@ mod tls;
 
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -105,7 +129,7 @@ use gate::{Class, Core, Permissions, Route, Version};
 use holder::Holder;
 use mint::{Minted, Minter};
 use signin::Exchanger;
-use tls::{Bound, Pins};
+use tls::{Bound, LivePins, Pins};
 
 /// The answer header naming an error of the gateway's own.
 const UPSTREAM_ERROR: &str = "tehas-upstream-error";
@@ -115,12 +139,25 @@ const RECORDS: &str = "adapter.jsonl";
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a client has for a request's head.
 const HEAD: Duration = Duration::from_secs(10);
-/// The most connections the listener has open at once, whole: past it a
-/// connection is closed at the door, so a flood cannot eat the host.
+/// The most factory connections the listener has open at once, in the
+/// factories' own room.
 const CONNECTIONS_MAX: usize = 48;
 /// The most connections of one factory at once, so no single factory can
-/// fill the listener's whole cap.
+/// fill its room.
 const CONNECTIONS_PER_FACTORY_MAX: usize = 16;
+/// The most row connections the listener has open at once, in the rows'
+/// own room, apart from the factories'.
+const ROWS_MAX: usize = 64;
+/// The most connections of one row at once.
+const ROWS_PER_ROW_MAX: usize = 8;
+/// The most connections at the door, before any of them is known: the
+/// two rooms' number together, so a flood cannot eat the host and the
+/// rooms are what bind a served connection.
+const DOOR_MAX: usize = CONNECTIONS_MAX + ROWS_MAX;
+// The listener's reading function and certificate pair, from their one
+// place in the settings crate's view: the host reads the same words, and
+// neither the gateway nor the host keeps a second table of defaults.
+use settings::view::{LISTENER_CERT_KEY_PATH, LISTENER_CERT_PATH, listener_of};
 /// The most record lines waiting for the writer: past it a new request is
 /// refused, so a slow disk never answers a request whose line would be
 /// lost.
@@ -129,12 +166,20 @@ const RECORDS_QUEUE: usize = 256;
 /// is full.
 const BUSY: &str = "busy";
 
-/// What the settings say of the adapter listener.
+/// What the settings say of the adapter listener, with the defaults every
+/// industry stands on where they say nothing.
 pub(crate) struct Setup {
     listen: SocketAddr,
     cert: PathBuf,
     key: PathBuf,
+    name: String,
     pins: Pins,
+    /// The same bindings by factory name, for the rows file's made pins:
+    /// a made pin binds as its factory, never as a row.
+    by_factory: BTreeMap<String, Bound>,
+    /// The rows file, where root writes it. The laws name a file of their
+    /// own here.
+    rows: Option<PathBuf>,
     app: Option<app::App>,
     client: Option<signin::Client>,
     /// The reach the listener fences the forwarded classes by: the entry's,
@@ -148,61 +193,86 @@ impl Setup {
     /// The adapter listener `settings` set up, with industry's App when
     /// `[github]` names it and `secret`, industry's secrets, holds its key
     /// ([`settings::GITHUB_APP_KEY`]), and the App's sign-in client when
-    /// they hold its id and secret ([`client_of`]); or None without
-    /// `[gateway] adapter_listen`. The settings check has refused an
-    /// address without its certificate and key, and a pin two factories
-    /// share. A key that is there and is not an App's key is an error, and
-    /// so is a client's id without its secret or a secret without its id;
-    /// with no key, or no `[github]`, nothing is minted, and with no client
-    /// no sign-in is made.
+    /// they hold its id and secret ([`client_of`]). Every industry has the
+    /// listener: where the settings name `adapter_listen`, `adapter_name`
+    /// and the certificate files, those are used; where they name none, it
+    /// stands on the gateway's own listen address at `LISTENER_PORT` under
+    /// `LISTENER_NAME` with the certificate industry makes itself, and
+    /// with no `[gateway]` at all on `LISTENER_LOOPBACK`. A host whose listener
+    /// settings name no listener is refused by no check for it. The
+    /// settings check has refused a half of the three, and a pin two
+    /// factories share. A key that is there and is not an App's key is an
+    /// error, and so is a client's id without its secret or a secret
+    /// without its id; with no key, or no `[github]`, nothing is minted,
+    /// and with no client no sign-in is made.
     pub(crate) fn of(
         settings: &settings::Settings,
         secret: impl Fn(&str) -> Option<String>,
-    ) -> Option<Result<Setup, String>> {
-        let g = settings.gateway.as_ref()?;
-        let listen = g.adapter_listen?;
-        let (cert, key) = (g.adapter_cert.clone()?, g.adapter_cert_key.clone()?);
-        let app = match app_of(settings.github, &secret) {
-            Ok(app) => app,
-            Err(e) => return Some(Err(e)),
+    ) -> Result<Setup, String> {
+        let g = settings.gateway.as_ref();
+        let (name, port, address) = listener_of(settings);
+        let address: IpAddr = address
+            .parse()
+            .map_err(|e| format!("industry.toml: gateway adapter_listen: {e}"))?;
+        let listen = SocketAddr::new(address, port);
+        let (cert, key) = match (
+            g.and_then(|g| g.adapter_cert.clone()),
+            g.and_then(|g| g.adapter_cert_key.clone()),
+        ) {
+            (Some(c), Some(k)) => (c, k),
+            (None, None) => (
+                PathBuf::from(LISTENER_CERT_PATH),
+                PathBuf::from(LISTENER_CERT_KEY_PATH),
+            ),
+            // The settings check refuses this half; refusing it again fails
+            // closed on a reader that did not.
+            (Some(_), None) => {
+                return Err("industry.toml: gateway adapter_cert_key is missing".to_owned());
+            }
+            (None, Some(_)) => {
+                return Err("industry.toml: gateway adapter_cert is missing".to_owned());
+            }
         };
-        let client = match client_of(settings.github, &secret) {
-            Ok(client) => client,
-            Err(e) => return Some(Err(e)),
-        };
+        let app = app_of(settings.github, &secret)?;
+        let client = client_of(settings.github, &secret)?;
         let mut pins = Pins::new();
+        let mut by_factory = BTreeMap::new();
         for f in settings.factories.values() {
+            let bound = Bound {
+                factory: f.name.clone(),
+                repo: f.repo.clone(),
+                origins: f.adapter_origins.clone(),
+                own_app: f.app.is_some(),
+                row: false,
+            };
+            by_factory.insert(f.name.clone(), bound.clone());
             for pin in &f.adapter_spki {
-                pins.insert(
-                    *pin,
-                    Bound {
-                        factory: f.name.clone(),
-                        repo: f.repo.clone(),
-                        origins: f.adapter_origins.clone(),
-                        own_app: f.app.is_some(),
-                    },
-                );
+                pins.insert(*pin, bound.clone());
             }
         }
-        Some(Ok(Setup {
+        Ok(Setup {
             listen,
             cert,
             key,
+            name,
             pins,
+            by_factory,
+            rows: Some(PathBuf::from(tls::ROWS_PATH)),
             app,
             client,
             table: None,
-        }))
+        })
     }
 
-    /// Ready to serve: the certificate and key read, the TLS config made,
-    /// the holder, the minter and the exchanger built, and the adapter
-    /// records opened beside `records`. Each failure is a setting's, said
-    /// with its path.
+    /// Ready to serve: the certificate and key read, the rows read once
+    /// with the settings' pins, the TLS config made, the holder, the
+    /// minter and the exchanger built, and the adapter records opened
+    /// beside `records`. Each failure is a setting's or the rows file's,
+    /// said with its path: a pin two places claim stops the start.
     pub(crate) fn ready(self, records: &Path) -> Result<Ready, String> {
         let (chain, key) = tls::read_identity(&self.cert, &self.key)?;
-        let pins = Arc::new(self.pins);
-        let config = tls::server_config(chain, key, Arc::clone(&pins))?;
+        let live = Arc::new(LivePins::new(self.pins, self.by_factory, self.rows)?);
+        let config = tls::server_config(chain, key, Arc::clone(&live))?;
         if records.file_name().is_some_and(|n| n == RECORDS) {
             return Err(format!(
                 "records: {} is the adapter listener's own records file; name the records file otherwise",
@@ -220,8 +290,9 @@ impl Setup {
         let api = api_host();
         Ok(Ready {
             listen: self.listen,
+            name: self.name,
+            live,
             tls: Arc::new(config),
-            pins,
             records,
             supplier: Arc::new(supplier),
             minter: Arc::new(Minter::new(Arc::clone(&holder), api)),
@@ -292,8 +363,13 @@ fn api_host() -> &'static str {
 /// An adapter listener ready to serve.
 pub(crate) struct Ready {
     pub(crate) listen: SocketAddr,
+    /// The name the listener answers: the settings' `adapter_name`, or
+    /// `LISTENER_NAME` where they name none.
+    pub(crate) name: String,
+    /// The pins served: the settings' with the rows file read again
+    /// beneath them.
+    pub(crate) live: Arc<LivePins>,
     tls: Arc<rustls::ServerConfig>,
-    pins: Arc<Pins>,
     records: PathBuf,
     supplier: Arc<Supplier>,
     minter: Arc<Minter>,
@@ -332,15 +408,15 @@ async fn serve_with(
                 continue;
             }
         };
-        // The whole cap is looked at at the door: past it the connection
-        // is closed before any of its bytes are read.
-        let Some(all) = limits.acquire_all() else {
+        // The door holds the two rooms' number: past it the connection is
+        // closed before any of its bytes are read.
+        let Some(door) = limits.acquire_door() else {
             drop(tcp);
             continue;
         };
-        let (acceptor, pins, limits, queue) = (
+        let (acceptor, live, limits, queue) = (
             acceptor.clone(),
-            Arc::clone(&ready.pins),
+            Arc::clone(&ready.live),
             Arc::clone(&limits),
             queue.clone(),
         );
@@ -351,7 +427,7 @@ async fn serve_with(
             table: ready.table.clone(),
         };
         tokio::spawn(
-            async move { connection(acceptor, &pins, &limits, all, queue, reach, tcp).await },
+            async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
         );
     }
 }
@@ -366,35 +442,63 @@ struct Reach {
     table: Option<Arc<ReachTable>>,
 }
 
-/// The listener's caps on open connections (#2487): the whole and one
-/// factory's share. A permit lives as long as its connection task, so the
+/// The listener's caps on open connections (#2487): the door, and the two
+/// rooms the connections are gathered into once they are known — the
+/// factories' and the rows', each whole and with one member's share, apart
+/// from the other's. A permit lives as long as its connection task, so the
 /// caps count open connections, not answered requests.
 struct Limits {
-    all: Arc<Semaphore>,
+    door: Arc<Semaphore>,
+    factory_room: Arc<Semaphore>,
     factories: Mutex<HashMap<String, Arc<Semaphore>>>,
+    row_room: Arc<Semaphore>,
+    rows: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl Limits {
     fn new() -> Limits {
         Limits {
-            all: Arc::new(Semaphore::new(CONNECTIONS_MAX)),
+            door: Arc::new(Semaphore::new(DOOR_MAX)),
+            factory_room: Arc::new(Semaphore::new(CONNECTIONS_MAX)),
             factories: Mutex::new(HashMap::new()),
+            row_room: Arc::new(Semaphore::new(ROWS_MAX)),
+            rows: Mutex::new(HashMap::new()),
         }
     }
 
-    /// A permit of the whole listener, or None when it is full.
-    fn acquire_all(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.all).try_acquire_owned().ok()
+    /// A place at the door, or None when both rooms' number is open
+    /// already.
+    fn acquire_door(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.door).try_acquire_owned().ok()
     }
 
-    /// A permit of one factory, or None when that factory is at its cap.
-    /// The map grows with the factories the pins name, and no further.
-    fn acquire_factory(&self, factory: &str) -> Option<OwnedSemaphorePermit> {
+    /// The room and the share of one factory, or None when either is full.
+    fn enter_factory(&self, factory: &str) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let room = Arc::clone(&self.factory_room).try_acquire_owned().ok()?;
+        let share = self.share(&self.factories, factory, CONNECTIONS_PER_FACTORY_MAX)?;
+        Some((room, share))
+    }
+
+    /// The room and the share of one row, or None when either is full.
+    fn enter_row(&self, row: &str) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let room = Arc::clone(&self.row_room).try_acquire_owned().ok()?;
+        let share = self.share(&self.rows, row, ROWS_PER_ROW_MAX)?;
+        Some((room, share))
+    }
+
+    /// A permit of one member's share. The map grows with the members the
+    /// pins name, and no further.
+    fn share(
+        &self,
+        map: &Mutex<HashMap<String, Arc<Semaphore>>>,
+        name: &str,
+        cap: usize,
+    ) -> Option<OwnedSemaphorePermit> {
         let sem = {
-            let mut map = self.factories.lock().unwrap();
+            let mut map = map.lock().unwrap();
             Arc::clone(
-                map.entry(factory.to_owned())
-                    .or_insert_with(|| Arc::new(Semaphore::new(CONNECTIONS_PER_FACTORY_MAX))),
+                map.entry(name.to_owned())
+                    .or_insert_with(|| Arc::new(Semaphore::new(cap))),
             )
         };
         Arc::clone(&sem).try_acquire_owned().ok()
@@ -429,42 +533,52 @@ impl Queue {
     }
 }
 
-/// One connection: the handshake, the binding to its factory, its first
-/// line, then its one request over HTTP/1.1. A handshake that fails or
-/// takes too long ends it with nothing answered, and so does a client gone
-/// before its first line ends. A first line too long or too slow is
-/// answered `400` and recorded, without a request.
+/// One connection: the rows looked at again, the handshake, the binding to
+/// its factory or row, a room of its own, its first line, then its one
+/// request over HTTP/1.1. A handshake that fails or takes too long ends it
+/// with nothing answered, and so does a client gone before its first line
+/// ends. A first line too long or too slow is answered `400` and recorded,
+/// without a request. A pin that left the rows between the handshake and
+/// the request ends the connection without an answer: it stands for
+/// nothing anymore.
 async fn connection(
     acceptor: TlsAcceptor,
-    pins: &Pins,
+    live: &LivePins,
     limits: &Limits,
-    all: OwnedSemaphorePermit,
+    door: OwnedSemaphorePermit,
     records: Queue,
     reach: Reach,
     tcp: tokio::net::TcpStream,
 ) {
-    // The whole permit is held until this function ends: the caps count
+    // The door permit is held until this function ends: the caps count
     // open connections, so closing frees the room.
-    let _all = all;
+    let _door = door;
+    // The rows are read again rather than trusted from an earlier read.
+    live.refresh();
     let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await else {
         return;
     };
     // The verifier took the certificate by its pin, so it is bound; one
     // that is not is closed, never served.
-    let Some(bound) = stream
+    let Some(pin) = stream
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|c| c.first())
         .and_then(tls::spki_sha256)
-        .and_then(|pin| pins.get(&pin).cloned())
     else {
         return;
     };
-    // Past its cap a factory is closed after the handshake and before its
-    // first line, without an answer; it reconnects when one of its own
-    // connections ends.
-    let Some(_factory) = limits.acquire_factory(&bound.factory) else {
+    let Some(bound) = live.bound(&pin) else {
+        return;
+    };
+    // Past its room or its share a connection is closed after the
+    // handshake and before its first line, without an answer; it
+    // reconnects when one of its own connections ends.
+    let Some(_room) = (match bound.row {
+        true => limits.enter_row(&bound.factory),
+        false => limits.enter_factory(&bound.factory),
+    }) else {
         return;
     };
     let mut stream = stream;
@@ -493,6 +607,12 @@ async fn connection(
         }
     };
     let raw_hash = first.raw_hash;
+    // A pin that left the rows between the handshake and here ends the
+    // connection it stands for: nothing is forwarded and nothing answered.
+    live.refresh();
+    if !live.stands(&pin) {
+        return;
+    }
     let bound = Arc::new(bound);
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
         let (bound, reach, records) = (Arc::clone(&bound), reach.clone(), records.clone());
@@ -531,6 +651,23 @@ struct Line {
     status: u16,
 }
 
+/// A body of an answer: whole pieces, or a stream, so every way an answer
+/// is made fits the one service type.
+pub(crate) type BoxBody = http_body_util::combinators::BoxBody<Bytes, BoxError>;
+
+/// The error a streamed body ends with, of the supplier's or the
+/// upstream's own.
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A whole body as the one answer body type.
+fn boxed_body<B>(body: B) -> BoxBody
+where
+    B: hyper::body::Body<Data = Bytes> + Send + Sync + 'static,
+    B::Error: Into<BoxError>,
+{
+    body.map_err(Into::into).boxed()
+}
+
 /// One request: its room in the record queue first, then its answer, its
 /// own or the supplier's, then its line in that room. A request that finds
 /// no room is refused, not answered with its line lost; a line the writer
@@ -541,15 +678,15 @@ async fn handle(
     records: &Queue,
     req: Request<hyper::body::Incoming>,
     raw_hash: bool,
-) -> Response<Full<Bytes>> {
+) -> Response<BoxBody> {
     let Some(room) = records.reserve() else {
-        return queue_full();
+        return queue_full().map(boxed_body);
     };
     let now = Utc::now();
     let (work, line) = match answer(bound, reach, &req, raw_hash, now) {
         Answer::Done(reply, line) => {
             room.send(line);
-            return reply;
+            return reply.map(boxed_body);
         }
         Answer::Work(work, line) => (work, line),
     };
@@ -593,7 +730,7 @@ async fn handle(
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
-                    refused.failure.response()
+                    refused.failure.response().map(boxed_body)
                 }
             }
         }
@@ -605,11 +742,11 @@ async fn handle(
             {
                 Ok(minted) => {
                     held.supplier_request_id(minted.supplier_request_id.clone());
-                    cycle_answer(&minted)
+                    cycle_answer(&minted).map(boxed_body)
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
-                    refused.failure.response()
+                    refused.failure.response().map(boxed_body)
                 }
             }
         }
@@ -621,11 +758,11 @@ async fn handle(
             {
                 Ok(minted) => {
                     held.supplier_request_id(minted.supplier_request_id.clone());
-                    mint_answer(&minted, &scope)
+                    mint_answer(&minted, &scope).map(boxed_body)
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
-                    refused.failure.response()
+                    refused.failure.response().map(boxed_body)
                 }
             }
         }
@@ -636,7 +773,7 @@ async fn handle(
                 .exchange(&head.headers, body, deadline, now, version, supplier)
                 .await;
             held.supplier_request_id(id);
-            reply
+            reply.map(boxed_body)
         }
     };
     held.send(reply.status().as_u16());
@@ -644,20 +781,26 @@ async fn handle(
 }
 
 /// The supplier's answer to `out`, or the upstream's failure, with the
-/// supplier's request id put on its line.
+/// supplier's request id put on its line. A sink call's answer rides on as
+/// a stream; every other answer comes whole.
 async fn forwarded(
     held: &mut Held,
     supplier: &Supplier,
     out: Outgoing,
     body: hyper::body::Incoming,
     now: DateTime<Utc>,
-) -> Response<Full<Bytes>> {
-    match forward::forward(supplier, out, body, now).await {
+) -> Response<BoxBody> {
+    let answer = if out.sink {
+        forward::forward_stream(supplier, out, body, now).await
+    } else {
+        forward::forward(supplier, out, body, now).await
+    };
+    match answer {
         Ok(answered) => {
             held.supplier_request_id(answered.supplier_request_id);
             answered.response
         }
-        Err(failure) => failure.response(),
+        Err(failure) => failure.response().map(boxed_body),
     }
 }
 
@@ -983,6 +1126,7 @@ fn answer<B>(
                 method: req.method().clone(),
                 headers: req.headers().clone(),
                 deadline: p.deadline,
+                sink: forward::is_sink(req.headers()),
             };
             match (class, &p.permissions, &p.scope) {
                 (Class::Person, _, _) | (Class::None, _, _)

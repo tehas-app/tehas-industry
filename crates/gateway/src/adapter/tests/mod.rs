@@ -4,10 +4,14 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use http_body_util::BodyExt;
+use hyper::body::Frame;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, ring};
 use rustls::pki_types::pem::PemObject;
@@ -18,6 +22,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 
 use super::*;
+use settings::view::{
+    LISTENER_CERT_KEY_PATH, LISTENER_CERT_PATH, LISTENER_LOOPBACK, LISTENER_NAME, LISTENER_PORT,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,6 +50,7 @@ fn acme() -> Bound {
         repo: "acme/web".into(),
         origins: listed(),
         own_app: false,
+        row: false,
     }
 }
 
@@ -70,6 +78,12 @@ fn listed() -> BTreeMap<String, bool> {
 struct Running {
     addr: SocketAddr,
     records: PathBuf,
+    /// The pins served: the laws of the rows look at them again and read
+    /// back what a refusal said.
+    live: Arc<LivePins>,
+    /// The folder holding the records and, for the rows laws, the rows
+    /// file.
+    dir: PathBuf,
     _dir: testing::TestDir,
 }
 
@@ -91,6 +105,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
                 repo: format!("{factory}/web"),
                 origins: listed(),
                 own_app: false,
+                row: false,
             },
         );
     }
@@ -98,21 +113,76 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins,
+        by_factory: BTreeMap::new(),
+        rows: Some(dir.path().join("rows.json")),
         app: None,
         client: None,
         table: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
+    let live = Arc::clone(&ready.live);
+    let folder = dir.path().to_path_buf();
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(ready, listener));
     Running {
         addr,
         records,
+        live,
+        dir: folder,
         _dir: dir,
     }
+}
+
+/// A running listener from a binding of clients as in [`start_with`], and
+/// a rows file: `rows` as (client letter, row id, repository) and
+/// `factories` as (client letter, factory name), each pin the fixture's.
+/// The file stands in the folder, where the rows' laws write it again.
+async fn start_rows(
+    bind: &[(&str, &str)],
+    rows: &[(&str, &str, &str)],
+    factories: &[(&str, &str)],
+) -> Running {
+    let run = start_with(bind).await;
+    // The rows file arrives after the start: the listener takes it on the
+    // next look, as it must take a file root writes at any hour.
+    write_rows(&run.dir.join("rows.json"), rows, factories);
+    run.live.refresh();
+    run
+}
+
+/// The rows file as root writes it: rows of (client letter, row id,
+/// repository), and made pins of (client letter, factory name).
+fn write_rows(path: &Path, rows: &[(&str, &str, &str)], factories: &[(&str, &str)]) {
+    let row = |(letter, id, repo): &(&str, &str, &str)| {
+        format!(
+            "{{\"id\": \"{id}\", \"place\": \"host\", \"repository\": \"{repo}\", \"spki\": [\"{}\"]}}",
+            hex_pin(letter)
+        )
+    };
+    let made = |(letter, factory): &(&str, &str)| {
+        format!(
+            "{{\"factory\": \"{factory}\", \"spki\": [\"{}\"]}}",
+            hex_pin(letter)
+        )
+    };
+    let text = format!(
+        "{{\"api\": 1, \"rows\": [{}], \"factories\": [{}]}}",
+        rows.iter().map(row).collect::<Vec<_>>().join(", "),
+        factories.iter().map(made).collect::<Vec<_>>().join(", ")
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// The file's shape of a client's pin, as `make.sh` wrote it.
+fn hex_pin(letter: &str) -> String {
+    std::fs::read_to_string(fixture(&format!("client-{letter}.spki")))
+        .unwrap()
+        .trim()
+        .to_owned()
 }
 
 /// Takes the test server's certificate as it is: the tests are about the
@@ -402,7 +472,10 @@ async fn early_data_is_never_taken() {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins: Pins::new(),
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
@@ -449,7 +522,10 @@ fn ready_names_the_setting_that_cannot_be_read() {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture(cert),
         key: fixture(key),
+        name: LISTENER_NAME.to_owned(),
         pins: Pins::new(),
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
@@ -750,22 +826,84 @@ async fn the_refusal_of_a_full_queue_names_itself_and_holds_no_value() {
 }
 
 #[test]
-fn the_whole_cap_admits_its_number_and_no_more() {
+fn the_door_admits_the_two_rooms_and_no_more() {
     let limits = Limits::new();
     let mut held = Vec::new();
-    for i in 0..CONNECTIONS_MAX {
-        let permit = limits.acquire_all();
-        assert!(permit.is_some(), "a permit was refused at {i}");
+    for i in 0..DOOR_MAX {
+        let permit = limits.acquire_door();
+        assert!(permit.is_some(), "a door place was refused at {i}");
         held.push(permit.unwrap());
     }
+    assert_eq!(
+        DOOR_MAX,
+        CONNECTIONS_MAX + ROWS_MAX,
+        "the door holds the two rooms"
+    );
     assert!(
-        limits.acquire_all().is_none(),
-        "the listener admitted past its whole cap"
+        limits.acquire_door().is_none(),
+        "the door admitted past both rooms' number"
     );
     drop(held);
     assert!(
-        limits.acquire_all().is_some(),
+        limits.acquire_door().is_some(),
         "closed connections freed nothing"
+    );
+}
+
+#[test]
+fn the_factory_room_admits_its_number_and_no_more() {
+    let limits = Limits::new();
+    // Each connection enters as its own factory, so what fills is the
+    // room, not a share of one.
+    let mut held = Vec::new();
+    for i in 0..CONNECTIONS_MAX {
+        let permits = limits.enter_factory(&format!("f{i}"));
+        assert!(permits.is_some(), "a room place was refused at {i}");
+        held.push(permits.unwrap());
+    }
+    assert!(
+        limits.enter_factory("one-more").is_none(),
+        "the factories' room admitted past its number"
+    );
+    drop(held);
+    assert!(
+        limits.enter_factory("one-more").is_some(),
+        "closed connections freed nothing"
+    );
+}
+
+#[test]
+fn the_rows_room_admits_its_number_and_no_more() {
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..ROWS_MAX {
+        let permits = limits.enter_row(&format!("industry:{i:08x}"));
+        assert!(permits.is_some(), "a room place was refused at {i}");
+        held.push(permits.unwrap());
+    }
+    assert!(
+        limits.enter_row("industry:ffffffff").is_none(),
+        "the rows' room admitted past its number"
+    );
+    // The rooms are apart: a full rows' room takes nothing from the
+    // factories', and the other way round.
+    assert!(
+        limits.enter_factory("acme-web").is_some(),
+        "the rows fill the factories' room"
+    );
+    drop(held);
+    assert!(
+        limits.enter_row("industry:ffffffff").is_some(),
+        "closed connections freed nothing"
+    );
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..CONNECTIONS_MAX {
+        held.push(limits.enter_factory(&format!("f{i}")).unwrap());
+    }
+    assert!(
+        limits.enter_row("industry:0000abcd").is_some(),
+        "the factories fill the rows' room"
     );
 }
 
@@ -774,21 +912,45 @@ fn the_factory_cap_binds_one_factory_alone() {
     let limits = Limits::new();
     let mut held = Vec::new();
     for i in 0..CONNECTIONS_PER_FACTORY_MAX {
-        let permit = limits.acquire_factory("acme-web");
+        let permit = limits.enter_factory("acme-web");
         assert!(permit.is_some(), "a permit was refused at {i}");
         held.push(permit.unwrap());
     }
     assert!(
-        limits.acquire_factory("acme-web").is_none(),
+        limits.enter_factory("acme-web").is_none(),
         "a factory past its cap was admitted"
     );
     assert!(
-        limits.acquire_factory("globex-web").is_some(),
+        limits.enter_factory("globex-web").is_some(),
         "a factory pays for another's cap"
     );
     drop(held);
     assert!(
-        limits.acquire_factory("acme-web").is_some(),
+        limits.enter_factory("acme-web").is_some(),
+        "closed connections freed nothing"
+    );
+}
+
+#[test]
+fn the_row_cap_binds_one_row_alone() {
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..ROWS_PER_ROW_MAX {
+        let permit = limits.enter_row("industry:0000abcd");
+        assert!(permit.is_some(), "a permit was refused at {i}");
+        held.push(permit.unwrap());
+    }
+    assert!(
+        limits.enter_row("industry:0000abcd").is_none(),
+        "a row past its cap was admitted"
+    );
+    assert!(
+        limits.enter_row("industry:1000abcd").is_some(),
+        "a row pays for another's cap"
+    );
+    drop(held);
+    assert!(
+        limits.enter_row("industry:0000abcd").is_some(),
         "closed connections freed nothing"
     );
 }
@@ -841,33 +1003,46 @@ async fn a_factory_past_its_cap_is_closed_without_an_answer() {
     drop(held);
 }
 
+/// A listener under its full load, its rooms full: the door let every
+/// held connection in — their handshakes completed — and a fresh
+/// connection of a full member is closed after its handshake and before
+/// its first line, without an answer and without a line. The door's own
+/// number is past what three certificates can hold open at once, so the
+/// limits' law above pins it.
 #[tokio::test]
-async fn the_whole_cap_closes_at_the_door_under_load() {
-    let run = start_with(&[("a", "one-web"), ("b", "two-web"), ("c", "three-web")]).await;
-    // One short of the whole: each factory below its own cap, so every
-    // permit in sight is the listener's own.
+async fn the_rooms_close_under_load_and_the_door_stands_open() {
+    let run = start_rows(
+        &[("a", "one-web"), ("b", "two-web")],
+        &[("c", "0000abcd", "row/web")],
+        &[],
+    )
+    .await;
+    // The rooms filled to their shares: both factories at sixteen, the
+    // row at eight.
     let mut held = Vec::new();
-    for letter in ["a", "b", "c"] {
-        for _ in 0..CONNECTIONS_PER_FACTORY_MAX - 1 {
+    for letter in ["a", "b"] {
+        for _ in 0..CONNECTIONS_PER_FACTORY_MAX {
             held.push(connect_with(run.addr, letter).await);
         }
     }
-    assert_eq!(held.len(), CONNECTIONS_MAX - 3);
-    // The last three rooms: their handshakes complete, because the whole
-    // cap is looked at at the door and still had room. A probe that closes
-    // its connection would race the listener freeing that room, so each
-    // room is taken once, and taking it is the proof the handshake ends.
-    for letter in ["a", "b", "c"] {
-        held.push(connect_with(run.addr, letter).await);
+    for _ in 0..ROWS_PER_ROW_MAX {
+        held.push(connect_with(run.addr, "c").await);
     }
-    assert_eq!(held.len(), CONNECTIONS_MAX);
-    // The whole is full: a fresh connection is closed at the door, its
-    // handshake never completing. That is the whole cap alone: a
-    // factory's own cap closes only after the handshake.
+    // The door still admits: a fresh handshake of a full member completes.
     assert!(
-        !handshake_ok(run.addr, "a").await,
-        "a connection past the whole cap was let in"
+        handshake_ok(run.addr, "a").await,
+        "the door closed before the rooms had their say"
     );
+    // Its room does not: closed after the handshake, without an answer.
+    for letter in ["a", "b", "c"] {
+        let got = send(
+            run.addr,
+            client(&[&version::TLS13], Some(letter), ALPN_H1),
+            GOOD,
+        )
+        .await;
+        refused_without_answer(&got);
+    }
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 0, "{text}");
     // Closing one frees its room: the next request is answered.
@@ -894,7 +1069,10 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins,
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
@@ -1014,6 +1192,9 @@ enum Script {
     /// The answer a function of the request gives, after the delay it
     /// names: the fake GitHub of the minting laws ([`mint_laws`]).
     Route(Arc<Routed>),
+    /// A `200` that streams: these headers, then each chunk after its
+    /// delay. The supplier of the sink laws.
+    Stream(Vec<(&'static str, String)>, Vec<(Vec<u8>, Duration)>),
 }
 
 /// A routed answer: the status, headers, body and delay of a request.
@@ -1090,6 +1271,25 @@ async fn fake(cert: &str, script: Script) -> Fake {
                             body,
                         };
                         seen.lock().unwrap().push(got.clone());
+                        if let Script::Stream(headers, steps) = &script {
+                            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+                            let steps = steps.clone();
+                            tokio::spawn(async move {
+                                for (bytes, delay) in steps {
+                                    tokio::time::sleep(delay).await;
+                                    if tx.send(Ok(Bytes::from(bytes))).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            });
+                            let mut resp = Response::new(boxed_body(StreamBody { rx }));
+                            *resp.status_mut() = StatusCode::OK;
+                            for (n, v) in headers {
+                                resp.headers_mut()
+                                    .append(*n, HeaderValue::from_str(v).unwrap());
+                            }
+                            return Ok::<_, Infallible>(resp);
+                        }
                         let (status, headers, body) = match script {
                             Script::Answer(s, h, b) => (s, h, b),
                             Script::Slow(d) => {
@@ -1101,9 +1301,9 @@ async fn fake(cert: &str, script: Script) -> Fake {
                                 tokio::time::sleep(d).await;
                                 (s, h, b)
                             }
-                            Script::Close => unreachable!(),
+                            Script::Close | Script::Stream(..) => unreachable!(),
                         };
-                        let mut resp = Response::new(Full::new(Bytes::from(body)));
+                        let mut resp = Response::new(boxed_body(Full::new(Bytes::from(body))));
                         *resp.status_mut() = StatusCode::from_u16(status).unwrap();
                         for (n, v) in headers {
                             resp.headers_mut()
@@ -1153,6 +1353,25 @@ async fn webfake(script: Script) -> Fake {
                             body,
                         };
                         seen.lock().unwrap().push(got.clone());
+                        if let Script::Stream(headers, steps) = &script {
+                            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+                            let steps = steps.clone();
+                            tokio::spawn(async move {
+                                for (bytes, delay) in steps {
+                                    tokio::time::sleep(delay).await;
+                                    if tx.send(Ok(Bytes::from(bytes))).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            });
+                            let mut resp = Response::new(boxed_body(StreamBody { rx }));
+                            *resp.status_mut() = StatusCode::OK;
+                            for (n, v) in headers {
+                                resp.headers_mut()
+                                    .append(*n, HeaderValue::from_str(v).unwrap());
+                            }
+                            return Ok::<_, Infallible>(resp);
+                        }
                         let (status, headers, body) = match script {
                             Script::Answer(s, h, b) => (s, h, b),
                             Script::Slow(d) => {
@@ -1164,9 +1383,9 @@ async fn webfake(script: Script) -> Fake {
                                 tokio::time::sleep(d).await;
                                 (s, h, b)
                             }
-                            Script::Close => unreachable!(),
+                            Script::Close | Script::Stream(..) => unreachable!(),
                         };
-                        let mut resp = Response::new(Full::new(Bytes::from(body)));
+                        let mut resp = Response::new(boxed_body(Full::new(Bytes::from(body))));
                         *resp.status_mut() = StatusCode::from_u16(status).unwrap();
                         for (n, v) in headers {
                             resp.headers_mut()
@@ -1223,13 +1442,17 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
             repo: "acme/web".into(),
             origins: origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect(),
             own_app: false,
+            row: false,
         },
     );
     let setup = Setup {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins,
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
@@ -1237,12 +1460,16 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
     let records = ready.records.clone();
+    let live = Arc::clone(&ready.live);
+    let folder = dir.path().to_path_buf();
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(ready, listener));
     Running {
         addr,
         records,
+        live,
+        dir: folder,
         _dir: dir,
     }
 }
@@ -2468,8 +2695,14 @@ fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
     for name in &names {
         let cert = dir.join(format!("{name}.pem"));
         let settings = the_settings_take(&cert);
-        let listener = tls::read_identity(&cert, &dir.join(format!("{name}.key")))
-            .and_then(|(chain, key)| tls::server_config(chain, key, Arc::new(Pins::new())));
+        let listener =
+            tls::read_identity(&cert, &dir.join(format!("{name}.key"))).and_then(|(chain, key)| {
+                tls::server_config(
+                    chain,
+                    key,
+                    Arc::new(LivePins::new(Pins::new(), BTreeMap::new(), None).unwrap()),
+                )
+            });
         assert_eq!(
             settings.is_ok(),
             listener.is_ok(),
@@ -2483,6 +2716,674 @@ fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
     assert_eq!(
         served,
         ["ed25519", "p256", "p384", "rsa2048", "rsa3072", "rsa4096"]
+    );
+}
+
+// Every industry has the adapter listener (#2913): the settings' three
+// keys where they name it, the defaults where they name nothing, and the
+// rows file beside the made certificate.
+
+/// The settings file of a repository: `gateway` as given as its
+/// `[gateway]`, beside the sections an init makes, with the App named.
+/// `workshop` says whether the pool names its model servers and a
+/// `models.json` stands: a host without a `[gateway]` must ask for no
+/// gateway for them, which is another question than the listener's.
+fn settings_repo_lines(gateway: &str, workshop: bool) -> String {
+    let pool = if workshop {
+        "[pool.main]\nceiling = 4\nservers = [{ url = \"http://fleet.example/v1\" }]\n\n"
+    } else {
+        "[pool.main]\nceiling = 4\n\n"
+    };
+    format!(
+        "[adapter]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"git@github.com:acme/tehas.git\"\n\n\
+         {pool}[size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n\n{gateway}"
+    )
+}
+
+/// A settings repository of its own, its industry file as `gateway`
+/// states the `[gateway]`; the folder stays alive with the returned
+/// guard.
+fn settings_repo(gateway: &str) -> (PathBuf, testing::TestDir) {
+    settings_repo_at(gateway, true)
+}
+
+/// As [`settings_repo`], with `workshop` as in [`settings_repo_lines`].
+fn settings_repo_at(gateway: &str, workshop: bool) -> (PathBuf, testing::TestDir) {
+    let dir = testing::TestDir::new("gateway-adapter-settings-repo");
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let files =
+        settings::workshop_files(&example, std::iter::empty::<(&str, &std::path::Path)>()).unwrap();
+    std::fs::write(
+        dir.join(&files[0].0),
+        settings_repo_lines(gateway, workshop),
+    )
+    .unwrap();
+    if workshop {
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#,
+        )
+        .unwrap();
+    }
+    (dir.path().to_path_buf(), dir)
+}
+
+/// The settings of a 2.1 host that names its App and has no listener
+/// pass the check: a refusal there would stop the host's upgrade. The
+/// listener then stands on the defaults: the gateway's own listen address
+/// at its port, industry's own name, and the certificate industry makes
+/// itself. With no `[gateway]` at all the unit still runs the listener
+/// alone, on the bridge address.
+#[test]
+fn a_host_without_a_listener_setting_passes_the_check_and_stands_the_defaults() {
+    let (repo, _keep) = settings_repo(
+        "[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n",
+    );
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0));
+    let setup = Setup::of(&s, |_| None).unwrap();
+    assert_eq!(
+        setup.listen.ip().to_string(),
+        "192.0.2.1",
+        "the gateway's own address"
+    );
+    assert_eq!(setup.listen.port(), LISTENER_PORT, "the listener's port");
+    assert_eq!(setup.name, LISTENER_NAME, "industry's own name");
+    assert_eq!(
+        setup.cert,
+        PathBuf::from(LISTENER_CERT_PATH),
+        "the made certificate"
+    );
+    assert_eq!(setup.key, PathBuf::from(LISTENER_CERT_KEY_PATH), "its key");
+    // With no `[gateway]` at all, and no model servers asking for one:
+    // the loopback address, port and name.
+    let (repo, _keep) = settings_repo_at("", false);
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0));
+    let setup = Setup::of(&s, |_| None).unwrap();
+    assert_eq!(
+        setup.listen,
+        SocketAddr::new(
+            LISTENER_LOOPBACK
+                .parse()
+                .expect("the loopback address stands"),
+            LISTENER_PORT
+        )
+    );
+    assert_eq!(setup.name, LISTENER_NAME);
+}
+
+/// With no `[gateway]` section no bridge can stand: the settings' own
+/// bridge reader says `init` puts the factories' bridge at that section's
+/// listen address and refuses without it, so the factory in its container
+/// cannot exist and the rows, units of the host itself, are the listener's
+/// only clients. Loopback serves them.
+#[test]
+fn with_no_gateway_section_no_bridge_can_stand_and_the_rows_alone_are_clients() {
+    let (repo, _keep) = settings_repo_at("", false);
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0));
+    assert!(
+        settings::bridge::bridge(&s).is_err(),
+        "with no [gateway] no bridge can stand, as the settings' reader says",
+    );
+    let (name, port, address) = settings::view::listener_of(&s);
+    assert_eq!(name, LISTENER_NAME);
+    assert_eq!(port, LISTENER_PORT);
+    assert_eq!(
+        address, LISTENER_LOOPBACK,
+        "the rows are units of the host, and loopback serves them",
+    );
+}
+
+/// A half of the listener's three keys is refused, as today, in words
+/// that name the key which is missing.
+#[test]
+fn a_half_named_listener_is_refused_naming_the_missing_key() {
+    let base = "[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n";
+    // An address without its certificate and key: the words name both.
+    let (repo, _keep) = settings_repo(&format!("{base}adapter_listen = \"192.0.2.1:8481\"\n"));
+    let e = settings::load(&repo).err().unwrap().0.join("; ");
+    assert!(
+        e.contains("adapter_listen needs adapter_cert and adapter_cert_key"),
+        "{e}"
+    );
+    // A certificate without its address: the words name the address.
+    let (repo, _keep) = settings_repo(&format!(
+        "{base}adapter_cert = \"/etc/industry/adapter/listener.pem\"\nadapter_cert_key = \"/etc/industry/adapter/listener.key\"\n"
+    ));
+    let e = settings::load(&repo).err().unwrap().0.join("; ");
+    assert!(e.contains("without adapter_listen"), "{e}");
+}
+
+/// The listener's own setup of the rows laws: a factory from `bind` and
+/// a rows file at the folder, so the laws can write the file again.
+async fn start_rows_at(bind: &[(&str, &str)], rows: &[(&str, &str, &str)]) -> Running {
+    start_rows(bind, rows, &[]).await
+}
+
+/// The listener takes a new row without a restart: the pin nobody had is
+/// refused, the file is written, and the next request of that pin stands
+/// as its row.
+#[tokio::test]
+async fn a_new_row_is_taken_without_a_restart() {
+    let run = start_rows_at(&[("a", "acme-web")], &[]).await;
+    refused_in_handshake(
+        &send(
+            run.addr,
+            client(&[&version::TLS13], Some("c"), ALPN_H1),
+            GOOD,
+        )
+        .await,
+    );
+    write_rows(
+        &run.dir.join("rows.json"),
+        &[("c", "0000abcd", "row/web")],
+        &[],
+    );
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    // The row has no origins until the vetted entry list lands: its
+    // requests reach nothing, and its name is on the line.
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    let l = lines(&run.records, 1).await;
+    assert_eq!(l[0].0.factory, "industry:0000abcd");
+    assert_eq!(l[0].0.status, 403);
+}
+
+/// A row that changed between reads takes effect: the file's new pin
+/// stands for the row, and the old pin is refused.
+#[tokio::test]
+async fn a_row_that_changed_between_reads_takes_effect() {
+    let run = start_rows_at(&[("a", "acme-web")], &[("b", "0000abcd", "row/one")]).await;
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("b"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    let l = lines(&run.records, 1).await;
+    assert_eq!(l[0].0.factory, "industry:0000abcd");
+    // The row moves to another key: the new one serves it, the old one
+    // is refused at the handshake.
+    write_rows(
+        &run.dir.join("rows.json"),
+        &[("c", "0000abcd", "row/two")],
+        &[],
+    );
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    let l = lines(&run.records, 2).await;
+    assert_eq!(l[1].0.factory, "industry:0000abcd");
+    refused_in_handshake(
+        &send(
+            run.addr,
+            client(&[&version::TLS13], Some("b"), ALPN_H1),
+            GOOD,
+        )
+        .await,
+    );
+}
+
+/// The connections a row stands for end when its pin leaves the rows:
+/// the request that comes after the leaving is answered nothing.
+#[tokio::test]
+async fn a_pin_gone_from_the_rows_ends_the_connections_it_stands_for() {
+    let run = start_rows_at(&[("a", "acme-web")], &[("c", "0000abcd", "row/web")]).await;
+    // A connection of the row stands, its request line not sent yet.
+    let mut tls = connect_with(run.addr, "c").await;
+    write_rows(&run.dir.join("rows.json"), &[], &[]);
+    tls.write_all(GOOD.as_bytes()).await.unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(5)).await;
+    assert!(!got.contains("HTTP/"), "an answer came: {got:.200}");
+    assert!(closed, "the connection stayed open");
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 0, "{text}");
+}
+
+/// A revoked pin stays out when two reads of the rows cross: the read
+/// that started on the older file and commits last cannot stamp its
+/// stale rows with the newer time, so the revoked pin is gone from the
+/// stands and from the admits, and the next look reads afresh rather
+/// than trusting a stamp two reads made. The cross is planted, never
+/// waited for: the slow read holds between the file and the commit
+/// until the law lets it go. The law also reads one reader alone: the
+/// file is replaced while that one read pauses, and the pin is gone
+/// when the read ends.
+#[test]
+fn a_revoked_pin_stays_out_when_two_reads_of_the_rows_cross() {
+    let dir = testing::TestDir::new("gateway-rows-cross");
+    let path = dir.path().join("rows.json");
+    write_rows(&path, &[("c", "0000abcd", "row/web")], &[]);
+    let live = Arc::new(LivePins::new(Pins::new(), BTreeMap::new(), Some(path.clone())).unwrap());
+    live.refresh();
+    let pin = pin_of("c");
+    assert!(live.stands(&pin), "the row's pin stands at the start");
+    // One more write, so a look sees a moved time and the slow read can
+    // start while the pin still stands.
+    write_rows(&path, &[("c", "0000abcd", "row/one")], &[]);
+    let (entered, resume) = tls::plant_read_pause(&path);
+    let slow = {
+        let live = Arc::clone(&live);
+        std::thread::spawn(move || live.refresh())
+    };
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slow read reached its pause");
+    // The operator revokes the row while that read stands open, and a
+    // second reload runs whole in its place, committing the rows without
+    // the revoked pin.
+    write_rows(&path, &[], &[]);
+    std::thread::sleep(Duration::from_millis(5));
+    live.refresh();
+    // The stale read may now commit: it must not bring the pin back.
+    let _ = resume.send(());
+    slow.join().unwrap();
+    assert!(!live.stands(&pin), "the revoked pin stands after the cross");
+    // One reader alone, nobody beside it: the file is replaced while
+    // that one read pauses, and the pin is gone when the read ends.
+    write_rows(&path, &[("c", "0000abcd", "row/two")], &[]);
+    let (entered, resume) = tls::plant_read_pause(&path);
+    let slow = {
+        let live = Arc::clone(&live);
+        std::thread::spawn(move || live.refresh())
+    };
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slow single read reached its pause");
+    write_rows(&path, &[], &[]);
+    std::thread::sleep(Duration::from_millis(5));
+    let _ = resume.send(());
+    slow.join().unwrap();
+    tls::lift_read_pause();
+    assert!(!live.stands(&pin), "the pin came back after one slow read");
+    live.refresh();
+    assert!(!live.stands(&pin), "next look brought the pin back");
+    assert!(!live.admits(&pin), "the verifier admits the revoked pin");
+}
+
+/// A revoked pin stays out when the file is replaced by rename with its
+/// old time kept: the stamp holds time, inode and length from one look,
+/// so a replacement that fooled the time alone is seen.
+#[test]
+fn a_revoked_pin_stays_out_when_the_file_is_replaced_with_its_old_time() {
+    let dir = testing::TestDir::new("gateway-rows-old-time");
+    let path = dir.path().join("rows.json");
+    write_rows(&path, &[("c", "0000abcd", "row/web")], &[]);
+    let live = Arc::new(LivePins::new(Pins::new(), BTreeMap::new(), Some(path.clone())).unwrap());
+    live.refresh();
+    let pin = pin_of("c");
+    assert!(live.stands(&pin), "the row's pin stands at the start");
+    let kept = path.metadata().unwrap().modified().unwrap();
+    let aside = dir.path().join("rows.next");
+    write_rows(&aside, &[], &[]);
+    let file = std::fs::File::options().write(true).open(&aside).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(kept);
+    file.set_times(times).unwrap();
+    drop(file);
+    std::fs::rename(&aside, &path).unwrap();
+    live.refresh();
+    assert!(!live.stands(&pin), "the pin came back with the kept time");
+    assert!(!live.admits(&pin), "the verifier admits the revoked pin");
+}
+
+/// A rows file that does not read keeps the old rows and says so: the
+/// row of the last read stands on, and the refusal waits to be read.
+#[tokio::test]
+async fn a_file_that_does_not_read_keeps_the_old_rows_and_is_said() {
+    let run = start_rows_at(&[("a", "acme-web")], &[("c", "0000abcd", "row/web")]).await;
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    assert!(run.live.said().is_none(), "nothing was said yet");
+    std::fs::write(run.dir.join("rows.json"), "not json at all").unwrap();
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        status_of(&got),
+        403,
+        "the old rows were dropped: {got:.200}"
+    );
+    let said = run.live.said().expect("the refusal is said");
+    assert!(said.contains("does not read"), "{said}");
+    let l = lines(&run.records, 2).await;
+    assert_eq!(l[1].0.factory, "industry:0000abcd");
+}
+
+/// The rows stand in a room of their own, apart from the rooms of the
+/// other adapter paths: a factory at its cap serves its rows all the
+/// same, and a row at its share leaves the factory's room untouched.
+#[tokio::test]
+async fn rows_have_a_room_of_their_own_apart_from_the_factories() {
+    let run = start_rows(
+        &[("a", "acme-web")],
+        &[("b", "0000abcd", "row/web"), ("c", "0000beef", "row/web")],
+        &[],
+    )
+    .await;
+    // The factory at its cap.
+    let mut held = Vec::new();
+    for _ in 0..CONNECTIONS_PER_FACTORY_MAX {
+        held.push(connect_with(run.addr, "a").await);
+    }
+    // A row is served all the same, and its own name is on its line.
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("b"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    let l = lines(&run.records, 1).await;
+    assert_eq!(l[0].0.factory, "industry:0000abcd");
+    // A row at its share: the next of its own closes without an answer,
+    // while the other row finds its room free.
+    for _ in 0..ROWS_PER_ROW_MAX {
+        held.push(connect_with(run.addr, "b").await);
+    }
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("b"), ALPN_H1),
+        GOOD,
+    )
+    .await;
+    refused_without_answer(&got);
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_of(&got), 403, "{got:.200}");
+    let l = lines(&run.records, 2).await;
+    assert_eq!(l[1].0.factory, "industry:0000beef");
+    drop(held);
+}
+
+/// A made pin of the rows file binds as its factory, never as a row:
+/// name, repository and origins of the settings' own binding, and its
+/// line carries the factory's name.
+#[tokio::test]
+async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
+    let dir = testing::TestDir::new("gateway-adapter-made");
+    let factory = Bound {
+        factory: "acme-web".into(),
+        repo: "acme/web".into(),
+        origins: listed(),
+        own_app: false,
+        row: false,
+    };
+    let mut pins = Pins::new();
+    pins.insert(pin_of("a"), factory.clone());
+    let mut by_factory = BTreeMap::new();
+    by_factory.insert("acme-web".to_owned(), factory);
+    let file = dir.path().join("rows.json");
+    write_rows(&file, &[], &[("c", "acme-web")]);
+    let setup = Setup {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        cert: fixture("server.pem"),
+        key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
+        pins,
+        by_factory,
+        rows: Some(file),
+        app: None,
+        client: None,
+        table: None,
+    };
+    let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
+    let records = ready.records.clone();
+    let listener = TcpListener::bind(ready.listen).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(ready, listener));
+    // The made pin reaches the factory's own routes, and its line names
+    // the factory, never `industry:`.
+    let got = send(addr, client(&[&version::TLS13], Some("c"), ALPN_H1), GOOD)
+        .await
+        .unwrap();
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got:.200}");
+    let l = lines(&records, 1).await;
+    assert_eq!(l[0].0.factory, "acme-web");
+    assert!(!l[0].1.contains("industry:"), "{}", l[0].1);
+}
+
+/// A pin the settings and the file both claim is refused at the start,
+/// and so is one pin two places of the file itself.
+#[test]
+fn a_pin_in_two_places_is_refused_at_start() {
+    let dir = testing::TestDir::new("gateway-adapter-clash");
+    let setup = |pins: Pins, rows: PathBuf| Setup {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        cert: fixture("server.pem"),
+        key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
+        pins,
+        by_factory: BTreeMap::new(),
+        rows: Some(rows),
+        app: None,
+        client: None,
+        table: None,
+    };
+    // The row claims the pin the settings gave to acme-web.
+    let mut pins = Pins::new();
+    pins.insert(pin_of("c"), acme());
+    let file = dir.path().join("rows.json");
+    write_rows(&file, &[("c", "0000abcd", "row/web")], &[]);
+    let e = setup(pins, file)
+        .ready(&dir.path().join("records.jsonl"))
+        .err()
+        .expect("a pin in two places stops the start");
+    assert!(e.contains("one place"), "{e}");
+    // One pin, two rows of the file.
+    let file = dir.path().join("rows-two.json");
+    std::fs::write(
+        &file,
+        format!(
+            "{{\"api\": 1, \"rows\": [{{\"id\": \"0000abcd\", \"place\": \"host\", \"repository\": \"row/web\", \"spki\": [\"{p}\"]}}, \
+             {{\"id\": \"0000beef\", \"place\": \"host\", \"repository\": \"row/web\", \"spki\": [\"{p}\"]}}], \"factories\": []}}",
+            p = hex_pin("b")
+        ),
+    )
+    .unwrap();
+    let e = setup(Pins::new(), file)
+        .ready(&dir.path().join("records-two.jsonl"))
+        .err()
+        .expect("one pin in two rows stops the start");
+    assert!(e.contains("two places"), "{e}");
+}
+
+// The sink calls (#2913): what a sink produces rides on to the factory
+// as a stream, its bounds cutting it where it stands.
+
+/// A `none` request whose port method names the sink verb `verb`.
+fn sink_get(target: &str, verb: &str) -> String {
+    format!(
+        "GET /v1/none/{target} HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: req-k\r\n\
+         Tehas-Deadline: {FAR}\r\nTehas-Port-Method: sink.{verb}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// The fake's streaming body: each chunk after its delay, from a task of
+/// its own.
+struct StreamBody {
+    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+}
+
+impl hyper::body::Body for StreamBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        match self.get_mut().rx.poll_recv(cx) {
+            Poll::Ready(Some(chunk)) => Poll::Ready(Some(chunk.map(Frame::data))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// A sink's `200` rides on as it comes: the head and the first chunk
+/// reach the factory while the supplier still holds the second, and the
+/// rest follows.
+#[tokio::test]
+async fn a_sinks_answer_is_forwarded_as_it_comes() {
+    let sup = fake(
+        "supplier",
+        Script::Stream(
+            vec![("content-type", "application/octet-stream".into())],
+            vec![
+                (b"FIRST-chunk".to_vec(), Duration::ZERO),
+                (b"SECOND-chunk".to_vec(), Duration::from_secs(3)),
+            ],
+        ),
+    )
+    .await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(sink_get("files.supplier.test/blob", "download").as_bytes())
+        .await
+        .unwrap();
+    // The head and the first chunk come while the supplier still holds
+    // the second: nothing was stored before it went on.
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(1)).await;
+    assert!(got.starts_with("HTTP/1.1 200 "), "{got:.200}");
+    assert!(!closed, "the stream ended before the supplier was done");
+    assert!(got.contains("FIRST-chunk"), "{got:.200}");
+    assert!(
+        !got.contains("SECOND-chunk"),
+        "the whole answer came at once"
+    );
+    assert_eq!(
+        header_of(&got, "content-type"),
+        Some("application/octet-stream")
+    );
+    // The rest rides on too.
+    let (rest, closed) = read_for(&mut tls, Duration::from_secs(8)).await;
+    assert!(closed, "the stream never ended");
+    assert!(rest.contains("SECOND-chunk"), "{rest}");
+    // The one line of the record: the status was known with the head.
+    let l = lines(&run.records, 1).await;
+    assert_eq!(l[0].0.status, 200);
+    // What the supplier was asked for: identity, so the stream is what
+    // came.
+    let g = sup.got.lock().unwrap();
+    assert_eq!(g[0].header("accept-encoding"), Some(&b"identity"[..]));
+}
+
+/// A sink's answer of `gzip`, though `identity` was asked, is the
+/// upstream's `502`, not a stream of compressed pieces.
+#[tokio::test]
+async fn a_sinks_answer_gzipped_though_identity_was_asked_is_refused() {
+    let gz = {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(b"data").unwrap();
+        e.finish().unwrap()
+    };
+    let sup = fake(
+        "supplier",
+        Script::Answer(200, vec![("content-encoding", "gzip".into())], gz),
+    )
+    .await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_a(&run, &sink_get("files.supplier.test/blob", "archive")).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("encoding"), "{got}");
+}
+
+/// A sink stream past its byte bound is cut where it stands: the pieces
+/// that rode on are what the factory keeps, and no more.
+#[tokio::test]
+async fn a_sinks_stream_past_its_bytes_is_cut_where_it_stands() {
+    let sup = fake(
+        "supplier",
+        Script::Stream(
+            Vec::new(),
+            vec![
+                (b"AAAAAAAA".to_vec(), Duration::ZERO),
+                (b"BBBBBBBB".to_vec(), Duration::ZERO),
+                (b"CCCCCCCC".to_vec(), Duration::ZERO),
+            ],
+        ),
+    )
+    .await;
+    let mut supplier = supplier_at(sup.addr);
+    supplier.sink_max = 16;
+    let run = start_forwarding(&origins(), supplier).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(sink_get("files.supplier.test/blob", "fetch").as_bytes())
+        .await
+        .unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(5)).await;
+    assert!(got.starts_with("HTTP/1.1 200 "), "{got:.200}");
+    assert!(closed, "the stream was never cut");
+    assert!(
+        got.contains("AAAAAAAA") && got.contains("BBBBBBBB"),
+        "{got}"
+    );
+    assert!(
+        !got.contains("CCCCCCCC"),
+        "the cap let a third chunk through"
+    );
+}
+
+/// A sink stream that goes silent is ended at once by its own bound, not
+/// held open until the supplier wakes: what was written stands.
+#[tokio::test]
+async fn a_sinks_stream_that_goes_silent_is_ended() {
+    let sup = fake(
+        "supplier",
+        Script::Stream(
+            Vec::new(),
+            vec![
+                (b"ALONE-chunk".to_vec(), Duration::ZERO),
+                (b"NEVER-comes".to_vec(), Duration::from_secs(3)),
+            ],
+        ),
+    )
+    .await;
+    let mut supplier = supplier_at(sup.addr);
+    supplier.sink_silent = Duration::from_millis(200);
+    let run = start_forwarding(&origins(), supplier).await;
+    let mut tls = connect(run.addr).await;
+    let began = std::time::Instant::now();
+    tls.write_all(sink_get("files.supplier.test/blob", "download").as_bytes())
+        .await
+        .unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(2)).await;
+    assert!(got.starts_with("HTTP/1.1 200 "), "{got:.200}");
+    assert!(closed, "the silent stream was never ended");
+    assert!(got.contains("ALONE-chunk"), "{got}");
+    assert!(!got.contains("NEVER-comes"), "{got}");
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the silence held the stream: {:?}",
+        began.elapsed()
     );
 }
 

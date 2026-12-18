@@ -268,8 +268,9 @@ fn repository_level(permissions: &Permissions) -> bool {
 }
 
 /// The key of a kept token: the factory, its repository and its exact
-/// bound, the order sent aside. A version 1 `adapter` bound is the sorted
-/// permission pairs; a version 2 one is its scope word, which can be no
+/// bound, the order sent aside. Both versions key on the scope word: a
+/// version 1 `adapter` bound on the word whose list the sorted permission
+/// pairs make, a version 2 one on the word asked, which can be no
 /// permission's spelling.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
