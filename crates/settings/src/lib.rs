@@ -207,7 +207,7 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [annex.obeya.release]          # needed by industry annex apply
-//! tag = "v2.0.0-rc.4"            # the release of tehas-obeya to run: one whose
+//! tag = "v2.0.0"                 # the release of tehas-obeya to run: one whose
 //!                                # declaration fits this industry
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
@@ -387,7 +387,7 @@ pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, copy, copy_carried, is_instance, rewrite, unused_secrets};
+pub use rewrite::{Change, Rewrite, copy, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1353,23 +1353,24 @@ pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
 }
 
 /// The value of an App secret kept as its own file under `dir`: the file of
-/// the new name when it is there, else the old one's. The error of neither
-/// names the old file, the name of the pair that stands in the field today.
+/// the new name when it is there, else the old one's. A folder with neither
+/// is a fresh host's: the error names the new file, the one 2.3 keeps.
 pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
     let [new, old] = which.names();
     // The new name's file, when it stands, answers; a broken one there is a
-    // failure, not a cue to take the old one. Neither file: the refusal
-    // names the old spelling, the name a host's folder holds today until
-    // the owner's hand renames it.
+    // failure, not a cue to take the old one. The old file answers while it
+    // stands, as it has until the owner's hand renames it. A folder with
+    // neither is a fresh host's: the refusal names the new spelling alone,
+    // the one 2.3 keeps reading.
     if dir.join(new).exists() {
         secrets::secret(&dir.join(new))
-    } else {
+    } else if dir.join(old).exists() {
         // The old name's file stands alone: the run says the carry's
         // notice for it, once per name, naming the variable.
-        if dir.join(old).exists() {
-            secret_notice(which);
-        }
+        secret_notice(which);
         secrets::secret(&dir.join(old))
+    } else {
+        secrets::secret(&dir.join(new))
     }
 }
 
@@ -1443,10 +1444,12 @@ fn github_app_id(github: Option<Github>) -> Result<u64, String> {
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`].
+/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
+/// is a fresh one: the refusal names the new spelling alone, the one 2.3
+/// keeps reading.
 pub fn app_key(secrets: &str) -> Result<String, String> {
     app_secret(secrets, AppSecret::Key)
-        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+        .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
 }
 
 /// The private key of a factory's own app from `secrets` (the factory's
@@ -7284,16 +7287,14 @@ pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec
         )),
     }
     // The machine's address is Incus's to give, and may change; only a
-    // dashboard on every address of the machine is sure to be reached.
-    match env_value(text, "TEHAS_HOST_ADDR") {
-        Some(a) if a == "0.0.0.0" => {}
-        Some(a) => problems.push(format!(
-            "TEHAS_HOST_ADDR is {a:?}; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-        )),
-        None => problems.push(
-            "TEHAS_HOST_ADDR is not set; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-                .into(),
-        ),
+    // dashboard on every address of the machine is sure to be reached. A
+    // file that does not set it gets that value from industry's push
+    // (`view::instance_env`), so only a value of the factory's own can miss.
+    use view::{HOST_ADDR, HOST_ADDR_ANY};
+    if let Some(a) = env_value(text, HOST_ADDR).filter(|a| a != HOST_ADDR_ANY) {
+        problems.push(format!(
+            "{HOST_ADDR} is {a:?}; set it to {HOST_ADDR_ANY} so the front proxy reaches the dashboard and the edge router"
+        ));
     }
     problems
 }

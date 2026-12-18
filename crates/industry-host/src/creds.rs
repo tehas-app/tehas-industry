@@ -458,11 +458,14 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
         a.push(format!("LoadCredentialEncrypted={}", layer(Some(project))));
     }
     a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.push("factory".to_owned());
-    a.extend_from_slice(rest);
-    a.push("--repo".to_owned());
-    a.push(settings.display().to_string());
+    let mut command = vec![
+        l.bin().join("industry").display().to_string(),
+        "factory".to_owned(),
+    ];
+    command.extend_from_slice(rest);
+    command.push("--repo".to_owned());
+    command.push(settings.display().to_string());
+    a.extend(supervised(&command));
     a
 }
 
@@ -516,9 +519,88 @@ fn elevate_root(
         ));
     }
     a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend(command.iter().map(|w| (*w).to_owned()));
-    a.push("--repo".to_owned());
-    a.push(settings.display().to_string());
+    let mut inner = vec![l.bin().join("industry").display().to_string()];
+    inner.extend(command.iter().map(|w| (*w).to_owned()));
+    inner.push("--repo".to_owned());
+    inner.push(settings.display().to_string());
+    a.extend(supervised(&inner));
     a
+}
+
+/// The exit code an elevated run reports when a termination signal ends
+/// it. No industry command exits with it: they use 0, 1, 3 and the codes
+/// of sysexits.
+const STOPPED: i32 = 143;
+
+/// The words the elevated unit runs its command under, for `sh -c`: the
+/// script, then its name, then the command. systemd counts a process ended
+/// by SIGHUP, SIGINT, SIGTERM or SIGPIPE as a clean end, and `systemd-run
+/// --wait` reports that as exit 0: an upgrade stopped by a stop signal
+/// read as success with the factory drained (#2942). The supervisor keeps
+/// the command as its own child, so a stop signal ends it by its trap,
+/// which reports [`STOPPED`] instead of systemd's clean end; a signal that
+/// ends only the command leaves 128 plus the signal number, which the
+/// script folds to [`STOPPED`] too. A command that ends on its own is
+/// reported exactly as before, its code and its bytes untouched.
+fn supervisor() -> String {
+    format!(
+        "trap 'exit {STOPPED}' HUP INT PIPE TERM\n\"$@\"\nrc=$?\n\
+         [ $rc -ge 129 ] && [ $rc -le 191 ] && rc={STOPPED}\nexit $rc\n"
+    )
+}
+
+/// The unit's command words: the supervisor, its name for the shell's own
+/// messages, and the command it guards.
+fn supervised(command: &[String]) -> Vec<String> {
+    let mut a = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        supervisor(),
+        "industry-elevated".to_owned(),
+    ];
+    a.extend_from_slice(command);
+    a
+}
+
+/// How an elevated run ended, read from the exit code its `systemd-run
+/// --wait` client exited with.
+pub enum End {
+    /// The run ended on its own with this code; 0 is the done one.
+    Code(i32),
+    /// A termination signal ended the run: the unit's command, or the
+    /// waiting client itself. The machine is not at its end state.
+    Stopped,
+}
+
+/// Read the end of an elevated run out of the exit code its client gave,
+/// the code of [`std::process::ExitStatus::code`]: None when a signal ended
+/// that client itself, which is one way a stopped run reports.
+pub fn end(code: Option<i32>) -> End {
+    match code {
+        None => End::Stopped,
+        Some(STOPPED) => End::Stopped,
+        Some(code) => End::Code(code),
+    }
+}
+
+/// What to say when a factory command on the elevated line was stopped:
+/// the same command run again finishes the work. An upgrade left the
+/// factory drained, and says so (#2942). `rest` is what
+/// [`elevate`] was given.
+pub fn stopped_factory(rest: &[String]) -> String {
+    let left = if rest.first().map(String::as_str) == Some("upgrade") {
+        "the factory stays drained; "
+    } else {
+        ""
+    };
+    format!(
+        "the run was stopped by a termination signal: {left}run sudo industry factory {} again",
+        rest.join(" ")
+    )
+}
+
+/// The same for a host command run as root on the elevated line: `command`
+/// names it as the person runs it, without `sudo`.
+pub fn stopped_host(command: &str) -> String {
+    format!("the run was stopped by a termination signal: run sudo industry {command} again")
 }

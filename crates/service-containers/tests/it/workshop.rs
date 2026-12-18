@@ -1393,11 +1393,16 @@ fn a_missing_secret_is_78_before_any_step() {
         let got = run(&f, &w);
         match got {
             Err(Stop::Settings(e)) => {
-                // The app's key is asked for under the industry's name.
-                let named = missing
-                    .replace("WORKSHOP_APP", "GITHUB_APP")
-                    .replace("WORKSHOP_CLIENT", "GITHUB_CLIENT");
-                assert!(e.contains(&named), "{e}")
+                // A host with neither spelling of an owner-held pair is a
+                // fresh one: the refusal names the new spelling alone, the
+                // one 2.3 keeps reading. The rest name their own variable.
+                let named = match missing {
+                    "INDUSTRY_GITHUB_APP_KEY" => settings::ADAPTER_APP_KEY,
+                    "INDUSTRY_GITHUB_CLIENT_ID" => settings::ADAPTER_CLIENT_ID,
+                    "INDUSTRY_GITHUB_CLIENT_SECRET" => settings::ADAPTER_CLIENT_SECRET,
+                    other => other,
+                };
+                assert!(e.contains(named), "{e}")
             }
             other => panic!("{missing}: {other:?}"),
         }
@@ -2575,6 +2580,42 @@ fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
             .is_none(),
         "the old name speaks nowhere once the new one does"
     );
+}
+
+/// A host with neither spelling of an owner-held pair is a fresh one: the
+/// refusal names the new spellings alone, the ones 2.3 keeps reading. The
+/// old names are said nowhere; they answer only where a host already set
+/// them, and stand until 2.3.
+#[test]
+fn a_fresh_host_is_refused_under_the_new_names_alone() {
+    let mut s = all_secrets();
+    s.retain(|(k, _)| {
+        *k != "INDUSTRY_GITHUB_APP_KEY"
+            && *k != "INDUSTRY_GITHUB_CLIENT_ID"
+            && *k != "INDUSTRY_GITHUB_CLIENT_SECRET"
+    });
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Settings(e)) = run(&f, &w) else {
+        panic!("a host with no key and no sign-in client must be refused");
+    };
+    for name in [
+        "INDUSTRY_ADAPTER_APP_KEY",
+        "INDUSTRY_ADAPTER_CLIENT_ID",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+    ] {
+        assert!(e.contains(name), "{name} must be named: {e}");
+    }
+    for name in [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ] {
+        assert!(!e.contains(name), "the old name {name} must not be said: {e}");
+    }
 }
 
 /// The same rule for either spelling of a pair: a sign-in file that stands

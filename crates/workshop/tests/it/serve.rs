@@ -600,6 +600,9 @@ async fn serves_a_factory_end_to_end() {
         open_work: Some(vec![nine]),
         ..Default::default()
     });
+    // The read gate of tehas-app/tehas-industry#2943 reads the repository's
+    // facts for the page: the fake's repository view names itself.
+    gh.tracker(|t| t.repo["full_name"] = json!("acme/acme-web"));
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
@@ -760,6 +763,10 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     let gh = fake::start(fake::Script::default());
+    // The read gate of tehas-app/tehas-industry#2943 reads the repository's
+    // facts for the lines the chat reads back: the fake's repository view
+    // names itself.
+    gh.tracker(|t| t.repo["full_name"] = json!("acme/acme-web"));
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes_with_own_turn();
     let secrets = s.secrets();

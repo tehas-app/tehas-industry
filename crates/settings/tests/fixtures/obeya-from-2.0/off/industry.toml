@@ -1,6 +1,6 @@
 # on-2.0 with Obeya turned off everywhere on 2.0 and [obeya] kept, so
 # 2.0 turns its unit off: a state the tests hold beside the guide's (the
-# guide's carry leaves no [obeya] to turn off).
+# guide's step 1 leaves no [obeya] to turn off).
 
 [adapter]
 app_id = 123456

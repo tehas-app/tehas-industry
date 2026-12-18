@@ -805,8 +805,12 @@ mod adapter_hosts {
             "no uncompressed tar is built"
         );
         assert!(
-            pack.contains("cp -R \"$unpack/$top/libexec\" \"$stage/adapter\""),
-            "the package has no adapter folder"
+            pack.contains("cp -R \"$tarroot\" \"$stage/adapter\""),
+            "the package has no adapter folder of the pinned members"
+        );
+        assert!(
+            !pack.contains("cp -R \"$unpack/$top/libexec\""),
+            "the pack copies the factory's own programs beside the pinned members"
         );
         let programs = fixture("release-programs-2.0");
         assert!(

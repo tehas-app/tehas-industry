@@ -97,6 +97,9 @@ pub(crate) struct PluginView {
     /// The version the view site serves the plugin's files under, from
     /// the set beside the copy at this read.
     pub(crate) version: String,
+    /// Whether the manifest opens the view as a page, `"open": "page"`,
+    /// which has its own route, `/v/<annex>/<view>` (#2587).
+    pub(crate) page: bool,
 }
 
 impl PluginView {
@@ -138,10 +141,12 @@ const LABEL_MAX: usize = 24;
 /// taken only once [`schema_refuses`] has found nothing in them. The bar
 /// holds to the vendored `api/plugin-manifest.schema.json` the fields it
 /// reads, and only those: the manifest object, `label`, `views` and each
-/// view's `id`, `entry` and `order`. The rest of the manifest (`open`,
-/// `area`, `group`, an unknown field and every other field) is the
-/// factory's plugin reader's, and the bar leaves it aside. The typed read
-/// after the check also refuses a field the bar reads given twice.
+/// view's `id`, `entry` and `order`. A view's `open` is read only for
+/// whether it is `"page"` ([`opens_page`]), and never refuses a manifest.
+/// The rest of the manifest (`area`, `group`, an unknown field and every
+/// other field) is the factory's plugin reader's, and the bar leaves it
+/// aside. The typed read after the check also refuses a field the bar
+/// reads given twice.
 #[derive(serde::Deserialize)]
 struct Manifest {
     #[serde(default, deserialize_with = "not_null")]
@@ -297,14 +302,62 @@ fn read_manifest(body: &[u8]) -> Result<Manifest, String> {
         .map_err(|_| "it is not JSON of a manifest's shape".into())
 }
 
-/// A view of a manifest as the bar reads it: its id, its entry and its
-/// place.
+/// A view of a manifest as the bar reads it: its id, its entry, its
+/// place, and whether it opens as a page.
 #[derive(serde::Deserialize)]
 struct ManifestView {
     id: String,
     entry: String,
     #[serde(default, deserialize_with = "order")]
     order: Option<u64>,
+    #[serde(default, rename = "open", deserialize_with = "opens_page")]
+    page: bool,
+}
+
+/// Whether a view's `open` is `"page"`. Any other value is the factory's
+/// plugin reader's to judge, so it reads as not a page and never refuses
+/// the manifest here (#2587).
+fn opens_page<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Page;
+    impl<'v> serde::de::Visitor<'v> for Page {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<bool, E> {
+            Ok(v == "page")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'v>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'v>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(Page)
 }
 
 /// Whether `entry` is a view's entry as the manifest's schema has it:
@@ -356,10 +409,10 @@ fn view_id(id: &str) -> bool {
 /// the vendored plugin schema refuses in a field the bar reads (the
 /// manifest object, `label`, `views` and each view's `id`, `entry` and
 /// `order`: [`schema_refuses`]) or that gives one of those fields twice
-/// are left out whole, each with one line that says so. The schema's
-/// other fields (`open`, `area`, `group`, an unknown field and the rest)
-/// are the factory's plugin reader's, and the bar does not hold a
-/// manifest to them. A view whose entry the schema takes but is not a
+/// are left out whole, each with one line that says so. A view's `open`
+/// says only whether it is a page. The schema's other fields (`area`,
+/// `group`, an unknown field and the rest) are the factory's plugin
+/// reader's, and the bar does not hold a manifest to them. A view whose entry the schema takes but is not a
 /// plain path under `dist/view/` ([`entry_path`]), or is not served by
 /// the view site, checked the same way, is left out with a line.
 pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin: &str) -> Vouched {
@@ -444,6 +497,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
                 order: v.order.unwrap_or(u64::MAX),
                 origin: origin.to_owned(),
                 version: version.clone(),
+                page: v.page,
             });
         }
     }
@@ -513,9 +567,11 @@ pub(crate) struct Kept {
     lists: Mutex<BTreeMap<String, KeptList>>,
     /// Each part's last failed ask, by its kind.
     faults: Mutex<BTreeMap<String, String>>,
-    /// The views each part's last read left out and said, so a list that
-    /// keeps leaving the same view out says it once and not every round.
-    said: Mutex<BTreeMap<String, Vec<String>>>,
+    /// The views each part's last read left out and the second they were
+    /// last said, so a list that keeps leaving the same view out says it
+    /// once and not every round, and a list whose left-out views keep
+    /// changing is said at most once in [`SAY_EVERY`].
+    said: Mutex<BTreeMap<String, Said>>,
     /// Where the poll's file goes, once `serve` names the state
     /// directory. None means no file is written, as before a workshop
     /// was told where its state is.
@@ -690,7 +746,7 @@ impl Kept {
     fn apply(&self, part: &str, ask: Ask, at: i64) {
         match ask {
             Ask::Read(read) => {
-                self.say(part, &read.left_out);
+                self.say(part, &read.left_out, at);
                 lock(&self.lists).insert(part.to_owned(), KeptList { read, at });
                 self.fault(part, None);
             }
@@ -778,19 +834,76 @@ impl Kept {
         lines.to_vec()
     }
 
-    /// Logs the views this read left out, when they are not the set left
-    /// out last time.
-    fn say(&self, part: &str, left_out: &[String]) {
+    /// Logs the views this read left out, when they are not the set said
+    /// last time and the part said none in the last [`SAY_EVERY`]
+    /// seconds, and answers the lines said. Only the first [`SAY_FIRST`]
+    /// views get a line each; one more line gives the count of the rest,
+    /// so one list writes a few lines however many views it leaves out
+    /// (#2862). A set held back by the interval is said at the first read
+    /// after it, if it still differs from the one said. A read that leaves
+    /// nothing out is noted unsaid, so the same views coming back are said
+    /// again, still no sooner than the interval allows.
+    fn say(&self, part: &str, left_out: &[String], now: i64) -> Vec<String> {
         let mut said = lock(&self.said);
-        if said.get(part).is_some_and(|was| was == left_out) {
-            return;
+        let was = said.get(part);
+        if was.is_some_and(|was| was.views == left_out) {
+            return Vec::new();
         }
-        for line in left_out {
-            eprintln!("{}", said_line(part, line));
+        let last = was.and_then(|was| was.at);
+        if left_out.is_empty() {
+            said.insert(
+                part.to_owned(),
+                Said {
+                    views: Vec::new(),
+                    at: last,
+                },
+            );
+            return Vec::new();
         }
-        said.insert(part.to_owned(), left_out.to_vec());
+        if last.is_some_and(|at| (0..SAY_EVERY).contains(&(now - at))) {
+            return Vec::new();
+        }
+        let mut lines: Vec<String> = left_out
+            .iter()
+            .take(SAY_FIRST)
+            .map(|line| said_line(part, line))
+            .collect();
+        if left_out.len() > SAY_FIRST {
+            lines.push(format!(
+                "industry-workshop: {part}'s view list leaves out {} more views",
+                left_out.len() - SAY_FIRST
+            ));
+        }
+        for line in &lines {
+            eprintln!("{line}");
+        }
+        said.insert(
+            part.to_owned(),
+            Said {
+                views: left_out.to_vec(),
+                at: Some(now),
+            },
+        );
+        lines
     }
 }
+
+/// A part's left-out views as last noted, and the second they were last
+/// said: None while the part has said none.
+struct Said {
+    views: Vec<String>,
+    at: Option<i64>,
+}
+
+/// The most left-out views of one read that get a line each; the rest are
+/// said as a count.
+const SAY_FIRST: usize = 5;
+
+/// The fewest seconds between two reports of one part's left-out views:
+/// ten minutes. A list is read every [`view_list::POLL`], so a part whose
+/// left-out views change at every read writes one report in twenty
+/// rounds, not one every round.
+const SAY_EVERY: i64 = 600;
 
 /// The longest a left-out view is said at, in characters of the line the
 /// reader made. An id and a message from a bad list are not trusted to be
@@ -1321,6 +1434,98 @@ mod tests {
 
     /// A plain line of exactly the cap reaches it whole, without the
     /// ellipsis: the cap cuts longer lines, not lines of its own length.
+    fn left_out(n: usize, tag: &str) -> Vec<String> {
+        (0..n).map(|i| format!("{tag}{i}: a bad view")).collect()
+    }
+
+    /// A list that leaves out many views says the first few, a line each,
+    /// and the count of the rest in one more line: a list at the cap
+    /// writes a few lines, not one for each view (#2862).
+    #[test]
+    fn many_left_out_views_say_the_first_few_and_a_count() {
+        let kept = Kept::default();
+        let views = left_out(32_741, "v");
+        let lines = kept.say(PART, &views, NOW);
+        assert_eq!(lines.len(), SAY_FIRST + 1, "{lines:?}");
+        for (line, view) in lines[..SAY_FIRST].iter().zip(&views) {
+            assert_eq!(*line, said_line(PART, view));
+        }
+        assert_eq!(
+            lines[SAY_FIRST],
+            format!(
+                "industry-workshop: obeya's view list leaves out {} more views",
+                32_741 - SAY_FIRST
+            )
+        );
+        let few = left_out(SAY_FIRST, "w");
+        let lines = kept.say("other", &few, NOW);
+        assert_eq!(
+            lines.len(),
+            SAY_FIRST,
+            "no count line for none more: {lines:?}"
+        );
+    }
+
+    /// The same left-out views are said once. Views that change within
+    /// [`SAY_EVERY`] of the last report are held back, and the first read
+    /// at or past the interval says the set it leaves out then; each part
+    /// keeps its own interval.
+    #[test]
+    fn left_out_views_are_said_at_most_once_an_interval() {
+        let kept = Kept::default();
+        let a = left_out(3, "a");
+        let b = left_out(3, "b");
+        let c = left_out(3, "c");
+        assert_eq!(kept.say(PART, &a, NOW).len(), 3);
+        assert!(
+            kept.say(PART, &a, NOW + 30).is_empty(),
+            "the same set twice"
+        );
+        assert!(kept.say(PART, &b, NOW + 60).is_empty(), "a change too soon");
+        assert!(
+            kept.say(PART, &c, NOW + SAY_EVERY - 1).is_empty(),
+            "a change one second too soon"
+        );
+        assert_eq!(kept.say("other", &b, NOW + 60).len(), 3, "another part");
+        let lines = kept.say(PART, &c, NOW + SAY_EVERY);
+        assert_eq!(
+            lines,
+            c.iter().map(|v| said_line(PART, v)).collect::<Vec<_>>()
+        );
+        assert!(
+            kept.say(PART, &c, NOW + SAY_EVERY + 10).is_empty(),
+            "said already"
+        );
+        // The set held back at the change is said once the interval is up,
+        // though the read then leaves the same views out as the held one.
+        assert!(kept.say(PART, &a, NOW + SAY_EVERY + 30).is_empty());
+        assert_eq!(kept.say(PART, &a, NOW + 2 * SAY_EVERY).len(), 3);
+    }
+
+    /// A read that leaves nothing out says nothing and is noted, so the
+    /// same views coming back are said again, once the interval allows;
+    /// and the round-by-round churn of a faulty list writes one report an
+    /// interval at most.
+    #[test]
+    fn views_left_out_again_are_said_again_after_the_interval() {
+        let kept = Kept::default();
+        let a = left_out(2, "a");
+        assert_eq!(kept.say(PART, &a, NOW).len(), 2);
+        assert!(kept.say(PART, &[], NOW + 30).is_empty());
+        assert!(kept.say(PART, &a, NOW + 60).is_empty(), "back too soon");
+        assert_eq!(kept.say(PART, &a, NOW + SAY_EVERY).len(), 2);
+        let mut said = 0;
+        for round in 0..2880 {
+            let views = left_out(SAY_FIRST * 4, &format!("r{round}_"));
+            said += kept
+                .say(PART, &views, NOW + 2 * SAY_EVERY + round * 30)
+                .len();
+        }
+        // A day of 30 s rounds, each with a new set: one report of six
+        // lines every ten minutes, 144 reports.
+        assert_eq!(said, 144 * (SAY_FIRST + 1));
+    }
+
     #[test]
     fn the_cap_fits_a_plain_line_exactly() {
         let plain = "x".repeat(LINE_MAX);
@@ -1905,6 +2110,9 @@ mod vouched_tests {
     const ORIGIN: &str = "http://obeya-view.tehas";
     /// A manifest with one view in the menu's place 450.
     const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450}]}"#;
+    /// [`ONE_VIEW`] with its view opened in the dock, not as a page: the
+    /// bar frames it inline.
+    const DOCK_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "dock", "order": 450}]}"#;
 
     use settings::view::annex::sha256sum_of as hex;
 
@@ -1979,6 +2187,7 @@ mod vouched_tests {
             order,
             origin: ORIGIN.to_owned(),
             version: String::new(),
+            page: true,
         }
     }
 
@@ -2074,6 +2283,7 @@ mod vouched_tests {
         let wall = PluginView {
             id: "wall".to_owned(),
             order: u64::MAX,
+            page: false,
             ..room(0)
         };
         assert_eq!(got, [served_in(&views, room(450)), served_in(&views, wall)]);
@@ -2746,7 +2956,7 @@ mod vouched_tests {
     #[test]
     fn the_bar_frames_a_served_annexs_view_and_an_annex_off_has_none() {
         let d = testing::TestDir::new("workshop-vouched-bar");
-        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let views = views_with(d.path(), DOCK_VIEW, PINNED);
         let app = |annexes: ViewListAnnexes| {
             let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
             let (notify, _) = broadcast::channel(16);
@@ -2791,7 +3001,7 @@ mod vouched_tests {
     #[test]
     fn a_render_after_an_apply_frames_the_new_version() {
         let d = testing::TestDir::new("workshop-vouched-version");
-        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let views = views_with(d.path(), DOCK_VIEW, PINNED);
         let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
@@ -2821,7 +3031,7 @@ mod vouched_tests {
         );
         // The apply of a release whose view changed: the same tag in these
         // tests, other bytes and so another digest in the set.
-        let manifest = ONE_VIEW.replace("\"Room\"", "\"Room two\"");
+        let manifest = DOCK_VIEW.replace("\"Room\"", "\"Room two\"");
         std::fs::remove_dir_all(&views).unwrap();
         let again = views_with(d.path(), &manifest, PINNED);
         assert_eq!(again, views);
@@ -2834,5 +3044,299 @@ mod vouched_tests {
                 format!("{POLICY}; frame-src {ORIGIN}/_v/{new}/plugin/room/")
             )
         );
+    }
+
+    /// A view is a page view only when its manifest opens it as one,
+    /// `"open": "page"`; any other value, or none, is not, and the
+    /// manifest is read all the same, as the factory's reader holds it to
+    /// the rest (#2587).
+    #[test]
+    fn a_view_is_a_page_only_when_its_manifest_opens_it_as_one() {
+        let d = testing::TestDir::new("workshop-vouched-open");
+        for (open, page) in [
+            (r#""open": "page","#, true),
+            (r#""open": "dock","#, false),
+            (r#""open": "bar","#, false),
+            (r#""open": 7,"#, false),
+            ("", false),
+        ] {
+            let manifest = format!(
+                r#"{{"label": "Room", "views": [{{"id": "room", "entry": "dist/view/index.html", {open} "order": 450}}]}}"#
+            );
+            let views = views_with(d.path(), &manifest, PINNED);
+            let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+            assert!(got.refused.is_empty(), "{open}: {:?}", got.refused);
+            assert_eq!(got.views.len(), 1, "{open}");
+            assert_eq!(got.views[0].page, page, "{open}");
+        }
+    }
+
+    /// A stand-in for a factory's session: the page route reads no line.
+    struct Still;
+    impl workshop_sessions::Sink for Still {
+        fn input(&self, _: workshop_sessions::Input) {}
+    }
+
+    /// The page route (#2587, spec section 5): a view the vouched manifest
+    /// opens as a page has its own address, `/v/<part>/<view>`, the part
+    /// being the annex, with one frame the size of the page, told the
+    /// factory it was opened for when the annex is on for it, and none
+    /// otherwise. The element gets its view, theme and locale, the annex
+    /// its relay names, and nothing of the person.
+    #[tokio::test]
+    async fn a_page_view_has_its_own_route_with_one_frame_told_its_factory() {
+        let d = testing::TestDir::new("workshop-vouched-page");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("page.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views.clone());
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        let id = auth
+            .session_for(
+                auth::Person::new("jules".into(), "gho_secret".into()),
+                now(),
+            )
+            .unwrap();
+        let cookie = format!("{}={id}", auth::COOKIE);
+        let get = |path: &str, cookie: Option<&str>| {
+            let mut b = Request::builder()
+                .uri(path)
+                .header(header::HOST, "industry.tehas");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            b.body(Out::empty()).unwrap()
+        };
+        let page = |r: Response<Out>| async move {
+            let policy = r
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .map(|v| v.to_str().unwrap().to_owned());
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            (policy, String::from_utf8(body.to_vec()).unwrap())
+        };
+        let version = plugin_version(&views, "room");
+        let r = Arc::clone(&app)
+            .ask_door(get("/v/obeya/room?factory=acme-web", Some(&cookie)))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let (policy, html) = page(r).await;
+        assert_eq!(
+            policy.as_deref(),
+            Some(format!("{POLICY}; frame-src {ORIGIN}/_v/{version}/plugin/room/").as_str())
+        );
+        let element = format!(
+            "<tehas-plugin-view class=\"plugin-page-view\" name=\"room\" \
+             src=\"{ORIGIN}/_v/{version}/plugin/room/dist/view/index.html\" data-annex=\"{ANNEX}\" \
+             view=\"room\" theme=\"{}\" locale=\"{}\" part=\"acme-web\" \
+             aria-label=\"Room\"></tehas-plugin-view>",
+            pages::VIEW_THEME,
+            pages::VIEW_LOCALE
+        );
+        assert_eq!(html.matches(&element).count(), 1, "{html}");
+        assert_eq!(html.matches("plugin-page-view").count(), 1, "{html}");
+        for script in [
+            crate::assets::PLUGIN_VIEW_JS,
+            crate::assets::SHELL_RELAY_WIRE_JS,
+        ] {
+            assert!(html.contains(script), "{script}: {html}");
+        }
+        // Nothing of the person's session goes to the element or its frame.
+        assert!(!html.contains(id.as_str()), "{html}");
+        assert!(!html.contains("gho_secret"), "{html}");
+        // With no factory named, the element is told none.
+        let (_, html) = page(
+            Arc::clone(&app)
+                .ask_door(get("/v/obeya/room", Some(&cookie)))
+                .await,
+        )
+        .await;
+        assert!(html.contains("class=\"plugin-page-view\""), "{html}");
+        assert!(!html.contains(" part="), "{html}");
+        // A factory the annex is not on for, or one not known, an annex
+        // or a view not served, and a page asked twice: nothing here.
+        for path in [
+            "/v/obeya/room?factory=acme-api",
+            "/v/obeya/room?factory=ghost",
+            "/v/obeya/room?factory=",
+            "/v/obeya/wall",
+            "/v/other/room",
+            "/v/obeya/room/more",
+        ] {
+            let r = Arc::clone(&app).ask_door(get(path, Some(&cookie))).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // Signed out, the page is the sign-in's, with no frame.
+        let (_, html) = page(
+            Arc::clone(&app)
+                .ask_door(get("/v/obeya/room?factory=acme-web", None))
+                .await,
+        )
+        .await;
+        assert!(!html.contains("plugin-page-view"), "{html}");
+        assert!(html.contains("/auth/signin"), "{html}");
+    }
+
+    /// The bar never frames a page view: it links to the view's own
+    /// route once for each factory the annex is on for, naming the
+    /// factory, so the page tells the view its factory (#2587). With no
+    /// factory on, the view has no entry at all.
+    #[test]
+    fn the_bar_links_a_page_view_to_its_route_for_each_factory_it_is_on_for() {
+        let d = testing::TestDir::new("workshop-vouched-links");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("links.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), Arc::clone(&sink)),
+                ("acme-ops".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        let links = |app: &App, path: &str| -> Vec<(String, String, bool)> {
+            let bar = app.shell_bar(path, Some("jules"), "");
+            assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
+            assert_eq!(shell_policy(&bar), POLICY);
+            bar.entries
+                .into_iter()
+                .filter(|e| e.href.starts_with("/v/"))
+                .map(|e| (e.label, e.href, e.current))
+                .collect()
+        };
+        // No factory the annex is on for: no entry, and no frame.
+        assert_eq!(links(&app, "/"), []);
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned(), "acme-ops".to_owned()]),
+        );
+        assert_eq!(
+            links(&app, "/"),
+            [
+                (
+                    "acme-ops · Room".to_owned(),
+                    "/v/obeya/room?factory=acme-ops".to_owned(),
+                    false
+                ),
+                (
+                    "acme-web · Room".to_owned(),
+                    "/v/obeya/room?factory=acme-web".to_owned(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    /// One factory on: the link has the view's own label, and is the
+    /// current entry on the view's page.
+    #[test]
+    fn the_bar_links_a_page_view_for_its_one_factory_by_its_own_label() {
+        let d = testing::TestDir::new("workshop-vouched-link");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("link.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        for (path, current) in [("/", false), ("/v/obeya/room", true)] {
+            let bar = app.shell_bar(path, Some("jules"), "");
+            let room: Vec<_> = bar
+                .entries
+                .iter()
+                .filter(|e| e.href.starts_with("/v/"))
+                .map(|e| (e.label.as_str(), e.href.as_str(), e.current))
+                .collect();
+            assert_eq!(
+                room,
+                [("Room", "/v/obeya/room?factory=acme-web", current)],
+                "{path}"
+            );
+        }
+    }
+
+    /// A view the manifest does not open as a page has no page route.
+    #[tokio::test]
+    async fn a_view_that_is_not_a_page_has_no_route() {
+        let d = testing::TestDir::new("workshop-vouched-dock");
+        let views = views_with(
+            d.path(),
+            r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "dock"}]}"#,
+            PINNED,
+        );
+        let store = Arc::new(Store::open(&d.path().join("dock.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        let id = auth
+            .session_for(
+                auth::Person::new("jules".into(), "gho_secret".into()),
+                now(),
+            )
+            .unwrap();
+        let r = app
+            .ask_door(
+                Request::builder()
+                    .uri("/v/obeya/room")
+                    .header(header::HOST, "industry.tehas")
+                    .header(header::COOKIE, format!("{}={id}", auth::COOKIE))
+                    .body(Out::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 }

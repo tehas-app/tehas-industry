@@ -1312,74 +1312,37 @@ fn a_file_holding_neither_name_gets_the_new_one() {
     assert_eq!(settings::app_id(&settings::load(&dir).unwrap()), Ok(123456));
 }
 
-/// The Obeya fixtures: `on-2.0` is a host that runs Obeya on 2.0, and
-/// `out` the same tree after the guide's person has taken 2.0's names out,
-/// the form both releases read.
+/// The Obeya fixtures: `on-2.0` is a host that runs Obeya on 2.0.
 fn obeya_fixture(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/obeya-from-2.0")
         .join(name)
 }
 
-/// The carry of a 2.0 Obeya checkout (#2335): the copy the upgrade carries
-/// is the `out` state of the fixtures, so 2.0 reads it before the swap and
-/// 2.1 after, and the changes quote the lines the person writes back in
-/// 2.1's names. The checkout itself keeps the old names and the load still
-/// refuses them: the carry changes the copy alone, as every copy does,
-/// until the upgrade writes it back.
+/// The rewrite takes none of 2.0's names for Obeya out: the copy the
+/// upgrade makes of a 2.0 Obeya checkout holds them byte for byte, the
+/// rewrite says no change to industry.toml or a factory.toml, and the
+/// load refuses the copy as it refuses the checkout. The person takes the
+/// names out by hand (deploy/README.md, "Obeya from 2.0").
 #[test]
-fn a_2_0_obeya_checkout_is_carried_to_what_both_releases_read() {
+fn the_rewrite_leaves_2_0_obeya_names_for_the_load_to_refuse() {
     let on_2_0 = obeya_fixture("on-2.0");
-    let out = obeya_fixture("out");
-    let before = read(&on_2_0.join("industry.toml"));
-    let scratch = testing::TestDir::new("settings-obeya-carry");
+    let scratch = testing::TestDir::new("settings-obeya-kept");
     let copy = scratch.join("copy");
-    let rewrite = settings::copy_carried(&on_2_0, &copy).unwrap();
-    assert_eq!(
-        rewrite.files(),
-        ["industry.toml", "factories/acme-api/factory.toml"]
-    );
-    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    let rewrite = settings::copy(&on_2_0, &copy, true).unwrap().unwrap();
     assert!(
-        said.iter()
-            .any(|s| s.starts_with("industry.toml: [obeya] taken out")),
-        "{said:#?}"
-    );
-    assert!(
-        said.iter().any(|s| s.contains("[obeya.limits]")),
-        "{said:#?}"
-    );
-    assert!(
-        said.iter().any(|s| s.contains("annexes = [\"obeya\"]")),
-        "{said:#?}"
-    );
-    assert!(
-        said.iter().any(|s| {
-            s.starts_with("factories/acme-api/factory.toml: [workshop] obeya = false")
-                && s.contains("annexes = []")
-        }),
-        "{said:#?}"
-    );
-
-    // Parsed, the carried copy is the out fixture: what the guide leaves.
-    let as_table = |p: &Path| read(p).parse::<toml::Table>().expect("TOML");
-    assert_eq!(
-        as_table(&copy.join("industry.toml")),
-        as_table(&out.join("industry.toml"))
+        rewrite.files().iter().all(|f| !f.ends_with(".toml")),
+        "{:?}",
+        rewrite.files()
     );
     for f in [
+        "industry.toml",
         "factories/acme-api/factory.toml",
         "factories/acme-web/factory.toml",
     ] {
-        assert_eq!(as_table(&copy.join(f)), as_table(&out.join(f)), "{f}");
+        assert_eq!(read(&copy.join(f)), read(&on_2_0.join(f)), "{f}");
     }
-    let carried = settings::load(&copy).unwrap_or_else(|p| panic!("{p:?}"));
-    assert!(!carried.obeya_on());
-
-    // The checkout keeps the old names, and the load refuses them: the
-    // refusal of the checkout itself stands while the copy is carried.
-    let refused = settings::load(&on_2_0).expect_err("2.1 reads none of 2.0's names");
-    let refused = format!("{refused:?}");
+    let refused = format!("{:?}", settings::load(&copy).unwrap_err());
     assert!(
         refused.contains("[obeya] is not read since 2.1"),
         "{refused}"
@@ -1388,37 +1351,4 @@ fn a_2_0_obeya_checkout_is_carried_to_what_both_releases_read() {
         refused.contains("[workshop] obeya is not read since 2.1"),
         "{refused}"
     );
-    assert_eq!(
-        read(&on_2_0.join("industry.toml")),
-        before,
-        "the fixture is only read"
-    );
-
-    // What the carry left is a fixed point: a carry of the copy changes
-    // nothing.
-    let again = scratch.join("again");
-    assert!(
-        settings::copy_carried(&copy, &again)
-            .unwrap()
-            .changes
-            .is_empty()
-    );
-    assert!(settings::load(&again).is_ok());
-
-    // Written back into the tree the copy was read from, the carried form
-    // lands there: this is how the upgrade carries its own checkout.
-    let tree = scratch.join("tree");
-    settings::copy(&on_2_0, &tree, false).unwrap();
-    let carried = settings::copy_carried(&tree, &scratch.join("carry")).unwrap();
-    carried.write_in(&tree).unwrap();
-    let loaded = settings::load(&tree).unwrap_or_else(|p| panic!("{p:?}"));
-    assert!(!loaded.obeya_on());
-    let industry = read(&tree.join("industry.toml"));
-    assert!(!industry.contains("[obeya]"), "{industry}");
-    assert!(!industry.contains("obeya.tehas"), "{industry}");
-    assert!(
-        industry.contains("[workshop]"),
-        "the list's folder stays: {industry}"
-    );
-    assert!(!read(&tree.join("factories/acme-api/factory.toml")).contains("[workshop]"));
 }

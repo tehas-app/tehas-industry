@@ -1231,6 +1231,8 @@ fn the_pushed_env_keeps_a_here_document_line_that_looks_like_the_app() {
     assert!(
         with.starts_with(
             "TEHAS_REPO=a/b\ncat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n\
+             # Set by industry: the dashboard listens on every address of the machine.\n\
+             TEHAS_HOST_ADDR=0.0.0.0\n\
              # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n"
         ),
         "{with}"
@@ -1485,7 +1487,13 @@ fn a_factory_must_be_reachable_at_its_name() {
         &repo,
         "TEHAS_DOMAIN is not set; the front proxy serves this factory at \"acme-web.example.org\"",
     );
-    front_refused(&repo, "TEHAS_HOST_ADDR is not set");
+    // No TEHAS_HOST_ADDR is no problem: industry's push writes 0.0.0.0
+    // where the factory's own file sets none (#2941).
+    let problems = match settings::front(repo.path()) {
+        Ok(_) => panic!("TEHAS_DOMAIN is still missing"),
+        Err(p) => p.0.join("\n"),
+    };
+    assert!(!problems.contains("TEHAS_HOST_ADDR"), "{problems}");
 
     repo.write(
         "factories/acme-web/instance.env",
@@ -5442,8 +5450,8 @@ model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 /// The sentence that refuses 2.0's section, naming the guide a host on
 /// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya]; while people use Obeya stay on 2.0, its room shows no data in 2.1; \
-otherwise a host on 2.0 takes Obeya out before the upgrade \
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade, and where people use \
+Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
 (deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in industry.toml. It names its own
@@ -5727,8 +5735,8 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
 
 /// One state of deploy/README.md, "Obeya from 2.0", as a settings
 /// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
-/// industry.toml's flag, acme-api off by its own), `out` as the
-/// upgrade's carry leaves it, `on-2.1` after the guide's step 2, and
+/// industry.toml's flag, acme-api off by its own), `out` as the guide's
+/// step 1 leaves it, `on-2.1` after the guide's step 2, and
 /// `off` a 2.0 host with Obeya off everywhere and `[obeya]` kept. The
 /// gate's hop step holds the same trees to the released 2.0 program.
 fn hop(state: &str) -> PathBuf {
@@ -5739,10 +5747,10 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
 /// 2.1 refuses both with the sentences that name the guide, so a tree
-/// that still holds 2.0's names is told where to read, before the carry
-/// or after it. The two
-/// files' lines are named in the one run (#2443): acme-api holds its own
-/// 2.0 flag in both states, and its sentence comes beside the others.
+/// that still holds 2.0's names is told where to read whenever 2.1 is
+/// given it. The two files' lines are named in the one run
+/// (#2443): acme-api holds its own 2.0 flag in both states, and its
+/// sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
@@ -5793,10 +5801,10 @@ fn the_refusals_name_a_heading_of_the_deploy_guide() {
     }
 }
 
-/// The form the upgrade carries to, with 2.0's names out: 2.1 loads the
-/// settings as they are, Obeya off, no annex listed for any factory. So
-/// the copy 2.0's program hands over passes the new release's check, and
-/// a rollback to 2.0 reads the carried checkout too.
+/// The form the guide's step 1 leaves, with 2.0's names taken out by
+/// hand: 2.1 loads the settings as they are, Obeya off, no annex listed
+/// for any factory. So the copy 2.0's program hands over passes the new
+/// release's check, and a rollback to 2.0 reads the checkout too.
 #[test]
 fn obeya_taken_out_loads_with_obeya_off() {
     let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
@@ -7377,9 +7385,11 @@ fn app_key_reads_the_apps_name_alone() {
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
         "new"
     );
+    // A host with neither spelling is a fresh one: the refusal names the
+    // new spelling alone, the one 2.3 keeps reading.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
     );
 }
@@ -7616,8 +7626,9 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
             "a value of spaces only is unset, both spellings"
         );
     }
-    // The key's pair is what `app_key` reads; the refusal names the old
-    // spelling, the name the field holds today.
+    // The key's pair is what `app_key` reads; where the old spelling speaks
+    // it goes on with its notice, and a host with neither is refused under
+    // the new spelling alone, the one 2.3 keeps reading.
     assert_eq!(
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
         "new"
@@ -7633,13 +7644,14 @@ fn app_secrets_read_both_spellings_and_the_new_name_wins() {
     );
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
     );
 }
 
 /// The same pair read from files: the file of the new name under the folder
-/// wins over the old one's, and neither there refuses with the old name.
+/// wins over the old one's, and a folder with neither is a fresh host's,
+/// refused with the new name alone.
 #[test]
 fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     let dir = testing::TestDir::new("settings-app-secret-files");
@@ -7655,7 +7667,7 @@ fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     rm(new);
     rm(old);
     let e = settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap_err();
-    assert!(e.contains(old), "neither file: the old name is said: {e}");
+    assert!(e.contains(new), "neither file: the new name is said: {e}");
     put(old, "old\n");
     assert_eq!(
         settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
@@ -8262,6 +8274,10 @@ fn pushed(
 
 /// The app lines for app 5, and the size's lines for `n` cycles.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n";
+/// The line industry writes for a factory whose own file sets no
+/// TEHAS_HOST_ADDR (#2941).
+const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
+                          TEHAS_HOST_ADDR=0.0.0.0\n";
 fn size_lines(n: u32) -> String {
     format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
 }
@@ -8272,15 +8288,18 @@ fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
     let text = format!("{ENV}TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n");
     assert_eq!(
         pushed(&text, &[], 5, None, 1),
-        format!("{ENV}{ID_LINES}{}", size_lines(1))
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("", &[], 5, None, 1),
-        format!("{ID_LINES}{}", size_lines(1))
+        format!("{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("TEHAS_REPO=acme/web", &[], 5, None, 3),
-        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3)),
+        format!(
+            "TEHAS_REPO=acme/web\n{HOST_LINES}{ID_LINES}{}",
+            size_lines(3)
+        ),
         "a last line with no newline gets one"
     );
 }
@@ -8291,7 +8310,7 @@ fn a_factory_with_its_own_app_trusts_industrys_as_its_millwright() {
     assert_eq!(
         pushed(&text, &[], 77, Some("acme-industry[bot]"), 1),
         format!(
-            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+            "{ENV}{HOST_LINES}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
              # Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
             size_lines(1)
@@ -8312,7 +8331,7 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
         format!(
             "TEHAS_REPO=acme/web\n# Set by industry from [models].\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=coder\nPI_ENSEMBLE_SUBAGENT_PROVIDER=big\n\
-             {ID_LINES}# Set by industry: its millwright, industry's app.\n\
+             {HOST_LINES}{ID_LINES}# Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=i[bot]\n{}",
             size_lines(2)
         )
@@ -8320,6 +8339,44 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
     // Whatever the factory's copy says, the size's line is the last.
     let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], 5, None, 3);
     assert!(sized.ends_with("TEHAS_MAX_CYCLES=3\n"), "{sized}");
+}
+
+/// A factory whose own file sets no TEHAS_HOST_ADDR gets 0.0.0.0, so the
+/// host's front proxy reaches its dashboard; a value of its own goes in
+/// byte for byte, and industry adds no line beside it (#2941). A comment
+/// that names it sets nothing, and a line outside a comment that names it
+/// is the factory's hand, which industry leaves alone.
+#[test]
+fn the_push_writes_the_host_address_only_where_the_factory_sets_none() {
+    let added = pushed(ENV, &[], 5, None, 1);
+    assert_eq!(
+        added,
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(added.matches("TEHAS_HOST_ADDR=").count(), 1, "{added}");
+
+    for own in [
+        "TEHAS_HOST_ADDR=0.0.0.0\n",
+        "TEHAS_HOST_ADDR=203.0.113.3\n",
+        "export TEHAS_HOST_ADDR=\"::\"\n",
+        "TEHAS_HOST_ADDR=\n",
+        "TEHAS_HOST_ADDR='127.0.0.1' # kept on purpose\n",
+        "eval \"TEHAS_HOST_ADDR=192.0.2.1\"\n",
+    ] {
+        let text = format!("{ENV}{own}");
+        let with = pushed(&text, &[], 5, None, 1);
+        assert_eq!(
+            with,
+            format!("{text}{ID_LINES}{}", size_lines(1)),
+            "the factory's own line as it is, and nothing added"
+        );
+    }
+
+    let commented = format!("{ENV}# TEHAS_HOST_ADDR=127.0.0.1\n");
+    assert_eq!(
+        pushed(&commented, &[], 5, None, 1),
+        format!("{commented}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
 }
 
 #[test]

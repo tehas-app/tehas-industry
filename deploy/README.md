@@ -375,21 +375,15 @@ others) runs as `industry` through `systemd-run`, with that factory's
 credentials, so a person never handles the tokens. `init` prints the `create`
 line of each factory in the settings that has no machine yet.
 
-Before you create a factory, put this line into its
-`factories/<project>/instance.env` in the settings repository:
-
-```
-TEHAS_HOST_ADDR=0.0.0.0
-```
-
-Without it the factory's dashboard listens only inside its own machine, so
-the host's Caddy cannot reach it and the workshop gets 502 from the factory.
-For a factory that runs already, merge the line and let the host pull it.
-Then run `sudo industry factory drain <project>` and wait until it says
-`drained: no cycle runs`. If it stops waiting while a cycle still runs, run
-it again, and do not go on before it has said so. Then run `sudo industry
-factory create <project>` and, once that has ended with 0, `sudo industry
-factory undrain <project>`.
+The factory's dashboard must listen on every address of its machine, or
+the host's Caddy cannot reach it and the workshop gets 502 from the
+factory. Industry sees to it: when a factory's
+`factories/<project>/instance.env` sets no `TEHAS_HOST_ADDR`, `create` and
+`upgrade` put `TEHAS_HOST_ADDR=0.0.0.0` into the copy they push into the
+machine. A value the file sets by hand goes in as it is, and industry adds
+nothing beside it. The settings file itself is not changed. A factory that
+an industry before 2.1.2 made without the line gets it at its next
+`sudo industry factory upgrade <project>`.
 
 `create` makes a factory from the signed tehas release at the factory's tag
 (the settings' `[backend]`): it asks the release for its tarball, the
@@ -1620,7 +1614,10 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
    ```
 
-   Nothing of the workshop is served without a GitHub sign-in. In the App's
+   A page of a factory follows that factory's repository: a page of a public
+   repository can be read without signing in, and a page of a private one
+   needs a GitHub sign-in and read access to that repository. What is not a
+   page of one repository stays behind the sign-in. In the App's
    settings on GitHub, add two callback URLs: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
@@ -1635,9 +1632,13 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET
    ```
 
-   Any GitHub account may sign in. What a person can change is still the
-   factory's rule (its allowed labellers), applied to their own account. A
-   restart of the workshop signs everyone out.
+   Any GitHub account may sign in. Reading a page of a private factory needs
+   read access to the factory's repository, the same way the Obeya room
+   checks: a person whose account cannot read it is refused the page. What a
+   person can change is still the factory's rule (its allowed labellers),
+   applied to their own account. A restart of the workshop signs everyone
+   out. The releases view and its JSON follow the repository too: public for
+   a public repository, its readers only for a private one.
 4. The workshop's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-workshop`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
@@ -1839,8 +1840,10 @@ and graphs, and nothing of any other factory (spec
 page links to it. It shows what goes through the gateway, so a factory with its
 own `models.json` that points straight at a server has no rows.
 
-The page is for the tailnet only, and like every page of the workshop it needs a
-GitHub sign-in. No page of the site may be framed.
+The page is for the tailnet only. It follows the factory's repository: a page
+of a public repository answers without a sign-in, and a page of a private one
+needs a GitHub sign-in and read access to that repository. No page of the site
+may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
 `panel` command (tehas#1145 was never released), and over http a session
@@ -2052,11 +2055,11 @@ is no command.
 
 ## Obeya
 
-In industry 2.1 Obeya's room opens without data: no chat, no tickets and no
-releases (tehas-app/tehas-industry#2586). So a host whose people use Obeya
-stays on industry 2.0 for now, and the chats are kept. Obeya v2.0.0-rc.4 is
-a pre-release for a test host. A later release brings the room to life, and
-then the steps below are the way.
+From industry 2.1.1 Obeya's room works on 2.1: the shell relays the calls
+of the room's framed view to Obeya (tehas-app/tehas-industry#3016). Run
+Obeya v2.0.0 or later, the release that pairs with industry 2.1.1. A host
+whose people use Obeya on 2.0 takes the steps of "Obeya from 2.0" below,
+and the chats are kept.
 
 Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
 entry's plant table. With the entry and `annexes = ["obeya"]` under
@@ -2148,7 +2151,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0-rc.4"           # the release of tehas-obeya to run: one whose
+   tag = "v2.0.0"                # the release of tehas-obeya to run: one whose
                                  # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
@@ -2284,11 +2287,9 @@ it out.
 
 ### Obeya from 2.0
 
-In industry 2.1 Obeya's room opens without data (tehas-app/tehas-industry#2586),
-so a host whose people use Obeya stays on industry 2.0 for now. The chats
-are kept. A later release brings the room to life, and then the steps below
-are the way; until then they are for a test host, with the pre-release
-v2.0.0-rc.4 of Obeya.
+From industry 2.1.1 Obeya's room works on 2.1 (tehas-app/tehas-industry#3016),
+so a host whose people use Obeya takes the steps below to industry 2.1.1
+or later, with Obeya v2.0.0 or later. The chats are kept.
 
 A host that upgrades without reading this is safe: while its settings hold
 `[obeya]` or an `obeya` line under `[workshop]`, the upgrade is refused
@@ -2300,6 +2301,26 @@ the other's. The upgrade from 2.0 is run by the 2.0 program, which asks 2.1
 to check the settings first: 2.1 refuses settings that still hold 2.0's
 names for Obeya, and nothing changes. So 2.0's names come out before the
 upgrade, and 2.1's go in after it.
+
+Nothing takes them out for you on the way from 2.0: 2.0's upgrade does
+not take `[obeya]` and the `obeya` line under `[workshop]` out of the
+settings, and the 2.1 release it upgrades to refuses settings that still
+hold one, with one sentence for each name in each file, naming the file
+and this section, and nothing changes. The steps below are the whole way,
+by hand. (Industry v2.1.0 itself is the one release whose upgrade does take
+them out: see "A host that already runs 2.1" below.)
+
+Which steps a host takes:
+
+- Nobody on the host uses Obeya: step 1, which takes 2.0's names out and
+  upgrades, and step 6 when it suits if Obeya was ever on there: 2.0
+  made `INDUSTRY_OBEYA_KEY` only on such a host, and `secrets unset` stops
+  with "is not set" where it never did. 2.1 then runs without Obeya. Steps 2
+  to 5 are for the day the host is to run Obeya on 2.1, and follow in
+  their order then. Obeya's container `obeya` and its state stay where
+  they are: nothing in these steps removes them.
+- People use Obeya on the host: take steps 1 to 5 in one go, pinning
+  Obeya v2.0.0 or later in step 2, and step 6 when it suits.
 
 Obeya is down until `annex apply` in step 5 has ended, so do steps 1 to 5
 in one go. Its own state, `/var/lib/tehas-obeya` in the container `obeya`,
@@ -2340,10 +2361,10 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    upgrade:
 
    ```
-   sudo industry upgrade --version v2.1.0
+   sudo industry upgrade --version v2.1.1
    ```
 
-   If it says that v2.1.0 refuses the settings, nothing was changed, and
+   If it says that v2.1.1 refuses the settings, nothing was changed, and
    each refusal names its file. Take out what it names, merge, pull and
    upgrade again. The refusal also gives 2.1's form of the name: that is
    for step 2, not for now. If 2.1 fails its check after the swap, 2.0 is
@@ -2414,7 +2435,7 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `sudo incus exec workshop -- journalctl -u industry-workshop`, fix what
    it says, and run this command again.
 
-6. Unset 2.0's key, which nothing reads since step 3, and remove the copy
+6. Unset 2.0's key, which 2.1 reads nowhere, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
    workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
    create` leaves that copy where it is:
@@ -2427,7 +2448,8 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `secrets unset` restarts the units that read the shared layer:
    `industry-gateway.service` and `industry-loop.service`, so run it when
    that suits, as for any secret change. The workshop and Obeya do not
-   restart: the workshop read its key at step 4 and reads no other.
+   restart: the workshop read its key at step 4 and reads no other, and a
+   host that has not taken step 4 gives the workshop no Obeya key at all.
    `secrets unset` keeps the previous copy of the shared layer at
    `/etc/credstore.encrypted/industry.env.previous`, which still holds
    `INDUSTRY_OBEYA_KEY`: delete it with
@@ -2462,21 +2484,29 @@ the workshop's container. Remove it if you stay on 2.0:
 sudo incus exec workshop -- rm -rf -- /var/lib/industry-workshop-keys
 ```
 
-**A host that already runs 2.1.** When 2.1's own program runs the upgrade,
-to a later release, and the settings checkout still holds 2.0's names, the
-upgrade carries the checkout itself. This is never the upgrade from 2.0.
-Once every gate has passed, it takes `[obeya]`, `[obeya.limits]` and
-`[obeya.release]` out of `industry.toml`, with the `obeya` line under
-`[workshop]`, and the `obeya` line under `[workshop]` out of each
-`factory.toml`. It says each change, the file it is in and the lines it
-took: keep them, and go on from step 2 with those lines. It changes the
-checkout alone, not the repository. So once step 2 is merged, put the
-changed files back in the checkout with `git checkout`, as the upgrade says,
-and only then have the host pull: a changed file stops the pull. Until then
-the workshop's own clone still holds 2.0's names, and the upgrade can report
-that the workshop did not take the release: step 4 puts that right. A
-checkout that would not load with the names taken out is refused, with
-nothing written.
+**A host that already runs 2.1.** 2.1 loads no settings that hold one of
+2.0's names for Obeya, so its settings hold none. If one comes back, by a
+merge into the settings repository, 2.1 refuses the settings with the same
+sentences. What its upgrade to a later release does then depends on the
+release that runs it, because the running program drives the upgrade:
+
+- A host on industry v2.1.0 still takes the names out by itself. Its
+  upgrade checks a copy of the settings with the names already taken out,
+  so the new release's check passes; once the upgrade's gates pass, v2.1.0
+  takes `[obeya]` and the `obeya` line under `[workshop]` out of the
+  checkout, says "settings rewritten" for each, and says that the checkout
+  now differs from its repository. Make the same change in the settings
+  repository in a pull request, and put the files back with `git checkout`
+  once it is merged, or industry-pull cannot move the checkout. If the
+  host is to run Obeya, write 2.1's names as step 2 says.
+- A host on a later 2.1 release takes nothing out: its upgrade stops before
+  anything changes, as from 2.0.
+
+To keep Obeya's settings either way, write them in 2.1's names as step 2
+says, in place of 2.0's, in one change before you upgrade: 2.1 reads 2.1's
+names, so there is nothing to take out first. Check your clone with
+`industry settings check --repo <your clone>`, merge, pull as in step 1,
+and upgrade.
 
 The settings of each state are in this repository, under
 `crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before step 1,

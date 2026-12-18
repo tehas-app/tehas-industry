@@ -338,8 +338,7 @@ fn the_new_releases_refusal_says_each_reason() {
 /// refuses anyway (#2263): the upgrade says the check's sentences,
 /// changes nothing, and swaps no program. The sentence the fake check
 /// answers is this release's own load of the checkout, the refusal the
-/// check keeps for any tree it is given by hand: it carries only the
-/// copy the upgrade itself made.
+/// check makes of every tree, the upgrade's own copy among them.
 #[test]
 fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     let (_r, l, h) = host();
@@ -354,8 +353,8 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     assert_eq!(
         why,
         "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
-         while people use Obeya stay on 2.0, its room shows no data in 2.1; \
-         otherwise a host on 2.0 takes Obeya out before the upgrade \
+         a host on 2.0 takes Obeya out before the upgrade, and where people use \
+         Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
          (deploy/README.md, \"Obeya from 2.0\")"
     );
     h.answer_containing("/new/industry settings check", 78, &why);
@@ -372,7 +371,7 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
 }
 
 /// A host whose settings hold neither of 2.0's names, the form the
-/// upgrade's carry leaves (deploy/README.md, "Obeya from 2.0"), and
+/// guide's step 1 leaves (deploy/README.md, "Obeya from 2.0"), and
 /// industry's secrets still hold 2.0's Obeya key. The upgrade
 /// goes through to the new release's units, nothing refuses or says the
 /// key, and the secrets are not written: the key stays as it is, as the
@@ -410,14 +409,15 @@ fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
     );
 }
 
-/// A host that runs Obeya on 2.0, with the names 2.0 writes (#2335): the
-/// upgrade carries the checkout itself. The load refuses the checkout
-/// before it, and the same settings the copy was judged by load after it:
-/// the old names are gone from the checkout, every change was said with
-/// the lines it took quoted, the new release's units came up on them, the
-/// 2.0 key stayed, and nothing rolled back.
+/// A host that runs Obeya on 2.0, with the names 2.0 writes, upgraded by
+/// this release's own program: nothing takes the names out. This
+/// release's load of its copy refuses them and says so, the new release's
+/// check refuses them with the load's sentences, one per name and file,
+/// each naming the deploy guide's section, and the upgrade stops there:
+/// the checkout is byte for byte as it was, no program is swapped, no unit
+/// is touched and the secrets are not written.
 #[test]
-fn a_host_running_obeya_on_2_0_is_carried_to_2_1_by_the_upgrade() {
+fn a_host_running_obeya_on_2_0_is_refused_with_nothing_changed() {
     let (_r, l, h) = host();
     std::fs::remove_dir_all(l.settings().join("factories")).unwrap();
     copy(
@@ -425,91 +425,62 @@ fn a_host_running_obeya_on_2_0_is_carried_to_2_1_by_the_upgrade() {
             .join("../settings/tests/fixtures/obeya-from-2.0/on-2.0"),
         &l.settings(),
     );
-    let refused = format!("{:?}", settings::load(&l.settings()).unwrap_err());
-    assert!(
-        refused.contains("[obeya] is not read since 2.1"),
-        "{refused}"
-    );
-    assert!(
-        refused.contains("[workshop] obeya is not read since 2.1"),
-        "{refused}"
-    );
+    let files = [
+        "industry.toml",
+        "factories/acme-api/factory.toml",
+        "factories/acme-web/factory.toml",
+    ];
+    let bytes = || -> Vec<Vec<u8>> {
+        files
+            .iter()
+            .map(|f| std::fs::read(l.settings().join(f)).unwrap())
+            .collect()
+    };
+    let before = bytes();
+    let why = settings::load(&l.settings()).unwrap_err().to_string();
+    let lines: Vec<&str> = why.lines().collect();
+    assert_eq!(lines.len(), 3, "{why}");
+    for (line, start) in lines.iter().zip([
+        "industry.toml: [obeya] is not read since 2.1",
+        "industry.toml: [workshop] obeya is not read since 2.1",
+        "factories/acme-api/factory.toml: [workshop] obeya is not read since 2.1",
+    ]) {
+        assert!(line.starts_with(start), "{line}");
+        assert!(
+            line.ends_with("(deploy/README.md, \"Obeya from 2.0\")"),
+            "{line}"
+        );
+    }
     h.answer(
         "systemd-creds decrypt",
         0,
         &format!("INDUSTRY_OBEYA_KEY=k\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("/new/industry settings check", 78, &why);
     let (done, said) = said_by(&h, &l, "v9.0.0");
-    done.unwrap_or_else(|e| panic!("{e}"));
-    let loaded = settings::load(&l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
-    assert!(!loaded.obeya_on());
-    let industry = std::fs::read_to_string(l.settings().join("industry.toml")).unwrap();
-    assert!(!industry.contains("[obeya]"), "{industry}");
-    assert!(!industry.contains("obeya.tehas"), "{industry}");
-    let api =
-        std::fs::read_to_string(l.settings().join("factories/acme-api/factory.toml")).unwrap();
-    assert!(!api.contains("[workshop]"), "{api}");
-    // One carrier, one write (#2335): the upgrade says each carry change
-    // exactly once, so the checkout was carried by the rewrite alone and
-    // no second carrier came behind it.
-    let said_once = |prefix: &str| {
-        assert_eq!(
-            said.iter().filter(|s| s.starts_with(prefix)).count(),
-            1,
-            "{said:#?}"
-        );
-    };
-    said_once("settings rewritten: industry.toml: [obeya] taken out");
-    said_once("settings rewritten: factories/acme-api/factory.toml:");
+    let e = done.unwrap_err();
+    assert!(e.contains("refuses the settings"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    for line in &lines {
+        assert!(e.contains(line), "{line}: {e}");
+    }
     assert!(
-        !said.iter().any(|s| s.contains("industry upgrade carries")),
-        "the check is not a carrier: {said:#?}"
-    );
-    assert!(
-        !said
-            .iter()
-            .any(|s| s.contains("changed since it was copied")),
-        "the carrier wrote once over the tree it copied: {said:#?}"
-    );
-    assert!(
-        said.iter().any(|s| {
-            s.starts_with("settings rewritten: industry.toml: [obeya] taken out")
-                && s.contains("[obeya.limits]")
-                && s.contains("[annex.obeya]")
-        }),
+        said.iter()
+            .any(|s| s.starts_with("this release cannot read the settings")),
         "{said:#?}"
     );
     assert!(
-        said.iter().any(|s| {
-            s.starts_with("settings rewritten: factories/acme-api/factory.toml:")
-                && s.contains("annexes = []")
-        }),
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
         "{said:#?}"
     );
-    assert!(
-        said.iter().any(|s| s.contains("make the same change")),
-        "{said:#?}"
-    );
+    assert_eq!(bytes(), before, "the checkout is as it was");
     let bin = l.bin().display().to_string();
-    assert!(
-        h.ran(&format!("{bin}/industry init --units-only")),
-        "the new release's units came up on the carried checkout"
-    );
-    assert!(
-        !said.iter().any(|s| s.contains("OBEYA")),
-        "nothing says the key: {said:#?}"
-    );
-    assert!(
-        !h.ran("systemd-creds encrypt"),
-        "the secrets are not written: {:#?}",
-        h.calls.borrow()
-    );
-    assert!(
-        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
-        "no rollback: {:#?}",
-        h.calls.borrow()
-    );
+    for c in h.calls.borrow().iter() {
+        assert!(!c.contains(".prev"), "{c}");
+        assert!(!c.contains(&format!("{bin}/industry init")), "{c}");
+        assert!(!c.contains("systemd-creds encrypt"), "{c}");
+        assert!(!c.contains("systemctl"), "{c}");
+    }
 }
 
 #[test]
@@ -1239,7 +1210,9 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     // The new program, as root, with the settings the host uses.
     assert!(line.contains("--uid=root"), "{line}");
     assert!(
-        line.contains(&format!("-- {bin}/industry workshop create --repo ")),
+        line.contains(&format!(
+            "industry-elevated {bin}/industry workshop create --repo "
+        )),
         "{line}"
     );
     let calls = h.calls.borrow();
@@ -1303,6 +1276,49 @@ fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
     );
     let bin = l.bin().display().to_string();
     assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
+}
+
+/// A bring-up whose run was stopped by a termination signal says so and
+/// names the command that finishes it: systemd counts such an end as clean
+/// and would report it as a done bring-up, with the container not brought
+/// up (tehas-app/tehas-industry#2942).
+#[test]
+fn a_stopped_bring_up_says_the_run_was_stopped() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer_containing(" workshop create --repo", 143, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: the run was stopped by a termination \
+             signal\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
+}
+
+/// A bring-up that fails by an exit code keeps its old words: the code and
+/// the first error line, as before the stopped end had words of its own.
+#[test]
+fn a_bring_up_that_fails_by_code_keeps_its_old_words() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.answer_containing(" workshop create --repo", 5, "");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: exit 5: failed\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
 }
 
 #[test]
