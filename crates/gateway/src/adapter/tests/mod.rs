@@ -64,6 +64,7 @@ fn idle() -> Reach {
         minter: Arc::new(Minter::new(Arc::clone(&holder), api_host())),
         signin: Arc::new(Exchanger::new(holder, GITHUB_WEB, api_host())),
         table: None,
+        entry_origins: None,
     }
 }
 
