@@ -379,6 +379,7 @@ async fn start_reaching(
         app: None,
         client: None,
         table: None,
+        entry_origins: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
@@ -386,6 +387,16 @@ async fn start_reaching(
     ready.minter = Arc::new(Minter::new(Arc::clone(&holder), API));
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     ready.table = table;
+    ready.entry_origins = table.as_ref().map(|_| {
+        Arc::new(BTreeMap::from([
+            (API.to_owned(), API.to_owned()),
+            (ELSEWHERE.to_owned(), ELSEWHERE.to_owned()),
+            (
+                "files.supplier.test".to_owned(),
+                "files.supplier.test".to_owned(),
+            ),
+        ]))
+    });
     let records = ready.records.clone();
     let live = Arc::clone(&ready.live);
     let folder = dir.path().to_path_buf();
@@ -1027,6 +1038,7 @@ async fn an_unknown_pin_mints_nothing() {
         app: None,
         client: None,
         table: None,
+        entry_origins: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -2324,4 +2336,208 @@ async fn the_version_two_signin_takes_its_own_form_alone() {
     }
     assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
     assert!(web_calls(&gh).is_empty(), "nothing exchanged");
+}
+
+// The vetted entry as the product ships it: the reader's table and its
+// origins, which the listener's Setup now reads at start (tehas-app/tehas-industry#3094).
+
+/// The api host of the shipped entry: the rows' origin `api`, by host.
+const SHIPPED_API: &str = "api.github.com";
+
+/// The shipped list with the entry's state written down to revoked.
+fn revoked_list() -> String {
+    let mut text: serde_json::Value = serde_json::from_str(port_site::entry::SHIPPED_LIST).unwrap();
+    text["entries"][0]["entry"]["state"] = json!("revoked");
+    serde_json::to_string(&text).unwrap()
+}
+
+/// A listener planned from the entry the product ships: the reader's own
+/// table, and the map from the hosts the requests carry to the ids the
+/// rows name, made in the one place beside it. Its client a is acme-web
+/// (acme/web), minting with its App at the fake at [`addr`], which answers
+/// as the shipped api host and as every supplier.
+async fn start_shipped(addr: SocketAddr) -> Running {
+    let vetted = port_site::entry::adapter(
+        port_site::entry::SHIPPED_LIST,
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+    .expect("the shipped entry reads");
+    let ids: BTreeMap<String, String> = vetted
+        .origins
+        .iter()
+        .map(|o| (o.host.clone(), o.id.clone()))
+        .collect();
+    let dir = testing::TestDir::new("gateway-adapter-shipped");
+    let mut pins = Pins::new();
+    pins.insert(
+        pin_of("a"),
+        Bound {
+            factory: "acme-web".into(),
+            repo: "acme/web".into(),
+            origins: BTreeMap::from([
+                (SHIPPED_API.to_owned(), true),
+                ("assets.githubusercontent.com".to_owned(), false),
+                ("objects.githubusercontent.com".to_owned(), false),
+                ("github.com".to_owned(), false),
+                (ELSEWHERE.to_owned(), true),
+            ]),
+            own_app: false,
+            row: false,
+        },
+    );
+    let setup = Setup {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        cert: fixture("server.pem"),
+        key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
+        pins,
+        by_factory: BTreeMap::new(),
+        rows: None,
+        app: None,
+        client: None,
+        table: Some(Arc::new(vetted.reach)),
+        entry_origins: Some(Arc::new(ids)),
+    };
+    let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
+    ready.supplier = Arc::new(supplier_at(addr));
+    let holder = Arc::new(Holder::new(Some(app()), None));
+    ready.minter = Arc::new(Minter::new(Arc::clone(&holder), SHIPPED_API));
+    ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, SHIPPED_API));
+    let records = ready.records.clone();
+    let live = Arc::clone(&ready.live);
+    let folder = dir.path().to_path_buf();
+    let listener = TcpListener::bind(ready.listen).await.unwrap();
+    let local = listener.local_addr().unwrap();
+    tokio::spawn(serve(ready, listener));
+    Running {
+        addr: local,
+        records,
+        live,
+        dir: folder,
+        _dir: dir,
+    }
+}
+
+/// One whole read of a version 2 factory: the request enters the real
+/// listener, stands on a row of the shipped entry's reach, mints with the
+/// factory's App and leaves for the wire with the factory's token alone.
+#[tokio::test]
+async fn a_version_two_read_of_a_factory_walks_the_shipped_entry_to_the_wire() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let got = send_a(
+        &run,
+        &adapter_get("api.github.com/users/octocat", READ_LIST, FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1, "one request left for the wire");
+    assert_eq!(
+        out[0].header("authorization"),
+        Some(format!("Bearer {MINTED}1").as_bytes()),
+        "the minted token of that factory, and nothing of its own"
+    );
+    assert_eq!(out[0].header("host"), Some(SHIPPED_API.as_bytes()));
+}
+
+/// The shipped entry reaches users, not issues: a path no row of it names
+/// is refused and nothing leaves the gateway.
+#[tokio::test]
+async fn a_path_no_row_of_the_shipped_entry_names_is_refused_and_nothing_leaves() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let got = send_a(
+        &run,
+        &adapter_get("api.github.com/repos/acme/web/issues", READ_LIST, FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 403, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// A row is filled on the factory's one repository: the same path under
+/// another factory's project stands on no row, and nothing leaves.
+#[tokio::test]
+async fn a_project_of_another_factory_is_not_a_row_and_leaves_nothing() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let target = format!("{API}{}", repo_path("beta/web", "/issues?state=open"));
+    let got = send_a(&run, &adapter_get(&target, READ_LIST, FAR)).await;
+    assert_eq!(status_of(&got), 403, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// The row of a credential call stays closed to a factory: the shipped
+/// entry's mint path answers no factory read, and nothing leaves.
+#[tokio::test]
+async fn the_mint_row_of_the_shipped_entry_stays_closed_to_a_factory() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let got = send_a(
+        &run,
+        &adapter_get("api.github.com/repos/acme/web/installation", READ_LIST, FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 403, "{got}");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// The factory's own list lets a host through that the entry names no
+/// origin for: the map through the entry's origins reaches nothing for it,
+/// and it is refused.
+#[tokio::test]
+async fn a_host_the_entry_does_not_name_is_refused_and_nothing_leaves() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let got = send_a(
+        &run,
+        &adapter_get(&format!("{ELSEWHERE}/users/octocat"), READ_LIST, FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 503, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(gate::NOT_SERVED));
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// The product's Setup is the first caller of the reader: a whole host's
+/// settings stand a listener that plans from the entry, never on a quiet
+/// absence of the table.
+#[tokio::test]
+async fn the_listener_of_a_whole_host_never_stands_without_the_entry() {
+    let (repo, _keep) = settings_repo(
+        "[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n",
+    );
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0));
+    let setup = Setup::of(&s, |_| None).expect("the whole host reads the shipped entry");
+    assert!(
+        setup.table.is_some(),
+        "the listener plans from the entry's table"
+    );
+    assert!(
+        setup.entry_origins.is_some(),
+        "and maps the hosts it is asked for through the entry's origins"
+    );
+}
+
+/// An entry the reader refuses stops the listener with the reader's own
+/// reason in its error: the host comes up, or it says why it cannot.
+#[tokio::test]
+async fn an_entry_the_reader_refuses_stops_the_listener_with_its_reason() {
+    let (repo, _keep) = settings_repo(
+        "[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n",
+    );
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0));
+    let why = Setup::reading(
+        &s,
+        |_| None,
+        &revoked_list(),
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+    .expect_err("a revoked entry stops the listener");
+    assert!(why.contains("not vetted"), "{why}");
 }

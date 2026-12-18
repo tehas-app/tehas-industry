@@ -285,7 +285,7 @@ struct EntryOrigin {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultList, SHIPPED_LIST, adapter};
+    use super::{DefaultList, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter};
 
     /// The world a fixture list speaks, as its vendored WIT would.
     const WORLD: &str = "package tehas:adapter@3.0.0;\n";
@@ -357,8 +357,14 @@ mod tests {
 
     /// The fields a complete adapter entry holds.
     fn full() -> String {
+        vetted("passed", "vetted")
+    }
+
+    /// The complete fields with the vetting pair written by hand: a law
+    /// stands one of them down by name with these words.
+    fn vetted(tests: &str, state: &str) -> String {
         r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{REACH}"#)
+            + &format!(r#""reach":{REACH},"tests":"{tests}","state":"{state}""#)
     }
 
     /// One entry, of the world the vendored WIT speaks and of the pin's
@@ -492,5 +498,54 @@ mod tests {
         let read: DefaultList = serde_json::from_str(SHIPPED_LIST).expect("the shipped list reads");
         assert_eq!(read.api, 1);
         assert!(!read.entries.is_empty());
+    }
+
+    /// The three texts the product ships, read whole as its listener
+    /// reads them: without this reading no factory of version 2 is
+    /// served at all, so the law stands or falls on the shipped bytes.
+    #[test]
+    fn the_shipped_list_pin_and_world_read_as_the_adapter() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        assert_eq!(read.name, "github", "the plugin the list vets");
+        assert_eq!(read.label, "GitHub", "the label the pages wear");
+        let api = read
+            .origins
+            .iter()
+            .find(|o| o.id == "api")
+            .expect("the api origin the rows name");
+        assert_eq!(api.host, "api.github.com", "the host its rows answer to");
+        assert!(api.credential, "the api origin carries the credential");
+        assert_eq!(read.origins.len(), 4, "api, assets, objects and web");
+        assert!(read.reach.check().is_ok(), "the shipped reach stands");
+    }
+
+    /// The release's own tests speaking for the entry is not opinion:
+    /// an entry that was not passed is refused by name.
+    #[test]
+    fn an_entry_whose_tests_are_not_passed_is_refused() {
+        let one = list(&[entry(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            &vetted("failing", "vetted"),
+        )]);
+        let why =
+            adapter(&one, &pin(HASH), WORLD).expect_err("an entry of failing tests is refused");
+        assert!(why.contains("not passed"), "{why}");
+    }
+
+    /// A revoked entry is no entry: the state the release gave it binds
+    /// the reader, as the factory's parser holds.
+    #[test]
+    fn an_entry_whose_state_is_not_vetted_is_refused() {
+        let one = list(&[entry(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            &vetted("passed", "revoked"),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("a revoked entry is refused");
+        assert!(why.contains("not vetted"), "{why}");
     }
 }
