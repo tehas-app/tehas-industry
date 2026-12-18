@@ -22,13 +22,11 @@ use tehas_ports::{
 /// What GitHub did with a press's note when its answer is lost, once: the
 /// note was posted; the answer of it never came back.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub enum Loss {
     Posted,
 }
 
 /// What a shaped site and its handles share.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub struct State {
     /// The numbers GitHub gives the next filings, in order.
     numbers: Mutex<VecDeque<u64>>,
@@ -51,7 +49,6 @@ pub struct State {
 }
 
 impl State {
-    #[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
     fn link(&self, n: u64) -> WebLink {
         WebLink::new(format!("{}/issues/{n}", self.web)).unwrap()
     }
@@ -62,13 +59,11 @@ impl State {
 /// board and the mark names, which these tests shape, and `until`, which
 /// gives a copy of this site and drops the deadline.
 #[derive(Clone)]
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub struct Shaped {
     pub state: Arc<State>,
     pass: Arc<crate::ports_forward::PassSite>,
 }
 
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 impl Shaped {
     /// `inner` over `world` of `repo`, filings numbered from `numbers`.
     pub fn new(inner: Arc<dyn Site>, world: &World, repo: &str, numbers: &[u64]) -> Shaped {
@@ -134,7 +129,6 @@ impl Shaped {
 
 /// What GitHub answers when it took a note and its answer was lost: no
 /// part applied, the note's part stopped on an unreadable answer.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
     let mut applied = Applied::default();
     applied.stopped = Some((
@@ -148,7 +142,6 @@ fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
 }
 
 /// The login a person's key names, as the workshop makes the key.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 fn login_of(by: &Actor) -> Option<String> {
     match by {
         Actor::Person(k) => k.as_str().strip_prefix("workshop:").map(str::to_owned),
@@ -158,7 +151,6 @@ fn login_of(by: &Actor) -> Option<String> {
 
 /// The writes of a shaped site: every call the World's but a filing's and
 /// an edit's answer.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 struct ShapedWrites {
     world: World,
     inner: Box<dyn TicketWrites + Send>,

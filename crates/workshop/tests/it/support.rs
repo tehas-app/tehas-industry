@@ -11,7 +11,6 @@ pub const FACTORY: &str = "acme-web";
 pub const REPO: &str = "acme/acme-web";
 pub const LANDING: &str = "industry.example.org";
 /// A factory the workshop knows, which Obeya is not on for.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 folds them back
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
@@ -70,7 +69,6 @@ pub fn frame_path(origin: &str, challenge: &str) -> String {
 
 /// The made-up GitHub app's key, the one fixture the served programs'
 /// app-key secret reads.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 folds them back
 pub fn app_key_pem() -> String {
     std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/test-app-key.pem"),

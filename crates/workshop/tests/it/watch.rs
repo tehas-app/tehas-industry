@@ -20,12 +20,10 @@ use crate::support::FACTORY;
 
 /// Workshop's App login as the settings name it; GitHub's events name it
 /// `acme-workshop`.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 const APP_LOGIN: &str = "acme-workshop[bot]";
 
 /// A factory's start order as the gate would answer: its features, and an
 /// order that holds what it was sent, which it keeps.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 struct FakeOrders {
     features: Vec<&'static str>,
     asked: Arc<Mutex<Vec<Vec<u64>>>>,
@@ -59,7 +57,6 @@ impl workshop_sync::Orders for FakeOrders {
 }
 
 /// The start order of a factory with `features`, and what it was sent.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 fn ordering(features: Vec<&'static str>) -> (workshop_sync::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let orders = FakeOrders {
@@ -144,7 +141,6 @@ async fn keep_usage_keeps_what_the_gate_printed() {
 /// whose `tehas api --json` lists `features`, synced against the fake
 /// GitHub's `ticket-pages.json`: what the pass tells the App, for a test of
 /// another module to press on after it, and whether the pass went through.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub(crate) async fn pass_on(
     app: &App,
     store: &Store,
@@ -167,7 +163,6 @@ pub(crate) async fn pass_on(
 }
 
 /// [`pass_on`] synced against `world`.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub(crate) async fn pass_over(
     app: &App,
     store: &Store,

@@ -25,7 +25,6 @@ use tehas_ports::{
 
 /// What a [`Counted`] site and its boards share.
 #[derive(Default)]
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 struct Shared {
     reads: Mutex<BTreeMap<u64, u32>>,
     slow: Mutex<Duration>,
@@ -37,14 +36,12 @@ struct Shared {
 /// A site over a World whose board counts each ticket's reads, and makes
 /// each read wait `slow`, and while `held` is set, until it is cleared.
 #[derive(Clone)]
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub struct Counted {
     world: World,
     pass: Arc<crate::ports_forward::PassSite>,
     shared: Arc<Shared>,
 }
 
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 impl Counted {
     pub fn new(world: &World) -> Counted {
         let shared: Arc<Shared> = Arc::default();
@@ -119,7 +116,6 @@ impl Counted {
 
 /// The counting, slowing and holding read of one ticket, for [`Counted`]'s
 /// board: its hook on [`crate::ports_forward::PassBoard`].
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 fn counted(
     shared: Arc<Shared>,
 ) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
@@ -433,7 +429,6 @@ fn comments_of(world: &World, n: u64) -> Vec<CommentId> {
 
 /// Makes ticket `n` of `world` carry `labels` and no other mark, as the
 /// factory's account sets them, filing it first when the World has none.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub fn set_labels(world: &World, n: u64, labels: &[String]) {
     use tehas_ports::{Actor, Scope};
     let key = world.key(n);
@@ -463,7 +458,6 @@ pub fn set_labels(world: &World, n: u64, labels: &[String]) {
 
 /// Files `v` into `world` in place of what it holds of that ticket: its
 /// comments are those of `v` alone, and its marks `v`'s labels alone.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub fn replace(world: &World, v: &Value) -> Vec<(CommentId, String)> {
     let n = v["number"].as_u64().unwrap();
     world.clear_comments(n);
@@ -479,7 +473,6 @@ pub fn replace(world: &World, v: &Value) -> Vec<(CommentId, String)> {
 }
 
 /// Ticket `n` of `site`'s World as a page reads it, its comments numbered.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub fn item(site: &Counted, n: u64) -> WorkItem {
     use tehas_ports::{Actor, Scope};
     let world = site.world();
@@ -528,7 +521,6 @@ pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
 
 /// The open tickets by number, as the sync keeps them for the pages
 /// (`Board::open_read`), from their 1.x reads.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub fn open_items(issues: BTreeMap<u64, Value>) -> BTreeMap<u64, WorkItem> {
     let values: Vec<Value> = issues.into_values().collect();
     queue_items(&values)
@@ -538,7 +530,6 @@ pub fn open_items(issues: BTreeMap<u64, Value>) -> BTreeMap<u64, WorkItem> {
 }
 
 /// The number of a ticket the board read.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub fn number_of(item: &WorkItem) -> u64 {
     match item.ticket.digest.key {
         TicketKey::Number(n) => n.get(),
@@ -612,7 +603,6 @@ fn put_parts(world: &World, issues: &[Value]) {
 /// a triager close anyone's; and a repository can be hidden, as GitHub
 /// hides a private one from who may not read it.
 #[derive(Clone)]
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 pub struct PersonSite {
     pass: Arc<crate::ports_forward::PassSite>,
     standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
@@ -624,10 +614,8 @@ pub struct PersonSite {
 
 /// What runs once after the next read of a ticket: a test's way to change
 /// the World between a press's read and its write.
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 type After = Box<dyn FnOnce() + Send>;
 
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
         let standing: Arc<Mutex<Option<tehas_ports::Standing>>> = Arc::default();
@@ -715,7 +703,6 @@ impl PersonSite {
     }
 }
 
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 struct PersonIdentity {
     inner: Box<dyn Identity + Send>,
     standing: Option<tehas_ports::Standing>,
@@ -752,7 +739,6 @@ impl Identity for PersonIdentity {
 
 /// The once-after read of one ticket, for [`PersonSite`]'s board: its hook
 /// on [`crate::ports_forward::PassBoard`].
-#[allow(dead_code)] // held with the modules the test binary keeps out, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 fn once_after(
     after: Arc<Mutex<Option<After>>>,
 ) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
