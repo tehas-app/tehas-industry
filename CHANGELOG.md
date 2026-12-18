@@ -20,14 +20,14 @@ The tenth alpha of the 2.2 line. A factory that runs tehas v2.2.0-alpha.13 can r
 
 ### Adopter action
 
-- Upgrade a test host only, and name the version: `sudo industry upgrade --version v2.2.0-alpha.10`, since `latest` never points at a pre-release. Upgrade the industry first. `industry factory upgrade` stops in this alpha, see below; a factory that runs tehas v2.2.0-alpha.13 already needs nothing more.
+- Upgrade a test host only, and name the version: `sudo industry upgrade --version v2.2.0-alpha.10`, since `latest` never points at a pre-release. Upgrade the industry first. `industry factory upgrade` stops in this alpha, see below; a factory that runs tehas v2.2.0-alpha.13 already needs nothing more. Factories of 2.1 and of older 2.2 alphas go on behind this industry as they did.
 - If you renamed the secrets with the ninth alpha and its factories got no tokens since, the upgrade is the cure. Nothing has to be renamed back.
 
 ### Known in this alpha
 
-- Creating and upgrading a factory stop on a host that has a GitHub App set up, whichever name its key has. The industry cannot read the key until the credential work is in (tehas-app/tehas-factory#5533).
+- Creating, installing and upgrading a factory stop on a host that has a GitHub App set up, whichever name its key has. The industry cannot read the key until the credential work is in (tehas-app/tehas-factory#5533).
 - Nobody can sign in to the workshop, and nothing can be pressed or filed as a person. Both wait for the same work.
-- The same App may be told twice as the one who touched a ticket, for its login is not looked up.
+- The workshop does not know the touches of the industry's own App by its login. It tells them from others only after a sync has read the account.
 - The review loop reads no open pull requests, and the checks for stale and for overlapping ones stop: `industry status` and the log say that the code host refused the read. It needs a later alpha of the plugin (tehas-app/tehas-plugin-github#145).
 
 ## v2.2.0-alpha.9 (2026-12-18)
