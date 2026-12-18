@@ -113,7 +113,11 @@ async fn a_released_query_walks_the_persisted_address_to_the_wire() {
 async fn a_search_over_the_own_project_walks_the_persisted_address_to_the_wire() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("SearchCount", SEARCH_COUNT, r#"{"q":"repo:acme/web is:open"}"#);
+    let body = board_body(
+        "SearchCount",
+        SEARCH_COUNT,
+        r#"{"q":"repo:acme/web is:open"}"#,
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let out = forwarded(&sup);
@@ -127,11 +131,7 @@ async fn a_search_over_the_own_project_walks_the_persisted_address_to_the_wire()
 async fn a_batch_body_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(
-        &run,
-        &board_post(&persisted_target(), r#"[{"query":"x"}]"#),
-    )
-    .await;
+    let got = send_a(&run, &board_post(&persisted_target(), r#"[{"query":"x"}]"#)).await;
     refused_board(&got, &sup, "a batch is not one query");
 }
 
@@ -206,7 +206,11 @@ async fn a_variable_naming_another_owner_on_the_persisted_address_is_refused() {
 async fn a_search_over_another_project_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("SearchCount", SEARCH_COUNT, r#"{"q":"repo:beta/web is:open"}"#);
+    let body = board_body(
+        "SearchCount",
+        SEARCH_COUNT,
+        r#"{"q":"repo:beta/web is:open"}"#,
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a search over another project");
 }

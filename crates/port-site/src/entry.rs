@@ -26,6 +26,8 @@ const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
 const LABEL_MAX: usize = 24;
 /// Longest docs address, as the entry schema holds it.
 const DOCS_MAX: usize = 256;
+/// Longest operation name, as the entry schema holds it.
+const OPERATION_NAME_MAX: usize = 64;
 
 /// The adapter of the release, as the entry states it: what the seam,
 /// the pages and the wizard need of the plugin, and nothing the plugin
@@ -42,6 +44,10 @@ pub struct Adapter {
     pub origins: Vec<Origin>,
     /// What the adapter may ask of its origin, fenced by the ports.
     pub reach: Reach,
+    /// The released queries of the plugin, by name: the sha256 of each
+    /// one's text, 64 lower case hex digits. The persisted document of
+    /// the reach is served from these names alone.
+    pub operations: BTreeMap<String, String>,
 }
 
 /// One origin of the entry: an id the rows name it by, a host, and
@@ -70,8 +76,8 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 /// that names no adapter package, a pin without its component line, a
 /// candidate whose bytes are not the pin's, two candidates or none, two
 /// origins under one id or on one host, and an entry without its label,
-/// origins or reach are each refused with a reason that names the plugin.
-/// `docs` is the one field an entry may leave out.
+/// origins, reach or operations are each refused with a reason that
+/// names the plugin. `docs` is the one field an entry may leave out.
 pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let read: DefaultList = serde_json::from_str(list)
         .map_err(|why| format!("the vetted list does not read: {why}"))?;
@@ -188,12 +194,27 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     reach
         .check()
         .map_err(|why| format!("{name}: the entry's reach is refused: {why}"))?;
+    // The released queries the persisted document is served from: an
+    // entry that names none fences that address with nothing, and an
+    // operation whose hash is no hash stands for no text.
+    if entry.operations.is_empty() {
+        return Err(format!("{name}: the entry holds no operations"));
+    }
+    for (operation, hash) in &entry.operations {
+        if operation.is_empty() || operation.chars().count() > OPERATION_NAME_MAX {
+            return Err(format!(
+                "{name}: its operation name is empty or longer than {OPERATION_NAME_MAX}"
+            ));
+        }
+        is_operation_hash(hash).map_err(|why| format!("{name}: {why}"))?;
+    }
     Ok(Adapter {
         name: name.to_owned(),
         label: entry.label.clone(),
         docs,
         origins,
         reach,
+        operations: entry.operations.clone(),
     })
 }
 
@@ -265,6 +286,20 @@ fn pin_component(pin: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
 }
 
+/// `hash` as an operation of the entry writes one: 64 lower case hex
+/// digits, the sha256 of the released text the name stands for.
+fn is_operation_hash(hash: &str) -> Result<(), String> {
+    if hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(())
+    } else {
+        Err("its operation hash is not 64 lower case hex digits".to_owned())
+    }
+}
+
 /// `hash` as a pin writes one: 64 lower case hex digits.
 fn is_hash(hash: &str, what: &str) -> Result<(), String> {
     if hash.len() == 64
@@ -305,6 +340,7 @@ struct VettedEntry {
     label: String,
     docs: String,
     reach: Option<Reach>,
+    operations: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

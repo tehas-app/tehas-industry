@@ -54,7 +54,11 @@
 //! certificate's one repository. Without an App nothing is minted, without
 //! a client no sign-in is made, and without the entry's reach nothing is
 //! forwarded in the `adapter` class: each such route is answered `503` and
-//! `not-served`. The `open` class, what the site says of the App, and the
+//! `not-served`. The one `POST` the class does take is to the persisted
+//! document of the entry alone, and only the body the board ([`board`])
+//! reads and judges lets it through: one released query of the entry,
+//! held to the factory's own project, out byte for byte as it was read
+//! with the factory's minted token. The `open` class, what the site says of the App, and the
 //! fetch route await the entry reader and the credential host, and are
 //! answered `503` and `not-served` too; their grammar is the gate's.
 //!
@@ -88,6 +92,7 @@
 
 mod addr;
 mod app;
+mod board;
 mod first_line;
 mod forward;
 mod gate;
@@ -191,6 +196,10 @@ pub(crate) struct Setup {
     /// matched to the origin id the rows name. The reader brings it with
     /// the table; a host it does not name stands on no row.
     entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    /// The entry's released queries by name: the sha256 of each text.
+    /// The reader brings them with the table; a listener without them
+    /// serves the persisted document to no one.
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl Setup {
@@ -291,6 +300,7 @@ impl Setup {
             client,
             table: Some(Arc::new(vetted.reach)),
             entry_origins: Some(Arc::new(entry_origins)),
+            operations: Some(Arc::new(vetted.operations)),
         })
     }
 
@@ -329,6 +339,7 @@ impl Setup {
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             table: self.table,
             entry_origins: self.entry_origins,
+            operations: self.operations,
         })
     }
 }
@@ -407,6 +418,7 @@ pub(crate) struct Ready {
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
     entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -458,6 +470,7 @@ async fn serve_with(
             signin: Arc::clone(&ready.signin),
             table: ready.table.clone(),
             entry_origins: ready.entry_origins.clone(),
+            operations: ready.operations.clone(),
         };
         tokio::spawn(
             async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
@@ -474,6 +487,7 @@ struct Reach {
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
     entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// The listener's caps on open connections (#2487): the door, and the two
@@ -768,6 +782,58 @@ async fn handle(
                 }
             }
         }
+        Work::Board(mut out, asks) => {
+            // The body is read once, here alone, and judged before the
+            // mint is asked: a refused body mints nothing.
+            match board::read(req.into_body(), out.query.as_deref(), &bound.repo, reach).await {
+                Err(refused) => refused.response().map(boxed_body),
+                Ok(bytes) => {
+                    let credential = match asks {
+                        Asks::Permissions(permissions) => {
+                            reach
+                                .minter
+                                .adapter(
+                                    supplier,
+                                    (&bound.factory, &bound.repo),
+                                    &permissions,
+                                    out.deadline,
+                                )
+                                .await
+                        }
+                        Asks::Scope(scope) => {
+                            reach
+                                .minter
+                                .adapter_scope(
+                                    supplier,
+                                    (&bound.factory, &bound.repo),
+                                    &scope,
+                                    out.deadline,
+                                )
+                                .await
+                        }
+                    };
+                    match credential {
+                        Ok(credential) => {
+                            out.credential = Some(credential);
+                            // The mint took its time: the forward's bound starts now.
+                            match forward::forward(supplier, out, Full::new(bytes), Utc::now())
+                                .await
+                            {
+                                Ok(answered) => {
+                                    held.supplier_request_id(answered.supplier_request_id);
+                                    answered.response
+                                }
+                                Err(failure) => failure.response().map(boxed_body),
+                            }
+                        }
+                        Err(refused) => {
+                            held.supplier_request_id(refused.supplier_request_id);
+                            refused.failure.response().map(boxed_body)
+                        }
+                    }
+                }
+            }
+        }
         Work::Cycle(permissions, deadline) => {
             match reach
                 .minter
@@ -962,6 +1028,10 @@ enum Work {
     Forward(Outgoing),
     /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
     Adapter(Outgoing, Asks),
+    /// `adapter` `POST` to the entry's persisted document: read the body
+    /// once and hold it to one released query of the entry on the
+    /// factory's own project, mint, then forward the bytes as read.
+    Board(Outgoing, Asks),
     /// `mint/cycle`: mint, and answer the token.
     Cycle(Permissions, DateTime<Utc>),
     /// `POST /v2/mint/<scope>`: mint raw, and answer the token.
@@ -1232,6 +1302,17 @@ fn answer<B>(
                     } else {
                         refuse(REPOSITORY)
                     }
+                }
+                (Class::Adapter, _, Some(scope))
+                    if *version == Version::Two
+                        && reach.minter.mints()
+                        && host == reach.minter.api()
+                        && board::stands(reach, req.method(), host, path) =>
+                {
+                    // The persisted document of the entry, on the api
+                    // host alone: the body is the whole of the question
+                    // and the board reads and judges it.
+                    Answer::Work(Work::Board(out, Asks::Scope(scope.clone())), line(0))
                 }
                 (Class::Adapter, _, Some(scope))
                     if *version == Version::Two

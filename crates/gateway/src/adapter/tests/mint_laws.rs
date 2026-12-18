@@ -380,6 +380,7 @@ async fn start_reaching(
         client: None,
         table: None,
         entry_origins: None,
+        operations: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
@@ -1041,6 +1042,7 @@ async fn an_unknown_pin_mints_nothing() {
         client: None,
         table: None,
         entry_origins: None,
+        operations: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
