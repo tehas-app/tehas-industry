@@ -6,10 +6,10 @@
 # vendored world files beside this folder, so the vendored caller's
 # half and the pinned program are always moved together. Never edit
 # this file by hand: run the step with the new tag.
-tag v2.2.0-alpha.11
-release ad6550af5cc210bbf91a23cd6f3e8816c483bc299cfb4f5dc59a2b45e5731336 tehas-v2.2.0-alpha.11-linux-x86_64.tar.gz
-file c1ea5d395821d953c1ebf868b97413da81635a380d848671db5539c0c06e57e7 libexec/tehas-adapter
-file d84bd9b6daa67f96f08eb2a23a16c2cf80d7664acdb835d2d40388af9309e25d libexec/adapter/adapter.wasm
-file 339be1c7cc41e3408f4ac66e408a1cac6e2fc129a9cb1686eee19e7a116f6033 libexec/adapter/dist/routes.json
+tag v2.2.0-alpha.13
+release e55a3896c0bc35093abe3a836842ebc0c4f4cc05714a0e0f26ab19abb34d7d8f tehas-v2.2.0-alpha.13-linux-x86_64.tar.gz
+file 010f0d56fcf396a6df1fe5ebd9eabd939698e831de2a2ec00626462e4fffc714 libexec/tehas-adapter
+file 0fedf09586920158f3c2df5b3c3d7f2124865c72e1ba4ec955f3d33e833e5e80 libexec/adapter/adapter.wasm
+file dfa468275b6c4648b147b4311246de3e356e55cf627245372fdcdd84d6022561 libexec/adapter/dist/routes.json
 file f64d76ef36022d3e1b22d3507825d4552d8348ba424ec01748eac2f54605f3c4 libexec/adapter/dist/operations.json
 shapes 1071f1d5d8988f8c4869640133999a74b65e94d1880705374cfa53594b15fd48
