@@ -26,8 +26,8 @@ pub struct Needs {
     pub deploy_key: Option<String>,
     /// The secrets no one has given yet, by name.
     pub secrets: Vec<String>,
-    /// industry.toml has no `[github]` yet: the host waits for the pull
-    /// request that adds `[github] app_id` to reach it.
+    /// industry.toml has no `[adapter]` yet: the host waits for the pull
+    /// request that adds `[adapter] app_id` to reach it.
     pub github: bool,
     /// The app's key is already in the shared layer, stored by a person:
     /// of `github`, only the merge is left.
@@ -259,8 +259,8 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
-/// `[github]`, the host waits for the pull request that adds `[github]
-/// app_id`, since the ID is kept nowhere else. With `[github]`, only the
+/// `[adapter]`, the host waits for the pull request that adds `[adapter]
+/// app_id`, since the ID is kept nowhere else. With `[adapter]`, only the
 /// app's key is asked (and the sign-in's client ID and secret for a
 /// workshop).
 fn secrets<R: Runner, P: Prompt>(
@@ -297,7 +297,7 @@ fn secrets<R: Runner, P: Prompt>(
             gateway_reads.extend(servers.iter().filter_map(|v| v.token_env.clone()));
         }
         // The adapter listener mints as the App and makes the sign-in's
-        // code exchange: with `[github]` set it reads the App's key and the
+        // code exchange: with `[adapter]` set it reads the App's key and the
         // sign-in client at the gateway's start, so a change to any of the
         // three leaves the running gateway on the old value until it starts
         // again.

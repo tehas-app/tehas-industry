@@ -1,5 +1,5 @@
 # An industry with no [backend], which every release refuses.
-[github]
+[adapter]
 app_id = 3
 
 [pool.main]

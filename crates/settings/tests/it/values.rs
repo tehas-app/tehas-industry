@@ -7,7 +7,7 @@
 use settings::load;
 
 const INDUSTRY: &str = r#"
-[github]
+[adapter]
 app_id = 1
 
 [backend]

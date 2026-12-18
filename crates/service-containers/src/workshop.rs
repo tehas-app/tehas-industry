@@ -94,6 +94,22 @@ const SIGN_IN: [(&str, &str); 3] = [
     ("client id", settings::GITHUB_CLIENT_ID),
     ("client secret", settings::GITHUB_CLIENT_SECRET),
 ];
+
+/// Each [`SIGN_IN`] name, the App's key once under each spelling its pair
+/// holds and the new one first: the owner's hand renames that secret, so
+/// the steps that take the files out, the check of the names and the start
+/// refusal cover both until 2.3.
+fn sign_in_names() -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    for (what, name) in SIGN_IN {
+        if name == settings::GITHUB_APP_KEY {
+            out.extend(settings::AppSecret::Key.names().map(|n| (what, n)));
+        } else {
+            out.push((what, name));
+        }
+    }
+    out
+}
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own gh configuration, with a token that only reads
@@ -740,8 +756,9 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         ],
     )?);
     // The sign-in stands in root's KEYS folder: a run that writes takes the
-    // three files out of the secrets, with the name a put writes first.
-    for (what, name) in SIGN_IN {
+    // files out of the secrets, with the name a put writes first: the App's
+    // key under either spelling of its pair.
+    for (what, name) in sign_in_names() {
         steps.push(exec(
             &format!("take the App's {what} out of workshop's secrets"),
             &[
@@ -1269,11 +1286,13 @@ fn workshop_secrets(
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
     // The app's key is the industry's. Its shape is checked by none here:
-    // the check of a key the App signs with goes with the App itself.
-    let key_name = settings::GITHUB_APP_KEY;
-    match value_of(tokens, key_name) {
-        None => problems.push(missing(key_name)),
-        Some(v) => out.push((key_name.to_owned(), v)),
+    // the check of a key the App signs with goes with the App itself. Both
+    // spellings of the owner's name are read, the new one winning: a
+    // refusal names the old one, the name the field holds today.
+    let [new_key, old_key] = settings::AppSecret::Key.names();
+    match value_of(tokens, new_key).map(|v| (new_key, v)).or_else(|| value_of(tokens, old_key).map(|v| (old_key, v))) {
+        None => problems.push(missing(old_key)),
+        Some((name, v)) => out.push((name.to_owned(), v)),
     }
     let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
     match value_of(tokens, &gateway) {
@@ -1337,10 +1356,11 @@ fn workshop_secrets(
     }
 }
 
-/// Whether `name` is one of the three sign-in secrets the service reads as
-/// root from [`KEYS`] before it becomes [`USER`].
+/// Whether `name` is one of the sign-in secrets the service reads as root
+/// from [`KEYS`] before it becomes [`USER`], under either spelling of the
+/// App key's pair.
 fn is_sign_in(name: &str) -> bool {
-    SIGN_IN.iter().any(|(_, n)| *n == name)
+    sign_in_names().iter().any(|(_, n)| *n == name)
 }
 
 /// The files the container gets: the secrets, the gate's SSH settings,
@@ -1463,13 +1483,13 @@ fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
     })
 }
 
-/// Whether one of the three [`SIGN_IN`] files stands in [`SECRETS`], a link
-/// that leads nowhere too, or the name a put writes first. The service does
-/// not start beside one of the three, and neither belongs there: such a
-/// container has not applied what this run would write, whatever its digest
-/// says. No answer stops the verb.
+/// Whether one of the [`SIGN_IN`] files stands in [`SECRETS`], under either
+/// spelling of the App key's pair, a link that leads nowhere too, or the
+/// name a put writes first. The service does not start beside one of them,
+/// and neither belongs there: such a container has not applied what this run
+/// would write, whatever its digest says. No answer stops the verb.
 fn sign_in_in_secrets<R: Runner>(r: &R) -> Result<bool, Stop> {
-    let names: Vec<String> = SIGN_IN
+    let names: Vec<String> = sign_in_names()
         .iter()
         .flat_map(|(_, n)| [format!("{SECRETS}/{n}"), format!("{SECRETS}/.{n}.new")])
         .collect();

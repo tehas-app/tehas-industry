@@ -363,6 +363,7 @@ fn steps_in_order() {
         "/home/millwright/.pi/agent/models.json",
         "/home/millwright/.config/millwright/acme-web.env",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET",

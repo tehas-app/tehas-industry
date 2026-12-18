@@ -764,7 +764,7 @@ generator's `NOT_PUBLIC` as building.
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and
   `mint/cycle` take an installation token the gateway mints as
-  industry's App (`[github]` in industry.toml with
+  industry's App (`[adapter]` in industry.toml with
   `INDUSTRY_GITHUB_APP_KEY` in industry's secrets), narrowed to the
   factory's one repository and to exactly the permissions
   `Tehas-Permissions` names. Those names are GitHub's repository
@@ -868,7 +868,7 @@ generator's `NOT_PUBLIC` as building.
   The fetch route, `adapter` to any host but GitHub's API, `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
   are answered `503` with `Tehas-Upstream-Error: not-served`. A factory
-  with an App of its own (`[github]` in its factory.toml) is answered
+  with an App of its own (`[adapter]` in its factory.toml) is answered
   `503` with
   `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. Each `400`
   the listener answers itself, a request not of the protocol's form,
@@ -1486,7 +1486,7 @@ usage text names some of them where it describes a command.
   setting may name one of them for a live key. `GH_CYCLE_TOKEN`, warned
   of in 1.0, is unset by 2.0's `industry upgrade`, and `factory create`
   never pushes it. 2.0 reads the app's ID from
-  `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `[adapter] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - 2.0's names for Obeya's settings, `[obeya]` (its `.limits` and
   `.release` inside it) and `[workshop] obeya`, are refused with 78 since
@@ -1968,7 +1968,7 @@ factory's `instance.env`, which tehas 2.0 loads with a warning.
 
 ### The per-role apps' refusals are gone
 
-Industry acts as the one app of `[github]`. 1.0 refused the settings and
+Industry acts as the one app of `[adapter]`. 1.0 refused the settings and
 secrets of the per-role apps before it, each with a fix. 2.0 drops the
 refusals (#1598).
 
@@ -2238,19 +2238,19 @@ sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
 routes, so they are not affected. The distinctive names are in
 `retired.names`.
 
-### The app's ID is `[github] app_id` alone
+### The app's ID is `[adapter] app_id` alone
 
-1.0 read the app's ID from `[github] app_id`, else, while `industry.toml`
-had no `[github]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
-`industry github setup` wrote so a new app worked before its pull request
+1.0 read the app's ID from `[adapter] app_id`, else, while `industry.toml`
+had no `[adapter]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
+`industry adapter setup` wrote so a new app worked before its pull request
 was merged. The owner decided on 2026-11-22 that industry 2.0 drops the
-GitHub first-run legacy paths. 2.0 reads the ID only from `[github]
-app_id`, and `industry github setup` no longer writes the secret.
+GitHub first-run legacy paths. 2.0 reads the ID only from `[adapter]
+app_id`, and `industry adapter setup` no longer writes the secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the 1.x concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
-| The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop reads no such file |
+| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry adapter setup` before `[adapter]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[adapter] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[adapter]`, the shared layer's value goes into `[adapter] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the 1.x concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[adapter]`: that upgrade stops with nothing changed until `[adapter] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
+| The first run's stand-in | behaviour | Operators. `industry adapter setup` stores the app's key and the sign-in's client ID and secret, prints the `[adapter] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [adapter] app_id in industry.toml`), and a second `industry adapter setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop reads no such file |
 
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
@@ -2766,8 +2766,8 @@ ports changes:
 | --- | --- | --- |
 | A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
 | A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
-| Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry github check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
-| A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
+| Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry adapter check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
+| A token of the App with no scope | behaviour | Operators. `industry adapter check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
 | The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
 | A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
 | A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
@@ -2958,7 +2958,7 @@ note, as `[[app]]` and `app = []` do.
 
 `industry upgrade` no longer edits `industry.toml` or `factory.toml` for
 them. Its one change there is the move of `INDUSTRY_GITHUB_APP_ID` into
-`[github] app_id`. In a factory's `instance.env` it keeps every line tehas
+`[adapter] app_id`. In a factory's `instance.env` it keeps every line tehas
 2.0 loads with a warning (energy use, a cycle's attachments, the review
 loop, the wiki, the prototype lab, outsource, the millwright's grant, the
 host panel and the spec mark), since tehas 1.x still reads them, and drops

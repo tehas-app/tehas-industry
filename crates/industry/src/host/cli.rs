@@ -224,13 +224,13 @@ fn waiting(needs: &Needs) {
     }
     if needs.github && needs.app_key {
         say(
-            "waiting for [github] app_id in industry.toml: merge the [github] app_id lines in \
+            "waiting for [adapter] app_id in industry.toml: merge the [adapter] app_id lines in \
              the settings repository and let the merge reach this host \
              (sudo systemctl start industry-pull)",
         );
     } else if needs.github {
         say(
-            "waiting for [github] app_id in industry.toml: add [github] app_id in the settings \
+            "waiting for [adapter] app_id in industry.toml: add [adapter] app_id in the settings \
              repository and let the merge reach this host \
              (sudo systemctl start industry-pull)",
         );

@@ -163,7 +163,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   industry.env is needed, or it exits 78
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml. --app-id N --app-slug S,
-                  with add or set, gives it a GitHub App of its own ([github]; its key is
+                  with add or set, gives it a GitHub App of its own ([adapter]; its key is
                   INDUSTRY_FACTORY_APP_KEY in its own secrets layer);
                   --no-app takes it out
   millwright        one run of millwright: bring its tickets index up to date,

@@ -1,6 +1,6 @@
 # A 1.0.x industry, cleaned of real names, that holds every key 2.0
 # ignores.
-[github]
+[adapter]
 app_id = 1
 
 [backend]

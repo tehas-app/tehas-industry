@@ -700,7 +700,7 @@ pub async fn once(
         if f.app.is_some() {
             // Its own App's key is in its own layer; v1 files as industry's only.
             say(&format!(
-                "{}: has its own [github] app; field reports are filed as industry's App only, skipped",
+                "{}: has its own [adapter] app; field reports are filed as industry's App only, skipped",
                 f.name
             ));
             clean = false;

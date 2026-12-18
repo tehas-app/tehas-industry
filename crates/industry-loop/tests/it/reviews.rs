@@ -185,7 +185,7 @@ fn settings_with(wip: Option<u32>) -> settings::Settings {
     };
     put(
         "industry.toml",
-        "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
+        "[adapter]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
          platform = \"git@github.com:acme/tehas.git\"\n\n[pool.main]\nceiling = 2\n\n\
          [size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n",
     );

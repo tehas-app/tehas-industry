@@ -88,18 +88,18 @@ in the settings repository before the upgrade.
    `fail` line before you go on. A `note` line of a setting 2.0 ignores may
    stay ("What 2.0 ignores").
 
-   When `industry.toml` has no `[github]`, add `[github] app_id` in the same
+   When `industry.toml` has no `[adapter]`, add `[adapter] app_id` in the same
    pull request. 2.0 reads the app's ID nowhere else, and the config check
    reads no secret, so it cannot show this change. On a host whose app was
-   made with `industry github setup` before the setting was merged, 1.0.x
-   says the ID: `sudo industry github check` prints `INDUSTRY_GITHUB_APP_ID
-   stands in until industry.toml has [github] app_id: add [github] app_id =
+   made with `industry adapter setup` before the setting was merged, 1.0.x
+   says the ID: `sudo industry adapter check` prints `INDUSTRY_GITHUB_APP_ID
+   stands in until industry.toml has [adapter] app_id: add [adapter] app_id =
    <ID> in a pull request`. The new release's settings check stops the
    upgrade, with nothing changed, while `industry.env` holds the secret and
-   `industry.toml` has no `[github]`. 1.0.x runs that check quietly, so it
+   `industry.toml` has no `[adapter]`. 1.0.x runs that check quietly, so it
    prints only `<tag> refuses the settings in <dir>; nothing was changed`.
-   On a host whose `industry.toml` has no `[github]`, that line means the
-   `[github] app_id` pull request is still missing. On a host with it, the
+   On a host whose `industry.toml` has no `[adapter]`, that line means the
+   `[adapter] app_id` pull request is still missing. On a host with it, the
    same line means a factory's tehas is still below v2.0.0-alpha.1 (steps
    6 and 7); the config check names it. An upgrade run by 2.0 or later
    says each line the new release's check refused for.
@@ -284,37 +284,37 @@ In the settings:
 
 The app's ID, from the secrets into the settings, only when 2.0 or later
 runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program,
-which makes neither change: a host without `[github]` is refused until
-`[github] app_id` is merged (step 2), and a host with it keeps the secret
+which makes neither change: a host without `[adapter]` is refused until
+`[adapter] app_id` is merged (step 2), and a host with it keeps the secret
 in every layer. 2.0 does not read it. The next upgrade unsets it, or unset
 it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
 `--factory <name>` for millwright's, the 1.x concierge's or a factory's
 layer.
 
 - `INDUSTRY_GITHUB_APP_ID`, which 1.0 read while `industry.toml` had no
-  `[github]`. With `[github] app_id` set, 1.0 acted as the setting, so it
+  `[adapter]`. With `[adapter] app_id` set, 1.0 acted as the setting, so it
   stays; a layer whose secret held another value, or no app ID, says so as
-  the secret is unset. Without `[github]`, the shared layer's value goes
-  into `[github] app_id` in the host's checkout, said as a change to make in
+  the secret is unset. Without `[adapter]`, the shared layer's value goes
+  into `[adapter] app_id` in the host's checkout, said as a change to make in
   the settings repository too. The upgrade stops with nothing changed when
   that value is no app ID, when only millwright's, the 1.x concierge's or
   a factory's layer holds the secret, or when one of them holds another
   value: 1.0 acted as that layer's value for its part, and 2.0 acts as one
-  app. Unset the wrong one, or add `[github] app_id` yourself, and run the
+  app. Unset the wrong one, or add `[adapter] app_id` yourself, and run the
   upgrade again. Then the secret is unset from every layer below.
 
 In the secrets, each from industry's own layer, millwright's, the 1.x
 concierge's and each factory's, and from the own layer of each app while
 `industry.toml` still holds `[[app]]`, wherever it is set:
 
-- `INDUSTRY_GITHUB_APP_ID`, once its value is in `[github] app_id`, when
+- `INDUSTRY_GITHUB_APP_ID`, once its value is in `[adapter] app_id`, when
   2.0 or later runs the upgrade (above).
 
 - `GH_CYCLE_TOKEN`. tehas no longer takes it. An older industry put it in
   a factory's layer.
 - Every `INDUSTRY_FOREMAN_<name>` and `INDUSTRY_CHAT_<name>` secret, the
   workshop's names before the renames.
-- The secrets of the per-role apps before the one app in `[github]`:
+- The secrets of the per-role apps before the one app in `[adapter]`:
   `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_WORKSHOP_APP_KEY`,
   `INDUSTRY_WORKSHOP_CLIENT_ID`, `INDUSTRY_WORKSHOP_CLIENT_SECRET`,
   `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`.

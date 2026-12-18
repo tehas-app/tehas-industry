@@ -169,7 +169,7 @@ pub struct Reach {
 /// The logins pi is told once the workshop knows the app's (`GET /app`):
 /// `MW_MILLWRIGHT_LOGIN`, its own, and `MW_FACTORY_LOGIN`, the factory's bot.
 /// The factory's is the same app's unless the factory has one of its own
-/// (`[github]` in its `factory.toml`), whose login the settings name.
+/// (`[adapter]` in its `factory.toml`), whose login the settings name.
 pub fn app_logins(login: &str, factory: &str) -> [(String, String); 2] {
     [
         ("MW_MILLWRIGHT_LOGIN".to_owned(), login.to_owned()),

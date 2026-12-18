@@ -328,7 +328,7 @@ pub fn run<R: HostRunner>(
     // `settings check` has judged them; the line is said and the upgrade
     // goes on.
     // This release reads the settings as the rewrite leaves them, the app's
-    // ID moved into `[github]`.
+    // ID moved into `[adapter]`.
     let loaded = settings_phase::load(l, &pending.copy.0);
     if let Err(e) = &loaded {
         say(&format!(

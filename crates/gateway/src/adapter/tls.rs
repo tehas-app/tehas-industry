@@ -34,7 +34,7 @@ pub(crate) struct Bound {
     /// The factory's `adapter_origins`: each host it may reach, with its
     /// `credential` flag.
     pub(crate) origins: std::collections::BTreeMap<String, bool>,
-    /// The factory acts as its own App (`[github]` in its factory.toml),
+    /// The factory acts as its own App (`[adapter]` in its factory.toml),
     /// whose key the gateway does not hold.
     pub(crate) own_app: bool,
 }

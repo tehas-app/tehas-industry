@@ -12,7 +12,7 @@
 //! With `--repo`, `[gateway] adapter_listen` also runs the adapter
 //! listener (issue #1773, building), on a socket of its own with mutual
 //! TLS, and its records go to `adapter.jsonl` beside the records file. It
-//! mints as industry's App when `[github]` names it and the secrets hold
+//! mints as industry's App when `[adapter]` names it and the secrets hold
 //! its key; a key there that is not an App's stops the gateway with 78.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the

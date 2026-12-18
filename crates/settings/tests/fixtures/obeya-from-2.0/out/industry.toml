@@ -1,7 +1,7 @@
 # on-2.0 as the upgrade carries it, deploy/README.md, "Obeya from 2.0":
 # 2.0's names for Obeya are taken out, so 2.0 and 2.1 both read it.
 
-[github]
+[adapter]
 app_id = 123456
 
 [backend]

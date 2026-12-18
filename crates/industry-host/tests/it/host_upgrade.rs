@@ -798,13 +798,27 @@ const ID_LAYERS: [&str; 4] = [
     "acme-web.env",
 ];
 
-/// 1.0.x with `[github] app_id` and the old secret holding another value:
+/// The rewrite is history: its words, map-skipped, name the era it migrates
+/// from, so the expected lines the frozen rewrite says are driven back
+/// through the carry table: each carried new name becomes its old one.
+fn as_1_x(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (_, old, new) in settings::carry::CARRY {
+        out = out.replace(new, old);
+    }
+    out
+}
+
+/// 1.0.x with `[adapter] app_id` and the old secret holding another value:
 /// 1.0 acted as the setting, so it stays, and each layer says what it held
 /// as the secret is unset.
 #[test]
 fn both_set_and_different_keep_the_setting_and_each_layer_says_so() {
     let (_r, l, h) = host();
     let toml = l.settings().join("industry.toml");
+    // The frozen rewrite reads the table by its old name: the host being
+    // upgraded holds 1.x settings bytes, driven back through the carry.
+    std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
     let before = std::fs::read_to_string(&toml).unwrap();
     h.answer(
         "systemd-creds decrypt",
@@ -814,10 +828,10 @@ fn both_set_and_different_keep_the_setting_and_each_layer_says_so() {
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     for layer in ID_LAYERS {
-        let line = format!(
-            "INDUSTRY_GITHUB_APP_ID unset: {layer} held 1, and 1.0 acted as [github] app_id = \
+        let line = as_1_x(&format!(
+            "INDUSTRY_GITHUB_APP_ID unset: {layer} held 1, and 1.0 acted as [adapter] app_id = \
              123456 instead, as 2.0 does"
-        );
+        ));
         assert_eq!(said.iter().filter(|s| **s == line).count(), 1, "{said:#?}");
         assert!(
             said.iter()
@@ -832,12 +846,15 @@ fn both_set_and_different_keep_the_setting_and_each_layer_says_so() {
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
 
-/// 1.0.x with `[github] app_id` and the old secret holding the same value:
+/// 1.0.x with `[adapter] app_id` and the old secret holding the same value:
 /// the secret is unset from every layer, and industry.toml stays.
 #[test]
 fn both_set_and_equal_unset_the_secret_and_keep_the_setting() {
     let (_r, l, h) = host();
     let toml = l.settings().join("industry.toml");
+    // The frozen rewrite reads the table by its old name: the host being
+    // upgraded holds 1.x settings bytes, driven back through the carry.
+    std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
     let before = std::fs::read_to_string(&toml).unwrap();
     h.answer(
         "systemd-creds decrypt",
@@ -846,10 +863,12 @@ fn both_set_and_equal_unset_the_secret_and_keep_the_setting() {
     );
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
-    let line = "INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, \
-                and 2.0 reads it only there";
+    let line = as_1_x(
+        "INDUSTRY_GITHUB_APP_ID unset: the app's ID is [adapter] app_id in industry.toml, \
+                and 2.0 reads it only there",
+    );
     assert_eq!(
-        said.iter().filter(|s| *s == line).count(),
+        said.iter().filter(|s| **s == *line).count(),
         ID_LAYERS.len(),
         "{said:#?}"
     );
@@ -867,42 +886,49 @@ fn both_set_and_equal_unset_the_secret_and_keep_the_setting() {
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
 
-/// The settings as they are before the settings pull adds `[github]`.
+/// The settings as they are before the settings pull adds `[adapter]`.
 fn without_github(l: &Layout) {
     let toml = l.settings().join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    let text = text.replace("[github]\napp_id = 123456\n", "");
-    assert!(!text.contains("[github]"));
+    // Either spelling of the table is taken out: the example holds the new
+    // name, and a test that meets the frozen rewrite starts from the old.
+    let text = text
+        .replace("[adapter]\napp_id = 123456\n", "")
+        .replace(&as_1_x("[adapter]\napp_id = 123456\n"), "");
+    assert!(!text.contains("[adapter]") && !text.contains(&as_1_x("[adapter]")));
     std::fs::write(&toml, text).unwrap();
 }
 
-/// 1.0.x with only the old secret, as `industry github setup` left it: the
-/// ID moves into `[github] app_id`, the release is read as that app, the new
+/// 1.0.x with only the old secret, as `industry adapter setup` left it: the
+/// ID moves into `[adapter] app_id`, the release is read as that app, the new
 /// release judges the moved settings, and the secret is unset everywhere.
 #[test]
 fn only_the_secret_moves_into_github_and_is_unset() {
     let (_r, l, h) = host();
+    // The frozen rewrite reads and writes the table by its old name: the
+    // host being upgraded holds 1.x settings bytes.
+    let toml = l.settings().join("industry.toml");
+    std::fs::write(&toml, as_1_x(&std::fs::read_to_string(&toml).unwrap())).unwrap();
     without_github(&l);
     h.answer(
         "systemd-creds decrypt",
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    // 1.0's load took settings without `[github]`, and so does 2.0's.
+    // 1.0's load took settings without `[adapter]`, and so does 2.0's.
     let checked = settings::load(&l.settings());
     assert!(checked.is_ok(), "{:?}", checked.err());
     h.answer_containing("/new/industry settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(!h.2.asked().is_empty(), "the release was downloaded");
-    assert!(
-        said.iter().any(|s| s
-            == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
+    let moved = as_1_x(
+        "settings rewritten: industry.toml: [adapter] app_id = 123456 added: the app's ID, \
                 from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
-                had no [github]; 2.0 reads it only here, and the workshop, which reads its own \
-                clone of the settings repository, waits until a pull request adds it there"),
-        "{said:#?}"
+                had no [adapter]; 2.0 reads it only here, and the workshop, which reads its own \
+                clone of the settings repository, waits until a pull request adds it there",
     );
+    assert!(said.contains(&moved), "{said:#?}");
     for layer in ID_LAYERS {
         assert!(
             said.iter()
@@ -918,7 +944,7 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     );
 }
 
-/// Without `[github]`, a factory's layer whose secret held another value
+/// Without `[adapter]`, a factory's layer whose secret held another value
 /// than the shared one: 1.0 acted as two apps, and 2.0 acts as one, so the
 /// upgrade stops before anything changes and names both.
 #[test]

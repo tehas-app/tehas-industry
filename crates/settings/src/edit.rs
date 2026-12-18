@@ -38,7 +38,7 @@ pub struct FactoryChange {
     /// it: a factory with no budget is not held by the loop (spec, "Limits,
     /// later").
     pub budget: Option<Option<crate::Budget>>,
-    /// The factory's own app, written as `[github]` with its `app_id` and
+    /// The factory's own app, written as `[adapter]` with its `app_id` and
     /// `slug`. `Some(None)` takes it out: the factory acts as industry's app
     /// again.
     pub app: Option<Option<crate::FactoryGithub>>,
@@ -101,19 +101,25 @@ pub(crate) fn edit_factory(text: &str, change: &FactoryChange) -> Result<String,
         }
     }
     if let Some(app) = &change.app {
+        // The write names the table by its new name only, and takes the
+        // carried table under its old name out with it: an edit that meant
+        // to set or take out the app must not leave the carried table
+        // behind.
         match app {
             None => {
+                doc.as_table_mut().remove("adapter");
                 doc.as_table_mut().remove("github");
             }
             Some(g) => {
                 let id = i64::try_from(g.app_id)
                     .map_err(|_| format!("app_id: {} is too large", g.app_id))?;
+                doc.as_table_mut().remove("github");
                 let table = doc
                     .as_table_mut()
-                    .entry("github")
+                    .entry("adapter")
                     .or_insert_with(|| Item::Table(Table::new()))
                     .as_table_mut()
-                    .ok_or("factory.toml: github is not a table")?;
+                    .ok_or("factory.toml: adapter is not a table")?;
                 put(table, "app_id", id);
                 put(table, "slug", g.slug.as_str());
             }
@@ -582,7 +588,7 @@ mod tests {
     use super::*;
 
     const INDUSTRY: &str = r#"# The pools and the sizes.
-[github]
+[adapter]
 app_id = 123456
 
 [backend]
@@ -674,11 +680,11 @@ concurrency = 1
         let out = edit_factory(FACTORY, &with(Some((77, "acme-web")))).unwrap();
         assert_eq!(
             out,
-            format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n")
+            format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n")
         );
         let out = edit_factory(&out, &with(Some((78, "acme-web-2")))).unwrap();
         assert!(
-            out.ends_with("[github]\napp_id = 78\nslug = \"acme-web-2\"\n"),
+            out.ends_with("[adapter]\napp_id = 78\nslug = \"acme-web-2\"\n"),
             "{out}"
         );
         assert_eq!(edit_factory(&out, &with(None)).unwrap(), FACTORY);

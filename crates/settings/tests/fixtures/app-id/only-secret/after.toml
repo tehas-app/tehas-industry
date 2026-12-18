@@ -1,4 +1,4 @@
-# A 1.0.x industry.toml from before [github]: industry github setup kept
+# A 1.0.x industry.toml from before [adapter]: industry adapter setup kept
 # the app's ID as a secret.
 [backend]
 kind = "incus"
@@ -12,5 +12,5 @@ cpus = 2
 memory_gib = 4
 concurrency = 1
 
-[github]
+[adapter]
 app_id = 5452597

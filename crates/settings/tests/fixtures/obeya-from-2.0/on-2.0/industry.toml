@@ -2,7 +2,7 @@
 # deploy/README.md, "Obeya from 2.0". acme-web has Obeya from [workshop];
 # acme-api turns it off in its own factory.toml.
 
-[github]
+[adapter]
 app_id = 123456
 
 [backend]

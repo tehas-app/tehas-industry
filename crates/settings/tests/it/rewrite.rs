@@ -19,6 +19,19 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// A 1.0.x fixture read as the era it stands for: the rewrite under test is
+/// history, its map-skipped strings name the release it migrates from, and
+/// 1.0 wrote the old names. The fixtures hold the tree's present words, so
+/// a case the frozen rewrite reads or answers is driven back through the
+/// carry table: each carried new name becomes its old one.
+fn as_1_x(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (_, old, new) in settings::carry::CARRY {
+        out = out.replace(new, old);
+    }
+    out
+}
+
 /// The ignored keys `old_tree`'s industry.toml holds, as their notes begin.
 const OLD_KEYS: [&str; 4] = [
     "industry.toml: [mcp] is ignored, ",
@@ -38,7 +51,7 @@ fn old_tree() -> testing::TestDir {
     };
     write(
         "industry.toml",
-        "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\n\
+        "[adapter]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\n\
          [pool.main]\nceiling = 1\n\n[size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n\n\
          [disk]\npause_above = 92\npause_undo = 87\n\n\
          [mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\n\
@@ -720,9 +733,12 @@ fn the_per_role_apps_secrets_are_unset() {
     for (name, why) in &unset {
         assert_eq!(
             why,
-            &format!(
-                "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
-            )
+            // The rewrite is history: its words, map-skipped, name the era
+            // it migrates from; the old table's name is the carry table's
+            // reverse map of the new one.
+            &as_1_x(&format!(
+                "{name} unset: industry acts as the one app in [adapter], and 2.0 does not read it"
+            ))
         );
     }
     assert!(!layer.is_empty() && unset.iter().all(|(_, why)| !why.contains("b2xk")));
@@ -930,7 +946,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
     assert_eq!(cases.len(), 7, "{cases:#?}");
     for case in cases {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let before = read(&case.join("industry.toml"));
+        let before = as_1_x(&read(&case.join("industry.toml")));
         let dir = tree_with(&before);
         let mut others: Vec<String> = std::fs::read_dir(&case)
             .unwrap()
@@ -941,7 +957,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
         let layers: Vec<(String, String)> = std::iter::once("industry.env".to_owned())
             .chain(others)
             .map(|f| {
-                let text = read(&case.join(&f));
+                let text = as_1_x(&read(&case.join(&f)));
                 (f, text)
             })
             .collect();
@@ -949,7 +965,11 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
         let moved = rewrite.move_app_id(&layers);
         if case.join("refused.txt").is_file() {
             let e = moved.expect_err(&name);
-            assert_eq!(e, read(&case.join("refused.txt")).trim_end(), "{name}");
+            assert_eq!(
+                e,
+                as_1_x(&read(&case.join("refused.txt"))).trim_end(),
+                "{name}"
+            );
             assert!(rewrite.files().is_empty(), "{name}: nothing changes");
             continue;
         }
@@ -969,7 +989,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
                 said.push(format!("{layer}: {why}"));
             }
         }
-        let want: Vec<String> = read(&case.join("said.txt"))
+        let want: Vec<String> = as_1_x(&read(&case.join("said.txt")))
             .lines()
             .map(str::to_owned)
             .collect();
@@ -977,7 +997,7 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
         rewrite.write().unwrap();
         let after = read(&dir.join("industry.toml"));
         let want = if case.join("after.toml").is_file() {
-            read(&case.join("after.toml"))
+            as_1_x(&read(&case.join("after.toml")))
         } else {
             before.clone()
         };
@@ -1005,11 +1025,14 @@ fn the_app_id_moves_into_github_as_1_0_chose_it() {
 #[test]
 fn the_copy_holds_the_moved_app_id() {
     let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/app-id/only-secret");
-    let dir = tree_with(&read(&case.join("industry.toml")));
+    let dir = tree_with(&as_1_x(&read(&case.join("industry.toml"))));
     let copy = testing::TestDir::new("settings-app-id-copy");
     let at = copy.join("tree");
     let mut rewrite = rewritten(&dir, &at).unwrap();
-    let layers = [("industry.env".to_owned(), read(&case.join("industry.env")))];
+    let layers = [(
+        "industry.env".to_owned(),
+        as_1_x(&read(&case.join("industry.env"))),
+    )];
     let (written, _) = rewrite.move_app_id(&layers).unwrap();
     assert_eq!(written, Some(5_452_597));
     rewrite.write().unwrap();
@@ -1028,7 +1051,7 @@ fn the_copy_holds_the_moved_app_id() {
 
 /// What a 1.0.x program's upgrade gets from 2.0's settings check: it runs
 /// no rewrite, so a shared layer whose app ID would still move, or cannot
-/// move, is refused, and settings with `[github] app_id` pass. Only the
+/// move, is refused, and settings with `[adapter] app_id` pass. Only the
 /// shared layer is read, as the check reads it.
 #[test]
 fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite() {
@@ -1042,18 +1065,22 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
         ("both-different", false),
     ] {
         let case = root.join(name);
-        let dir = tree_with(&read(&case.join("industry.toml")));
-        let shared = read(&case.join("industry.env"));
+        let dir = tree_with(&as_1_x(&read(&case.join("industry.toml"))));
+        let shared = as_1_x(&read(&case.join("industry.env")));
         let rewrite = settings::rewrite(&dir).unwrap();
         let said = rewrite.unmoved_app_id(&shared);
         assert!(rewrite.files().is_empty(), "{name}: nothing changes");
         match (refused, said) {
             (false, None) => {}
             (true, Some(e)) if case.join("refused.txt").is_file() => {
-                assert_eq!(e, read(&case.join("refused.txt")).trim_end(), "{name}");
+                assert_eq!(
+                    e,
+                    as_1_x(&read(&case.join("refused.txt"))).trim_end(),
+                    "{name}"
+                );
             }
             (true, Some(e)) => {
-                let change = read(&case.join("said.txt"))
+                let change = as_1_x(&read(&case.join("said.txt")))
                     .lines()
                     .next()
                     .unwrap()
@@ -1071,8 +1098,8 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
     }
     // 2.0's own upgrade gives the check its copy with the ID moved: it passes.
     let case = root.join("only-secret");
-    let dir = tree_with(&read(&case.join("industry.toml")));
-    let shared = read(&case.join("industry.env"));
+    let dir = tree_with(&as_1_x(&read(&case.join("industry.toml"))));
+    let shared = as_1_x(&read(&case.join("industry.env")));
     let copy = testing::TestDir::new("settings-app-id-moved");
     let at = copy.join("tree");
     let mut rewrite = rewritten(&dir, &at).unwrap();
@@ -1100,7 +1127,10 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
     );
     let e = later.unmoved_app_id(&shared).unwrap();
     assert!(
-        e.starts_with("industry.toml: [github] app_id = 5452597 added"),
+        // The rewrite is history: its map-skipped strings name the era it
+        // migrates from, so the move's own line says the old table's name:
+        // the carry table's reverse map of the new one.
+        e.starts_with(&as_1_x("industry.toml: [adapter] app_id = 5452597 added")),
         "{e}"
     );
 }

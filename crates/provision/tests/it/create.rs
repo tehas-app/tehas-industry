@@ -40,7 +40,7 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
 /// industry writes itself.
 const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
 
-/// `[github].app_id` of the settings these tests use.
+/// `[adapter].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
@@ -3282,7 +3282,7 @@ fn an_industry_without_github_creates_nothing() {
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
-/// The app's ID is `[github] app_id` alone: 1.0's secret, which `industry
+/// The app's ID is `[adapter] app_id` alone: 1.0's secret, which `industry
 /// upgrade` moves into the setting, is not read.
 #[test]
 fn without_github_the_old_app_id_secret_creates_nothing() {
