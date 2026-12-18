@@ -1393,11 +1393,16 @@ fn a_missing_secret_is_78_before_any_step() {
         let got = run(&f, &w);
         match got {
             Err(Stop::Settings(e)) => {
-                // The app's key is asked for under the industry's name.
-                let named = missing
-                    .replace("WORKSHOP_APP", "GITHUB_APP")
-                    .replace("WORKSHOP_CLIENT", "GITHUB_CLIENT");
-                assert!(e.contains(&named), "{e}")
+                // A host with neither spelling of an owner-held pair is a
+                // fresh one: the refusal names the new spelling alone, the
+                // one 2.3 keeps reading. The rest name their own variable.
+                let named = match missing {
+                    "INDUSTRY_GITHUB_APP_KEY" => settings::ADAPTER_APP_KEY,
+                    "INDUSTRY_GITHUB_CLIENT_ID" => settings::ADAPTER_CLIENT_ID,
+                    "INDUSTRY_GITHUB_CLIENT_SECRET" => settings::ADAPTER_CLIENT_SECRET,
+                    other => other,
+                };
+                assert!(e.contains(named), "{e}")
             }
             other => panic!("{missing}: {other:?}"),
         }

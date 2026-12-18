@@ -7667,7 +7667,7 @@ fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
     rm(new);
     rm(old);
     let e = settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap_err();
-    assert!(e.contains(old), "neither file: the old name is said: {e}");
+    assert!(e.contains(new), "neither file: the new name is said: {e}");
     put(old, "old\n");
     assert_eq!(
         settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
