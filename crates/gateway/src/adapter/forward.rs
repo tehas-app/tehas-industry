@@ -367,6 +367,12 @@ impl Supplier {
         }
         !addr::refused(addr.ip())
     }
+
+    /// The cap of a request body: the same figure the shared reader of
+    /// [`read_request_body`] counts every forwarded body against.
+    pub(crate) fn request_max(&self) -> usize {
+        self.request_max
+    }
 }
 
 /// The roots a supplier's certificate must chain to.
@@ -903,6 +909,13 @@ fn encoding(headers: &HeaderMap) -> Option<Encoding> {
         },
         (Some(_), Some(_)) => None,
     }
+}
+
+/// Whether the body's `Content-Encoding` is none or `identity` alone:
+/// what the board of the persisted document takes, refusing a body that
+/// would have to be inflated to be judged.
+pub(crate) fn identity_body(headers: &HeaderMap) -> bool {
+    matches!(encoding(headers), Some(Encoding::Identity))
 }
 
 /// Whether the body's `Transfer-Encoding` is none, or `chunked` alone, in

@@ -3,6 +3,7 @@
   "signers": [
     {
       "issuer": "https://token.actions.githubusercontent.com",
+      "address": "https://github.com/",
       "repository": {
         "name": "tehas-app/tehas-plugins",
         "id": "1468331042"

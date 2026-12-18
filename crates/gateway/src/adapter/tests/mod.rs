@@ -64,6 +64,9 @@ fn idle() -> Reach {
         minter: Arc::new(Minter::new(Arc::clone(&holder), api_host())),
         signin: Arc::new(Exchanger::new(holder, GITHUB_WEB, api_host())),
         table: None,
+        key_missing: None,
+        entry_origins: None,
+        operations: None,
     }
 }
 
@@ -119,7 +122,10 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         rows: Some(dir.path().join("rows.json")),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -478,7 +484,10 @@ async fn early_data_is_never_taken() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -528,7 +537,10 @@ fn ready_names_the_setting_that_cannot_be_read() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -1075,7 +1087,10 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1455,7 +1470,10 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         rows: None,
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -2853,6 +2871,194 @@ fn a_half_named_listener_is_refused_naming_the_missing_key() {
     assert!(e.contains("without adapter_listen"), "{e}");
 }
 
+// The App's secrets under both spellings: the reader takes the new name
+// first and the old one with its carry notice, the pair answers both the
+// App and the sign-in client, and a start with no key under either name
+// stands, says the key it misses, and refuses every token ask with it.
+
+/// The `[gateway]` of the App-secrets laws: the listener stands with the
+/// pool's settings, and the repository's `[adapter]` names the App.
+const GATEWAY_LINES: &str = "[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n";
+
+/// The base64 of the one test App key, as industry's secrets hold it.
+fn key_b64() -> String {
+    let pem = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testing/fixtures/test-app-key.pem"),
+    )
+    .unwrap();
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pem)
+}
+
+/// The settings of the App-secrets laws, with `[adapter]` naming the App.
+fn app_secret_settings() -> settings::Settings {
+    let (repo, _keep) = settings_repo(GATEWAY_LINES);
+    settings::load(&repo).unwrap_or_else(|p| panic!("the settings pass: {:?}", p.0))
+}
+
+/// The App-secret reader of the App-secrets laws: the value of `holds`
+/// under the name it is asked, with every name it was asked recorded, in
+/// the order it was asked.
+fn asked_secret<'a>(
+    holds: &'a [(&'static str, &'a str)],
+    asked: &'a std::cell::RefCell<Vec<String>>,
+) -> impl Fn(&str) -> Option<String> + 'a {
+    move |name| {
+        asked.borrow_mut().push(name.to_owned());
+        holds
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_string())
+    }
+}
+
+/// The six names a full pair of reads walks, each new spelling before its
+/// old one.
+const BOTH_NAMES: [&str; 6] = [
+    settings::ADAPTER_APP_KEY,
+    settings::GITHUB_APP_KEY,
+    settings::ADAPTER_CLIENT_ID,
+    settings::GITHUB_CLIENT_ID,
+    settings::ADAPTER_CLIENT_SECRET,
+    settings::GITHUB_CLIENT_SECRET,
+];
+
+/// A host whose setup wrote only the new spellings starts: the App and
+/// the sign-in client carry those values, and the reader was asked the
+/// new spelling before the old one of each name.
+#[test]
+fn the_gateway_starts_with_the_app_secrets_under_the_new_names_alone() {
+    let s = app_secret_settings();
+    let key = key_b64();
+    let holds = [
+        (settings::ADAPTER_APP_KEY, key.as_str()),
+        (settings::ADAPTER_CLIENT_ID, "Iv1.new"),
+        (settings::ADAPTER_CLIENT_SECRET, "new-secret"),
+    ];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::of(&s, asked_secret(&holds, &asked)).unwrap();
+    let app = setup.app.expect("the App stands under the new names alone");
+    assert_eq!(app.id, 1, "the settings' [adapter] app_id");
+    assert!(app.pem.contains("BEGIN RSA"), "the App carries the key");
+    let client = setup.client.expect("the sign-in client too");
+    assert_eq!(client.id(), "Iv1.new");
+    assert_eq!(
+        *asked.borrow(),
+        BOTH_NAMES,
+        "the new spelling of each name first"
+    );
+}
+
+/// A host whose setup wrote only the old spellings starts as well: the
+/// same values answer, and the reader was consulted for the new spelling
+/// before the old one of each name.
+#[test]
+fn the_gateway_starts_with_the_app_secrets_under_the_old_names_alone() {
+    let s = app_secret_settings();
+    let key = key_b64();
+    let holds = [
+        (settings::GITHUB_APP_KEY, key.as_str()),
+        (settings::GITHUB_CLIENT_ID, "Iv1.old"),
+        (settings::GITHUB_CLIENT_SECRET, "old-secret"),
+    ];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::of(&s, asked_secret(&holds, &asked)).unwrap();
+    let app = setup.app.expect("the App stands under the old names alone");
+    assert_eq!(app.id, 1);
+    assert!(
+        app.pem.contains("BEGIN RSA"),
+        "the App carries the old name's key"
+    );
+    let client = setup.client.expect("the sign-in client too");
+    assert_eq!(client.id(), "Iv1.old");
+    assert_eq!(
+        *asked.borrow(),
+        BOTH_NAMES,
+        "each name was asked new before old"
+    );
+}
+
+/// Both spellings of all three, with different values: the new value wins
+/// for the App and for the client, and the old spelling was read as well.
+#[test]
+fn both_spellings_answer_with_the_new_values_and_still_read_the_old() {
+    let s = app_secret_settings();
+    let key = key_b64();
+    let holds = [
+        (settings::ADAPTER_APP_KEY, key.as_str()),
+        (settings::GITHUB_APP_KEY, "not-the-apps-key"),
+        (settings::ADAPTER_CLIENT_ID, "Iv1.new"),
+        (settings::GITHUB_CLIENT_ID, "Iv1.old"),
+        (settings::ADAPTER_CLIENT_SECRET, "new-secret"),
+        (settings::GITHUB_CLIENT_SECRET, "old-secret"),
+    ];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::of(&s, asked_secret(&holds, &asked)).unwrap();
+    assert!(setup.app.is_some(), "the new key won: the old is no key");
+    let client = setup.client.expect("the client under the new names");
+    assert_eq!(client.id(), "Iv1.new", "the new client id won");
+    assert_eq!(*asked.borrow(), BOTH_NAMES, "the old spelling was read too");
+}
+
+/// A host with `[adapter]` and no key under either spelling is not
+/// refused: the gateway serves the models too, so the start stands and
+/// says one line naming the missing key and what stands still without it.
+#[test]
+fn a_keyless_start_stands_and_says_the_missing_key() {
+    let s = app_secret_settings();
+    let setup = Setup::of(&s, |_| None).unwrap();
+    assert!(setup.app.is_none(), "there is no App to mint as");
+    let line = setup
+        .key_missing
+        .expect("the start carries the missing key's line");
+    assert!(line.why.contains(settings::ADAPTER_APP_KEY), "{}", line.why);
+    assert!(
+        line.why.contains("mint"),
+        "what stands still without the key: {}",
+        line.why
+    );
+}
+
+/// The ask of a token on such a keyless start is refused, and the
+/// refusal's words carry the same cause naming the missing key: never a
+/// silent none.
+#[tokio::test]
+async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
+    let s = app_secret_settings();
+    let setup = Setup::of(&s, |_| None).unwrap();
+    let holder = Arc::new(Holder::new(None, None));
+    let reach = Reach {
+        supplier: Arc::new(Supplier::new().unwrap()),
+        minter: Arc::new(Minter::new(Arc::clone(&holder), api_host())),
+        signin: Arc::new(Exchanger::new(holder, GITHUB_WEB, api_host())),
+        table: None,
+        key_missing: setup.key_missing,
+        entry_origins: None,
+        operations: None,
+    };
+    let core = Request::builder()
+        .method("POST")
+        .uri("/v1/mint/cycle")
+        .header("tehas-request-id", "r-k")
+        .header("tehas-deadline", "2999-01-01T00:00:00Z")
+        .header(
+            "tehas-permissions",
+            "contents:write pull_requests:write issues:read",
+        )
+        .body(())
+        .unwrap();
+    let now: DateTime<Utc> = "2026-12-18T12:00:00Z".parse().unwrap();
+    let (resp, line) = answer(&acme(), &reach, &core, false, now).done().unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.headers()[UPSTREAM_ERROR], "missing-key");
+    let body = BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+    let words = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        words.contains(settings::ADAPTER_APP_KEY),
+        "the refusal names the cause: {words}"
+    );
+    assert_eq!((line.class, line.status), (Some("mint"), 503));
+}
+
 /// The listener's own setup of the rows laws: a factory from `bind` and
 /// a rows file at the folder, so the laws can write the file again.
 async fn start_rows_at(bind: &[(&str, &str)], rows: &[(&str, &str, &str)]) -> Running {
@@ -3151,7 +3357,10 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         rows: Some(file),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -3184,7 +3393,10 @@ fn a_pin_in_two_places_is_refused_at_start() {
         rows: Some(rows),
         app: None,
         client: None,
+        key_missing: None,
         table: None,
+        entry_origins: None,
+        operations: None,
     };
     // The row claims the pin the settings gave to acme-web.
     let mut pins = Pins::new();
@@ -3389,4 +3601,5 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 
 /// The credential laws of both versions: the mint table, the reach
 /// fence and the two answers.
+mod board_laws;
 mod mint_laws;

@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.2.0-alpha.9"
+version = "2.2.0-alpha.10"
 dependencies = [
  "chrono",
  "serde",
@@ -826,6 +826,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "net",
+ "port-site",
  "redact",
  "ring",
  "rustls",
@@ -1061,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.2.0-alpha.9"
+version = "2.2.0-alpha.10"
 dependencies = [
  "base64",
  "chrono",

@@ -115,7 +115,11 @@ fn main() {
     for name in WIT {
         writeln!(out, "cargo:rerun-if-changed=host-wit/{name}").expect("cargo reads");
     }
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Asked when the recipe runs, not when it is compiled: checkouts that
+    // share one build cache share the compiled recipe too, and it would
+    // write into the tree of the checkout that compiled it.
+    let here = std::env::var("CARGO_MANIFEST_DIR").expect("cargo gives the package's folder");
+    let here = std::path::Path::new(&here);
     let src = here.join("../../api/adapter");
     let dst = here.join("host-wit");
     std::fs::create_dir_all(&dst).expect("host-wit is makeable");

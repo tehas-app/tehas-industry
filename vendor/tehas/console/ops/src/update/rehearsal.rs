@@ -1,9 +1,10 @@
-//! The 2.0 to 2.1 update path driven host free over the recorded GitHub
-//! replay: what is taken and in which order, what carries over, and what is
-//! refused by name. The corpus records the read of the releases of
-//! tehas-app/tehas-rec-releases; the laws ask the update the same read the
-//! corpus recorded and stand the releases themselves with the ports' fake,
-//! as the release module's own laws do. No network, no adapter host.
+//! The 2.0 to 2.1 update path driven host free: what is taken and in
+//! which order, what carries over, and what is refused by name. The
+//! releases of tehas-app/tehas-rec-releases come from the ports' fake, as
+//! the release module's own laws serve them; the laws ask the update
+//! through the code host port and ask the recorder what that port was
+//! asked, its handle and arguments, naming no request of the site. No
+//! network, no adapter host.
 
 use super::testing::{dir, Dir};
 use super::{output, release, steps, Host, Plan, Undo};
@@ -19,17 +20,9 @@ use tehas_core::{release as built_in, sum};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, Caller, CodeHost, Got, Scope, Site};
 
-/// The instance the replay corpus recorded the releases read for, as the
-/// instance's TEHAS_RELEASE_REPO names it.
+/// The instance whose releases the update reads, as the instance's
+/// TEHAS_RELEASE_REPO names it.
 const RECORDED_REPO: &str = "tehas-app/tehas-rec-releases";
-
-/// The head of the REST route the corpus recorded, read as parts: the route
-/// itself belongs to the module that owns GitHub.
-const REST: &str = "/repos/";
-
-/// The recorded exchanges, beside the corpus in the adapter's fixtures.
-const EXCHANGES: &str =
-    include_str!("../../../adapter/tests/fixtures/github-replay/exchanges.json");
 
 /// Where the laws keep their stubs: the build's scratch of the package, beside
 /// the test binaries and off the tests' TMPDIR, which the gate holds empty.
@@ -174,29 +167,10 @@ fn current_names(d: &Dir) -> PathBuf {
     fs::read_link(d.0.join("current")).unwrap()
 }
 
-/// One exchange of the corpus, as it reads.
-type Exchange = serde_json::Value;
-
-/// The exchanges the corpus recorded for the releases read of the recorded
-/// instance.
-fn recorded_releases() -> Vec<Exchange> {
-    let root: Exchange = serde_json::from_str(EXCHANGES).expect("the replay corpus reads");
-    root["exchanges"]
-        .as_array()
-        .expect("the corpus holds its exchanges")
-        .iter()
-        .filter(|e| {
-            e["operation"] == "code_host.releases"
-                && e["instance"]["owner"] == "tehas-app"
-                && e["instance"]["repo"] == "tehas-rec-releases"
-        })
-        .cloned()
-        .collect()
-}
-
-/// A 2.1 update asked from a 2.0 install: the read it makes is the one the
-/// replay recorded for the instance, the switch and the plan say 2.1 from
-/// 2.0, and the steps the run owes run in the order the path defines them.
+/// A 2.1 update asked from a 2.0 install: the ask it makes of the code
+/// host port is the releases read of the instance's own repository, the
+/// switch and the plan say 2.1 from 2.0, and the steps the run owes run
+/// in the order the path defines them.
 #[test]
 fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order_the_path_defines()
 {
@@ -209,9 +183,12 @@ fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order
     let mut plan = Plan::default();
     assert_eq!(release::go(&site, &host, None, &mut plan), 0);
 
-    // The first ask is the read the corpus recorded, and the only handle it
-    // needs: the factory's own at read scope, on the instance's project,
-    // inside the update's own bound for one call out.
+    // The first ask is the releases read, and the only handle it needs:
+    // the factory's own at read scope, on the instance's project, inside
+    // the update's own bound for one call out. What the code host port
+    // was asked, handle and arguments both, is all this law asks the
+    // recorder: the releases themselves are the fake's, as the release
+    // module's own laws serve them.
     let asked = asks.lock().unwrap().clone();
     assert!(!asked.is_empty());
     assert_eq!(asked[0].0, Actor::Ours(Scope::Read));
@@ -220,44 +197,6 @@ fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order
     assert!(
         asked.iter().all(|(by, ..)| *by == Actor::Ours(Scope::Read)),
         "the anonymous handle is made only when the factory's refuses the read"
-    );
-
-    // The same read the corpus recorded for this instance: the releases of
-    // the repository, GET, paged at a hundred to the first page, with the
-    // anonymous entry beside it for a host with no credential.
-    let recorded = recorded_releases();
-    let body = recorded
-        .iter()
-        .find(|e| e["form"] == "body")
-        .expect("the corpus recorded the signed-in releases read");
-    assert_eq!(body["outbound"]["origin"], "api");
-    assert_eq!(body["outbound"]["method"], "GET");
-    assert_eq!(
-        body["outbound"]["path"],
-        format!("{REST}{{owner}}/{{repo}}/releases")
-    );
-    assert_eq!(
-        body["sent"]["path"],
-        format!("{REST}{RECORDED_REPO}/releases")
-    );
-    assert_eq!(body["sent"]["query"], "per_page=100&page=1");
-    assert_eq!(
-        body["query"].as_array().unwrap().len(),
-        2,
-        "the page and the size are both recorded"
-    );
-    assert!(recorded.iter().any(|e| e["form"] == "http"
-        && e["sent"]["path"].as_str() == Some(format!("{REST}{RECORDED_REPO}/releases").as_str())
-        && e["recording"]
-            .as_str()
-            .is_some_and(|r| r.starts_with("anonymous/"))),);
-    assert_eq!(
-        asked[0].1,
-        format!(
-            "{}/{}",
-            body["instance"]["owner"].as_str().unwrap(),
-            body["instance"]["repo"].as_str().unwrap()
-        )
     );
 
     // The host is switched, and the plan says what the next step runs and
