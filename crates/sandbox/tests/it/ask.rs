@@ -6,9 +6,8 @@
 use sandbox::{Answer, Entry, Why, ask, enter};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
-    Account, AccountId, AccountKind, Actor, Caller, Got, Identity, Login, Outcome, ProjectName,
-    Realm, Refusal, Report, Reports, Scope, Secret, SignInCode, SignInState, Site, Standing, Token,
-    WebLink,
+    Account, AccountId, AccountKind, Actor, Caller, Got, Identity, Login, Outcome, Realm, Refusal,
+    Report, Reports, Scope, Site, Standing,
 };
 
 const CALLER: Caller = Caller::new("sandbox.enter");
@@ -52,18 +51,6 @@ impl Identity for Changed {
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.inner.assignable(who)
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        self.inner.token(scope)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.inner.token_over(scope, projects)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.inner.signed_in(code)
     }
 }
 

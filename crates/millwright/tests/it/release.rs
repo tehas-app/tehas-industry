@@ -18,7 +18,7 @@ use millwright::{Io, Memory, TagFacts, TagState, Tracker, release_run, tag_readi
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Act, Actor, At, BlueprintWrites, Blueprints, Board, Caller, ChangeState, CloseReason, CodeHost,
-    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Scope, Site, State, TicketKey,
+    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Site, State, TicketKey,
     TicketWrites, Tickets,
 };
 use testing::fake_http::{Answer, Fake, Seen};
