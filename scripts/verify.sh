@@ -108,7 +108,7 @@ step() { # name command...
 # a test it names, the step is green with a note; anything else, and every
 # run of a tree without the file, fails as before.
 test_step() { # name [filterset]
-  local out rc=0 reds bad
+  local out rc=0 reds bad=
   runs "$1" || return 0
   out=$(tests "${2:-}" 2>&1) || rc=$?
   # A run cut short by a signal leaves tests unrun: nothing is tolerated
@@ -132,6 +132,10 @@ test_step() { # name [filterset]
     fi
   fi
   report "$1" "$rc" "$out"
+  # The step prints the first failures alone, so the ones the list does not
+  # name are told apart here: they are what stops the run.
+  [ -z "$bad" ] ||
+    echo "note  not on the red list, $(printf '%s\n' "$bad" | wc -l | tr -d ' '): $(printf '%s\n' "$bad" | head -n 40 | paste -sd ',' - | sed 's/,/, /g')"
 }
 
 # The tests: nextest where it is installed, over the filterset in $1 when
