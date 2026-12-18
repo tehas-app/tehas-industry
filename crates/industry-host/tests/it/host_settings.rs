@@ -496,7 +496,8 @@ fn a_fresh_host_is_asked_for_the_new_names_alone() {
          INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
     );
     let mut p = Script::default();
-    p.hidden.extend(["k-1".to_owned(), "id-1".to_owned(), "secret-1".to_owned()]);
+    p.hidden
+        .extend(["k-1".to_owned(), "id-1".to_owned(), "secret-1".to_owned()]);
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
     assert!(needs.secrets.is_empty(), "{:?}", needs.secrets);
     assert_eq!(
