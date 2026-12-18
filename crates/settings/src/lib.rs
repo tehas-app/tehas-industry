@@ -1486,8 +1486,12 @@ pub struct Gateway {
     /// checks of a model in it add nothing.
     pub catalog: Option<Models>,
     /// `adapter_listen`: where the adapter listener takes the factories'
-    /// mutual TLS (issue #1773, building). None: no adapter listener. Set,
-    /// [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`] are too.
+    /// mutual TLS (issue #1773, building). Every industry has the listener:
+    /// None does not take it away, it stands on the gateway's own listen
+    /// address at port 8481 with the name and the certificate industry
+    /// makes. Set, [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`]
+    /// are too, which the load checks; a name without an address is refused
+    /// as well.
     pub adapter_listen: Option<std::net::SocketAddr>,
     /// `adapter_cert`: the adapter listener's certificate chain, PEM, as
     /// this reader reads it: the named absolute path, or the named path
@@ -1502,8 +1506,9 @@ pub struct Gateway {
     pub adapter_cert_key: Option<PathBuf>,
     /// `adapter_name`: the host name factories reach the adapter listener
     /// by, which [`Gateway::adapter_cert`] names; a factory refuses an
-    /// address. Optional: without it no factory is given the listener
-    /// ([`view::adapter_upstream`]).
+    /// address. Optional: the listener still stands, answering the name
+    /// industry's own certificate is made for; without it no factory is
+    /// given the listener ([`view::adapter_upstream`]).
     pub adapter_name: Option<String>,
     /// `adapter_cert_next`: the path of the certificate the listener moves
     /// to at its next rotation, PEM, of another key, named absolutely or

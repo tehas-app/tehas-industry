@@ -16,6 +16,7 @@ use crate::adapter::app::{App, installation_path};
 use serde_json::json;
 
 use super::*;
+use settings::view::LISTENER_NAME;
 
 /// The API host of the laws: one of the test certificate's names, and
 /// listed with the credential, so `adapter` reaches it.
@@ -322,6 +323,7 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
             ("files.supplier.test".to_owned(), false),
         ]),
         own_app,
+        row: false,
     }
 }
 
@@ -370,7 +372,10 @@ async fn start_reaching(
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins,
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
@@ -382,12 +387,16 @@ async fn start_reaching(
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     ready.table = table;
     let records = ready.records.clone();
+    let live = Arc::clone(&ready.live);
+    let folder = dir.path().to_path_buf();
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let local = listener.local_addr().unwrap();
     tokio::spawn(serve(ready, listener));
     Running {
         addr: local,
         records,
+        live,
+        dir: folder,
         _dir: dir,
     }
 }
@@ -1011,7 +1020,10 @@ async fn an_unknown_pin_mints_nothing() {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
         key: fixture("server.key"),
+        name: LISTENER_NAME.to_owned(),
         pins,
+        by_factory: BTreeMap::new(),
+        rows: None,
         app: None,
         client: None,
         table: None,
