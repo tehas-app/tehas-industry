@@ -2499,7 +2499,7 @@ pub(super) async fn start_shipped_with(
     ready.minter = Arc::new(Minter::new(Arc::clone(&holder), &api));
     ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, &api));
     if let Some(operations) = operations {
-        ready.operations = operations;
+        ready.operations = Some(operations);
     }
     let records = ready.records.clone();
     let live = Arc::clone(&ready.live);
