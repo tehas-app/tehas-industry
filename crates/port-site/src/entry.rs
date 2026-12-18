@@ -26,6 +26,8 @@ const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
 const LABEL_MAX: usize = 24;
 /// Longest docs address, as the entry schema holds it.
 const DOCS_MAX: usize = 256;
+/// Longest operation name, as the entry schema holds it.
+const OPERATION_NAME_MAX: usize = 64;
 
 /// The adapter of the release, as the entry states it: what the seam,
 /// the pages and the wizard need of the plugin, and nothing the plugin
@@ -42,6 +44,10 @@ pub struct Adapter {
     pub origins: Vec<Origin>,
     /// What the adapter may ask of its origin, fenced by the ports.
     pub reach: Reach,
+    /// The released queries of the plugin, by name: the sha256 of each
+    /// one's text, 64 lower case hex digits. The persisted document of
+    /// the reach is served from these names alone.
+    pub operations: BTreeMap<String, String>,
 }
 
 /// One origin of the entry: an id the rows name it by, a host, and
@@ -68,10 +74,10 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 /// vendored world's WIT, whose package line is the world a candidate's
 /// policy must equal whole. A list that is not the one it writes, a world
 /// that names no adapter package, a pin without its component line, a
-/// candidate whose bytes are not the pin's, two candidates or none, and
-/// an entry without its label, origins or reach are each refused with a
-/// reason that names the plugin. `docs` is the one field an entry may
-/// leave out.
+/// candidate whose bytes are not the pin's, two candidates or none, two
+/// origins under one id or on one host, and an entry without its label,
+/// origins, reach or operations are each refused with a reason that
+/// names the plugin. `docs` is the one field an entry may leave out.
 pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let read: DefaultList = serde_json::from_str(list)
         .map_err(|why| format!("the vetted list does not read: {why}"))?;
@@ -101,6 +107,18 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
             ));
         }
     };
+    if entry.tests != "passed" {
+        return Err(format!(
+            "{name}: its tests are not passed: the entry says {:?}",
+            entry.tests
+        ));
+    }
+    if entry.state != "vetted" {
+        return Err(format!(
+            "{name}: its state is not vetted: the entry says {:?}",
+            entry.state
+        ));
+    }
     let given = entry
         .wasm
         .get(COMPONENT_IN_PACKAGE)
@@ -130,6 +148,8 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         return Err(format!("{name}: the entry holds no origins"));
     }
     let mut origins = Vec::with_capacity(entry.origins.len());
+    let mut ids: Vec<&str> = Vec::with_capacity(entry.origins.len());
+    let mut hosts: Vec<String> = Vec::with_capacity(entry.origins.len());
     for origin in &entry.origins {
         let host_ok = !origin.host.is_empty() && !origin.host.chars().any(|b| "/:@?# ".contains(b));
         let id_ok = !origin.id.is_empty()
@@ -145,6 +165,22 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         if !host_ok || !id_ok {
             return Err(format!("{name}: its origin {} is no origin", origin.id));
         }
+        // The rows name an origin by its id and the requests carry the
+        // host: one id for two hosts or two ids for one host and the
+        // two matchings stop being facts. A host is one host whatever
+        // its case, as the wire spells it.
+        if ids.contains(&origin.id.as_str()) {
+            return Err(format!("{name}: two origins carry the id {}", origin.id));
+        }
+        ids.push(origin.id.as_str());
+        let host = origin.host.to_lowercase();
+        if hosts.contains(&host) {
+            return Err(format!(
+                "{name}: two origins carry the host {}",
+                origin.host
+            ));
+        }
+        hosts.push(host);
         origins.push(Origin {
             id: origin.id.clone(),
             host: origin.host.clone(),
@@ -158,12 +194,27 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     reach
         .check()
         .map_err(|why| format!("{name}: the entry's reach is refused: {why}"))?;
+    // The released queries the persisted document is served from: an
+    // entry that names none fences that address with nothing, and an
+    // operation whose hash is no hash stands for no text.
+    if entry.operations.is_empty() {
+        return Err(format!("{name}: the entry holds no operations"));
+    }
+    for (operation, hash) in &entry.operations {
+        if operation.is_empty() || operation.chars().count() > OPERATION_NAME_MAX {
+            return Err(format!(
+                "{name}: its operation name is empty or longer than {OPERATION_NAME_MAX}"
+            ));
+        }
+        is_hash(hash, "its operation hash").map_err(|why| format!("{name}: {why}"))?;
+    }
     Ok(Adapter {
         name: name.to_owned(),
         label: entry.label.clone(),
         docs,
         origins,
         reach,
+        operations: entry.operations.clone(),
     })
 }
 
@@ -215,10 +266,10 @@ fn pin_component(pin: &str) -> Result<String, String> {
                 if parts.next().is_none() {
                     return Err("the pin's release line names no tarball".to_owned());
                 }
-                is_hash(value, "its release")?;
+                is_hash(value, "the pin's release")?;
             }
             "file" => {
-                is_hash(value, "a file")?;
+                is_hash(value, "the pin's file")?;
                 let Some(path) = parts.next() else {
                     return Err(format!("the pin's file line names no path: {line}"));
                 };
@@ -235,7 +286,8 @@ fn pin_component(pin: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
 }
 
-/// `hash` as a pin writes one: 64 lower case hex digits.
+/// `hash` as the entry or its pin writes one: 64 lower case hex digits,
+/// the sha256 of the bytes the line stands for. `what` names the line.
 fn is_hash(hash: &str, what: &str) -> Result<(), String> {
     if hash.len() == 64
         && hash
@@ -244,7 +296,7 @@ fn is_hash(hash: &str, what: &str) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err(format!("the pin's {what} is not 64 lower case hex digits"))
+        Err(format!("{what} is not 64 lower case hex digits"))
     }
 }
 
@@ -264,11 +316,18 @@ struct ListedEntry {
 #[serde(default)]
 struct VettedEntry {
     policy: String,
+    /// What the release's own tests said of this entry when it was
+    /// listed. Only a passed entry is read, as the factory's parser holds.
+    tests: String,
+    /// The state the release gave this entry. Only a vetted one is read,
+    /// as the factory's parser holds.
+    state: String,
     wasm: BTreeMap<String, WasmFile>,
     origins: Vec<EntryOrigin>,
     label: String,
     docs: String,
     reach: Option<Reach>,
+    operations: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -285,7 +344,7 @@ struct EntryOrigin {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultList, SHIPPED_LIST, adapter};
+    use super::{DefaultList, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter};
 
     /// The world a fixture list speaks, as its vendored WIT would.
     const WORLD: &str = "package tehas:adapter@3.0.0;\n";
@@ -296,10 +355,10 @@ mod tests {
     const PLUGIN_1: &str = "tehas:plugin@1.0.0";
     /// The component hash a fixture pin and its adapter entry share.
     const HASH: &str = "1504fe3fd08ddf1d9428207047eb53c0ea17ebad7e0e9807c8afc0a883b4ce74";
-    /// A reach that keeps its own laws: one root, one named repository.
+    /// A reach that keeps its own laws: one root of made up depot words.
     const REACH: &str = concat!(
         r#"{"roots":[{"origin":"api","#,
-        r#""path":"/repos/{owner}/{repo}","#,
+        r#""path":"/v9/yards/{owner}/sheds/{repo}","#,
         r#""barred":["repos","networks"]}]}"#,
     );
 
@@ -343,10 +402,22 @@ mod tests {
     /// An entry of `policy` with `hash` as its component and `fields`
     /// added whole: laws add or drop the label, docs and reach here.
     fn entry(plugin: &str, policy: &str, hash: &str, fields: &str) -> String {
+        entry_with(
+            plugin,
+            policy,
+            hash,
+            r#"[{"id":"api","host":"api.test","credential":true}]"#,
+            fields,
+        )
+    }
+
+    /// As [`entry`], with the origins written whole by the law: a law
+    /// puts two of them under one id or on one host here.
+    fn entry_with(plugin: &str, policy: &str, hash: &str, origins: &str, fields: &str) -> String {
         format!(r#"{{"plugin":"{plugin}","list_serial":1,"entry":{{"#,)
             + &format!(r#""policy":"{policy}","#,)
             + &format!(r#""wasm":{{"dist/wasm/adapter.wasm":{{"sha256":"{hash}"}}}},"#,)
-            + r#""origins":[{"id":"api","host":"api.test","credential":true}]"#
+            + &format!(r#""origins":{origins}"#)
             + &if fields.is_empty() {
                 String::new()
             } else {
@@ -357,8 +428,16 @@ mod tests {
 
     /// The fields a complete adapter entry holds.
     fn full() -> String {
+        vetted("passed", "vetted")
+    }
+
+    /// The complete fields with the vetting pair written by hand: a law
+    /// stands one of them down by name with these words.
+    fn vetted(tests: &str, state: &str) -> String {
         r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{REACH}"#)
+            + &format!(
+                r#""reach":{REACH},"operations":{{"Repository":"{HASH}"}},"tests":"{tests}","state":"{state}""#
+            )
     }
 
     /// One entry, of the world the vendored WIT speaks and of the pin's
@@ -434,7 +513,9 @@ mod tests {
     /// no default.
     #[test]
     fn an_entry_without_its_label_is_held() {
-        let fields = format!(r#""docs":"https://docs.test/adapter","reach":{REACH}"#);
+        let fields = format!(
+            r#""docs":"https://docs.test/adapter","reach":{REACH},"tests":"passed","state":"vetted""#
+        );
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");
@@ -444,7 +525,9 @@ mod tests {
     /// adapter, so the seam holds it too.
     #[test]
     fn an_entry_without_its_reach_is_held() {
-        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter""#.to_owned();
+        let fields =
+            r#""label":"the fixture","docs":"https://docs.test/adapter","tests":"passed","state":"vetted""#
+                .to_owned();
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no reach is held");
         assert!(why.contains("no reach"), "{why}");
@@ -456,7 +539,7 @@ mod tests {
     fn a_reach_that_breaks_its_own_laws_is_held() {
         let broken = r#"{"roots":[]}"#;
         let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{broken}"#);
+            + &format!(r#""reach":{broken},"tests":"passed","state":"vetted""#);
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("a bare reach is held");
         assert!(why.contains("roots"), "{why}");
@@ -479,7 +562,7 @@ mod tests {
     #[test]
     fn a_docs_line_that_is_no_https_address_is_held() {
         let fields = r#""label":"the fixture","docs":"http://docs.test/adapter","#.to_string()
-            + &format!(r#""reach":{REACH}"#);
+            + &format!(r#""reach":{REACH},"tests":"passed","state":"vetted""#);
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("plain http is held");
         assert!(why.contains("no https address"), "{why}");
@@ -492,5 +575,168 @@ mod tests {
         let read: DefaultList = serde_json::from_str(SHIPPED_LIST).expect("the shipped list reads");
         assert_eq!(read.api, 1);
         assert!(!read.entries.is_empty());
+    }
+
+    /// The three texts the product ships, read whole as its listener
+    /// reads them: without this reading no factory of version 2 is
+    /// served at all, so the law stands or falls on the shipped bytes.
+    #[test]
+    fn the_shipped_list_pin_and_world_read_as_the_adapter() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        assert_eq!(read.name, "github", "the plugin the list vets");
+        assert_eq!(read.label, "GitHub", "the label the pages wear");
+        let api = read
+            .origins
+            .iter()
+            .find(|o| o.id == "api")
+            .expect("the api origin the rows name");
+        assert_eq!(api.host, "api.github.com", "the host its rows answer to");
+        assert!(api.credential, "the api origin carries the credential");
+        let names: Vec<&str> = read.origins.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "api",
+                "assets",
+                "codeload",
+                "images",
+                "objects",
+                "user-asset",
+                "web"
+            ],
+            "the seven hosts the shipped entry names"
+        );
+        assert!(read.reach.check().is_ok(), "the shipped reach stands");
+    }
+
+    /// The release's own tests speaking for the entry is not opinion:
+    /// an entry that was not passed is refused by name.
+    #[test]
+    fn an_entry_whose_tests_are_not_passed_is_refused() {
+        let one = list(&[entry(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            &vetted("failing", "vetted"),
+        )]);
+        let why =
+            adapter(&one, &pin(HASH), WORLD).expect_err("an entry of failing tests is refused");
+        assert!(why.contains("not passed"), "{why}");
+    }
+
+    /// A revoked entry is no entry: the state the release gave it binds
+    /// the reader, as the factory's parser holds.
+    #[test]
+    fn an_entry_whose_state_is_not_vetted_is_refused() {
+        let one = list(&[entry(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            &vetted("passed", "revoked"),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("a revoked entry is refused");
+        assert!(why.contains("not vetted"), "{why}");
+    }
+
+    /// Two origins under one id are two hosts for the word a row names
+    /// an origin by: which one that row reaches stops being a fact, and
+    /// the entry is held.
+    #[test]
+    fn two_origins_under_one_id_are_held() {
+        let one = list(&[entry_with(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            r#"[{"id":"api","host":"api.test","credential":true},
+                {"id":"api","host":"api2.test","credential":true}]"#,
+            &full(),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("one id twice is held");
+        assert!(why.contains("two origins carry the id"), "{why}");
+    }
+
+    /// Two origins on one host give the one host two ids: the map from
+    /// the hosts the requests carry to the ids the rows name stops being
+    /// a function, and the entry is held, whatever the case on the wire.
+    #[test]
+    fn two_origins_on_one_host_are_held() {
+        let one = list(&[entry_with(
+            "fixture",
+            ADAPTER_3,
+            HASH,
+            r#"[{"id":"api","host":"api.test","credential":true},
+                {"id":"mirror","host":"API.test","credential":false}]"#,
+            &full(),
+        )]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("one host twice is held");
+        assert!(why.contains("two origins carry the host"), "{why}");
+    }
+
+    /// An entry that names no released query is held: the persisted
+    /// document is served from those names alone, so an entry without
+    /// them fences the address with nothing.
+    #[test]
+    fn an_entry_without_its_operations_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(r#""reach":{REACH},"tests":"passed","state":"vetted""#);
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no operations is held");
+        assert!(why.contains("no operations"), "{why}");
+    }
+
+    /// An operation whose hash is no hash is held: the sha256 of the
+    /// released text is the whole of what its name stands for.
+    #[test]
+    fn an_operation_that_names_no_hash_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(
+                r#""reach":{REACH},"operations":{{"Repository":"nope"}},"tests":"passed","state":"vetted""#
+            );
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no hash is held");
+        assert!(why.contains("not 64 lower case hex digits"), "{why}");
+    }
+
+    /// An operation named by nothing is held: the name is the only handle
+    /// a request brings, and it must be a name.
+    #[test]
+    fn an_operation_of_an_empty_name_is_held() {
+        let fields = r#""label":"the fixture","docs":"https://docs.test/adapter","#.to_string()
+            + &format!(
+                r#""reach":{REACH},"operations":{{"":"{HASH}"}},"tests":"passed","state":"vetted""#
+            );
+        let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+        let why = adapter(&one, &pin(HASH), WORLD).expect_err("no name is held");
+        assert!(why.contains("empty or longer"), "{why}");
+    }
+
+    /// The three queries the released host composes ride the entry by
+    /// name and hash: the listener serves exactly those texts to the
+    /// persisted address, so the entry must name them, byte for byte.
+    #[test]
+    fn the_shipped_entry_names_the_released_queries() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        for (name, hash) in [
+            (
+                "Repository",
+                "ff0ab818e2afe17c9cbeb7365464706c0c7d884e45e35c6d70bb87b4ff8703ca",
+            ),
+            (
+                "SearchCount",
+                "f2a464c7088d7516deb7ac201a0817b8d10b01d6bbb622869a738134857689a1",
+            ),
+            (
+                "Viewer",
+                "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8",
+            ),
+        ] {
+            assert_eq!(
+                read.operations.get(name).map(String::as_str),
+                Some(hash),
+                "the released {name} stands in the entry"
+            );
+        }
     }
 }

@@ -27,9 +27,34 @@ use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent
 /// side by side under `RUST_TEST_THREADS`.
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// The folder of a law: it removes the folder when the value drops, as
+/// `TestDir` of tehas-core does, so a law that stops early takes it too.
+struct Law {
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Law {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Law {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Law {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 /// A socket directory of its own, with the listener bound at the name the
 /// socket table gives.
-fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
+fn listening(_tag: &str, socket: Socket) -> (Law, UnixListener) {
     let dir = std::env::temp_dir().join(format!(
         "cl-{}-{}",
         std::process::id(),
@@ -37,7 +62,7 @@ fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
     ));
     std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
     let listener = UnixListener::bind(dir.join(socket.name())).expect("the laws may bind a socket");
-    (dir, listener)
+    (Law { path: dir }, listener)
 }
 
 /// One host over an accepted connection: it reads frames through the
@@ -875,6 +900,7 @@ fn without_a_listener_the_words_name_the_socket_that_does_not_answer() {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let dir = Law { path: dir };
     let got = Connection::connect(&dir, Socket::PluginGate);
     let Err(down) = got else {
         panic!("no listener is down, never allow");
@@ -1952,9 +1978,9 @@ fn linked_site<R: Send + 'static>(
     tag: &str,
     book: Option<Arc<Turns>>,
     work: impl FnOnce(&AdapterSite) -> R + Send + 'static,
-) -> (PathBuf, Host, std::thread::JoinHandle<R>) {
+) -> (Law, Host, std::thread::JoinHandle<R>) {
     let (dir, listener) = listening(tag, Socket::Dispatch);
-    let site_dir = dir.clone();
+    let site_dir = dir.to_path_buf();
     let site = std::thread::spawn(move || {
         let site = match book {
             Some(book) => {

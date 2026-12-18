@@ -54,7 +54,11 @@
 //! certificate's one repository. Without an App nothing is minted, without
 //! a client no sign-in is made, and without the entry's reach nothing is
 //! forwarded in the `adapter` class: each such route is answered `503` and
-//! `not-served`. The `open` class, what the site says of the App, and the
+//! `not-served`. The one `POST` the class does take is to the persisted
+//! document of the entry alone, and only the body the board ([`board`])
+//! reads and judges lets it through: one released query of the entry,
+//! held to the factory's own project, out byte for byte as it was read
+//! with the factory's minted token. The `open` class, what the site says of the App, and the
 //! fetch route await the entry reader and the credential host, and are
 //! answered `503` and `not-served` too; their grammar is the gate's.
 //!
@@ -88,6 +92,7 @@
 
 mod addr;
 mod app;
+mod board;
 mod first_line;
 mod forward;
 mod gate;
@@ -185,10 +190,18 @@ pub(crate) struct Setup {
     /// What token asks are refused with when `[github]` stands without its key.
     key_missing: Option<Failure>,
     /// The reach the listener fences the forwarded classes by: the entry's,
-    /// which the entry reader brings once the entry lands. None until then,
-    /// in which case no request of the forwarded classes is served; the
-    /// laws fence with a table of their own, set here directly.
+    /// which the entry reader brings when the Setup is made. The product
+    /// never stands without it; the laws fence with a table of their own,
+    /// set here directly.
     table: Option<Arc<ReachTable>>,
+    /// The entry's origins by host: the one place a request's host is
+    /// matched to the origin id the rows name. The reader brings it with
+    /// the table; a host it does not name stands on no row.
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    /// The entry's released queries by name: the sha256 of each text.
+    /// The reader brings them with the table; a listener without them
+    /// serves the persisted document to no one.
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl Setup {
@@ -211,6 +224,31 @@ impl Setup {
         settings: &settings::Settings,
         secret: impl Fn(&str) -> Option<String>,
     ) -> Result<Setup, String> {
+        Setup::reading(
+            settings,
+            secret,
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+    }
+
+    /// A Setup planned from the three texts the entry reader reads: the
+    /// product's [`of`] passes the shipped ones. An entry the reader
+    /// refuses stops the listener with the reader's reason, and the
+    /// listener never plans without the entry's table and origins; the
+    /// laws name texts of their own, and may hand in a table of their own
+    /// beside them.
+    pub(crate) fn reading(
+        settings: &settings::Settings,
+        secret: impl Fn(&str) -> Option<String>,
+        list: &str,
+        pin: &str,
+        world: &str,
+    ) -> Result<Setup, String> {
+        let vetted = port_site::entry::adapter(list, pin, world)
+            .map_err(|why| format!("the adapter listener cannot plan without its entry: {why}"))?;
+        let entry_origins = origin_hosts(&vetted.origins);
         let g = settings.gateway.as_ref();
         let (name, port, address) = listener_of(settings);
         let address: IpAddr = address
@@ -267,7 +305,9 @@ impl Setup {
             app,
             client,
             key_missing,
-            table: None,
+            table: Some(Arc::new(vetted.reach)),
+            entry_origins: Some(Arc::new(entry_origins)),
+            operations: Some(Arc::new(vetted.operations)),
         })
     }
 
@@ -306,6 +346,8 @@ impl Setup {
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             key_missing: self.key_missing,
             table: self.table,
+            entry_origins: self.entry_origins,
+            operations: self.operations,
         })
     }
 }
@@ -384,6 +426,8 @@ pub(crate) struct Ready {
     signin: Arc<Exchanger>,
     pub(crate) key_missing: Option<Failure>,
     table: Option<Arc<ReachTable>>,
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -435,6 +479,8 @@ async fn serve_with(
             signin: Arc::clone(&ready.signin),
             table: ready.table.clone(),
             key_missing: ready.key_missing,
+            entry_origins: ready.entry_origins.clone(),
+            operations: ready.operations.clone(),
         };
         tokio::spawn(
             async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
@@ -451,6 +497,8 @@ struct Reach {
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
     key_missing: Option<Failure>,
+    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// The listener's caps on open connections (#2487): the door, and the two
@@ -679,6 +727,34 @@ where
     body.map_err(Into::into).boxed()
 }
 
+/// The one place a forwarded class of the listener asks the minter for
+/// the token of its request: the exact rows of the adapter and the board
+/// of the persisted document both come here, and nowhere else asks. The
+/// permission list of the one version and the scope word of the other
+/// stand for the same call on the provider's wire.
+async fn ask_token(
+    reach: &Reach,
+    supplier: &Supplier,
+    (factory, repo): (&str, &str),
+    deadline: DateTime<Utc>,
+    asks: Asks,
+) -> Result<HeaderValue, mint::Refused> {
+    match asks {
+        Asks::Permissions(permissions) => {
+            reach
+                .minter
+                .adapter(supplier, (factory, repo), &permissions, deadline)
+                .await
+        }
+        Asks::Scope(scope) => {
+            reach
+                .minter
+                .adapter_scope(supplier, (factory, repo), &scope, deadline)
+                .await
+        }
+    }
+}
+
 /// One request: its room in the record queue first, then its answer, its
 /// own or the supplier's, then its line in that room. A request that finds
 /// no room is refused, not answered with its line lost; a line the writer
@@ -709,30 +785,14 @@ async fn handle(
     let reply = match work {
         Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
         Work::Adapter(mut out, asks) => {
-            let credential = match asks {
-                Asks::Permissions(permissions) => {
-                    reach
-                        .minter
-                        .adapter(
-                            supplier,
-                            (&bound.factory, &bound.repo),
-                            &permissions,
-                            out.deadline,
-                        )
-                        .await
-                }
-                Asks::Scope(scope) => {
-                    reach
-                        .minter
-                        .adapter_scope(
-                            supplier,
-                            (&bound.factory, &bound.repo),
-                            &scope,
-                            out.deadline,
-                        )
-                        .await
-                }
-            };
+            let credential = ask_token(
+                reach,
+                supplier,
+                (&bound.factory, &bound.repo),
+                out.deadline,
+                asks,
+            )
+            .await;
             match credential {
                 Ok(credential) => {
                     out.credential = Some(credential);
@@ -742,6 +802,62 @@ async fn handle(
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
                     refused.failure.response().map(boxed_body)
+                }
+            }
+        }
+        Work::Board(mut out, asks) => {
+            // The entry speaks one kind of body, `identity` alone as its
+            // encoding: pinned before a byte is read. The body then comes
+            // whole under the same bound and the same checks as every
+            // other request's — the forward's own bound over the shared
+            // reader — and the judgment stands before the mint is asked:
+            // a refused body mints nothing.
+            let body = if board::speaks_json(&out.headers) {
+                forward::bounded(
+                    out.deadline,
+                    Utc::now(),
+                    forward::read_request_body(
+                        req.into_body(),
+                        &out.headers,
+                        supplier.request_max(),
+                    ),
+                )
+                .await
+            } else {
+                Err(board::REFUSED)
+            };
+            match body.and_then(|bytes| {
+                board::read(&bytes, out.query.as_deref(), &bound.repo, reach).map(|()| bytes)
+            }) {
+                Err(refused) => refused.response().map(boxed_body),
+                Ok(bytes) => {
+                    let credential = ask_token(
+                        reach,
+                        supplier,
+                        (&bound.factory, &bound.repo),
+                        out.deadline,
+                        asks,
+                    )
+                    .await;
+                    match credential {
+                        Ok(credential) => {
+                            out.credential = Some(credential);
+                            // The mint took its time: the forward's bound starts now.
+                            match forward::forward(supplier, out, Full::new(bytes), Utc::now())
+                                .await
+                            {
+                                Ok(answered) => {
+                                    held.supplier_request_id(answered.supplier_request_id);
+                                    answered.response
+                                }
+                                Err(failure) => failure.response().map(boxed_body),
+                            }
+                        }
+                        Err(refused) => {
+                            held.supplier_request_id(refused.supplier_request_id);
+                            refused.failure.response().map(boxed_body)
+                        }
+                    }
                 }
             }
         }
@@ -939,6 +1055,10 @@ enum Work {
     Forward(Outgoing),
     /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
     Adapter(Outgoing, Asks),
+    /// `adapter` `POST` to the entry's persisted document: read the body
+    /// once and hold it to one released query of the entry on the
+    /// factory's own project, mint, then forward the bytes as read.
+    Board(Outgoing, Asks),
     /// `mint/cycle`: mint, and answer the token.
     Cycle(Permissions, DateTime<Utc>),
     /// `POST /v2/mint/<scope>`: mint raw, and answer the token.
@@ -1014,38 +1134,69 @@ fn credentials(row: &Exact) -> bool {
     row.methods.iter().any(|m| m.starts_with("credentials."))
 }
 
-/// Whether a request of `class` on `repo`, `method` on `path` with
-/// `query`, stands on an exact row of the reach `table` of its class: the
-/// row's credential is the class (the reach's own `filled` holds that),
-/// the instance fills the row on the factory's one repository, and no row
-/// of a `credentials.*` method is reached except by an open call ([`open`],
-/// version 2 alone). Several rows may share a path; the gateway looks
-/// among those of the request's class and method alone. Without the
-/// entry's reach nothing reaches: the listener is not serving the class
-/// yet.
-fn adapter_reaches(
-    table: Option<&Arc<ReachTable>>,
-    repo: &str,
+/// The map from the hosts the requests carry to the ids the rows name:
+/// the one place the entry's origins are matched to the hosts. The
+/// product's [`Setup::reading`] makes it for the listener, and the laws
+/// that plan from a read entry ask it for their own.
+pub(crate) fn origin_hosts(origins: &[port_site::entry::Origin]) -> BTreeMap<String, String> {
+    origins
+        .iter()
+        .map(|o| (o.host.clone(), o.id.clone()))
+        .collect()
+}
+
+/// One request's question to the entry, handed whole: the instance it
+/// belongs to, its class of the reach, and the call it asks, with its
+/// method, host, path and query.
+struct ReachAsk<'a> {
+    repo: &'a str,
     class: ReachClass,
-    method: &str,
-    host: &str,
-    path: &str,
-    query: Option<&str>,
-) -> bool {
-    let Some(table) = table else {
+    method: &'a str,
+    host: &'a str,
+    path: &'a str,
+    query: Option<&'a str>,
+}
+
+/// Whether the request `ask` puts, on the listener's `reach`, stands on
+/// an admitted fit of the reach table of its class: an exact row — the
+/// row's credential is the class (the reach's own `filled` holds that),
+/// the instance fills the row on the factory's one repository, and no
+/// row of a `credentials.*` method is reached except by an open call
+/// ([`open`], version 2 alone) — or the root, which stands for the
+/// factory's class alone: `filled` gives the root without asking the
+/// class, so the gateway asks it here, and a person and none stand on
+/// no root. The persisted fit stays as it was: the document answers the
+/// row that names it, not this door. Several rows may share a path; the
+/// gateway looks among those of the request's class and method alone.
+/// Without the entry's reach nothing reaches: the listener is not
+/// serving the class yet.
+fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
+    let Some(table) = reach.table.as_ref() else {
+        return false;
+    };
+    // A row names its origin by the entry's id; the request carries the
+    // host. The entry's list of origins is the one place the two are
+    // matched, and a host it does not name stands on no row.
+    let Some(id) = reach.entry_origins.as_ref().and_then(|o| o.get(ask.host)) else {
         return false;
     };
     let asked = Asked {
-        origin: host,
-        method,
-        path,
-        query,
+        origin: id.as_str(),
+        method: ask.method,
+        path: ask.path,
+        query: ask.query,
     };
     table
-        .filled(repo, class, &asked)
+        .filled(ask.repo, ask.class, &asked)
         .into_iter()
         .any(|fit| match fit {
             ReachFit::Exact(row) => !credentials(row),
+            // The root says where a call may go and the token
+            // says what it may do; the factory's token is made
+            // for its one repository, its list fixed and no
+            // administration in it, so the root opens to the
+            // factory alone and to no other class.
+            ReachFit::Root => ask.class == ReachClass::Factory,
             _ => false,
         })
 }
@@ -1153,17 +1304,19 @@ fn answer<B>(
                 (Class::Person, _, _) | (Class::None, _, _)
                     if *version == Version::One
                         || adapter_reaches(
-                            reach.table.as_ref(),
-                            &bound.repo,
-                            if *class == Class::Person {
-                                ReachClass::Person
-                            } else {
-                                ReachClass::None
+                            reach,
+                            &ReachAsk {
+                                repo: &bound.repo,
+                                class: if *class == Class::Person {
+                                    ReachClass::Person
+                                } else {
+                                    ReachClass::None
+                                },
+                                method: req.method().as_str(),
+                                host: host.as_str(),
+                                path: path.as_str(),
+                                query: query.as_deref(),
                             },
-                            req.method().as_str(),
-                            host,
-                            path,
-                            query.as_deref(),
                         ) =>
                 {
                     Answer::Work(Work::Forward(out), line(0))
@@ -1179,13 +1332,15 @@ fn answer<B>(
                         && host == reach.minter.api() =>
                 {
                     if adapter_reaches(
-                        reach.table.as_ref(),
-                        &bound.repo,
-                        ReachClass::Factory,
-                        req.method().as_str(),
-                        host,
-                        path,
-                        query.as_deref(),
+                        reach,
+                        &ReachAsk {
+                            repo: &bound.repo,
+                            class: ReachClass::Factory,
+                            method: req.method().as_str(),
+                            host: host.as_str(),
+                            path: path.as_str(),
+                            query: query.as_deref(),
+                        },
                     ) {
                         Answer::Work(
                             Work::Adapter(out, Asks::Permissions(permissions.clone())),
@@ -1198,16 +1353,29 @@ fn answer<B>(
                 (Class::Adapter, _, Some(scope))
                     if *version == Version::Two
                         && reach.minter.mints()
+                        && host == reach.minter.api()
+                        && board::stands(reach, req.method(), host, path) =>
+                {
+                    // The persisted document of the entry, on the api
+                    // host alone: the body is the whole of the question
+                    // and the board reads and judges it.
+                    Answer::Work(Work::Board(out, Asks::Scope(scope.clone())), line(0))
+                }
+                (Class::Adapter, _, Some(scope))
+                    if *version == Version::Two
+                        && reach.minter.mints()
                         && host == reach.minter.api() =>
                 {
                     if adapter_reaches(
-                        reach.table.as_ref(),
-                        &bound.repo,
-                        ReachClass::Factory,
-                        req.method().as_str(),
-                        host,
-                        path,
-                        query.as_deref(),
+                        reach,
+                        &ReachAsk {
+                            repo: &bound.repo,
+                            class: ReachClass::Factory,
+                            method: req.method().as_str(),
+                            host: host.as_str(),
+                            path: path.as_str(),
+                            query: query.as_deref(),
+                        },
                     ) {
                         Answer::Work(Work::Adapter(out, Asks::Scope(scope.clone())), line(0))
                     } else {

@@ -272,90 +272,27 @@ pub fn adapter_scalar(ty: Type) -> bool {
     )
 }
 
-/// Whether `value` is of the type `ty` (spec 10.1's typed values).
+/// Whether `value` is of the type `ty` (spec 10.1's typed values). The
+/// one definition of each kind lives in `tehas-ports` beside the reach's
+/// own words, so the gate and the reach's fill take the same values for
+/// a kind: this matches the type onto those checks and adds nothing of
+/// its own. The law `the_gate_and_the_fill_take_the_same_values_by_kind`
+/// holds the pairing.
 pub fn typed(value: &str, ty: Type) -> bool {
-    let digits =
-        |max: usize| (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+    use tehas_ports::reach as kinds;
     match ty {
-        Type::Number => digits(10),
-        Type::BigId => digits(20),
-        Type::Sha => {
-            value.len() == 40
-                && value
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        }
-        Type::Ref => git_ref(value),
-        Type::Tag => git_ref(value) && !value.contains('/'),
-        Type::Label => {
-            (1..=50).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
-        }
-        Type::Login => login(value),
-        Type::Datetime => datetime(value),
-        Type::Text(max) => value.len() <= max as usize && !value.chars().any(char::is_control),
-        Type::Bool => value == "true" || value == "false",
-        Type::Cursor => {
-            (1..=256).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
-        }
+        Type::Number => kinds::number_ok(value),
+        Type::BigId => kinds::bigid_ok(value),
+        Type::Sha => kinds::sha_ok(value),
+        Type::Ref => kinds::git_ref_ok(value),
+        Type::Tag => kinds::tag_ok(value),
+        Type::Label => kinds::label_ok(value),
+        Type::Login => kinds::login_ok(value),
+        Type::Datetime => kinds::datetime_ok(value),
+        Type::Text(max) => kinds::text_ok(value, max),
+        Type::Bool => kinds::bool_ok(value),
+        Type::Cursor => kinds::cursor_ok(value),
     }
-}
-
-/// A branch or tag name under git's rules (`git check-ref-format`), at
-/// most 255 bytes.
-fn git_ref(v: &str) -> bool {
-    let bad_byte = |b: u8| b < 0x20 || b == 0x7f || b" ~^:?*[\\".contains(&b);
-    !v.is_empty()
-        && v.len() <= 255
-        && !v.bytes().any(bad_byte)
-        && !v.contains("..")
-        && !v.contains("@{")
-        && !v.contains("//")
-        && v != "@"
-        && !v.starts_with('/')
-        && !v.ends_with('/')
-        && !v.ends_with('.')
-        && v.split('/')
-            .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
-}
-
-/// A supplier account name: 1 to 39 letters, digits or single inner
-/// hyphens, with an optional `[bot]` suffix.
-fn login(v: &str) -> bool {
-    let name = v.strip_suffix("[bot]").unwrap_or(v);
-    (1..=39).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && !name.contains("--")
-}
-
-/// An RFC 3339 time in UTC with a `Z`, to the second.
-fn datetime(v: &str) -> bool {
-    let b = v.as_bytes();
-    let num = |r: std::ops::Range<usize>, lo: u32, hi: u32| {
-        b.get(r.clone())
-            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
-            && v[r].parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
-    };
-    b.len() == 20
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b':'
-        && b[19] == b'Z'
-        && num(0..4, 0, 9999)
-        && num(5..7, 1, 12)
-        && num(8..10, 1, 31)
-        && num(11..13, 0, 23)
-        && num(14..16, 0, 59)
-        && num(17..19, 0, 60)
 }
 
 /// The request headers any adapter may send, lower case.
@@ -570,6 +507,68 @@ mod tests {
         }
         assert!(!segment_type(Type::Text(10)) && !segment_type(Type::Ref));
         assert!(segment_type(Type::Label) && segment_type(Type::Tag));
+    }
+
+    #[test]
+    fn the_gate_and_the_fill_take_the_same_values_by_kind() {
+        // One definition, two callers: the kind word a reach row wears
+        // and the type the gate names for the same kind must answer for
+        // the same values, because both call the ports' checks and
+        // nothing else. The pairing is the law: should either side grow
+        // a rule of its own, a value here shows the two apart. The
+        // reach's fill is seen calling `kind_ok` by the laws of the fill
+        // in `reach::edge`.
+        let cases: [(&str, Type, &[&str]); 11] = [
+            (
+                "number",
+                Type::Number,
+                &["7", "12345678901", "-1", "7a", ""],
+            ),
+            ("bigid", Type::BigId, &["42", "123456789012345678901", "x"]),
+            (
+                "sha",
+                Type::Sha,
+                &[
+                    &"a".repeat(40),
+                    &"A".repeat(40),
+                    &"a".repeat(39),
+                    &"a".repeat(64),
+                ],
+            ),
+            ("ref", Type::Ref, &["main", "feat/x", "a..b", "/a", "@", ""]),
+            ("tag", Type::Tag, &["v1.0.0", "v1/0", "v1..0", "v1 0"]),
+            (
+                "label",
+                Type::Label,
+                &["kind:bug", "a b", &"a".repeat(51), ""],
+            ),
+            (
+                "login",
+                Type::Login,
+                &["octo-cat", "app[bot]", "-a", "a--b", &"a".repeat(40)],
+            ),
+            (
+                "datetime",
+                Type::Datetime,
+                &["2026-12-07T08:00:00Z", "yesterday", "2026-13-07T08:00:00Z"],
+            ),
+            ("text(4)", Type::Text(4), &["abcd", "é", "abcde", "a\nb"]),
+            ("bool", Type::Bool, &["true", "false", "yes", "TRUE"]),
+            (
+                "cursor",
+                Type::Cursor,
+                &["abc", "a1+/=_-", "a b", &"x".repeat(257)],
+            ),
+        ];
+        for (word, ty, values) in cases {
+            for v in values {
+                assert_eq!(
+                    typed(v, ty),
+                    tehas_ports::reach::kind_ok(word, v),
+                    "the gate and the fill take different values for a {word} of {v:?}"
+                );
+            }
+        }
     }
 
     #[test]

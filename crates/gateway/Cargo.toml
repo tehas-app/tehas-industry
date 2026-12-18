@@ -26,6 +26,8 @@ hyper-util.workspace = true
 # The webpki roots a supplier's certificate must chain to (#1773).
 hyper-rustls.workspace = true
 net = { path = "../net" }
+# The seam's reader of the release's vetted entry (tehas-app/tehas-industry#3094).
+port-site = { path = "../port-site" }
 redact = { path = "../redact" }
 # The adapter listener's mutual TLS (#1773).
 rustls.workspace = true
