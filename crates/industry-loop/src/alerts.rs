@@ -39,8 +39,10 @@ pub const MESSAGE_PREFIX: &str = "industry-";
 pub struct Alone {
     pub issue: u64,
     /// When its cycle started, which tells one cycle of the issue from the
-    /// next.
-    pub cycle: Seconds,
+    /// next. None for a cycle the factory gave no start: it is one running
+    /// with no age, and it keeps its place until another cycle of the
+    /// issue says when it started.
+    pub cycle: Option<Seconds>,
     pub since: Seconds,
 }
 
@@ -55,8 +57,9 @@ pub struct Watch {
     pub seen: bool,
     /// Since when the factory takes no new work.
     pub stopped_since: Option<Seconds>,
-    /// The cycles running at the last read: the issue and when it started.
-    pub cycles: BTreeSet<(u64, Seconds)>,
+    /// The cycles running at the last read: the issue and when it started,
+    /// none for a cycle the factory gave no start (tehas-industry#2838).
+    pub cycles: BTreeSet<(u64, Option<Seconds>)>,
     /// When a cycle was last seen to start or end, or when watching began.
     pub moved_at: Option<Seconds>,
     /// What moved then, for a person; none when nothing has been seen to.
@@ -162,14 +165,14 @@ pub fn observe(
 ) -> Watch {
     let mut w = prev.clone();
 
-    let cycles: BTreeSet<(u64, Seconds)> = status
+    let cycles: BTreeSet<(u64, Option<Seconds>)> = status
         .running
         .iter()
-        .map(|r| (r.issue, r.since.timestamp()))
+        .map(|r| (r.issue, r.since.map(|t| t.timestamp())))
         .collect();
     if prev.seen {
-        let started: Vec<&(u64, Seconds)> = cycles.difference(&prev.cycles).collect();
-        let ended: Vec<&(u64, Seconds)> = prev.cycles.difference(&cycles).collect();
+        let started: Vec<&(u64, Option<Seconds>)> = cycles.difference(&prev.cycles).collect();
+        let ended: Vec<&(u64, Option<Seconds>)> = prev.cycles.difference(&cycles).collect();
         let moved = match (started.last(), ended.last()) {
             (Some((issue, _)), _) => Some(format!("the cycle of #{issue} started")),
             (None, Some((issue, _))) => Some(format!("the cycle of #{issue} ended")),
@@ -179,8 +182,13 @@ pub fn observe(
             w.moved_at = Some(now);
             w.moved = moved;
         }
+        // A cycle the factory gave no start has no age to count: its
+        // first sighting is not known to fall inside the restart window,
+        // so it holds no one up (tehas-industry#2838).
         for (issue, since) in started {
-            w.starts.entry(*issue).or_default().push(*since);
+            if let Some(since) = since {
+                w.starts.entry(*issue).or_default().push(*since);
+            }
         }
     } else {
         w.moved_at = Some(now);
@@ -212,7 +220,7 @@ pub fn observe(
         status.running.as_slice(),
     ) {
         (Some("slice"), [one]) if waiting > 0 => {
-            let cycle = one.since.timestamp();
+            let cycle = one.since.map(|t| t.timestamp());
             let since = match prev.alone {
                 Some(a) if a.issue == one.issue && a.cycle == cycle => a.since,
                 _ => now,

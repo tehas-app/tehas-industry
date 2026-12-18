@@ -1542,11 +1542,39 @@ fn pressed_view() -> workshop_sync::milestones::View {
 
 #[tokio::test]
 async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
-    let (s, _, _) = signed_server().await;
+    let (s, _, cookie) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
-    // No cookie: the dashboard has no sign-in, and neither has this.
+    // The rule of tehas-app/tehas-industry#2943 reads the repository: the
+    // workshop knows acme-web, and GitHub says its repository is public.
+    let world = tehas_ports::fake::World::new()
+        .with_account(
+            "jules",
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        )
+        .person(workshop::web::person_key("jules").as_str(), "jules");
+    s.app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
+        endpoints: Vec::new(),
+    });
+    s.app.keep_tickets(
+        vec![workshop_sync::ticket_chat::Setup {
+            factory: FACTORY.into(),
+            repo: "acme/acme-web".into(),
+            tickets: settings::Tickets::Managed,
+            markers: Default::default(),
+            machine: Default::default(),
+        }],
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
+        )]),
+        None,
+    );
+    // Public stays public: no cookie, and the framed view answers.
     let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;
     assert_eq!(status, 200, "{page}");
     let policy = headers["content-security-policy"].to_str().unwrap();
@@ -1567,28 +1595,38 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     assert_eq!(v["view"]["buttons"], json!({"patch": null, "minor": null}));
     assert!(v["view"]["pending"].is_null(), "{body}");
     assert!(!body.contains("jules"), "no login: {body}");
-    // The full view, its JSON and every press still need the sign-in.
+    // The full view follows its repository too: a public one answers it
+    // with no sign-in (#2943). Every press keeps the sign-in's gate.
+    for path in [
+        "/factory/acme-web/milestones",
+        "/factory/acme-web/milestones.json",
+    ] {
+        let (status, _, _) = raw(&s, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}");
+    }
     for (method, path) in [
-        ("GET", "/factory/acme-web/milestones"),
-        ("GET", "/factory/acme-web/milestones.json"),
         ("POST", "/factory/acme-web/milestones"),
         ("POST", "/factory/acme-web/releases"),
     ] {
         let (status, _, body) = raw(&s, method, path, &[], Some(json!({"action": "plan"}))).await;
-        // A page without the sign-in is the sign-in page.
+        // A press without the sign-in is the sign-in page.
         let gated = status != 200 || !body.contains("data-factory");
         assert!(gated, "{method} {path}: {status} {body}");
     }
-    // A factory without milestones has no Releases view.
+    // A factory without milestones has no Releases view: signed in, its
+    // name reaches the arm, which has nothing to answer (#2943).
     for path in ["/factory/other/releases", "/factory/other/releases.json"] {
-        assert_eq!(raw(&s, "GET", path, &[], None).await.0, 404, "{path}");
+        let (status, _, _) = raw(&s, "GET", path, &[("cookie", &cookie)], None).await;
+        assert_eq!(status, 404, "{path}");
     }
 }
 
 /// The factories are signed-in content: a signed-out visitor, at the
-/// gate's sign-in page, at `/signin`, or at the Releases view the
-/// dashboard frames with no sign-in, is told no factory's name. The
-/// Releases view is a frame and draws no bar at all, cookie or not.
+/// gate's sign-in page or at `/signin`, is told no factory's name. The
+/// Releases view follows its repository too (#2943, the owner's ruling):
+/// of a factory the workshop holds no repository for, a signed-out
+/// visitor meets the sign-in's page, which tells no name, and the framed
+/// view answers the signed-in person alone.
 #[tokio::test]
 async fn signed_out_no_page_names_a_factory() {
     let (s, _, cookie) = signed_server().await;
@@ -1606,14 +1644,20 @@ async fn signed_out_no_page_names_a_factory() {
     }
     let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
     assert!(page.contains(&named), "signed in: {page}");
-    for cookie in ["", cookie.as_str()] {
-        let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", cookie).await;
-        assert_eq!(status, 200, "{page}");
-        assert!(page.contains("data-frame=\"1\""), "{page}");
-        assert!(!page.contains("class=\"shell-bar\""), "{page}");
-        assert!(!page.contains(&named), "{page}");
-        assert!(!page.contains("jules"), "{page}");
-    }
+    // Releases of a factory the workshop holds no repository for: the
+    // sign-in's gate answers the signed-out visitor, page and JSON both,
+    // and tells no name; the frame answers the signed-in person.
+    let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("/auth/signin?back="), "{page}");
+    assert!(!page.contains(&named), "{page}");
+    assert!(!page.contains("jules"), "{page}");
+    let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", &cookie).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("data-frame=\"1\""), "{page}");
+    assert!(!page.contains("class=\"shell-bar\""), "{page}");
+    assert!(!page.contains(&named), "{page}");
+    assert!(!page.contains("jules"), "{page}");
 }
 
 #[tokio::test]

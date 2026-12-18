@@ -1828,6 +1828,12 @@ struct Diff {
     /// The name on [`STRICTER`] for a refusal a host's tar does not
     /// share. Empty where a host's tar refuses the archive too.
     stricter: &'static str,
+    /// Whether a host's tar unpacks the whole archive under the law, or
+    /// the member alone. A case at the entries limit unpacks the member
+    /// alone: both readers still read every entry, the listing and this
+    /// run's scan of the archive do that, but the disk need not hold the
+    /// limit's folders (tehas-app/tehas-industry#2876).
+    whole: bool,
 }
 
 /// A case the walk must accept, answering these member bytes.
@@ -1839,6 +1845,7 @@ fn accept(name: &str, gz: Vec<u8>, member: &'static [u8], listed: usize) -> Diff
         listed,
         max: 1 << 20,
         stricter: "",
+        whole: true,
     }
 }
 
@@ -1853,6 +1860,7 @@ fn refuse(name: &str, gz: Vec<u8>, stricter: &'static str) -> Diff {
         listed: 0,
         max: 1 << 20,
         stricter,
+        whole: true,
     }
 }
 
@@ -2622,24 +2630,35 @@ fn diff_cases() -> Vec<Diff> {
         release_bytes(),
         3,
     ));
-    cases.push(accept(
-        "many-99990",
-        {
-            use std::io::Write;
-            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            enc.write_all(&block(&top, b'5', b"", "")).unwrap();
-            enc.write_all(&block(&member, b'0', release_bytes(), ""))
-                .unwrap();
-            for i in 0..99_990 {
-                let path = format!("{top}/e{i:06}");
-                enc.write_all(&block(&path, b'5', b"", "")).unwrap();
-            }
-            enc.write_all(&[0u8; 1024]).unwrap();
-            enc.finish().unwrap()
-        },
-        release_bytes(),
-        99_992,
-    ));
+    // The entries limit, just under the 100,000 a release may hold. Both
+    // readers read every entry: the walk counts them into the answer and
+    // a host's tar lists them and reads them again for the member below.
+    // This case unpacks the member alone rather than the whole archive:
+    // the law's folder needs no 99,990 folders on the disk, which can
+    // use up the file slots of a small temp folder
+    // (tehas-app/tehas-industry#2876).
+    cases.push(Diff {
+        whole: false,
+        ..accept(
+            "many-99990",
+            {
+                use std::io::Write;
+                let mut enc =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                enc.write_all(&block(&top, b'5', b"", "")).unwrap();
+                enc.write_all(&block(&member, b'0', release_bytes(), ""))
+                    .unwrap();
+                for i in 0..99_990 {
+                    let path = format!("{top}/e{i:06}");
+                    enc.write_all(&block(&path, b'5', b"", "")).unwrap();
+                }
+                enc.write_all(&[0u8; 1024]).unwrap();
+                enc.finish().unwrap()
+            },
+            release_bytes(),
+            99_992,
+        )
+    });
 
     // The refusals the walk shares with a host's tar: no stricter name is
     // needed where tar exits non zero.
@@ -3757,6 +3776,7 @@ fn diff_cases() -> Vec<Diff> {
         listed: 0,
         max: 4,
         stricter: "the member over the bytes the caller allows",
+        whole: true,
     });
     cases.push(refuse(
         "many-100001",
@@ -3805,13 +3825,32 @@ fn make_readable(dir: &Path) {
     }
 }
 
+/// How many entries stand under `dir`, folders and files alike.
+fn count_entries(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                1 + count_entries(&entry.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 /// The differential law: every case of [`diff_cases`] through the walk
 /// and through GNU tar 1.35 alike. The law fails when a host's tar
 /// refuses an archive the walk accepts, and when both read the archive
 /// and differ in the member's name, type, size or bytes, or in the
-/// number of entries listed. A walk refusal passes only on a name of
-/// [`STRICTER`], and every name of that list must be shown by a case a
-/// host's tar read, so the list stays short and true.
+/// number of entries listed. An accepted case's member is unpacked with
+/// a host's tar and read back whole; a case at the entries limit
+/// unpacks the member alone, so the disk holds no limit of folders
+/// while tar reads every entry all the same ([`Diff::whole`]). A walk
+/// refusal passes only on a name of [`STRICTER`], and every name of
+/// that list must be shown by a case a host's tar read, so the list
+/// stays short and true.
 #[test]
 fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
     let line = gnu_tar_version_line();
@@ -3889,11 +3928,17 @@ fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
                 );
                 let into = dir.join(format!("unpack-{}", c.name));
                 std::fs::create_dir_all(&into).unwrap();
-                let rc = std::process::Command::new("tar")
-                    .arg("-xzf")
-                    .arg(&path)
-                    .arg("-C")
-                    .arg(&into)
+                let mut unpack = std::process::Command::new("tar");
+                unpack.arg("-xzf").arg(&path).arg("-C").arg(&into);
+                if !c.whole {
+                    // The case at the entries limit unpacks the member
+                    // alone. A host's tar still reads every entry to
+                    // find it, so both readers are compared all the
+                    // same, and the disk need not hold the limit's
+                    // 99,990 folders (tehas-app/tehas-industry#2876).
+                    unpack.arg(&member);
+                }
+                let rc = unpack
                     .output()
                     .unwrap_or_else(|e| panic!("the differential law cannot run tar: {e}"))
                     .status
@@ -3905,6 +3950,19 @@ fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
                     "{}: a host's tar listed the archive and refused to unpack it (rc {rc})",
                     c.name
                 );
+                if !c.whole {
+                    // The law's own pin: a case that unpacks the member
+                    // alone leaves the member and its folders under the
+                    // folder, not the archive's entries.
+                    let under = count_entries(&into);
+                    assert!(
+                        under <= 4,
+                        "{}: the law unpacks the member alone and found {under} entries \
+                         under {}: a host's tar wrote the whole archive",
+                        c.name,
+                        into.display()
+                    );
+                }
                 let unpacked = std::fs::read(into.join(&member))
                     .unwrap_or_else(|e| panic!("{}: no member {member}: {e}", c.name));
                 assert_eq!(

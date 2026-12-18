@@ -172,6 +172,21 @@ impl Runner for Rec {
     }
 }
 
+/// The parity laws run the destroy where the factory is never asked: the
+/// machine is stopped, or its state answer already says what the port's
+/// delete answers. This backend holds nothing and says so; it is never
+/// reached, and it borrows no runner, so its answer crosses threads.
+struct NoFactory;
+
+impl provision::Backend for NoFactory {
+    async fn run(&self, _factory: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the parity laws ask the machine, not the factory",
+        ))
+    }
+}
+
 pub(super) fn m() -> Machine<'static> {
     Machine {
         name: "a",
@@ -270,11 +285,13 @@ fn start_asks_as_lifecycle_did() {
 }
 
 /// The whole of what `lifecycle::destroy` asked: the state, then the delete.
-#[test]
-fn delete_asks_as_lifecycle_did() {
+#[tokio::test]
+async fn delete_asks_as_lifecycle_did() {
     let today = asked(&["incus query /1.0/instances/a/state", "incus delete a"]);
     let r = stopped();
-    lifecycle::destroy(&r, "a", true, &mut quiet()).unwrap();
+    lifecycle::destroy(&r, &NoFactory, "a", true, &mut quiet())
+        .await
+        .unwrap();
     assert_eq!(r.take(), today);
     let port = over_runner(&r);
     port.state(&a()).unwrap();
@@ -528,20 +545,55 @@ fn the_state_and_the_verbs_fail_in_lifecycle_s_words() {
         },
         &stopped,
     );
-    said_as_before(
+}
+
+/// The delete failed on a stopped machine: lifecycle says it as the port
+/// says it, and both as the words of before said it. (The destroy keeps
+/// these words for its ordinary stop; its laws of a half-created machine
+/// are in the lifecycle's own file.)
+#[tokio::test]
+async fn the_delete_fails_in_lifecycle_s_words() {
+    let stopped = [(
+        "incus query /1.0/instances/a/state",
+        0,
+        r#"{"status":"Stopped"}"#,
+    )];
+    let failed = Rec::answering(&stopped).with("incus delete a", 1, "", BOOM);
+    let want = format!("incus delete: exit 1: {BOOM}");
+    assert_eq!(
+        lifecycle::destroy(&failed, &NoFactory, "a", true, &mut quiet())
+            .await
+            .unwrap_err(),
+        want,
+        "delete failed"
+    );
+    assert_eq!(
+        over_runner(&failed)
+            .delete(&a(), Force::No)
+            .unwrap_err()
+            .to_string(),
+        want,
+        "delete failed"
+    );
+    let broken = Rec::answering(&stopped).failing(
         "incus delete a",
-        "incus delete",
-        None,
-        |r| {
-            vec![
-                lifecycle::destroy(r, "a", true, &mut quiet()).unwrap_err(),
-                over_runner(r)
-                    .delete(&a(), Force::No)
-                    .unwrap_err()
-                    .to_string(),
-            ]
-        },
-        &stopped,
+        io::ErrorKind::BrokenPipe,
+        "incus: broken",
+    );
+    assert_eq!(
+        lifecycle::destroy(&broken, &NoFactory, "a", true, &mut quiet())
+            .await
+            .unwrap_err(),
+        "incus: broken",
+        "delete broke"
+    );
+    assert_eq!(
+        over_runner(&broken)
+            .delete(&a(), Force::No)
+            .unwrap_err()
+            .to_string(),
+        "incus: broken",
+        "delete broke"
     );
 }
 

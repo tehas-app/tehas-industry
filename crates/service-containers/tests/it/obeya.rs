@@ -45,10 +45,20 @@ const ADDRESS: &str = "192.0.2.252";
 /// industry names no Obeya release, so any tag whose declaration fits runs,
 /// and the fixtures' key has no secret half left to sign another tag with.
 const TAG: &str = "v1.1.0-beta.1";
-/// The APIs industry serves, as `api/versions.toml` holds them today; main.rs
-/// passes in `industry::SERVED_APIS`.
+/// The APIs industry v2.1.0 served, as `api/versions.toml` held them at that
+/// tag, which the fixtures' misfit is made against; main.rs passes in
+/// `industry::SERVED_APIS`.
 const SERVED: &[(&str, &str)] = &[
     ("obeya", "2.0"),
+    ("view-list", "2.0"),
+    ("a2ui", "2.0"),
+    ("gateway", "2.0"),
+];
+/// The APIs industry serves now, as `api/versions.toml` holds them: the
+/// samples tehas-obeya reads are written with this table, as
+/// `industry annex apply obeya` writes it from `industry::SERVED_APIS`.
+const SERVED_NOW: &[(&str, &str)] = &[
+    ("obeya", "2.1"),
     ("view-list", "2.0"),
     ("a2ui", "2.0"),
     ("gateway", "2.0"),
@@ -1732,7 +1742,7 @@ fn the_samples_are_what_obeya_create_writes() {
     let w = world();
     let pair = AnnexPair {
         industry_version: INDUSTRY_VERSION,
-        served_apis: SERVED,
+        served_apis: SERVED_NOW,
         plugin_list: &[],
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
