@@ -23,14 +23,6 @@ use super::mint_laws::{
 use super::*;
 use sha2::{Digest, Sha256};
 
-/// The released Repository query, byte for byte as the release composes
-/// it; the shipped entry names its hash.
-const REPOSITORY: &str = "query Repository($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId nameWithOwner } }";
-/// The released SearchCount query, whole.
-const SEARCH_COUNT: &str =
-    "query SearchCount($q: String!) { search(type: ISSUE, query: $q, first: 0) { issueCount } }";
-/// The released Viewer query, whole.
-const VIEWER: &str = "query Viewer { viewer { login databaseId } }";
 /// A mutation text: no name may ever let it through, and a fixture entry
 /// that names this mutation alone is what the mutation law stands on.
 const MUTATION: &str =
@@ -40,8 +32,54 @@ const MUTATION_HASH: &str = "77b648f8c38690a3bdd23a99df1bd760c73c20d9b8d75baa0c6
 /// The variables as the host of the factory makes them for a released
 /// query of the instance: its own project by both spellings, its own
 /// search string, and the kinds a real page carries — a number, a bool,
-/// a first cursor that is a null, and a list.
-const HOST_VARIABLES: &str = r#"{"owner":"acme","name":"web","q":"repo:acme/web is:open","first":25,"cursor":null,"draft":true,"states":["OPEN"]}"#;
+/// a first cursor that is a null, and a list. The word in the list of
+/// states is made up: the board reads the shape the host carries, never
+/// the states themselves, so a made-up word does the very same.
+const HOST_VARIABLES: &str = r#"{"owner":"acme","name":"web","q":"repo:acme/web is:open","first":25,"cursor":null,"draft":true,"states":["a-state"]}"#;
+
+/// The released text of `name` from the operations file of the release
+/// the vendored pin names: read by name, and its sha256 must be the hash
+/// the entry's own map holds for that name before a byte of it is sent.
+/// The laws hold no text of GitHub's: the next released table moves them
+/// by itself.
+fn released_text(name: &str) -> String {
+    let released: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("board-operations.json"))
+            .expect("the released operations stand"),
+    )
+    .expect("the released operations read");
+    let list = released["operations"]
+        .as_array()
+        .expect("the operations list");
+    let found = list
+        .iter()
+        .find(|op| op["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("{name}: the release names no such operation"));
+    let text = found["text"].as_str().expect("an operation text");
+    let hex: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let held = shipped_operations()
+        .get(name)
+        .unwrap_or_else(|| panic!("{name}: the entry carries no such operation"))
+        .clone();
+    assert_eq!(hex, held, "{name}: the text is the entry's own");
+    text.to_owned()
+}
+
+/// The body as the wire spells it, before any parse: the fields of
+/// `fields` in the order given, each pair written as the caller spells
+/// it — a field given twice is written twice — and the whole closed into
+/// one object. The law names its fields and their values; the writer
+/// knows no name of its own.
+fn raw_body(fields: &[(&str, &str)]) -> String {
+    let parts: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| format!("\"{name}\":{value}"))
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
 
 /// The body of a board request: the three fields the host composes, the
 /// text `query` under the name `name`, and `variables` whole.
@@ -93,7 +131,11 @@ fn refused_board(got: &str, sup: &Fake, why: &str) {
 async fn a_released_query_walks_the_persisted_address_to_the_wire() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let out = forwarded(&sup);
@@ -187,7 +229,7 @@ async fn a_search_over_the_own_project_walks_the_persisted_address_to_the_wire()
     let run = start_shipped(sup.addr).await;
     let body = board_body(
         "SearchCount",
-        SEARCH_COUNT,
+        &released_text("SearchCount"),
         r#"{"q":"repo:acme/web is:open"}"#,
     );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
@@ -203,7 +245,8 @@ async fn a_search_over_the_own_project_walks_the_persisted_address_to_the_wire()
 async fn a_batch_body_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let got = send_a(&run, &board_post(&persisted_target(), r#"[{"query":"x"}]"#)).await;
+    let body = format!("[{}]", raw_body(&[("query", "\"x\"")]));
+    let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a batch is not one query");
 }
 
@@ -214,8 +257,9 @@ async fn a_batch_body_on_the_persisted_address_is_refused() {
 async fn a_text_with_one_byte_changed_from_the_released_one_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let altered = REPOSITORY.replacen("databaseId", "database1d", 1);
-    assert_ne!(altered, REPOSITORY, "one byte stands changed");
+    let repository = released_text("Repository");
+    let altered = repository.replacen("databaseId", "database1d", 1);
+    assert_ne!(altered, repository, "one byte stands changed");
     let body = board_body("Repository", &altered, r#"{"owner":"acme","name":"web"}"#);
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a near miss is no released text");
@@ -227,7 +271,7 @@ async fn a_text_with_one_byte_changed_from_the_released_one_is_refused() {
 async fn a_released_name_carrying_the_text_of_another_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", VIEWER, "{}");
+    let body = board_body("Repository", &released_text("Viewer"), "{}");
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "the pair the entry never named");
 }
@@ -238,9 +282,13 @@ async fn a_released_name_carrying_the_text_of_another_is_refused() {
 async fn a_field_more_than_the_three_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = format!(
-        r#"{{"query":"{REPOSITORY}","operationName":"Repository","variables":{{"owner":"acme","name":"web"}},"extra":1}}"#
-    );
+    let repository = format!("\"{}\"", released_text("Repository"));
+    let body = raw_body(&[
+        ("query", repository.as_str()),
+        ("operationName", "\"Repository\""),
+        ("variables", r#"{"owner":"acme","name":"web"}"#),
+        ("extra", "1"),
+    ]);
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a field beside the three");
 }
@@ -252,9 +300,13 @@ async fn a_field_more_than_the_three_on_the_persisted_address_is_refused() {
 async fn a_field_named_twice_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = format!(
-        r#"{{"query":"{REPOSITORY}","query":"{REPOSITORY}","operationName":"Repository","variables":{{}}}}"#
-    );
+    let repository = format!("\"{}\"", released_text("Repository"));
+    let body = raw_body(&[
+        ("query", repository.as_str()),
+        ("query", repository.as_str()),
+        ("operationName", "\"Repository\""),
+        ("variables", "{}"),
+    ]);
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a field that comes twice");
 }
@@ -267,9 +319,15 @@ async fn a_field_named_twice_on_the_persisted_address_is_refused() {
 async fn a_doubled_key_inside_the_variables_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = format!(
-        r#"{{"query":"{SEARCH_COUNT}","operationName":"SearchCount","variables":{{"q":"repo:acme/web is:open","q":"repo:acme/web is:open"}}}}"#
-    );
+    let search = format!("\"{}\"", released_text("SearchCount"));
+    let body = raw_body(&[
+        ("query", search.as_str()),
+        ("operationName", "\"SearchCount\""),
+        (
+            "variables",
+            r#"{"q":"repo:acme/web is:open","q":"repo:acme/web is:open"}"#,
+        ),
+    ]);
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a key that comes twice inside the variables");
 }
@@ -281,7 +339,11 @@ async fn a_doubled_key_inside_the_variables_on_the_persisted_address_is_refused(
 async fn a_variable_naming_another_owner_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", REPOSITORY, r#"{"owner":"beta","name":"web"}"#);
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"beta","name":"web"}"#,
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "an owner beside the factory's own");
 }
@@ -295,7 +357,7 @@ async fn a_search_over_another_project_is_refused() {
     let run = start_shipped(sup.addr).await;
     let body = board_body(
         "SearchCount",
-        SEARCH_COUNT,
+        &released_text("SearchCount"),
         r#"{"q":"repo:beta/web is:open"}"#,
     );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
@@ -310,7 +372,11 @@ async fn a_body_over_the_bound_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
     let pad = "x".repeat(64 * 1024);
-    let body = board_body("Repository", REPOSITORY, &format!(r#"{{"pad":"{pad}"}}"#));
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        &format!(r#"{{"pad":"{pad}"}}"#),
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     assert_eq!(status_of(&got), 400, "the shared reader of the body: {got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"));
@@ -328,7 +394,11 @@ async fn a_body_over_the_bound_on_the_persisted_address_is_refused() {
 async fn a_slow_body_on_the_persisted_address_is_cut_at_its_time() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
     let text = request_v2(
         "POST",
         "adapter",
@@ -355,7 +425,11 @@ async fn a_slow_body_on_the_persisted_address_is_cut_at_its_time() {
 async fn a_body_that_is_not_of_the_pinned_kind_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
     let foreign = request_v2(
         "POST",
         "adapter",
@@ -403,7 +477,7 @@ async fn a_mutation_named_by_the_entry_is_refused() {
 async fn a_name_no_operation_of_the_entry_names_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let body = board_body("NoSuchQuery", REPOSITORY, "{}");
+    let body = board_body("NoSuchQuery", &released_text("Repository"), "{}");
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     refused_board(&got, &sup, "a name no operation of the entry carries");
 }
@@ -415,7 +489,11 @@ async fn a_query_key_on_the_persisted_address_is_refused() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
     let target = format!("{}?x=1", persisted_target());
-    let body = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let body = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
     let got = send_a(&run, &board_post(&target, &body)).await;
     refused_board(&got, &sup, "a query key on the persisted address");
 }
@@ -430,7 +508,11 @@ async fn a_query_key_on_the_persisted_address_is_refused() {
 async fn a_refused_board_body_leaves_no_record_and_reaches_nothing() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
-    let good = board_body("Repository", REPOSITORY, r#"{"owner":"acme","name":"web"}"#);
+    let good = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
     let got = send_a(&run, &board_post(&persisted_target(), &good)).await;
     assert_eq!(status_of(&got), 200, "the good query first: {got}");
     let kept = lines(&run.records, 1).await;
@@ -441,8 +523,14 @@ async fn a_refused_board_body_leaves_no_record_and_reaches_nothing() {
     // The good query legitimately minted and sent: what the fake holds
     // now is the floor, and the refusal below may add nothing to it.
     let seen_by_the_good_query = sup.got.lock().unwrap().len();
-    let body = r#"[{"marker":"s3cr3t-board-marker-4f7a","query":"x"}]"#;
-    let got = send_a(&run, &board_post(&persisted_target(), body)).await;
+    let body = format!(
+        "[{}]",
+        raw_body(&[
+            ("marker", "\"s3cr3t-board-marker-4f7a\""),
+            ("query", "\"x\""),
+        ])
+    );
+    let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("board"));
     let kept = lines(&run.records, 2).await;
