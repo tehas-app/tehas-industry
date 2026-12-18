@@ -7,7 +7,8 @@
 //! releases view and its JSON follow their repository too, by the owner's
 //! ruling on the open question of the ticket.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::MutexGuard;
 
 use super::*;
 use port_site::{callers, pass};
@@ -40,17 +41,28 @@ const PAGE: Actor = Actor::Ours(Scope::Read);
 /// for the site that reaches GitHub for the factory, and the code host's
 /// facts read as the App by the `workshop.page` caller. A missing road is
 /// a closed door, never a guess: None answers no page, as the error of a
-/// missing road did there. What GitHub said is kept nowhere between
-/// requests, so each anonymous read of a factory's page asks again.
+/// missing road did there. What GitHub said now stands beside the person's
+/// standing in the same [`ticket_acts::Kept`], kept for the same [`KEEP`].
+fn public_now<'a>(env: &'a ticket_acts::Env<'_>) -> MutexGuard<'a, HashMap<String, (i64, bool)>> {
+    env.kept.public.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 async fn repo_public(env: &ticket_acts::Env<'_>, f: &str) -> Option<bool> {
     ticket_acts::repo_of(env, f).ok()?;
+    let kept = public_now(env).get(f).cloned();
+    if let Some((at, public)) = kept
+        && env.now - at < ticket_acts::KEEP
+    {
+        return Some(public);
+    }
     let site = ticket_acts::site_of(env, f).ok()?;
-    pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
+    let facts = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
         h.code_host(&PAGE)?.facts()
     })
     .await
-    .ok()
-    .map(|facts| facts.public)
+    .ok()?;
+    public_now(env).insert(f.to_owned(), (env.now, facts.public));
+    Some(facts.public)
 }
 
 /// The factory whose page or file `parts` is, when the read gate answers

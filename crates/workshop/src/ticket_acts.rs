@@ -31,7 +31,7 @@ pub const SHAPED: &str = "Shaped with the ticket wizard.";
 /// A filing pressed again while GitHub may still be making the first one.
 pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
-const KEEP: i64 = 5 * 60;
+pub(crate) const KEEP: i64 = 5 * 60;
 const TITLE_MAX: usize = 256;
 const BODY_MAX: usize = 60_000;
 /// Who the workshop reads as: the factory's App, for reading. A person's
@@ -240,6 +240,11 @@ struct Standing {
 #[derive(Default)]
 pub struct Kept {
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
+    /// Whether GitHub said each factory's repository is public, kept
+    /// [`KEEP`]: the read gate's one word on answering a page without a
+    /// sign-in (tehas-app/tehas-industry#2943). Only a read that reached
+    /// GitHub is kept: no answer is no page, never a guess.
+    pub(crate) public: Mutex<HashMap<String, (i64, bool)>>,
 }
 
 /// What a request is served with.
