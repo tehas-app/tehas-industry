@@ -18,7 +18,7 @@ use provision::create::{Runner, Step};
 use provision::layout::Layout;
 use settings::Settings;
 use settings::view::Named;
-use settings::view::{Place, RowId, credential_row, row_id, rows};
+use settings::view::{Place, RowId, credential_row, listener_of, row_id, rows};
 
 /// The name the release carries the adapter's files under at the top of
 /// the package: one uncompressed tar, so a host of 2.1, which puts in
@@ -107,12 +107,6 @@ pub fn instance_home(l: &Layout, id: &str) -> PathBuf {
 pub fn instance_record(l: &Layout, id: &str) -> PathBuf {
     at(l, "etc/tehas/instances").join(id)
 }
-
-/// The default name the hosts reach the listener by, and its port, when
-/// `[gateway]` names none.
-pub const LISTENER_NAME: &str = "adapter.industry.internal";
-/// The listener's port beside that name.
-pub const LISTENER_PORT: u16 = 8481;
 
 /// Whether the folder at `dir` holds exactly the pinned members, each a
 /// plain file, no link, with the hash its pin names.
@@ -404,28 +398,6 @@ pub fn read_rows(l: &Layout) -> Result<Option<RowsDoc>, String> {
         Ok(text) => parse_rows(&text).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", rows_file(l).display())),
-    }
-}
-
-/// The listener as `[gateway]` names it, or the defaults. Returns the name,
-/// the port, and the one address the hosts are allowed to reach.
-pub fn listener_of(s: &Settings) -> (String, u16, String) {
-    match s.gateway.as_ref() {
-        Some(g) => {
-            let name = g
-                .adapter_name
-                .clone()
-                .unwrap_or_else(|| LISTENER_NAME.to_owned());
-            match g.adapter_listen {
-                Some(at) => (name, at.port(), at.ip().to_string()),
-                None => (name, LISTENER_PORT, g.listen.ip().to_string()),
-            }
-        }
-        None => (
-            LISTENER_NAME.to_owned(),
-            LISTENER_PORT,
-            "127.0.0.1".to_owned(),
-        ),
     }
 }
 

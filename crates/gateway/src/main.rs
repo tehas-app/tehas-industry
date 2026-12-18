@@ -9,11 +9,17 @@
 //! the records file in place of `[gateway] records`. What is in flight goes
 //! to `live.json` beside the records file.
 //!
-//! With `--repo`, `[gateway] adapter_listen` also runs the adapter
-//! listener (issue #1773, building), on a socket of its own with mutual
-//! TLS, and its records go to `adapter.jsonl` beside the records file. It
-//! mints as industry's App when `[adapter]` names it and the secrets hold
-//! its key; a key there that is not an App's stops the gateway with 78.
+//! With `--repo`, the adapter listener (issue #1773, building) always
+//! runs too, on a socket of its own with mutual TLS, and its records go
+//! to `adapter.jsonl` beside the records file. Where the settings name
+//! `[gateway] adapter_listen`, `adapter_name` and the certificate files,
+//! those are used; where they name none, it stands on the gateway's own
+//! listen address at port 8481 under the name `adapter.industry.internal`
+//! with the certificate industry makes itself. With no `[gateway]` at
+//! all the unit runs the adapter listener alone, on the loopback address,
+//! and `--records` must name the records file. It mints as industry's
+//! App when `[adapter]` names it and the secrets hold its key; a key
+//! there that is not an App's stops the gateway with 78.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
@@ -38,6 +44,15 @@ enum Source {
         records: Option<PathBuf>,
     },
     Config(PathBuf),
+}
+
+/// What a start is to serve: the pool gateway when the settings have a
+/// `[gateway]`, the adapter listener when they are industry's settings at
+/// all, and the records file both write beside.
+struct Plan {
+    config: Option<Config>,
+    adapter: Option<adapter::Setup>,
+    records: PathBuf,
 }
 
 fn args() -> Option<Source> {
@@ -71,23 +86,28 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let env = |var: &str| std::env::var(var).ok();
-    let mut adapter_setup = None;
-    let (path, config) = match source {
+    let (path, plan) = match source {
         Source::Config(path) => {
-            let c = std::fs::read_to_string(&path)
+            let p = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|text| Config::parse(&text, env));
-            (path, c)
+                .and_then(|text| {
+                    Config::parse(&text, env).map(|c| Plan {
+                        records: c.records.clone(),
+                        config: Some(c),
+                        adapter: None,
+                    })
+                });
+            (path, p)
         }
         Source::Repo {
             repo,
             secrets,
             records,
         } => {
-            let c = settings::load(&repo)
+            let p = settings::load(&repo)
                 .map_err(|p| p.to_string())
                 .and_then(|mut s| {
-                    if let (Some(g), Some(r)) = (s.gateway.as_mut(), records) {
+                    if let (Some(g), Some(r)) = (s.gateway.as_mut(), records.clone()) {
                         g.records = Some(r);
                     }
                     let vars = secrets
@@ -97,15 +117,37 @@ async fn main() -> ExitCode {
                         Some(vars) => vars.get(v).cloned(),
                         None => env(v),
                     };
-                    adapter_setup = adapter::Setup::of(&s, secret).transpose()?;
-                    Config::from_settings(&s, secret)
+                    // Every industry has the adapter listener.
+                    let setup = adapter::Setup::of(&s, secret)?;
+                    match Config::from_settings(&s, secret) {
+                        Ok(c) => Ok(Plan {
+                            records: c.records.clone(),
+                            config: Some(c),
+                            adapter: Some(setup),
+                        }),
+                        // Without a `[gateway]` there is no pool to run: the
+                        // adapter listener stands alone on the loopback
+                        // address, and the records file must be named.
+                        Err(_) if s.gateway.is_none() => match records {
+                            Some(records) => Ok(Plan {
+                                records,
+                                config: None,
+                                adapter: Some(setup),
+                            }),
+                            None => Err(
+                                "industry.toml has no [gateway]: name the records file with --records"
+                                    .to_owned(),
+                            ),
+                        },
+                        Err(e) => Err(e),
+                    }
                 });
-            (repo, c)
+            (repo, p)
         }
     };
     let path = path.display();
-    let config = match config {
-        Ok(c) => c,
+    let plan = match plan {
+        Ok(p) => p,
         Err(e) => {
             for line in e.lines() {
                 eprintln!("{path}: {line}");
@@ -113,10 +155,12 @@ async fn main() -> ExitCode {
             return ExitCode::from(78);
         }
     };
-    for why in &config.left_out {
-        eprintln!("{why}: its model calls are refused until industry init makes the key");
+    if let Some(config) = &plan.config {
+        for why in &config.left_out {
+            eprintln!("{why}: its model calls are refused until industry init makes the key");
+        }
     }
-    let live_path = match gateway::live::path(&config.records) {
+    let live_path = match gateway::live::path(&plan.records) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("records: {e}");
@@ -128,36 +172,66 @@ async fn main() -> ExitCode {
     if let Err(e) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&config.records)
+        .open(&plan.records)
     {
-        eprintln!("records: cannot open {}: {e}", config.records.display());
+        eprintln!("records: cannot open {}: {e}", plan.records.display());
         return ExitCode::from(78);
     }
     // And the gaps file beside them: a gap that could not be kept would be
     // lost.
-    if let Err(e) = gateway::records::prepare_gaps(&config.records) {
+    if let Err(e) = gateway::records::prepare_gaps(&plan.records) {
         eprintln!("records: {e}");
         return ExitCode::from(78);
     }
     // The adapter listener's certificate, key and records, read before
     // either socket is listened on: a setting that cannot be read stops it.
-    let adapter = match adapter_setup.map(|a| a.ready(&config.records)).transpose() {
+    let adapter = match plan.adapter.map(|a| a.ready(&plan.records)).transpose() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{path}: {e}");
             return ExitCode::from(78);
         }
     };
-    let listener = match tokio::net::TcpListener::bind(config.listen).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("cannot listen on {}: {e}", config.listen);
-            return ExitCode::from(1);
+    let pool = match plan.config {
+        Some(config) => {
+            let listener = match tokio::net::TcpListener::bind(config.listen).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("cannot listen on {}: {e}", config.listen);
+                    return ExitCode::from(1);
+                }
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let records = plan.records.clone();
+            let live = InFlight::default();
+            let watch = live.records.clone();
+            tokio::spawn(async move {
+                gateway::records::write(
+                    &records,
+                    gateway::records::ROTATE_BYTES,
+                    rx,
+                    watch,
+                    chrono::Utc::now,
+                    |p: &std::path::Path| p.exists(),
+                )
+                .await
+            });
+            tokio::spawn(gateway::live::write(
+                live_path,
+                live.clone(),
+                gateway::live::EVERY,
+            ));
+            Some(Gateway::new(config, tx, live).serve(listener))
         }
+        // No `[gateway]`: the adapter listener runs the unit alone.
+        None => None,
     };
     let adapter = match adapter {
         Some(a) => match tokio::net::TcpListener::bind(a.listen).await {
-            Ok(l) => Some((a, l)),
+            Ok(l) => {
+                eprintln!("adapter listener: {} on {}", a.name, a.listen);
+                Some((a, l))
+            }
             Err(e) => {
                 eprintln!("cannot listen on {}: {e}", a.listen);
                 return ExitCode::from(1);
@@ -165,34 +239,17 @@ async fn main() -> ExitCode {
         },
         None => None,
     };
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let records = config.records.clone();
-    let live = InFlight::default();
-    let watch = live.records.clone();
-    tokio::spawn(async move {
-        gateway::records::write(
-            &records,
-            gateway::records::ROTATE_BYTES,
-            rx,
-            watch,
-            chrono::Utc::now,
-            |p: &std::path::Path| p.exists(),
-        )
-        .await
-    });
-    tokio::spawn(gateway::live::write(
-        live_path,
-        live.clone(),
-        gateway::live::EVERY,
-    ));
-    let pool = Gateway::new(config, tx, live).serve(listener);
-    match adapter {
-        None => serve_exit(pool.await),
+    match (pool, adapter) {
+        (Some(pool), None) => serve_exit(pool.await),
         // Either serving that stops stops the gateway, said the same way.
-        Some((ready, l)) => tokio::select! {
+        (Some(pool), Some((ready, l))) => tokio::select! {
             answer = pool => serve_exit(answer),
             answer = adapter::serve(ready, l) => serve_exit(answer),
         },
+        (None, Some((ready, l))) => serve_exit(adapter::serve(ready, l).await),
+        // Never reached: `--config` always has a pool and `--repo` always
+        // has the adapter listener.
+        (None, None) => serve_stopped("nothing to serve"),
     }
 }
 
