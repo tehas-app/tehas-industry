@@ -4,6 +4,21 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.7 (2026-12-18)
+
+The seventh alpha of the 2.2 line: the released 2.1.3 fixes come into the line, the workshop read gate keeps its rule through the moved helpers and GitHub's word of a repository beside the person's standing, and the gate laws of that read run as a test target of their own beside the integration target awaiting its fold back. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.7`), since `latest` never points at a pre-release.
+
+### Changes since v2.2.0-alpha.6
+
+- The released 2.1.3 fixes of the 2.1 line are carried into this line: a failed factory create removes the instance home it made (tehas-app/tehas-industry#3049), the workshop says a few of a view list's left out views and a count, at most once in ten minutes (tehas-app/tehas-industry#3042), and the view site refuses a file larger than 16 MiB and never reads one whole (tehas-app/tehas-industry#3041).
+- The workshop read gate keeps its rule through the moved helpers, keeps GitHub's word of a repository beside the person's standing, and asks the site once for the anonymous reads of its keep window; its laws run as a test target of their own until tehas-app/tehas-industry#2921 folds the integration target back.
+
+### Known in this alpha
+
+- Factory create, install and upgrade stop at the App key.
+- v2.2.0-alpha.6 published no release: its release run stopped on a create law the red list did not name, and every law red on this line now stands on the list.
+- A person running a test host finds the workshop integration suite running as its own test targets, its integration binary still resting until tehas-app/tehas-industry#2921 folds it back.
+
 ## v2.2.0-alpha.6 (2026-12-18)
 
 The sixth alpha of the 2.2 line: the millwright gains the verbs its skills were missing, the gateway adapter lays down its mint and its sign-in exchange until the credential port returns, the gate tests read the factory api through the factory api crate itself, the release path stops when its own checks fail, the release pack reads the pinned factory package by the folder it holds so the release runs publish again, and the last uses of the GitHub client outside the gateway are ended. Upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.2.0-alpha.6`), since `latest` never points at a pre-release.
