@@ -3032,6 +3032,8 @@ async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
         signin: Arc::new(Exchanger::new(holder, GITHUB_WEB, api_host())),
         table: None,
         key_missing: setup.key_missing,
+        entry_origins: None,
+        operations: None,
     };
     let core = Request::builder()
         .method("POST")
