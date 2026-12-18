@@ -2419,60 +2419,59 @@ fn revoked_list() -> String {
     serde_json::to_string(&text).unwrap()
 }
 
-/// A listener planned from the entry the product ships: the reader's own
-/// table, and the map from the hosts the requests carry to the ids the
-/// rows name, made in the one place beside it. Its client a is acme-web
-/// (acme/web), minting with its App at the fake at [`addr`], which answers
-/// as the shipped api host and as every supplier.
+/// A listener planned the way the product plans its own: the shipped
+/// example settings read from a folder, as the gateway's main reads them,
+/// and [`Setup::of`] over the three shipped texts. Nothing of the reach,
+/// the origins map, the pins or the bindings is built here: the laws see
+/// every request travel over what the program itself loads. What the rig
+/// exchanges is the wire to the provider alone: the supplier resolves to
+/// the fake at [`addr`], and with it the minter and the exchanger, which
+/// carry the factory's App to the shipped api host. Its client a is
+/// acme-web (acme/web).
 async fn start_shipped(addr: SocketAddr) -> Running {
-    let vetted = port_site::entry::adapter(
-        port_site::entry::SHIPPED_LIST,
-        port_site::entry::SHIPPED_PIN,
-        port_site::entry::SHIPPED_WORLD,
-    )
-    .expect("the shipped entry reads");
-    // The product's own map, made in the one place beside the reader.
-    let ids = origin_hosts(&vetted.origins);
     let dir = testing::TestDir::new("gateway-adapter-shipped");
-    let mut pins = Pins::new();
-    pins.insert(
-        pin_of("a"),
-        Bound {
-            factory: "acme-web".into(),
-            repo: "acme/web".into(),
-            origins: vetted
-                .origins
-                .iter()
-                .map(|o| (o.host.clone(), o.credential))
-                .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
-                .collect(),
-            own_app: false,
-            row: false,
-        },
+    let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
+    testing::copy_example(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        conf.path(),
+        settings::adapter_cert_set,
     );
-    let setup = Setup {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        cert: fixture("server.pem"),
-        key: fixture("server.key"),
-        name: LISTENER_NAME.to_owned(),
-        pins,
-        by_factory: BTreeMap::new(),
-        rows: None,
-        app: None,
-        client: None,
-        table: Some(Arc::new(vetted.reach)),
-        entry_origins: Some(Arc::new(ids)),
-    };
-    let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
-    ready.supplier = Arc::new(supplier_at(addr));
-    let holder = Arc::new(Holder::new(Some(app()), None));
-    let api = vetted
+    // The folder holds acme-web's own instance env, its repository written
+    // as a host writes it, and the listener's certificate beside the file.
+    let env = conf.path().join("factories/acme-web/instance.env");
+    std::fs::write(
+        &env,
+        std::fs::read_to_string(&env)
+            .expect("the example instance env")
+            .replace("example-org/acme-web", "acme/web"),
+    )
+    .expect("the instance env stands");
+    let mut settings =
+        settings::load(conf.path()).expect("the shipped example settings read for the laws");
+    let gateway = settings.gateway.as_mut().expect("the example gateway");
+    gateway.adapter_listen = Some("127.0.0.1:0".parse().unwrap());
+    gateway.adapter_cert = Some(fixture("server.pem"));
+    gateway.adapter_cert_key = Some(fixture("server.key"));
+    let factory = settings
+        .factories
+        .get_mut("acme-web")
+        .expect("the example's acme-web");
+    factory.adapter_spki = vec![pin_of("a")];
+    factory.adapter_origins = shipped()
         .origins
         .iter()
-        .find(|o| o.id == "api")
-        .expect("the api origin the rows name")
-        .host
-        .clone();
+        .map(|o| (o.host.clone(), o.credential))
+        .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
+        .collect();
+    let mut setup =
+        Setup::of(&settings, |_| None).expect("the listener plans from the shipped entry");
+    setup.rows = None;
+    let mut ready = setup
+        .ready(&dir.path().join("records.jsonl"))
+        .expect("the listener is ready");
+    ready.supplier = Arc::new(supplier_at(addr));
+    let api = shipped_api();
+    let holder = Arc::new(Holder::new(Some(app()), None));
     ready.minter = Arc::new(Minter::new(Arc::clone(&holder), &api));
     ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, &api));
     let records = ready.records.clone();
