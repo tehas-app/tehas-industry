@@ -593,7 +593,20 @@ mod tests {
             .expect("the api origin the rows name");
         assert_eq!(api.host, "api.github.com", "the host its rows answer to");
         assert!(api.credential, "the api origin carries the credential");
-        assert_eq!(read.origins.len(), 4, "api, assets, objects and web");
+        let names: Vec<&str> = read.origins.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "api",
+                "assets",
+                "codeload",
+                "images",
+                "objects",
+                "user-asset",
+                "web"
+            ],
+            "the seven hosts the shipped entry names"
+        );
         assert!(read.reach.check().is_ok(), "the shipped reach stands");
     }
 

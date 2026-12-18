@@ -1141,14 +1141,18 @@ struct ReachAsk<'a> {
 }
 
 /// Whether the request `ask` puts, on the listener's `reach`, stands on
-/// an exact row of the reach table of its class: the row's credential is
-/// the class (the reach's own `filled` holds that), the instance fills
-/// the row on the factory's one repository, and no row of a
-/// `credentials.*` method is reached except by an open call ([`open`],
-/// version 2 alone). Several rows may share a path; the gateway looks
-/// among those of the request's class and method alone. Without the
-/// entry's reach nothing reaches: the listener is not serving the class
-/// yet.
+/// an admitted fit of the reach table of its class: an exact row — the
+/// row's credential is the class (the reach's own `filled` holds that),
+/// the instance fills the row on the factory's one repository, and no
+/// row of a `credentials.*` method is reached except by an open call
+/// ([`open`], version 2 alone) — or the root, which stands for the
+/// factory's class alone: `filled` gives the root without asking the
+/// class, so the gateway asks it here, and a person and none stand on
+/// no root. The persisted fit stays as it was: the document answers the
+/// row that names it, not this door. Several rows may share a path; the
+/// gateway looks among those of the request's class and method alone.
+/// Without the entry's reach nothing reaches: the listener is not
+/// serving the class yet.
 fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
     let Some(table) = reach.table.as_ref() else {
         return false;
@@ -1170,6 +1174,12 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
         .into_iter()
         .any(|fit| match fit {
             ReachFit::Exact(row) => !credentials(row),
+            // The root says where a call may go and the token
+            // says what it may do; the factory's token is made
+            // for its one repository, its list fixed and no
+            // administration in it, so the root opens to the
+            // factory alone and to no other class.
+            ReachFit::Root => ask.class == ReachClass::Factory,
             _ => false,
         })
 }
