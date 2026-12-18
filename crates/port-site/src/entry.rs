@@ -342,7 +342,7 @@ mod tests {
             String::new()
         } else {
             format!(",{fields}")
-        } + r#"}}}"#
+        } + r#"}}"#
     }
 
     /// The fields a complete adapter entry holds.
