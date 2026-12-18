@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use tehas_ports::fake::World;
 use tehas_ports::{
-    AccountId, Actor, Applied, At, Body, Bound, ChangeToken, Cite, Cites, CloseReason, Comment,
+    AccountId, Actor, Applied, At, Body, Bound, Cite, Cites, CloseReason, Comment,
     CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark,
     MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part,
-    Passing, Posted, Priority, Report, Reports, Revision, Sent, Site, Step, StepPart, Target,
+    Passing, Posted, Report, Reports, Revision, Sent, Site, Step, StepPart, Target,
     TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
     Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
@@ -189,12 +189,6 @@ impl Tickets for ShapedWrites {
     fn recent(&mut self, filter: &Filter, first: std::num::NonZeroU32) -> Got<Took<TicketDigest>> {
         self.inner.recent(filter, first)
     }
-    fn recently_closed(
-        &mut self,
-        first: std::num::NonZeroU32,
-    ) -> Got<Took<tehas_ports::ClosedTicket>> {
-        self.inner.recently_closed(first)
-    }
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.inner.count(filter)
     }
@@ -261,12 +255,6 @@ impl Tickets for ShapedWrites {
     }
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.inner.targets(bound)
-    }
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.inner.members(target, bound)
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.inner.changed(since)
     }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.inner.delta(from, bound)
@@ -357,14 +345,8 @@ impl TicketWrites for ShapedWrites {
             _ => Err(Outcome::NotFound),
         }
     }
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.inner.reopen(key)
-    }
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         self.inner.set_kind(key, kind)
-    }
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.inner.set_priority(key, p)
     }
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
         self.inner.wait_on(key, on)
@@ -377,9 +359,6 @@ impl TicketWrites for ShapedWrites {
     }
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
         self.inner.add_part(parent, child)
-    }
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.inner.remove_part(parent, child)
     }
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
         self.inner.new_target(title, due)

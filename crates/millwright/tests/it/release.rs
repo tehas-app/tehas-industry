@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use millwright::{Io, Memory, TagFacts, TagState, Tracker, release_run, tag_reading};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
-    Act, Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, ChangeState, CloseReason,
-    CodeHost, CodeHostWrites, Got, Identity, Mark, MeterRow, NewRelease, Realm, Scope, Site, State,
-    TagName, TicketKey, TicketWrites, Tickets,
+    Act, Actor, At, BlueprintWrites, Blueprints, Board, Caller, ChangeState, CloseReason, CodeHost,
+    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Scope, Site, State, TicketKey,
+    TicketWrites, Tickets,
 };
 use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
@@ -123,22 +123,10 @@ fn merged(w: World, n: u64, title: &str, closes: &[u64]) -> World {
     })
 }
 
-/// A release of `tag`, a draft or a prerelease as asked, made by the
-/// code host's writes.
+/// A release of `tag`, a draft or a prerelease as asked, planted in the
+/// world by the fake itself: no write makes a release any more.
 fn release_of(w: &World, tag: &str, draft: bool, prerelease: bool) {
-    let mut new = NewRelease {
-        tag: TagName::new(tag).unwrap(),
-        title: tag.to_owned(),
-        notes: Body::Text(String::new()),
-        draft,
-        prerelease,
-    };
-    new.title = tag.to_owned();
-    FakeSite::new(w)
-        .code_host_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
-        .unwrap()
-        .new_release(&new)
-        .unwrap();
+    let _ = w.clone().release_as(tag, draft, prerelease, &[]);
 }
 
 /// The patch tracker #100 of test.sh, with its parts' states, the release

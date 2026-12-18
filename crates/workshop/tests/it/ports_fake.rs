@@ -681,16 +681,10 @@ impl Identity for PersonIdentity {
         let s = self.inner.standing(who)?;
         Ok(self.standing.unwrap_or(s))
     }
-    fn account(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(&mut self, login: &tehas_ports::Login) -> Got<tehas_ports::Account> {
         self.logins
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &tehas_ports::Login) -> Got<bool> {
-        self.inner.is_organisation(name)
     }
     fn assignable(&mut self, who: &tehas_ports::AccountId) -> Got<bool> {
         self.inner.assignable(who)

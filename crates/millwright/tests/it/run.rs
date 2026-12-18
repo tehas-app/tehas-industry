@@ -970,17 +970,11 @@ impl tehas_ports::Identity for StandingSeen {
         self.seen.lock().unwrap().push(who.clone());
         self.inner.standing(who)
     }
-    fn account(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(
         &mut self,
         login: &tehas_ports::Login,
     ) -> tehas_ports::Got<tehas_ports::Account> {
         self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
-        self.inner.is_organisation(name)
     }
     fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
         self.inner.assignable(who)
