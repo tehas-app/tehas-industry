@@ -100,6 +100,8 @@ pub(super) enum Goes {
     AppSpent(u16, u8),
     /// The installation's look up answers as [`Goes::AppSpent`] does.
     InstallSpent(u16, u8),
+    /// The bot's user ask answers as [`Goes::AppSpent`] does.
+    BotSpent(u16, u8),
     /// The App stands uninstalled: the installation's look up answers 404.
     Missing,
     /// The installation's `suspended_at` is this date-time, and the
@@ -450,6 +452,9 @@ pub(super) fn github(goes: Goes) -> Script {
             return (201, headers, body.to_string().into_bytes(), delay);
         }
         if got.method == "GET" && got.target == bot_target() {
+            if let Goes::BotSpent(s, h) = goes {
+                return spent_answer(s, h, "BOT:refused", now);
+            }
             if got.header("authorization").is_some() {
                 // The bot account is asked without any credential: one
                 // that comes signed is refused like the site's budget

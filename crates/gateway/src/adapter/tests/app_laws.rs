@@ -456,6 +456,65 @@ async fn the_bot_id_is_held_for_the_life_of_the_process_and_asks_once() {
     );
 }
 
+/// The slug is not among the required fields of the App's own look up:
+/// an answer without it is refused as `app`, and no id is asked then.
+#[tokio::test]
+async fn an_answer_without_its_slug_refuses_and_asks_no_id() {
+    let (sup, _run, got) = asked(Goes::NoSlug).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("app"));
+    let asks = sup.got.lock().unwrap().clone();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0].target, app_target(), "the App's own, refused");
+    assert!(
+        !asks.iter().any(|g| g.target == bot_target()),
+        "no id was asked without a slug to name it by"
+    );
+}
+
+/// The bot ask goes unsigned: no `Authorization` header stands on the
+/// request the fake received. A signed one the fake would send away.
+#[tokio::test]
+async fn the_bot_ask_carries_no_authorization_header() {
+    let (sup, _run, got) = asked(Goes::Sample).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let asks = sup.got.lock().unwrap().clone();
+    let bot = asks
+        .iter()
+        .find(|g| g.target == bot_target())
+        .expect("the bot was asked");
+    assert_eq!(
+        bot.header("authorization"),
+        None,
+        "the ask of the bot account carries no credential"
+    );
+}
+
+/// The budget of the bot ask is spent as the signed asks' is: on `403`
+/// as on `429`, a remaining of zero with a reset or a `Retry-After`
+/// gives the spent refusal with its `until`, and with neither the hour.
+#[tokio::test]
+async fn a_spent_bot_ask_is_spent_with_its_until() {
+    for (goes, left) in [
+        (Goes::BotSpent(403, 5), 590..=610),
+        (Goes::BotSpent(429, 6), 20..=45),
+        (Goes::BotSpent(403, 4), 3595..=3605),
+    ] {
+        let (_sup, run, got) = asked(goes).await;
+        assert_eq!(status_of(&got), 429, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("spent"));
+        let words: Until = serde_json::from_str(body_of(&got)).expect("the spent body is one key");
+        let until = DateTime::parse_from_rfc3339(&words.until).unwrap();
+        let got_left = until
+            .signed_duration_since(Utc::now().fixed_offset())
+            .num_seconds();
+        assert!(left.contains(&got_left), "{left:?}: {got_left}");
+        let (seen, _) = lines(&run.records, 1).await.remove(0);
+        assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 429));
+        assert_eq!(seen.supplier_request_id.as_deref(), Some("BOT:refused"));
+    }
+}
+
 /// The grants are what the form says: every permission the
 /// installation's answer holds at a level GitHub names is handed on,
 /// not the four fixed names; an unknown level still drops its
