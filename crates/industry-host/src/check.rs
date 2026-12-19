@@ -18,6 +18,7 @@ use provision::{
 };
 
 use super::HostRunner;
+use super::front;
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()

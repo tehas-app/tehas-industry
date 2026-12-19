@@ -7,6 +7,7 @@ use settings::Settings;
 use super::HostRunner;
 use super::check;
 use super::creds;
+use super::front;
 use super::machine;
 use super::preflight;
 use super::prompt::Prompt;
@@ -153,7 +154,7 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let listed = release::host_programs().map_err(Stop::Failed)?;
     let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
-    front(l, say);
+    put_front(l, say);
     take_away_left_behind(l, &listed, say);
     // The adapter's units stand with the rest: the plan first, systemd's
     // word only after it has read the units, once for both parts.
@@ -209,7 +210,7 @@ fn part_link(l: &Layout, say: &mut impl FnMut(&str)) {
 /// `tehas` on the host, the front of the tehas release industry pins, for
 /// `tehas industry`. One that cannot be put in place is said and stops
 /// nothing, as the link is.
-fn front(l: &Layout, say: &mut impl FnMut(&str)) {
+fn put_front(l: &Layout, say: &mut impl FnMut(&str)) {
     let done = front::pinned().and_then(|pin| front::install(l, &pin, std::env::consts::ARCH));
     match done {
         Ok(Some(m)) => say(&m),
@@ -241,7 +242,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
     part_link(l, say);
-    front(l, say);
+    put_front(l, say);
     machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
