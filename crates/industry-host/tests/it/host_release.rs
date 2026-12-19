@@ -483,23 +483,56 @@ mod adapter_hosts {
         );
     }
 
-    /// Two repositories whose rows share one identifier are a settings
-    /// error, and the answer names both. `init` answers it with its refusal
-    /// exit, 78, as it answers every settings error.
+    /// Two spellings of one repository are one row: the rows dedup over
+    /// the lower-cased name, as the identifier does, so a factory and the
+    /// settings' other spelling of the same repository stand as one row
+    /// and two rows of one identifier never come to pass.
     #[test]
-    fn two_rows_that_share_an_identifier_are_refused() {
+    fn two_spellings_of_one_repository_are_one_row() {
         let (_d, _at, s) = example("adapter-twins", "v2.2.0");
-        let e = settings::view::rows(
+        let host = settings::view::rows(
             &s,
             settings::view::Place::Host,
             &named("Example-Org/ACME-Web"),
         )
-        .expect_err("acme-web and ACME-Web are one row's identifier");
-        assert!(e.contains("identifier"), "{e}");
-        assert!(
-            e.contains("example-org/acme-web") && e.contains("Example-Org/ACME-Web"),
-            "{e}"
-        );
+        .expect("one repository spelled two ways is not two rows");
+        let repos: Vec<&str> = host.iter().map(|r| r.repository.as_str()).collect();
+        assert_eq!(repos, ["example-org/acme-web"], "{repos:?}");
+        assert!(host.iter().all(|r| r.place == settings::view::Place::Host));
+    }
+
+    /// A factory and a `[[skills]]` entry that spell one repository in
+    /// another case answer the host's rows once: the rows dedup as the
+    /// identifier does, over the lower-cased name, so the host does not
+    /// stand twice on one identifier and refuse its own init.
+    #[test]
+    fn a_factory_and_a_skills_entry_of_one_name_are_one_row() {
+        let (_d, at, _s) = example("adapter-case-rows", "v2.2.0");
+        let env = at.join("factories/acme-web/instance.env");
+        let text = std::fs::read_to_string(&env).unwrap();
+        std::fs::write(
+            &env,
+            text.replace("TEHAS_REPO=example-org/acme-web", "TEHAS_REPO=acme/web"),
+        )
+        .unwrap();
+        let toml = at.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(
+            &toml,
+            format!("{text}\n[[skills]]\nrepo = \"Acme/Web\"\nref = \"v1.0.0\"\n"),
+        )
+        .unwrap();
+        let s = settings::load(&at).expect("the settings load");
+        let host =
+            settings::view::rows(&s, settings::view::Place::Host, &named("acme/settings")).unwrap();
+        let repos: Vec<&str> = host.iter().map(|r| r.repository.as_str()).collect();
+        assert_eq!(repos, ["acme/web", "acme/settings"], "{repos:?}");
+        assert!(host.iter().all(|r| r.place == settings::view::Place::Host));
+        let mut ids: Vec<&str> = host.iter().map(|r| r.id.as_str()).collect();
+        let before = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "a repository stands twice");
     }
 
     /// A repository name that is no `owner/name` never becomes a row.

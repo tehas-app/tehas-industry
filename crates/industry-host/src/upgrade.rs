@@ -554,21 +554,18 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
 
 /// What standing the pinned adapter program before the fetch added: a
 /// refusal before the swap takes it back the way the other refusals
-/// before the swap take their work back. The release's own copy of the
-/// tar stands in the work folder throughout, so taking away removes,
-/// never restores, what the run copied.
+/// before the swap take their work back. The placing reads the release's
+/// own tar and never writes the programs folder, so taking away removes
+/// only a folder this run stood where none stood before.
 #[derive(Default)]
 struct TakesBack {
-    /// The pinned program folder, when this run made it.
+    /// The pinned program folder, when this run made it where none stood.
     made_dir: Option<std::path::PathBuf>,
-    /// The adapter tar this run copied into the programs folder.
-    tar: Option<std::path::PathBuf>,
 }
 
 impl TakesBack {
     fn done(&mut self) {
         self.made_dir = None;
-        self.tar = None;
     }
 }
 
@@ -576,9 +573,6 @@ impl Drop for TakesBack {
     fn drop(&mut self) {
         if let Some(dir) = &self.made_dir {
             let _ = std::fs::remove_dir_all(dir);
-        }
-        if let Some(tar) = &self.tar {
-            let _ = std::fs::remove_file(tar);
         }
     }
 }
@@ -723,17 +717,13 @@ fn finish<R: HostRunner>(
             .map_err(|e| format!("{e}; nothing was changed"))?;
         let dir = crate::adapter::program_dir(l, &pin.tag);
         if !crate::adapter::folder_holds(&dir, &pin) {
-            let from = new.join(crate::adapter::ADAPTER_FILES);
-            let to = l.bin().join(crate::adapter::ADAPTER_FILES);
-            let copied = match std::fs::copy(&from, &to) {
-                Ok(_) => true,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(e) => return Err(format!("{}: {e}; nothing was changed", from.display())),
-            };
-            let made = crate::adapter::place_program(l, &pin, None, say)
+            // Only a folder this run made where none stood goes back.
+            let stood = dir.exists();
+            let tar = new.join(crate::adapter::ADAPTER_FILES);
+            let src = tar.is_file().then_some(tar.as_path());
+            let made = crate::adapter::place_program(l, &pin, src, say)
                 .map_err(|e| format!("{e}; nothing was changed"))?;
-            take.made_dir = made.then_some(dir);
-            take.tar = copied.then_some(to);
+            take.made_dir = (!stood && made).then_some(dir);
         }
         // Each repository is read by the asking, its own site opened
         // for it alone; the checks refuse the run before anything on

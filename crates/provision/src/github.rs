@@ -140,9 +140,6 @@ fn rowless_words(e: String) -> String {
         Some(rest) => format!(
             "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again"
         ),
-        None if e.contains("no row names") => format!(
-            "{e}. Make the row stand with sudo industry init --units-only, then run the command again"
-        ),
         None => e,
     }
 }
@@ -194,7 +191,11 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     }
     // One token of the read scope, used for nothing and gone with this
     // answer: where it cannot be minted the App may not act here.
-    mint_of(r, repo, ROAD_SCOPE)?;
+    // The mint is asked here, not through `mint_of`: the create reads
+    // the port's `units: ` prefix, so this way out keeps it whole.
+    let mut port = r.credentials(repo)?;
+    port.mint(ROAD_SCOPE)
+        .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))?;
     Ok(login.to_owned())
 }
 
@@ -1594,6 +1595,102 @@ mod tests {
         assert!(!e.contains(&secret), "the refusal said the token: {e}");
         let asked = minter.asked.borrow().clone();
         assert!(asked.is_empty(), "no command line: {asked:?}");
+    }
+
+    /// A runner that runs nothing and answers every credential call as
+    /// the law said, each call taking the next of `calls` and the last
+    /// answering the ones after it; the worlds it names answer as fakes.
+    struct Refusing {
+        calls: Vec<Result<(), String>>,
+        at: std::cell::Cell<usize>,
+        world: World,
+    }
+
+    impl crate::create::Runner for Refusing {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<crate::Output> {
+            Err(std::io::Error::other(format!(
+                "nothing runs here: {program}"
+            )))
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn credentials(&self, _repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+            let i = self.at.get().min(self.calls.len() - 1);
+            self.at.set(i + 1);
+            match &self.calls[i] {
+                Ok(()) => Ok(Box::new(FakeSite::new(&self.world))),
+                Err(e) => Err(e.clone()),
+            }
+        }
+    }
+
+    /// The port's own line for a repository no row speaks for, with the
+    /// prefix [`port_site::sites::UNITS`] standing first.
+    fn units_refusal() -> String {
+        format!(
+            "{}no row names acme/w: its adapter host answers no credential call",
+            port_site::sites::UNITS
+        )
+    }
+
+    fn refuser(calls: Vec<Result<(), String>>, world: World) -> Refusing {
+        Refusing {
+            calls,
+            at: std::cell::Cell::new(0),
+            world,
+        }
+    }
+
+    /// A credentials port that refuses with the port's own prefix says
+    /// the row's and the units' cure, and drops the prefix the cure
+    /// stands before.
+    #[test]
+    fn a_units_refusal_of_the_port_is_answered_with_the_cure() {
+        let r = refuser(vec![Err(units_refusal())], World::new().named("acme/w"));
+        let e = super::mint_of(&r, "acme/w", Scope::Files).unwrap_err();
+        assert_eq!(
+            e,
+            "no row names acme/w: its adapter host answers no credential call. \
+             Make the row and the units stand with sudo industry init --units-only, \
+             then run the command again"
+        );
+    }
+
+    /// Any other refusal of the credentials port comes back as it came:
+    /// the minting rewrites only the port's own never-stood line.
+    #[test]
+    fn any_other_refusal_of_the_port_comes_back_as_it_came() {
+        let said = "the sockets of row ab12cd34 answer no connect";
+        let r = refuser(vec![Err(said.to_owned())], World::new().named("acme/w"));
+        assert_eq!(
+            super::mint_of(&r, "acme/w", Scope::Files).unwrap_err(),
+            said
+        );
+    }
+
+    /// The road's own mint keeps the port's prefix whole on its way out,
+    /// so a refusal of a row that never stood reaches the create's
+    /// rewrite of it as the port said it.
+    #[test]
+    fn a_units_refusal_through_the_road_keeps_the_prefix_for_the_create() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210");
+        let r = refuser(vec![Ok(()), Err(units_refusal())], world);
+        let e = super::road_gate(&r, "acme/w").unwrap_err();
+        assert_eq!(e, units_refusal(), "the create reads the prefix whole");
     }
 
     /// A repository shown to a stranger is read with no minted token at

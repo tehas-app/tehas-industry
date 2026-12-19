@@ -162,7 +162,7 @@ pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
 }
 
 /// Stand the program folder of the pinned release, taking the members from
-/// `src` when given (the package's `adapter/` folder), else from the tar
+/// `src` when given (the package's `adapter/` folder or its adapter tar), else from the tar
 /// the old release put in the programs folder. True when the folder was
 /// made anew. A folder that already holds exactly the pinned files is left;
 /// with no good folder and no source the run says what to do instead.
@@ -177,7 +177,16 @@ pub fn place_program(
         return Ok(false);
     }
     let members: BTreeMap<String, Vec<u8>> = match src {
-        Some(from) => read_members(from, pin)?,
+        Some(from) => {
+            // A plain file is the release's own adapter tar.
+            let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{from:?}: {e}"))?;
+            if meta.is_file() {
+                let bytes = std::fs::read(from).map_err(|e| format!("{from:?}: {e}"))?;
+                untar_plain(&bytes)?
+            } else {
+                read_members(from, pin)?
+            }
+        }
         None => {
             let tar = l.bin().join(ADAPTER_FILES);
             match std::fs::read(&tar) {

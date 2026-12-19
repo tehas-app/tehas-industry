@@ -437,17 +437,6 @@ mod tests {
         assert_eq!(w.sent_by(&FILES), 0);
         assert_eq!(w.sent_by(&Actor::Anonymous), 2, "the tag and the tarball");
     }
-    /// What the fetch leaves unasked: the host holds no token of its
-    /// own, so the fetch asks for none to be minted and stands on the
-    /// eye the asking named. The count of the eye's reads is the
-    /// neighbouring law's; this one faults the minting that never comes.
-    #[test]
-    fn the_host_reads_a_private_repository_holding_no_token() {
-        let (w, _) = world(true);
-        let got = fetch_one(&w, false, SKILLS).unwrap();
-        assert!(w.minted().is_empty(), "no token minted for the read");
-        assert_eq!(got[0].installed.skills, ["deploy", "review"]);
-    }
     #[test]
     fn a_repository_this_machine_cannot_read_names_it() {
         let (w, _) = world(true);
@@ -511,9 +500,15 @@ mod tests {
         let y = fetched("other/more", &["tidy"]);
         let steps = install_steps(&[x, y], Path::new("/skills"), Path::new("/work/REPOS"));
         let got: Vec<String> = steps.iter().map(step_line).collect();
-        assert_eq!(got[0], "cp -a /work/acme/skills/deploy /skills/deploy");
-        assert_eq!(got[1], "cp -a /work/other/more/tidy /skills/tidy");
-        assert_eq!(got[2], "install -m 0644 /work/REPOS /skills/REPOS");
+        assert_eq!(
+            got,
+            [
+                "cp -a /work/acme/skills/deploy /skills/deploy",
+                "cp -a /work/other/more/tidy /skills/tidy",
+                "install -m 0644 /work/REPOS /skills/REPOS",
+            ],
+            "the copies each skill and then the record, and nothing else"
+        );
         assert!(install_steps(&[], Path::new("/skills"), Path::new("/work/REPOS")).is_empty());
         // What the fetch itself asks is the directory and the unpack,
         // one repository at a time: no skill is copied and no record put

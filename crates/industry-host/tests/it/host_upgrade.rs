@@ -2295,6 +2295,144 @@ fn a_carried_on_upgrade_with_a_skills_repository_places_the_program_before_the_f
     )));
 }
 
+/// The hex of the SHA-256 of `bytes`: what a pin holds a member to.
+fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The member names of the pin this program carries, as a tar carries
+/// them and as `place_program` reads them.
+fn member_names() -> Vec<String> {
+    industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN)
+        .unwrap()
+        .files
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// An uncompressed adapter tar: each name of `members` as a plain file
+/// with its bytes, the way the pack writes the release's one tar.
+fn adapter_tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, body) in members {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(body.len() as u64);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o755);
+        header.set_mtime(0);
+        b.append_data(&mut header, name, *body).unwrap();
+    }
+    b.into_inner().unwrap()
+}
+
+/// The placing reads the release's own tar at `new/` through its
+/// argument and never writes the programs folder: a tar whose bytes are
+/// wrong for the pin refuses the run with the pinning's own words, and
+/// the tar the host's install put beside the programs stands byte for
+/// byte, nothing copied over it and none taken away.
+#[test]
+fn a_bad_tar_at_new_refuses_the_run_and_leaves_the_programs_tar() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    let at = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    std::fs::write(&at, "the installed release's own tar").unwrap();
+    let before = sha(&std::fs::read(&at).unwrap());
+    let names = member_names();
+    let wrong: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"wrong for the pin" as &[u8]))
+        .collect();
+    std::fs::write(
+        work(&l)
+            .join("new")
+            .join(industry_host::adapter::ADAPTER_FILES),
+        adapter_tar(&wrong),
+    )
+    .unwrap();
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(e.contains("its hash is not the pin's"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(!e.contains("no adapter files here yet"), "{e}");
+    assert_eq!(
+        sha(&std::fs::read(&at).unwrap()),
+        before,
+        "the installed tar moved"
+    );
+}
+
+/// The placing answers a tar file through its argument and stands the
+/// pinned folder through its checks: each member hashed on the copy that
+/// will run, the folder left when it answers the pin again. A run whose
+/// fetch is refused leaves no pinned folder standing, for none stood
+/// before it asked. The pin this program carries names the real
+/// release's bytes, so the good tar is stood up at the placing's own
+/// seam over a pin of the law, the way the front's laws stand theirs;
+/// the refusal of the fetch runs whole through the carry-on.
+#[test]
+fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing() {
+    let d = testing::TestDir::new("industry-upgrade-placing");
+    let l = Layout::under(&d);
+    let names = member_names();
+    let bodies: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"the member" as &[u8]))
+        .collect();
+    let mut pin_text = "tag v9.9.9\n".to_owned();
+    for (name, body) in &bodies {
+        pin_text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    let pin = industry_host::adapter::parse_pin(&pin_text).unwrap();
+    let tar = work(&l)
+        .join("new")
+        .join(industry_host::adapter::ADAPTER_FILES);
+    std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
+    std::fs::write(&tar, adapter_tar(&bodies)).unwrap();
+    let mut said = Vec::new();
+    let made = industry_host::adapter::place_program(&l, &pin, Some(&tar), &mut |s: &str| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    assert!(made, "the folder was made anew");
+    assert!(
+        said.iter()
+            .any(|s| s.contains("the pinned adapter program, hashed where it runs")),
+        "{said:?}"
+    );
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the standing folder does not answer the pin"
+    );
+    // Asked again, the folder is left as it stands: nothing was made.
+    assert!(
+        !industry_host::adapter::place_program(&l, &pin, Some(&tar), &mut |_| {}).unwrap(),
+        "a standing folder was made over"
+    );
+    // The refusal laid on the asking: the run is refused and no pinned
+    // folder stands, for the folder did not stand before the run.
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    h.1.fail(
+        "acme/skills",
+        Op::CodeHost(CodeHostOp::Facts),
+        Fault::Forbidden,
+    );
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(e.contains("acme/skills"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    assert!(
+        !industry_host::adapter::program_dir(&l, &carried.tag).exists(),
+        "a folder the run did not stand was left"
+    );
+}
+
 /// What an upgrade to `tag` said, to the error or the end.
 fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();

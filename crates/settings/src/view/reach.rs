@@ -92,7 +92,8 @@ pub struct Named<'a> {
 pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, String> {
     let mut repos: Vec<String> = Vec::new();
     let mut push = |name: &str| {
-        if !name.is_empty() && !repos.iter().any(|r| r == name) {
+        // as the identifier does: one repository spelled two ways is one row.
+        if !name.is_empty() && !repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
             repos.push(name.to_owned());
         }
     };
