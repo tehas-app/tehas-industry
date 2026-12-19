@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use industry_host::{Pin, dir, install_from, parse, pinned, refused};
-use provision::layout::{Layout, TEHAS_FRONT_MEMBER};
+use provision::layout::{Layout, TEHAS_FRONT_MEMBER, tehas_tarball};
 use settings::RELEASE_REPO_DEFAULT as REPO;
 use sha2::{Digest, Sha256};
 use tehas_ports::Site;
@@ -42,8 +42,10 @@ fn tarball(tag: &str, body: &[u8]) -> Vec<u8> {
 
 /// The site that reads the release of `tag`: one world, its tarball
 /// holding the front member with exactly these bytes.
+/// The release tarball's name comes from its one owner, so the laws ask
+/// the front for that name and no second spelling stands.
 fn release_site(tag: &str, body: &[u8]) -> Arc<dyn Site> {
-    let tar = format!("tehas-{tag}-linux-x86_64.tar.gz");
+    let tar = tehas_tarball(tag);
     let bytes = tarball(tag, body);
     let world = World::new()
         .named(REPO)
@@ -257,14 +259,57 @@ fn the_check_says_a_missing_front() {
     let d = testing::TestDir::new("industry-front-check-missing");
     let l = Layout::under(d.path());
     let p = pin("v1.2.0", BODY);
-    let said = refused(&l, &p).unwrap();
+    let said = refused(&l, &p, "x86_64").unwrap();
     assert!(said.contains("is missing"), "{said}");
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("tehas"), "theirs").unwrap();
-    assert!(refused(&l, &p).unwrap().contains("a tehas of its own"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("a tehas of its own")
+    );
     std::fs::remove_file(l.bin().join("tehas")).unwrap();
     std::os::unix::fs::symlink("/opt/tehas/bin/tehas", l.bin().join("tehas")).unwrap();
-    assert!(refused(&l, &p).unwrap().contains("not industry's"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("not industry's")
+    );
+}
+
+/// The check asks for the program only where the installation puts one
+/// (tehas-app/tehas-industry#3106): on an arch the release has no front
+/// for, the absent link is no refusal, and a healthy aarch64 host hears
+/// nothing. A link that is there and is someone else's is still refused
+/// there; on x86_64 the absent link still is refused.
+#[test]
+fn the_check_asks_for_the_front_only_where_the_install_puts_one() {
+    let d = testing::TestDir::new("industry-front-check-arch");
+    let l = Layout::under(d.path());
+    let p = pin("v1.2.0", BODY);
+    assert_eq!(
+        refused(&l, &p, "aarch64"),
+        None,
+        "a host the release has no front for is not told its check fails"
+    );
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("tehas"), "theirs").unwrap();
+    assert!(
+        refused(&l, &p, "aarch64")
+            .unwrap()
+            .contains("a tehas of its own")
+    );
+    std::fs::remove_file(l.bin().join("tehas")).unwrap();
+    std::os::unix::fs::symlink("/opt/tehas/bin/tehas", l.bin().join("tehas")).unwrap();
+    assert!(
+        refused(&l, &p, "aarch64")
+            .unwrap()
+            .contains("not industry's")
+    );
+    std::fs::remove_file(l.bin().join("tehas")).unwrap();
+    // The same host on an arch whose release has a front: the absent link
+    // is a refusal, as it was.
+    assert!(refused(&l, &p, "x86_64").unwrap().contains("is missing"));
 }
 
 /// And what it says of a link that stands at another front, or at a file
@@ -278,12 +323,54 @@ fn the_check_says_a_front_that_is_not_the_pinned_one() {
         Ok(release_site("v1.2.0", BODY.as_bytes()))
     })
     .unwrap();
-    assert_eq!(refused(&l, &p), None, "a standing front says nothing");
+    assert_eq!(
+        refused(&l, &p, "x86_64"),
+        None,
+        "a standing front says nothing"
+    );
     assert!(
-        refused(&l, &pin("v1.3.0", BODY))
+        refused(&l, &pin("v1.3.0", BODY), "x86_64")
             .unwrap()
             .contains("is not the front of tehas v1.3.0")
     );
     std::fs::write(dir(&l).join("tehas-front-v1.2.0-linux-x86_64"), "tampered").unwrap();
-    assert!(refused(&l, &p).unwrap().contains("does not read as"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("does not read as")
+    );
+}
+
+/// The name of the release tarball the front reads is its one owner's,
+/// `provision::layout::tehas_tarball`: the release that carries its
+/// package under another name is refused, and the error names the file
+/// the owner names (tehas-app/tehas-industry#3106).
+#[test]
+fn the_front_reads_its_tarball_by_the_name_its_owner_names() {
+    let bytes = tarball("v1.2.0", BODY.as_bytes());
+    let d = testing::TestDir::new("industry-front-owner-name");
+    let l = Layout::under(d.path());
+    let p = pin("v1.2.0", BODY);
+    let world = World::new().named(REPO).release(
+        "v1.2.0",
+        &[("tehas-v1.2.0-linux-amd64.tar.gz", bytes.as_slice())],
+    );
+    let err = install_from(&l, &p, "x86_64", || Ok(Arc::new(FakeSite::new(&world)))).unwrap_err();
+    assert!(err.contains(&tehas_tarball("v1.2.0")), "{err}");
+    assert!(
+        std::fs::symlink_metadata(l.bin().join("tehas")).is_err(),
+        "a release read under another name puts nothing in place"
+    );
+    // The owner's own name is the one that reads.
+    let d = testing::TestDir::new("industry-front-owner-name-good");
+    let l = Layout::under(d.path());
+    let world = World::new().named(REPO).release(
+        "v1.2.0",
+        &[(tehas_tarball("v1.2.0").as_str(), bytes.as_slice())],
+    );
+    install_from(&l, &p, "x86_64", || Ok(Arc::new(FakeSite::new(&world)))).unwrap();
+    assert_eq!(
+        link(&l),
+        Path::new("../lib/industry/tehas-front-v1.2.0-linux-x86_64")
+    );
 }

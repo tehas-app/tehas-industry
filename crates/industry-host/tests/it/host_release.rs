@@ -900,9 +900,15 @@ mod adapter_hosts {
             "deploy/install does not carry the adapter tar to the host"
         );
         let flow = repo_file(".github/workflows/release.yml");
+        // The fetch is told which pin it reads (tehas-app/tehas-industry#3106):
+        // each call names its kind after OUT, with BASE last.
         assert!(
-            flow.contains("scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub"),
-            "the workflow does not fetch the factory's files through the script"
+            flow.contains("scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub \"$RUNNER_TEMP\" adapter"),
+            "the workflow does not fetch the factory's files through the script, told its kind"
+        );
+        assert!(
+            flow.contains("scripts/fetch-factory-tarball.sh vendor/tehas-front.pin vendor/tehas/host/release/minisign.pub \"$RUNNER_TEMP/front\" front"),
+            "the workflow does not fetch the front's tarball through the script, told its kind"
         );
         let fetch = repo_file("scripts/fetch-factory-tarball.sh");
         assert!(

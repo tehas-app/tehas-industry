@@ -177,12 +177,12 @@ jobs:
         # pack only ever holds bytes tehas signed. The script of that name
         # holds the fetch and the checks and names the file to the pack
         # through the environment; its laws ride the release's own checks.
-        run: scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP"
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP" adapter
       - name: fetch the tehas release the front's pin names
         # The front the host puts in place comes from this tarball: its
         # member is weighed against vendor/tehas-front.pin by the pack, so
         # the pack only ever holds bytes tehas signed here too.
-        run: scripts/fetch-factory-tarball.sh vendor/tehas-front.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP/front"
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-front.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP/front" front
       - name: build both architectures, static
         run: |
           # 0.23.4 on drops -Wl,--fix-cortex-a53-843419, which Rust 1.99 passes

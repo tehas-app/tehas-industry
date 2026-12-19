@@ -591,9 +591,9 @@ mkdir -p "$fbase/v9.9.9"
 cp "$fx/factory-tarball" "$fbase/v9.9.9/factory-tarball"
 cp "$fx/factory-tarball.good.minisig" "$fbase/v9.9.9/factory-tarball.minisig"
 hash=$(sha "$fx/factory-tarball")
-run_fetch() { # the fetch of the pin in hand, into the folder it names
+run_fetch() { # the fetch of the adapter's pin in hand, into the folder it names
   GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
-    "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$1" "file://$fbase"
+    "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$1" adapter "file://$fbase"
 }
 printf 'tag v9.9.9\nrelease %s factory-tarball\n' "$hash" >"$tmp/fetch/pin"
 : >"$tmp/fetch/env"
@@ -630,7 +630,7 @@ printf '\n' | minisign -S -s "$tmp/fetch/front-key.sec" -m "$fbase/v9.9.9/$ftar"
   fail "minisign refused to sign the front fixture"
 run_front() { # the fetch of the front's pin, into the folder it names
   GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
-    "$tmp/fetch/pin" "$tmp/fetch/front-key.pub" "$1" "file://$fbase"
+    "$tmp/fetch/pin" "$tmp/fetch/front-key.pub" "$1" front "file://$fbase"
 }
 printf 'tag v9.9.9\nfile %s libexec/front/tehas-front\n' "$hash" >"$tmp/fetch/pin"
 : >"$tmp/fetch/env"
@@ -651,5 +651,132 @@ out=$(printf '\n' | minisign -S -s "$tmp/fetch/front-key.sec" -m "$fbase/v9.9.9/
 if run_front "$tmp/fetch/fbad" 2>/dev/null; then
   fail "a front package signed as another file was fetched"
 fi
+# The fetch is told which pin it reads (tehas-app/tehas-industry#3106):
+# it never guesses from the shape of the pin. An adapter pin that lost its
+# release line is refused by name, not fetched as the front's tarball of
+# the tag line; a front pin that carries a release line is refused by name
+# too; a kind besides the two is a bad argument.
+st=0
+printf 'tag v9.9.9\n' >"$tmp/fetch/tehas-adapter.pin"
+: >"$tmp/fetch/env"
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/tehas-adapter.pin" "$fx/fetch-test-key.pub" "$tmp/fetch/nofetch" adapter \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 1 ] || fail "an adapter pin without its release line was fetched: $st"
+printf '%s\n' "$out" | grep -qF tehas-adapter.pin ||
+  fail "the adapter pin without its release line was refused without naming it: $out"
+[ ! -e "$tmp/fetch/nofetch" ] ||
+  fail "an adapter pin without its release line fetched bytes of its own"
+if grep -q FRONT_TARBALL "$tmp/fetch/env"; then
+  fail "the lost adapter pin was named to the pack as the front's tarball"
+fi
+st=0
+printf 'tag v9.9.9\nrelease %s factory-tarball\n' "$hash" >"$tmp/fetch/tehas-front.pin"
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/tehas-front.pin" "$tmp/fetch/front-key.pub" "$tmp/fetch/nofetch-front" front \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 1 ] || fail "a front pin carrying a release line was fetched: $st"
+printf '%s\n' "$out" | grep -qF tehas-front.pin ||
+  fail "the front pin with a release line was refused without naming it: $out"
+[ ! -e "$tmp/fetch/nofetch-front" ] ||
+  fail "a front pin with a release line fetched bytes of its own"
+st=0
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$tmp/fetch/nofetch-kind" neither \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 64 ] || fail "a kind besides adapter and front was not refused with 64: $st"
+[ ! -e "$tmp/fetch/nofetch-kind" ] || fail "a bad kind reached for bytes"
+
+# A second file under libexec may not pass the pair check unseen
+# (tehas-app/tehas-industry#3106): the comparison of the two packages
+# leaves out precisely the files the pins name, the front member of the
+# front's pin and the files of the adapter pin, and refuses any other file
+# standing under libexec in either package.
+rm -rf "$tmp/libplant"
+mkdir -p "$tmp/libplant"
+tar -xzf "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/libplant"
+printf 'sneaky\n' >"$tmp/libplant/$atop/libexec/tehas-sneaky"
+repack "$tmp/libplant-new.tar.gz" "$tmp/libplant" "$atop"
+if check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/libplant-new.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a second file under libexec of the new package passed the pair check"
+fi
+grep -q 'stands under libexec' "$tmp/check-err" ||
+  fail "the planted libexec file was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The flat package is held to the same rule.
+rm -rf "$tmp/libplant-o"
+mkdir -p "$tmp/libplant-o"
+tar -xzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/libplant-o"
+mkdir -p "$tmp/libplant-o/libexec"
+printf 'sneaky\n' >"$tmp/libplant-o/libexec/tehas-sneaky"
+repack "$tmp/libplant-o-old.tar.gz" "$tmp/libplant-o"
+if check "$atop" "$tmp/libplant-o-old.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a second file under libexec of the flat package passed the pair check"
+fi
+grep -q 'stands under libexec' "$tmp/check-err" ||
+  fail "the planted libexec file of the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The known pinned files still pass: the front the pins name stands under
+# libexec of the new package, and its pair is not refused.
+check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" ||
+  fail "the pair with its pinned front was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+# The pair check also tells a pinned file MISSING from one package
+# (tehas-app/tehas-industry#3106): the pair walks drop the known entries
+# by name, so only the weighing of the members can speak, and it names
+# what it misses. A pinned member taken out of the old package's tar is
+# refused by name, and likewise one taken out of the new package's
+# adapter folder.
+rm -rf "$tmp/missing" "$tmp/missing-tar"
+mkdir -p "$tmp/missing" "$tmp/missing-tar"
+tar -xzf "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missing"
+tar -xf "$tmp/missing/industry-adapter-files" -C "$tmp/missing-tar"
+rm "$tmp/missing-tar/tehas-adapter"
+tar --owner=0 --group=0 --numeric-owner --format=ustar --no-recursion \
+  -cf "$tmp/missing/industry-adapter-files" -C "$tmp/missing-tar" \
+  adapter/adapter.wasm adapter/dist/operations.json adapter/dist/routes.json
+repack "$tmp/missing-old.tar.gz" "$tmp/missing"
+if check "$atop" "$tmp/missing-old.tar.gz" \
+  "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a pinned member missing from the old package's tar passed the pair check"
+fi
+grep -q 'the tar holds no tehas-adapter' "$tmp/check-err" ||
+  fail "the member missing from the tar was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+rm -rf "$tmp/missingf"
+mkdir -p "$tmp/missingf"
+tar -xzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missingf"
+rm "$tmp/missingf/$atop/adapter/tehas-adapter"
+repack "$tmp/missingf-new.tar.gz" "$tmp/missingf" "$atop"
+if check "$atop" "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/missingf-new.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a pinned member missing from the new package's adapter folder passed the pair check"
+fi
+grep -q 'the adapter folder holds no tehas-adapter' "$tmp/check-err" ||
+  fail "the member missing from the adapter folder was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The front's member likewise: the pair check is told the front's pin and
+# refuses the new package that carries no front, as it refuses a front
+# carried under libexec of the flat package, which never carries one.
+rm -rf "$tmp/missingr"
+mkdir -p "$tmp/missingr"
+tar -xzf "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missingr"
+rm "$tmp/missingr/$atop/libexec/front/tehas-front"
+repack "$tmp/missingr-new.tar.gz" "$tmp/missingr" "$atop"
+if check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/missingr-new.tar.gz" "$fake/vendor/tehas-adapter.pin" "$fake/vendor/tehas-front.pin"; then
+  fail "a new package missing its pinned front passed the pair check"
+fi
+grep -q 'it carries no libexec/front/tehas-front' "$tmp/check-err" ||
+  fail "the front missing from the new package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+rm -rf "$tmp/frontflat"
+mkdir -p "$tmp/frontflat/libexec/front"
+tar -xzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/frontflat"
+cp "$tmp/fx/$atop/libexec/front/tehas-front" "$tmp/frontflat/libexec/front/tehas-front"
+repack "$tmp/frontflat-old.tar.gz" "$tmp/frontflat"
+if check "$atop" "$tmp/frontflat-old.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" "$fake/vendor/tehas-front.pin"; then
+  fail "a front carried under libexec of the flat package passed the pair check"
+fi
+grep -q 'the flat package carries' "$tmp/check-err" ||
+  fail "the front in the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 
 echo "pack-release: ok"
