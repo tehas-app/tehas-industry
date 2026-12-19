@@ -581,11 +581,10 @@ fn bytes_under(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     out
 }
 
-/// A listener whose name is the address 192.0.2.7, on the product's own
-/// runner: the made listener certificate answers the address by the
-/// product's name question, and a second sync with nothing changed has no
-/// action at all: no row is restarted, the gateway is not turned, and every
-/// made byte stands.
+/// A listener named by the address 192.0.2.7, on the product's own
+/// runner: the made certificate answers the address by the product's name
+/// question, and a second sync with nothing changed has no action at all:
+/// no row restarted, no turn of the gateway, every made byte standing.
 #[test]
 fn an_address_named_listener_is_made_once_and_the_second_sync_is_still() {
     let d = testing::TestDir::new("adapter-handshake-address");

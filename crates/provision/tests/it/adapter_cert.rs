@@ -1,13 +1,12 @@
 //! The listener certificate's name and the rows document's shape. The
 //! one-liner carries the name beside the common name, an address takes the
-//! IP shape, a made certificate answers its own name and no other whether
-//! the name is a host name or an address, a nameless certificate the
-//! industry made is made again from
-//! the same key so every pin held of it stays good, the operator's is
-//! refused untouched, and the rows file says the credential host's two
-//! fields no more. Where the product runs openssl through the runner, the
-//! laws drive it for real, as the certificate laws of `adapter.rs` do:
-//! every byte of a certificate here is one the product made.
+//! IP shape, a made certificate answers its own name and no other, a
+//! nameless certificate the industry made is made again from the same key
+//! so every pin held of it stays good, the operator's is refused
+//! untouched, and the rows file says the credential host's two fields no
+//! more. Where the product runs openssl through the runner, the laws drive
+//! it for real, as the certificate laws of `adapter.rs` do: every byte of a
+//! certificate here is one the product made.
 
 use provision::create::{Runner, System};
 use provision::{
@@ -188,9 +187,8 @@ fn a_certificate_with_the_name_and_its_days_stands_untouched() {
     assert_eq!(std::fs::read(&key).unwrap(), key_bytes, "the key moved");
 }
 
-/// The listener certificate the product made for `name` answers its own
-/// name when the product asks it from its own folder, and the standing
-/// check lets it stand: nothing is made again and no made byte moves.
+/// The made listener certificate answers its own name, and the standing
+/// check lets it stand: nothing is made again, no made byte moves.
 fn answers_its_own_name(slug: &str, name: &str) {
     let r = testing::TestDir::new(slug);
     let dir = r.path().join("etc");
@@ -230,8 +228,7 @@ fn a_listener_certificate_answers_its_own_host_name() {
 }
 
 /// A listener whose name is an IPv4 address answers that address: the
-/// openssl of this host prints `IPAddress:` in the extension line, so the
-/// question asks `-checkip` and believes its words.
+/// question asks `-checkip` of the openssl and believes its words.
 #[test]
 fn a_listener_certificate_answers_its_own_ipv4_address() {
     answers_its_own_name("adapter-cert-answer-v4", "192.0.2.7");
