@@ -170,28 +170,54 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
 const LABELS: &str = include_str!("../../../vendor/tehas/host/labels.tsv");
 
 /// One row of tehas's label table: the label and the mark it is.
-struct LabelRow {
-    name: &'static str,
-    mark: Mark,
+#[derive(Clone, PartialEq, Debug)]
+pub struct LabelRow {
+    /// The label's name, as the board reads it.
+    pub name: String,
+    /// The mark it is.
+    pub mark: Mark,
 }
 
-/// The table's rows: each line whose port word reads as a mark the
-/// ports know. A row that does not read is left out, as the old
-/// adapter's words held it; the gate's tests hold the table to none
-/// left out.
-fn label_rows() -> Vec<LabelRow> {
-    LABELS
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .filter_map(|line| {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let [name, _colour, _about, word] = cols[..] else {
-                return None;
-            };
-            let mark = port_word(word)?;
-            (!name.is_empty()).then_some(LabelRow { name, mark })
-        })
-        .collect()
+/// The rows of tehas's own vendored table: every row must read.
+pub fn label_rows() -> Result<Vec<LabelRow>, String> {
+    label_rows_at(LABELS)
+}
+
+/// The table's rows, read from `table`: every line that is no comment
+/// and no blank must give a name and the port's word as a mark the
+/// ports know. A row that cannot be read ends the pass with its name:
+/// it is not skipped, for a label silently gone from the table is a
+/// label the board never sees. Production reads the vendored table
+/// through [`label_rows`]; a law drives this over the whole table and
+/// over rows that cannot read.
+pub fn label_rows_at(table: &str) -> Result<Vec<LabelRow>, String> {
+    let mut rows = Vec::new();
+    for (at, line) in table.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [name, _colour, _about, word] = cols[..] else {
+            return Err(format!(
+                "line {at}, the row of {:?}, does not read: it holds {} columns, not the four of the table",
+                cols.first().copied().unwrap_or(""),
+                cols.len()
+            ));
+        };
+        if name.is_empty() {
+            return Err(format!("line {at}, the row of {line:?}, names no label"));
+        }
+        let mark = port_word(word).ok_or_else(|| {
+            format!(
+                "line {at}, the row of {name:?}, names the word {word:?}, which this copy of the ports does not know"
+            )
+        })?;
+        rows.push(LabelRow {
+            name: (*name).to_owned(),
+            mark,
+        });
+    }
+    Ok(rows)
 }
 
 /// A mark from the port's word in the labels' table, `Act::Approve` or
@@ -244,14 +270,16 @@ fn held_name(mark: &Mark, rows: &[LabelRow]) -> String {
 /// factory, which is given no App key and could not make them itself.
 pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
     let what = format!("the labels of {repo}");
+    // The table is read before the pass opens: a row that cannot be
+    // read ends it with its name, and nothing is half made.
+    let rows = label_rows().map_err(|e| format!("{what}: {e}"))?;
     let missing = port_site::pass::on_own_runtime(
         || r.labels_site(repo),
         port_site::callers::HOST,
-        |h| -> tehas_ports::Got<Vec<String>> {
+        move |h| -> tehas_ports::Got<Vec<String>> {
             let mut w = h.ticket_writes(&Actor::Ours(Scope::Agent))?;
             w.prepare().map_err(|u| u.why)?;
             let held = w.marks(ALL_MAX)?;
-            let rows = label_rows();
             let have: Vec<String> = held
                 .items()
                 .iter()
@@ -259,8 +287,12 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
                 .collect();
             Ok(rows
                 .iter()
-                .filter(|row| !have.iter().any(|have| have.eq_ignore_ascii_case(row.name)))
-                .map(|row| row.name.to_owned())
+                .filter(|row| {
+                    !have
+                        .iter()
+                        .any(|have| have.eq_ignore_ascii_case(row.name.as_str()))
+                })
+                .map(|row| row.name.clone())
                 .collect())
         },
     )

@@ -9,7 +9,9 @@ use std::io;
 
 use provision::Output;
 use provision::create::Runner;
-use provision::github::{ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, mint_of};
+use provision::github::{
+    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, label_rows, label_rows_at, mint_of,
+};
 use tehas_ports::Credentials;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -122,5 +124,64 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
     ] {
         let l = Laptop::new(gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
+    }
+}
+
+/// The whole vendored table reads: every line of it gives its label a
+/// mark the ports know, no row is left out, and no mark wears two names
+/// and no name two marks.
+#[test]
+fn the_whole_vendored_table_reads_and_names_every_mark_once() {
+    let table = include_str!("../../../../vendor/tehas/host/labels.tsv");
+    let rows = label_rows().expect("the vendored table reads whole");
+    let data = table
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .count();
+    assert_eq!(
+        rows.len(),
+        data,
+        "every row of the table is read, none left out"
+    );
+    assert!(!rows.is_empty(), "the table is no empty list");
+    for (at, row) in rows.iter().enumerate() {
+        assert!(!row.name.is_empty(), "line {at} names no label");
+        for other in &rows[at + 1..] {
+            assert_ne!(row.name, other.name, "no label wears two rows");
+            assert_ne!(
+                row.mark, other.mark,
+                "one name for each mark: {} and {} wear the same mark",
+                row.name, other.name
+            );
+        }
+    }
+}
+
+/// A row that cannot be read ends the pass with its name: a table whose
+/// row does not read is refused naming the row, not read on past it,
+/// and the pass reads the same table the law drives.
+#[test]
+fn a_row_that_cannot_be_read_ends_the_pass_with_its_name() {
+    let table = include_str!("../../../../vendor/tehas/host/labels.tsv");
+    let whole = label_rows().expect("the vendored table reads whole").len();
+    for (broken, names) in [
+        ("web\tonecolour\tAbout it", Some("web")),
+        ("\t0e8a16\tAbout it\tAct::Approve", None),
+        ("web\tfbca04\tAbout it\tMark::Nowhere", Some("web")),
+    ] {
+        let driven = format!("{table}{broken}\n");
+        let e = label_rows_at(&driven).expect_err("the row that cannot read must end the read");
+        assert!(e.contains("line "), "the refusal says its line: {e}");
+        if let Some(name) = names {
+            assert!(e.contains(name), "the refusal names its row {name}: {e}");
+        }
+        // Not skipped: the read stops with the row, and the whole table
+        // before the broken line still stands in the law of its own.
+        assert_eq!(
+            label_rows()
+                .expect("the vendored table still reads whole")
+                .len(),
+            whole
+        );
     }
 }
