@@ -38,12 +38,12 @@ mod record;
 mod route_snapshots;
 mod samples;
 mod secrets;
-// mod serve; held out: 29 laws, back with tehas-app/tehas-industry#2921
+mod serve;
 mod shell_command;
 #[allow(dead_code)]
 // the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod support;
-// mod ticket_page; held out: 97 laws, back with tehas-app/tehas-industry#2934
+mod ticket_page;
 mod ticket_parts;
 mod usage;
 #[allow(dead_code)]

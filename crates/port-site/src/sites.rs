@@ -155,6 +155,31 @@ impl FileVersion {
     }
 }
 
+/// The hidden `--adapter-rows <path>` of a test's host, and the arguments
+/// without it: no verb parses this one, so each program cuts it before any
+/// verb sees its arguments. Given twice, or given without a value, the
+/// Err is the reason the program prints and exits 64 on before it opens a
+/// socket, a file or a child.
+pub fn adapter_rows(
+    args: impl Iterator<Item = String>,
+) -> Result<(Vec<String>, Option<PathBuf>), String> {
+    let mut rest = Vec::new();
+    let mut rows: Option<PathBuf> = None;
+    let mut it = args;
+    while let Some(a) = it.next() {
+        if a != "--adapter-rows" {
+            rest.push(a);
+            continue;
+        }
+        if rows.is_some() {
+            return Err("--adapter-rows is given twice".to_owned());
+        }
+        let given = it.next().ok_or("--adapter-rows needs a value")?;
+        rows = Some(PathBuf::from(given));
+    }
+    Ok((rest, rows))
+}
+
 impl Sites {
     /// The sites of a host program: the rows file at [`ROWS`] and the
     /// tehas state folder. Err, in plain words the caller exits 78 on:

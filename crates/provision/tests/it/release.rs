@@ -4357,6 +4357,31 @@ fn install_text() -> String {
         .unwrap()
 }
 
+/// The hidden rows-file argument is a test host's to give and no host's
+/// to hold: no file under `deploy/` names it, so no shipped unit carries
+/// it and no installer can give it.
+#[test]
+fn no_shipped_unit_names_the_rows_argument() {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let deploy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+    let mut files = Vec::new();
+    walk(&deploy, &mut files);
+    assert!(!files.is_empty(), "deploy/ holds no file to read");
+    for f in files {
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+        assert!(!text.contains("--adapter-rows"), "{} names it", f.display());
+    }
+}
+
 /// The block of `install` between two whole-line comment markers. The
 /// laws of this section run what the installer itself runs, never a
 /// copy kept beside it: the markers stand alone on their lines, so the
