@@ -1271,6 +1271,32 @@ pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
     (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
 ];
 
+/// Names that go without a new one, read with a notice until 2.3: (kind,
+/// old). Beside [`APP_SECRET_PAIRS`] and the carry module's table: a name in
+/// any of the three is read with a notice in 2.2 and read no more in 2.3.
+/// A reader that meets one of these says the line of [`gone_notice`].
+#[rustfmt::skip]
+pub const GONE: &[(&str, &str)] = &[
+    ("flag", "--github-api"),
+    ("flag", "--github-web"),
+];
+
+/// The notice for a name that goes without a new one, if it stands in
+/// [`GONE`]: the one line a reader prints or logs when it meets it. The
+/// line names the old name, the release that reads it and the one that
+/// stops, and never any value given with it.
+pub fn gone_notice(kind: &str, old: &str) -> Option<String> {
+    GONE.iter()
+        .any(|(k, o)| *k == kind && *o == old)
+        .then(|| {
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: the name goes without a new one",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+}
+
 /// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppSecret {

@@ -7534,6 +7534,69 @@ fn a_carried_factory_github_section_reads_as_adapter_and_says_so() {
     );
 }
 
+/// Both tables stand in one factory's `factory.toml`, with different IDs:
+/// the new name's table wins and the old one is still said as deprecated,
+/// the way the host's own file is said, as the App's secrets answer their
+/// two spellings.
+#[test]
+fn a_factory_holding_both_tables_reads_the_new_one_and_says_the_old() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n{new}\napp_id = 78\nslug = \"acme-web\"\n\n{old}\napp_id = 77\nslug = \"acme-web\"\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!(
+        (app.app_id, app.login().as_str()),
+        (78, "acme-web[bot]"),
+        "the new name wins"
+    );
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "the old table is still said: {:?}",
+        s.notes
+    );
+}
+
+/// The workshop pull's verb row of the carry table, `(kind, old, new)`,
+/// read the way every law of the carry reads its names: from the table it
+/// proves, never from a copy of them.
+fn carried_verb_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "state")
+        .expect("the carry table carries the workshop pull's verb row")
+}
+
+/// A unit of an older release still calls the settings pull by its old
+/// verb: the carry answers that verb with the new one, and the notice it
+/// answers with names the old verb, the new one and the release the old
+/// one leaves in. The unit of this release calls the new verb alone: the
+/// service containers' unit laws hold that.
+#[test]
+fn the_old_pull_verb_is_answered_through_the_carry() {
+    let (kind, old, new) = carried_verb_row();
+    assert_eq!(
+        settings::carry::current(kind, old),
+        Some(new),
+        "the old verb answers with the new one"
+    );
+    let n = settings::carry::notice(kind, old).expect("the verb row has its notice");
+    assert!(n.contains(old), "{n}: the notice names the old verb");
+    assert!(n.contains(new), "{n}: and the new one it became");
+    assert!(
+        n.contains(settings::carry::REMOVED_IN),
+        "{n}: and the release it leaves in"
+    );
+}
+
 /// The owner-held App secrets stand in one place: the five pairs, each old
 /// spelling beside its new one. A pair nothing reads today still stands
 /// there, so its reader finds the pair, the notice and the removal date.
@@ -7569,6 +7632,59 @@ fn the_five_secret_pairs_stand_in_one_place() {
             "{new} answers to {old} in the table"
         );
     }
+}
+
+/// The contract's block of the names that leave in 2.3 and the tables of
+/// the code cannot part: every old name the carry and the secret pairs hold
+/// stands in the block with its backticks, and every backticked name of the
+/// block is an old name of the tables, a new name they give, or the ending
+/// the secrets' new names share. The block also says the rule that holds for
+/// every other name.
+#[test]
+fn the_contract_and_the_carry_tables_cannot_part() {
+    let page = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/contract.md"
+    ))
+    .expect("the contract stands in the repository");
+    let block = page
+        .split_once("**What 2.2 renames.**")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
+        .expect("the contract holds the block of the names that leave in 2.3");
+    let olds: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, old, _)| *old)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+        .chain(settings::GONE.iter().map(|(_, old)| *old))
+        .collect();
+    for old in &olds {
+        assert!(
+            block.contains(&format!("`{old}`")),
+            "the block does not name `{old}`"
+        );
+    }
+    let news: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, _, new)| *new)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
+        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
+        .collect();
+    let mut rest = block;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find('`') else { break };
+        let name = &after[..b];
+        assert!(
+            olds.contains(&name) || news.contains(&name),
+            "the block names `{name}`, which no table of the code holds"
+        );
+        rest = &after[b + 1..];
+    }
+    assert!(
+        block.contains("within 2.x a name is only added"),
+        "the block keeps the rule for every other name"
+    );
 }
 
 /// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
