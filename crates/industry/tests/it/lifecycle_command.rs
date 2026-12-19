@@ -47,7 +47,8 @@ impl Checkout {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[adapter]\napp_id = 123456\n\n\
+                 [backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
                  [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
