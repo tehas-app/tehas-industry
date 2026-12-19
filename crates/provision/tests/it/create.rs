@@ -10264,23 +10264,51 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
     }
 }
 
-/// The two tellings of a road refusal never both appear, by the scripted
-/// opener line: where the opener answers that no row names the repository
-/// or its sockets never came up, the line names the command that makes
-/// them stand and never claims they stand; over any other refusal the
-/// three stand and the next run takes them, and no init command is
+/// The two tellings of a road refusal never both appear, driven over
+/// the real opener and real refusals: where the units never stood — a
+/// rows file the init never wrote, no row, sockets that never came up —
+/// the line names the command that makes them stand and never claims
+/// they stand; over a refusal of a road that walked past standing units
+/// the three stand and the next run takes them, and no init command is
 /// spoken; and the entry that marks no origin a credential may ride is
-/// refused before the sockets were looked at and carries neither telling.
+/// refused before the sockets were looked at and carries neither
+/// telling. The never-stood case comes from the real opener over a
+/// folder with no rows file, its own bytes, never a scripted line.
 #[test]
 fn the_two_tellings_of_a_road_refusal_never_both_appear() {
+    let never_stood = {
+        let root = testing::TestDir::new("industry-road-never-stood");
+        let shipped = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .expect("the shipped entry reads");
+        match port_site::sites::Sites::open_credentials_at(
+            root.join("no-rows.json"),
+            root.join("no-state"),
+            ROAD_REPO,
+            &shipped,
+        ) {
+            Ok(_) => panic!("a host the init never stood has no rows file to read"),
+            Err(e) => e,
+        }
+    };
     for (err, want, bans) in [
         (
-            format!("{}no row names acme/web", port_site::sites::UNITS),
+            format!("{}no row names {ROAD_REPO}", port_site::sites::UNITS),
             "Make the row and the units stand with sudo industry init --units-only",
             &["The row, the certificate and the unit stand"][..],
         ),
         (
-            "the sites of this host do not open".to_string(),
+            never_stood,
+            "Make the row and the units stand with sudo industry init --units-only",
+            &["The row, the certificate and the unit stand"][..],
+        ),
+        (
+            format!(
+                "the App {ROAD_LOGIN} is not installed on {ROAD_REPO}: install it at https://github.com/settings/apps/acme-industry/installations, then run the command again"
+            ),
             "The row, the certificate and the unit stand; the next run takes them as they are.",
             &["units-only"][..],
         ),

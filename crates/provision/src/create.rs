@@ -559,20 +559,23 @@ impl Runner for System {
         IncusMachines::new(Local)
     }
 
-    /// The credential port of `repo`: port-site reads the row, finds the
-    /// folder by the row's id under its state folder, and the vetted
-    /// entry gates the ride. The port holds no key: the host of the row
-    /// signs the App's assertion from the holder it stands with, and the
-    /// peer rule of those sockets is the host's own.
+    /// The credential port of `repo`: port-site's road opener reads the
+    /// rows file, finds the folder by the row's id under its state
+    /// folder, and the vetted entry gates the ride. The port holds no
+    /// key: the host of the row signs the App's assertion from the
+    /// holder it stands with, and the peer rule of those sockets is the
+    /// host's own. Where the units never stood, no rows file and no
+    /// state folder among them, the refusal comes prefixed `units: `
+    /// from port-site, so the create names the command that makes them
+    /// stand instead of claiming they stand.
     fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
-        let sites = port_site::sites::Sites::open().map_err(|e| format!("{repo}: {e}"))?;
         let adapter = port_site::entry::adapter(
             port_site::entry::SHIPPED_LIST,
             port_site::entry::SHIPPED_PIN,
             port_site::entry::SHIPPED_WORLD,
         )
         .map_err(|e| format!("{repo}: {e}"))?;
-        sites.credentials(repo, &adapter)
+        port_site::sites::Sites::open_credentials(repo, &adapter)
     }
 
     /// The site of `repo`s row, opened over the rows socket of the

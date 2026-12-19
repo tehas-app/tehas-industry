@@ -36,10 +36,36 @@ const SLOTS: usize = 4;
 const PASS: Duration = Duration::from_secs(120);
 
 /// The prefix the credential opener puts on the refusals that mean the
-/// row or its sockets never stood: a caller reading it knows the thing
-/// to do is make the row and the units stand, not to look for a half
-/// answer. The refusals over a standing row carry no prefix.
+/// units never stood: no rows file to read, no state folder, no row
+/// naming the repository, the sockets not coming up within the bound a
+/// host start takes. A caller reading it knows the thing to do is make
+/// the row and the units stand, not to look for a half answer. The
+/// refusals over a standing row carry no prefix, and neither does the
+/// vetted entry's own refusal, which comes before the sockets were
+/// looked at.
 pub const UNITS: &str = "units: ";
+
+/// Whether a refusal of [`Sites::open`] or [`Sites::at`] says the units
+/// never stood: the rows file does not read, or the tehas state folder
+/// is no folder. Such a host was never made ready, and its run must
+/// hear the command that makes the row and the units stand, never that
+/// they stand.
+pub fn never_stood(e: &str) -> bool {
+    e.contains("the rows file") || e.contains("the tehas state folder")
+}
+
+/// The road's words for a refusal of the opener itself: a state that
+/// never stood comes first prefixed [`UNITS`], before the repository's
+/// own words, so the create tells the operator the command that makes
+/// the row and the units stand instead of claiming they stand; any
+/// other refusal keeps the repository's words alone.
+pub fn open_words(repo: &str, e: String) -> String {
+    if never_stood(&e) {
+        format!("{UNITS}{repo}: {e}")
+    } else {
+        format!("{repo}: {e}")
+    }
+}
 
 /// A failed connect is tried again after this, doubling to this bound,
 /// for at most the whole, and never past the pass's deadline.
@@ -137,6 +163,29 @@ impl Sites {
         Sites::at(ROWS, STATE)
     }
 
+    /// The road's credential opener on the shipped paths: the sites of
+    /// this host, then the credential port of `repo` under the vetted
+    /// `adapter`. A refusal of the opener itself that says the units
+    /// never stood comes prefixed [`UNITS`] through [`open_words`], so
+    /// the create names the command that makes them stand instead of
+    /// claiming they stand.
+    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<Box<dyn Credentials>, String> {
+        Sites::open_credentials_at(ROWS, STATE, repo, adapter)
+    }
+
+    /// [`Self::open_credentials`] with the paths of a law's own folder:
+    /// the real opener, so a law drives it with the rows file absent
+    /// and the state folder missing instead of over a scripted line.
+    pub fn open_credentials_at(
+        rows_path: impl Into<PathBuf>,
+        state_root: impl Into<PathBuf>,
+        repo: &str,
+        adapter: &Adapter,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let sites = Sites::at(rows_path, state_root).map_err(|e| open_words(repo, e))?;
+        sites.credentials(repo, adapter)
+    }
+
     /// The sites of a program whose rows file and state folder stand
     /// elsewhere: the test host's folder, which a program under test is
     /// pointed at by the hidden `--adapter-rows` argument.
@@ -175,7 +224,7 @@ impl Sites {
     /// words: no row names the repository.
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         let want = repo.trim().to_lowercase();
-        let rows = self.inner.rows()?;
+        let rows = self.inner.rows().map_err(|e| format!("{UNITS}{e}"))?;
         match rows
             .rows
             .iter()
@@ -246,7 +295,10 @@ impl Sites {
         clock: &mut dyn FnMut() -> Duration,
     ) -> Result<Box<dyn Credentials>, String> {
         let want = repo.trim().to_lowercase();
-        let rows = self.inner.rows()?;
+        // A rows file that vanished under a standing opener is a state
+        // that never stood too: its refusal gets the [UNITS] prefix
+        // like the opener's own, so the never-stood states are whole.
+        let rows = self.inner.rows().map_err(|e| format!("{UNITS}{e}"))?;
         let row = rows
             .rows
             .iter()
@@ -819,6 +871,67 @@ mod tests {
         assert!(e.contains("does not read"), "{e}");
         let e = Sites::at(folder.rows_path(), folder.dir.join("nowhere")).expect_err("no folder");
         assert!(e.contains("no folder"), "{e}");
+    }
+
+    /// A host the init never stood: the real road opener refuses it as
+    /// a state that never stood, prefixed [`UNITS`] before the
+    /// repository's own words, with no rows file and with no state
+    /// folder; the rows file gone under a standing opener is refused
+    /// the same way; and a refusal over standing units keeps its plain
+    /// words and never learns the prefix.
+    #[test]
+    fn the_road_opener_tells_a_host_the_init_never_stood_as_never_stood() {
+        let folder = Folder::of(&[]);
+        let e = match Sites::open_credentials_at(
+            folder.dir.join("no-rows.json"),
+            &folder.dir,
+            "acme/web",
+            &shipped(),
+        ) {
+            Ok(_) => panic!("a host the init never stood has no rows file to read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("acme/web") && e.contains("does not read"),
+            "{e}"
+        );
+        let e = match Sites::open_credentials_at(
+            folder.rows_path(),
+            folder.dir.join("no-state"),
+            "acme/web",
+            &shipped(),
+        ) {
+            Ok(_) => panic!("a state folder that is no folder never stood"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("no folder"),
+            "{e}"
+        );
+        // The rows file gone under a standing opener: the re-read is a
+        // never-stood refusal too, prefixed like the opener's own.
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        std::fs::remove_file(folder.rows_path()).expect("the rows file stood");
+        let e = refusal(&sites, "acme/web", &shipped());
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("does not read"),
+            "{e}"
+        );
+        // The classifier speaks only of the states that never stood: a
+        // refusal over a standing row keeps its plain words.
+        assert!(super::never_stood("the rows file /x does not read: gone"));
+        assert!(super::never_stood("the tehas state folder /x is no folder"));
+        assert!(
+            !super::never_stood(
+                "no row names acme/web: its adapter host answers no credential call"
+            ),
+            "a refusal over standing units is told by its own prefix, not this one"
+        );
+        assert!(
+            !super::never_stood("the App acme-industry[bot] is not installed on acme/web"),
+            "a road refusal over standing units keeps its plain words"
+        );
     }
 
     /// A row is found by any case of its name, and a repository no row
