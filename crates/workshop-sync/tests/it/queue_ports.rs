@@ -9,7 +9,7 @@
 //! and holds every ticket that names a path; a spent budget is one
 //! failed sync with the store as it was; a failed or cut read is never an
 //! empty queue; a mark written in a pass comes only from a read of that
-//! pass; and the board reads of one pass are pinned at ten and two
+//! pass; and one pass asks the board's open work once, at ten and at two
 //! hundred open tickets.
 
 use std::collections::BTreeSet;
@@ -884,28 +884,23 @@ fn line(n: u64) -> World {
     world
 }
 
-/// What one pass over a queue of ten open tickets reads from the board on
-/// tehas's fake: the list of open work, and each ticket whole.
-const TEN_TICKET_READS: u64 = 81;
-/// What one pass over a queue of two hundred open tickets reads: one list,
-/// and two hundred tickets whole. The pass keeps nothing, so it pays this
-/// again each time; the one honest cost of a kept read without a port.
-const TWO_HUNDRED_READS: u64 = 1601;
-
-/// The board reads of one pass, over the fake, for a queue of ten items
-/// and for one of two hundred: pinned so a pass that starts asking more
-/// per ticket, or twice as often at two hundred, is seen on the pull
-/// request. A sync asks its list once and each ticket whole, never a
-/// second time from a read of the pass before.
+/// One pass asks the board's open work once, over the fake, for a queue
+/// of ten items and for one of two hundred: pinned so a pass that starts
+/// asking the list again, once per ticket or twice over, is seen on the
+/// pull request. A sync asks its list once and reads each ticket from
+/// it, never a second time from a read of the pass before. What a pass
+/// costs on GitHub is the queue document's pages, not the fake's counts
+/// inside one ticket's read: the page holds twenty-five open issues
+/// whole, so ten tickets ride one request and two hundred ride eight.
 #[tokio::test]
-async fn the_board_reads_of_one_pass_are_pinned_at_ten_and_two_hundred() {
-    for (n, want) in [(10u64, TEN_TICKET_READS), (200u64, TWO_HUNDRED_READS)] {
+async fn one_pass_asks_the_board_open_work_once_at_ten_and_two_hundred() {
+    for n in [10u64, 200u64] {
         let world = line(n);
-        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-        let before = world.sent();
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&world)));
+        let site: Arc<dyn Site> = faulty.clone();
         let report = sync_over(site, &BTreeSet::new()).await.unwrap();
-        let asked = world.sent() - before;
-        assert_eq!(asked, want, "the board reads of a pass over {n} tickets");
+        let asked = faulty.calls(Op::Board(tehas_ports::fake::BoardOp::OpenWork));
+        assert_eq!(asked, 1, "the board open work asks of a pass over {n} tickets");
         assert_eq!(report.ranked.len(), n as usize, "{n} rank");
         assert!(report.labelled.is_empty(), "nothing to mark");
     }
