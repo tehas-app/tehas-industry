@@ -419,6 +419,20 @@ fn checked(spec: &Spec, dir: &Path, key: &str, tag: &str, arch: &str) -> Result<
     })
 }
 
+/// The refusal of a release that carries no declaration: a setting of the
+/// pinned tag, said by the value of the list and not by a failed download
+/// (#2499).
+fn undeclared(spec: &Spec, tag: &str, file: &str) -> Stop {
+    Stop::Settings(format!(
+        "industry.toml: {} tag {tag}: this release does not say which industry it \
+         fits (the release {tag} has no {file}); set a tag of {} that \
+         declares it (deploy/README.md, {:?})",
+        annex::section(spec.name, Some("release")),
+        spec.release_words,
+        spec.guide,
+    ))
+}
+
 /// Every problem of the declaration `requires` against `served`, this
 /// industry's table of the APIs it serves: each a setting, since the tag is
 /// the settings' choice (spec section 11.4); nothing when the release fits.
@@ -455,6 +469,16 @@ fn clear(path: &Path) -> Result<(), String> {
         Ok(_) => std::fs::remove_file(path),
     };
     gone.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `dir` stands and is root's alone: the kept releases of an annex hold
+/// what was downloaded before any check passed, so nobody else may read
+/// them while they are.
+fn make_private(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// Every kept vouched set goes, and the view copy kept beside it with
@@ -611,8 +635,9 @@ pub fn clear_view<R: Runner>(r: &R, spec: &Spec, say: &mut impl FnMut(&str)) -> 
 /// once the release's signed declaration fits `served`, this industry's
 /// table of the APIs it serves; a misfit is a setting, refused before
 /// anything is unpacked. A release already on disk that checks and fits
-/// keeps working; the download of one that is not is cut with the
-/// reader, and refused with a plain reason.
+/// keeps working; one that is not is downloaded through the asking: as a
+/// stranger where its repository is shown, else through the child that
+/// holds the one files token minted for that repository alone.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -660,11 +685,64 @@ fn program<R: Runner>(
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
         release.tarball
     } else {
-        // Where the tree downloaded, nothing stands in its place yet.
-        return Err(failed(format!(
-            "{tarball} is not on this host, and the reader that downloads a release \
-             is not served yet"
-        )));
+        // The asking makes the eye: a stranger's where the repository is
+        // shown, else the child that holds the one files token minted for
+        // this repository alone; every read below is made as the eye that
+        // answered, and a refusal of either ends the run here.
+        let (site, shown) = provision::github::files_site_eyes(r, l, spec.repo).map_err(failed)?;
+        let by = provision::github::files_actor(shown);
+        // What the release carries, asked as a value before anything of it
+        // is downloaded or written: a release that carries no declaration is
+        // refused there, not by the sentence a failed download would answer
+        // with (#2499). With no published release at the tag there is no
+        // list, and the download's own refusal of that is kept.
+        let carried =
+            provision::github::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
+                .map_err(failed)?;
+        if let Some(carried) = &carried {
+            for file in provision::layout::annex_requires(spec.program, &rel.tag) {
+                if !carried.contains(&file) {
+                    return Err(undeclared(spec, &rel.tag, &file));
+                }
+            }
+        }
+        // A file left from a broken download, or one changed since, goes.
+        clear(&dir).map_err(failed)?;
+        make_private(&releases(l, spec)).map_err(failed)?;
+        make_private(&dir).map_err(failed)?;
+        say(&format!("download {} {} for {arch}", spec.guide, rel.tag));
+        // The declaration first: a release whose declaration does not fit is
+        // a setting, refused with 78, and its tarball costs this host
+        // nothing (#2500).
+        provision::github::download_release_as(
+            &site,
+            by.clone(),
+            spec.repo,
+            &rel.tag,
+            &provision::layout::annex_requires(spec.program, &rel.tag),
+            &dir,
+        )
+        .map_err(failed)?;
+        let declared = checked_requires(spec, &dir, key, &rel.tag).map_err(failed)?;
+        say(&format!("{requires}: signed with {}", spec.key_words));
+        fits_or_refuse(spec, &rel.tag, &declared, served)?;
+        say(&format!("{} {} fits this industry", spec.guide, rel.tag));
+        // Only now the tarball, which a refused release never cost.
+        provision::github::download_release_as(
+            &site,
+            by,
+            spec.repo,
+            &rel.tag,
+            &provision::layout::annex_files(spec.program, &rel.tag, arch),
+            &dir,
+        )
+        .map_err(failed)?;
+        let data = checked_tarball(spec, &dir, key, &rel.tag, arch).map_err(failed)?;
+        say(&format!(
+            "{tarball}: signed with {}, and the hash its .sha256 names",
+            spec.key_words
+        ));
+        data
     };
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");

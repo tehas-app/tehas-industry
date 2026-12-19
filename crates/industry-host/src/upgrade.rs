@@ -659,7 +659,9 @@ enum Rollback {
 /// The upgrade from the release unpacked in the work folder, once every
 /// check before the download has passed: the skills repositories, the
 /// rewrite, the swap, the units and the workshop, with the rollback.
-/// The skills fetch is cut with the reader.
+/// Each skills repository is read by the asking: as a stranger where it
+/// is shown, else with the one files token minted for that repository
+/// alone.
 #[allow(clippy::too_many_arguments)]
 fn finish<R: HostRunner>(
     r: &R,
@@ -675,6 +677,28 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
+    let fetched = if s.skills.is_empty() {
+        Vec::new()
+    } else {
+        // Each repository is read by the asking, its own site opened
+        // for it alone; the checks refuse the run before anything on
+        // this host changes.
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), say, &mut |repo| {
+            provision::github::files_site_eyes(r, l, repo)
+        })
+        .map_err(|e| format!("{e}\nnothing was changed"))?;
+        let release = skill_repos::release_skills(&new.join("skills"))
+            .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
+        let clashes = skill_repos::clashes(&release, &fetched);
+        if !clashes.is_empty() {
+            return Err(format!("{}\nnothing was changed", clashes.join("\n")));
+        }
+        let installed: Vec<_> = fetched.iter().map(|f| f.installed.clone()).collect();
+        let record = work.join(settings::SKILL_REPOS_FILE);
+        std::fs::write(&record, settings::skill_repos_text(&installed))
+            .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
+        fetched
+    };
     let older = version(tag)? < version(current)?;
     let added = added_programs(&new, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
@@ -694,7 +718,15 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, put) = swap(l, &new, tag, &kept, &added);
+    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
+    // In the same list as the release's skills, after them: the release's
+    // copy clears the directory, and a failure here puts the old skills,
+    // these among them, back from skills.prev.
+    put.extend(skill_repos::install_steps(
+        &fetched,
+        &l.skills(),
+        &work.join(settings::SKILL_REPOS_FILE),
+    ));
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
@@ -718,10 +750,14 @@ fn finish<R: HostRunner>(
             );
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
-            if s.skills.is_empty() && !skill_repos::installed(&l.skills()).is_empty() {
-                say(
-                    "no skills repositories in the settings: only the release's skills are in place",
-                );
+            if fetched.is_empty() {
+                if !skill_repos::installed(&l.skills()).is_empty() {
+                    say(
+                        "no skills repositories in the settings: only the release's skills are in place",
+                    );
+                }
+            } else {
+                skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
             // A failure that ran out its bound says the bring-up may still
             // be running or done, and names its unit to wait for or stop,

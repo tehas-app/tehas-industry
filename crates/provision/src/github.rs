@@ -23,8 +23,8 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm, Release,
-    RepoName, Scope, Site, TagName, TicketWrites, Tickets, Token, Unread,
+    CodeHostWrites, CommitId, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm,
+    Release, RepoName, Scope, Site, TagName, TicketWrites, Tickets, Token, Unread,
 };
 
 use crate::create::Runner;
@@ -369,6 +369,22 @@ pub fn files_site<R: Runner + ?Sized>(
     l: &Layout,
     repo: &str,
 ) -> Result<Arc<dyn Site>, String> {
+    files_site_eyes(r, l, repo).map(|(site, _)| site)
+}
+
+/// [`files_site`], answering too which eye served: true when the
+/// stranger was shown the repository (and nothing was minted), false
+/// when the repository was hidden, one files token was minted for it
+/// alone, and the child of the lent read stands. That answer alone
+/// decides the actor of every later call made on the site, per
+/// [`files_actor`]: the lent child is asked only with the eye that
+/// holds the token, and a refusal of it is never followed by a try as
+/// a stranger.
+pub fn files_site_eyes<R: Runner + ?Sized>(
+    r: &R,
+    l: &Layout,
+    repo: &str,
+) -> Result<(Arc<dyn Site>, bool), String> {
     files_site_with(
         repo,
         || stranger_site(l, repo),
@@ -378,22 +394,36 @@ pub fn files_site<R: Runner + ?Sized>(
     )
 }
 
+/// The actor every call on the site of the asking must be made as: the
+/// eye that answered alone decides it. The stranger's child is asked
+/// as `Actor::Anonymous`, the lent child as `Actor::Ours(Scope::Files)`,
+/// the one handle of the token it holds; no site is ever asked as the
+/// other eye.
+pub fn files_actor(shown: bool) -> Actor {
+    if shown {
+        Actor::Anonymous
+    } else {
+        Actor::Ours(Scope::Files)
+    }
+}
+
 /// [`files_site`] over seams, so the laws drive the asking without a
 /// child: the stranger's open, the asking of it, the minting of the one
 /// token and the lent open. A shown repository mints nothing; a hidden
 /// one opens a child only after a token stands in hand; a refusal of the
-/// asking ends the open with the stranger's child and no minting.
+/// asking ends the open with the stranger's child and no minting. The
+/// answer names which eye served.
 fn files_site_with(
     repo: &str,
     stranger: impl Fn() -> Result<Arc<dyn Site>, String>,
     shown: impl Fn(&Arc<dyn Site>) -> Result<bool, String>,
     mint: impl FnOnce() -> Result<Token, String>,
     lent: impl FnOnce(Token) -> Result<Arc<dyn Site>, String>,
-) -> Result<Arc<dyn Site>, String> {
+) -> Result<(Arc<dyn Site>, bool), String> {
     let what = format!("the files of {repo}");
     let site = stranger().map_err(|e| format!("{what}: {e}"))?;
     match shown(&site) {
-        Ok(true) => return Ok(site),
+        Ok(true) => return Ok((site, true)),
         Ok(false) => {}
         Err(e) => return Err(format!("{what}: {e}")),
     }
@@ -402,7 +432,9 @@ fn files_site_with(
     // never by one that does not.
     drop(site);
     let token = mint().map_err(|e| format!("{what}: {e}"))?;
-    lent(token).map_err(|e| format!("{what}: {e}"))
+    lent(token)
+        .map(|site| (site, false))
+        .map_err(|e| format!("{what}: {e}"))
 }
 
 /// The child host of the adapter release the pin names, started for
@@ -653,10 +685,21 @@ pub fn release_files_if_any(
     repo: &str,
     tag: &str,
 ) -> Result<Option<Vec<String>>, String> {
+    release_files_if_any_as(site, Actor::Anonymous, repo, tag)
+}
+
+/// [`release_files_if_any`] read as `by`: the eye the asking answered,
+/// and no other.
+pub fn release_files_if_any_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+) -> Result<Option<Vec<String>>, String> {
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
     pass(site, &what, move |h| {
-        match published(h.code_host(&Actor::Anonymous)?.as_mut(), &name) {
+        match published(h.code_host(&by)?.as_mut(), &name) {
             Ok(release) => Ok(Some(
                 release
                     .files
@@ -785,6 +828,22 @@ pub fn download_release(
     names: &[String],
     dir: &Path,
 ) -> Result<(), String> {
+    download_release_as(site, Actor::Anonymous, repo, tag, names, dir)
+}
+
+/// [`download_release`] read as `by`: the files of `repo`'s release at
+/// `tag` into `dir` through the eye the asking answered, and no other
+/// ([`files_actor`]). A hidden repository is read by the lent child
+/// under `Actor::Ours(Scope::Files)`, the only handle of the token it
+/// holds; the token rides inside that child, in no argument of this call.
+pub fn download_release_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+    names: &[String],
+    dir: &Path,
+) -> Result<(), String> {
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
     let mut files = Vec::with_capacity(names.len());
@@ -798,7 +857,7 @@ pub fn download_release(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let missing = pass_to_disk(site, &what, move |h, disk| {
-        let mut code = h.code_host(&Actor::Anonymous)?;
+        let mut code = h.code_host(&by)?;
         let carried = published(code.as_mut(), &name)?.files;
         if let Some((file, _)) = files
             .iter()
@@ -817,6 +876,60 @@ pub fn download_release(
         Some(file) => Err(format!("the release {tag} has no {file}")),
         None => Ok(()),
     }
+}
+
+/// The commit `git_ref` names in `repo`, read through `site` as `by`,
+/// in one pass. The full commit rule stands first and asks nobody: a
+/// full commit is its own commit. Any other name is asked of
+/// `CodeHost::resolve_tag` alone, an annotated tag peeled to its commit
+/// by the port; a name that is neither a full commit nor a tag of the
+/// repository is refused by name. The answer is the handle every later
+/// read of this run takes: a tag that moves after the answer cannot
+/// change what is read.
+pub fn resolve_ref(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    git_ref: &str,
+) -> Result<String, String> {
+    if settings::is_commit(git_ref) {
+        return Ok(git_ref.to_owned());
+    }
+    let name = tag_of(git_ref)?;
+    let what = format!("the ref {git_ref:?} of {repo}");
+    let found = pass(site, &what, move |h| {
+        match h.code_host(&by)?.resolve_tag(&name) {
+            Ok(commit) => Ok(Some(commit.as_str().to_owned())),
+            Err(Outcome::NotFound) => Ok(None),
+            Err(o) => Err(o),
+        }
+    })?;
+    found.ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// The source of `repo` at the commit `commit`, fetched into `path` in
+/// one pass through `CodeHost::archive`, read as `by`: the resolved
+/// commit and never a tag is the handle, [`DOWNLOAD_MAX`] counts the
+/// bytes as they come, the bytes land in `<path>.part` and only the
+/// whole file is renamed, and every failure leaves no part standing.
+pub fn archive_source(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    commit: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let what = format!("the source of {repo} at {commit}");
+    let at = CommitId::new(commit).map_err(|_| format!("{commit:?} is not a commit"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let path = path.to_path_buf();
+    pass_to_disk(site, &what, move |h, disk| {
+        let mut code = h.code_host(&by)?;
+        into_file(&path, disk, |f| code.archive(&at, DOWNLOAD_MAX, f))?;
+        Ok(())
+    })
 }
 
 /// Whether the folder at `dir` holds exactly the pinned members of
@@ -1022,11 +1135,11 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{Lent, account_from, child_account_from, files_site_with};
+    use super::{Lent, account_from, child_account_from, files_actor, files_site_with};
     use std::sync::Arc;
     use tehas_adapter_api::site::Lender;
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{At, Scope, Secret, Site, Token};
+    use tehas_ports::{Actor, At, Scope, Secret, Site, Token};
 
     /// The line of the name is the one whose first field is the whole
     /// name: its third and fourth fields give the uid and the gid.
@@ -1195,7 +1308,7 @@ mod tests {
         // A reference, never a clone: a cloned RefCell is a copy of the
         // record, and then the law would read its own untouched copy.
         let asked_in = &asked;
-        let got = files_site_with(
+        let (got, shown) = files_site_with(
             "acme/w",
             || {
                 asked_in.borrow_mut().push("stranger");
@@ -1212,6 +1325,12 @@ mod tests {
             |_| unreachable!("a shown repository never asks for the lent child"),
         )
         .expect("the stranger's site answers");
+        assert!(shown, "the answer says the stranger's eye served");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Anonymous,
+            "the eye decides the actor of every later call"
+        );
         assert!(
             Arc::ptr_eq(&got, &shown_site),
             "the stranger's child answers"
@@ -1237,7 +1356,7 @@ mod tests {
         let lent_saw_in = &lent_saw;
         let lent_site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new().named("acme/w")));
         let lent_site_in = lent_site.clone();
-        let got = files_site_with(
+        let (got, shown) = files_site_with(
             "acme/w",
             || {
                 asked_in.borrow_mut().push("stranger");
@@ -1258,6 +1377,12 @@ mod tests {
             },
         )
         .expect("the lent child answers for a hidden repository");
+        assert!(!shown, "the answer says the lent eye served");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Ours(Scope::Files),
+            "the lent eye is asked only with the handle of the token"
+        );
         assert!(Arc::ptr_eq(&got, &lent_site), "the lent child answers");
         assert_eq!(
             *asked.borrow(),
