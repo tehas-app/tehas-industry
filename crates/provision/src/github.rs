@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use tehas_ports::{AppFacts, Minted, Outcome, Scope};
+use tehas_ports::{ALL_MAX, Actor, AppFacts, Mark, Minted, Outcome, Scope};
 
 use crate::create::Runner;
 
@@ -135,4 +135,115 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     // answer: where it cannot be minted the App may not act here.
     mint_of(r, repo, ROAD_SCOPE)?;
     Ok(login.to_owned())
+}
+
+/// tehas's labels: name, colour, text and the port's word, a tab
+/// between. The vendored copy is the one owner, so a label tehas adds,
+/// renames or drops reaches industry with the next pull.
+const LABELS: &str = include_str!("../../../vendor/tehas/host/labels.tsv");
+
+/// One row of tehas's label table: the label and the mark it is.
+struct LabelRow {
+    name: &'static str,
+    mark: Mark,
+}
+
+/// The table's rows: each line whose port word reads as a mark the
+/// ports know. A row that does not read is left out, as the old
+/// adapter's words held it; the gate's tests hold the table to none
+/// left out.
+fn label_rows() -> Vec<LabelRow> {
+    LABELS
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let [name, _colour, _about, word] = cols[..] else {
+                return None;
+            };
+            let mark = port_word(word)?;
+            (!name.is_empty()).then_some(LabelRow { name, mark })
+        })
+        .collect()
+}
+
+/// A mark from the port's word in the labels' table, `Act::Approve` or
+/// `Mark::Epic`, read by `Mark`'s own Deserialize. A word this copy of
+/// the ports does not know is no word.
+fn port_word(word: &str) -> Option<Mark> {
+    let (group, name) = word.split_once("::")?;
+    let shape = match group {
+        "Mark" => serde_json::json!({ "type": name }),
+        _ => serde_json::json!({ "type": group, "value": name }),
+    };
+    let mark: Mark = serde_json::from_value(shape).ok()?;
+    let unknown = matches!(
+        mark,
+        Mark::Unknown
+            | Mark::Project(_)
+            | Mark::Act(tehas_ports::Act::Unknown)
+            | Mark::State(tehas_ports::State::Unknown)
+            | Mark::Choice(tehas_ports::Choice::Unknown)
+    );
+    (!unknown).then_some(mark)
+}
+
+/// The word a held mark is known by, for the read back: a project's own
+/// mark by its name, every other mark by the label of its table row,
+/// and `""` for a mark no label is, which no row name equals.
+fn held_name(mark: &Mark, rows: &[LabelRow]) -> String {
+    match mark {
+        Mark::Project(name) => name.as_str().to_owned(),
+        _ => rows
+            .iter()
+            .find(|row| row.mark == *mark)
+            .map(|row| row.name.to_owned())
+            .unwrap_or_default(),
+    }
+}
+
+/// Make every label of tehas's table on the factory's repository `repo`,
+/// and read the repository's marks back through the same site: Ok when
+/// the read holds every row of the table. The pass runs on the row's
+/// socket as industry's own agent: `prepare` under `Actor::Ours(Agent)`
+/// makes or puts back only what differs, so a second run on a
+/// repository that has them sends nothing, and it keeps the case the
+/// project's label has. The read back compares a row's name ignoring
+/// ASCII case, as the site compares label names: a repository that
+/// spells a row differently holds that row. Err: a named cause that
+/// says labels, names the repository and gives the why, the site's own
+/// when the write failed and the labels it lacks when the read does not
+/// hold a row. Called only on the create and the upgrade of an upstream
+/// factory, which is given no App key and could not make them itself.
+pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
+    let what = format!("the labels of {repo}");
+    let missing = port_site::pass::on_own_runtime(
+        || r.labels_site(repo),
+        port_site::callers::HOST,
+        |h| -> tehas_ports::Got<Vec<String>> {
+            let mut w = h.ticket_writes(&Actor::Ours(Scope::Agent))?;
+            w.prepare().map_err(|u| u.why)?;
+            let held = w.marks(ALL_MAX)?;
+            let rows = label_rows();
+            let have: Vec<String> = held
+                .items()
+                .iter()
+                .map(|m| held_name(&m.mark, &rows))
+                .collect();
+            Ok(rows
+                .iter()
+                .filter(|row| !have.iter().any(|have| have.eq_ignore_ascii_case(row.name)))
+                .map(|row| row.name.to_owned())
+                .collect())
+        },
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    .map_err(|o| road_words(&what, &o))?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{what}: the read of the repository's labels holds no {}",
+        missing.join(", ")
+    ))
 }

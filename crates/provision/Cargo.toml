@@ -42,6 +42,9 @@ libc.workspace = true
 # The check of a release file's signature, industry's and Obeya's.
 minisign-verify.workspace = true
 net = { path = "../net" }
+# The seam's rows, vetted entry and sites: the real credential port and
+# the labels site of an upstream factory are opened through them.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
 # Only with `fakes`: the seeded key of the signed fixture releases.

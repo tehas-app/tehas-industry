@@ -392,6 +392,18 @@ pub trait Runner {
             "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
         ))
     }
+    /// The code host site the labels pass opens for `repo`
+    /// (`owner/name`): the row's socket of the adapter host of the
+    /// release the pin names, taken through port-site's rows and vetted
+    /// entry. The pass makes tehas's labels there and reads them back,
+    /// as industry's own App: the factory on the upstream's path is
+    /// given no App key and could not make them itself. A test gives its
+    /// scripted site. Err, fail-closed: no row stands for this program.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        Err(format!(
+            "{repo}: the adapter host of the release the pin names stands no row for this program yet"
+        ))
+    }
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
     /// The install, the upgrade and their plugin and upstream lines read
@@ -523,6 +535,14 @@ impl Runner for OnProject {
         System.run_last_error_within(program, args, env, bound)
     }
 
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        System.credentials(repo)
+    }
+
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        System.labels_site(repo)
+    }
+
     fn pause(&self, time: Duration) {
         System.pause(time);
     }
@@ -537,6 +557,28 @@ impl Runner for System {
 
     fn machine_host(&self) -> impl MachineHost + '_ {
         IncusMachines::new(Local)
+    }
+
+    /// The credential port of `repo`: port-site reads the row, finds the
+    /// folder by the row's id under its state folder, and the vetted
+    /// entry gates the ride. The port holds no key: the host of the row
+    /// signs the App's assertion from the holder it stands with, and the
+    /// peer rule of those sockets is the host's own.
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let sites = port_site::sites::Sites::open().map_err(|e| format!("{repo}: {e}"))?;
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .map_err(|e| format!("{repo}: {e}"))?;
+        sites.credentials(repo, &adapter)
+    }
+
+    /// The site of `repo`s row, opened over the rows socket of the
+    /// adapter host: what the labels pass runs its pass on.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        port_site::sites::Sites::open()?.site(repo)
     }
 
     fn pause(&self, time: Duration) {
@@ -5038,6 +5080,10 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
+    // The repository the settings loaded and checked with every other
+    // value, not a second, lenient read of the file: the repository the
+    // labels pass makes tehas's labels on.
+    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -5064,6 +5110,16 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            if !upgrade && client.on() {
+                // On the adapter upstream's path the factory is given no
+                // App key, so its cycles could not make the labels they
+                // read: industry's own agent makes them here, from a
+                // checkout, before the install pushes any file and runs
+                // `bootstrap.sh root`. From a release they are made
+                // after its installer and before `tehas setup`; both
+                // orders are before any cycle can run.
+                crate::github::prepare_labels(runner, &labels_repo)?;
+            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -5290,6 +5346,22 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
+            if !upgrade && client.on() {
+                // The same call as the checkout's arm, whose order it
+                // differs from in its place alone: here, from a release,
+                // after its installer and before `tehas setup` runs; from
+                // a checkout, before the install. Both are before any
+                // cycle can run. The client's files are on the machine
+                // since before the installer, so a failure here puts them
+                // back, as every later failure does.
+                match crate::github::prepare_labels(runner, &labels_repo) {
+                    Ok(()) => {}
+                    Err(e) if first => {
+                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    }
+                    Err(e) => return Err(after_root(e)),
+                }
+            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
