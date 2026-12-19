@@ -705,13 +705,18 @@ impl Runner for Fake {
     /// The seam the release read opens in production by starting the
     /// pinned adapter child: a law stands in for the child here, handing
     /// the fake world's site instead, its release answers or its refusal.
-    /// Nothing of the fetch can tell the two apart.
-    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+    /// These laws' worlds are shown to a stranger, so the site stands
+    /// for the stranger's eye. Nothing of the fetch can tell the two
+    /// apart.
+    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
         let site = FakeSite::new(&self.code.world);
-        Ok(match *self.code.fault.borrow() {
-            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
-            None => Arc::new(site),
-        })
+        Ok((
+            match *self.code.fault.borrow() {
+                Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+                None => Arc::new(site),
+            },
+            true,
+        ))
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -3486,6 +3491,35 @@ fn a_factory_without_a_good_key_touches_nothing() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+/// A create that dies after the key was staged leaves no key behind on
+/// this host: neither the staging file nor a half written one, and a
+/// second create goes through. The scratch the key is staged in is the
+/// run's own and dies with it, Ok or Err.
+#[test]
+fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits("tehas setup", 1, "");
+    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at setup");
+    let scratch = std::env::temp_dir();
+    for entry in std::fs::read_dir(&scratch).expect("the temp dir reads") {
+        let path = entry.expect("one entry").path();
+        let name = path
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        if name.starts_with("industry-create-acme-web-") {
+            assert!(
+                !path.join("github-app.pem").exists(),
+                "{name}: a staged key outlived the create"
+            );
+        }
+    }
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the second create goes through");
 }
 
 #[test]
@@ -10108,8 +10142,8 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
     // With the upstream's word closed the factory is not on the road at
     // all, whatever the login's word says: nothing of the road is asked,
-    // and the factory keeps the key path, which returns with the key
-    // reader (I-P17b).
+    // and the factory keeps the key path, the reader back (I-P17b). The
+    // block stays the four lines, the key's path asks nothing of the road.
     let mut closed = closed_words();
     closed.push(ADAPTER_UPSTREAM_LOGIN);
     let fake = fresh_machine();
@@ -10119,13 +10153,13 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     f.tag = PAST_THE_KIT.to_owned();
     d.client().give(f);
     *fake.words.borrow_mut() = Some(closed);
-    let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("the App's key is not read in the alpha"), "{e}");
+    run_create(&fake, &d, &s).expect("off the road the key path runs the create whole");
     assert!(
         fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
         "off the road nothing is minted"
     );
-    assert!(fake.pushed().is_empty(), "and nothing is pushed");
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
 }
 
 /// The repository's own file holds no login line: the fifth line is

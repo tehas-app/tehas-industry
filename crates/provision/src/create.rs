@@ -392,15 +392,22 @@ pub trait Runner {
             "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
         ))
     }
-    /// The site tehas's release of `repo` is read through, as a stranger:
-    /// production starts the child host of the pinned adapter release for
-    /// that one repository and hands over its peer, with no key to lend
-    /// (AGENTS.md rule 5: no token, and the release repository is public).
-    /// A test gives tehas's fake site over a `World` in its place, so no
-    /// law starts a child. Err, fail-closed: no child stands without the
-    /// pinned program hashed where it will run.
-    fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
-        crate::github::stranger_site(&crate::layout::Layout::system(), repo)
+    /// The site tehas's release of `repo` is read through, and which eye
+    /// of it answered: production asks through the child host of the
+    /// pinned adapter release for that one repository. A repository the
+    /// stranger is shown answers on the stranger's child and mints
+    /// nothing; a hidden one mints the one files token of that repository
+    /// alone and answers on the lent child. That answer alone decides the
+    /// actor of every later call on the site, and a refusal of the lent
+    /// eye is never followed by a try as a stranger. A test gives
+    /// tehas's fake site over a `World` in its place, so no law starts a
+    /// child. Err, fail-closed: no child stands without the pinned
+    /// program hashed where it will run.
+    fn release_site(
+        &self,
+        repo: &str,
+    ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), String> {
+        crate::github::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
 
     /// The code host site the labels pass opens for `repo`
@@ -1786,9 +1793,11 @@ pub struct Setup {
 }
 
 /// The App an actor acts as on GitHub: its ID and the key's text as the
-/// tokens hold it. The client decoded and checked the key before its
-/// crate went; nothing here decodes, so [`FactoryApp::of`] refuses a
-/// path that would hand a key on.
+/// tokens hold it, read by [`FactoryApp::of`] through the settings' own
+/// readers. The client decoded and checked the key before its crate
+/// went; nothing here decodes: a key of the wrong shape fails where it
+/// is used, at `tehas setup` on the direct path and at the mint on the
+/// road, and the text travels only into the staged file of mode 0600.
 #[derive(Clone)]
 pub struct App {
     pub id: u64,
@@ -1807,14 +1816,21 @@ pub struct FactoryApp {
 
 impl FactoryApp {
     /// For `f`, from the settings and its tokens: the id it acts as is
-    /// [`settings::view::acting_app_id`]'s line, and the settings say in
-    /// their own words when the App or its key is not there. No App fact
-    /// is asked of GitHub here: [`crate::github::road_gate`] asks them.
-    /// The gateway road needs no key of provision's; a factory with an
-    /// App of its own stays on the direct path and its key (DS8 3.7),
-    /// and one off the road is still handed one by the push, so those
-    /// paths stop here, before anything is touched, until the key reader
-    /// lands (I-P17b).
+    /// [`settings::view::acting_app_id`]'s line, and the keys come from
+    /// the host's tokens as the settings read them, [`settings::app_key`]
+    /// and [`settings::factory_app_key`]; nothing here decodes what they
+    /// read. No App fact is asked of GitHub here: [`crate::github::road_gate`]
+    /// asks them, and on the direct path the factory's own setup asks
+    /// them itself. The key travels to the factory by the same push it
+    /// took in 2.1, staged as a file of mode 0600, and never stands in an
+    /// argument, a log or an error. The gateway road needs no key of
+    /// provision's: a factory paired to the upstream is handed none
+    /// ([`app_key_removal`]), a factory with an App of its own stays on
+    /// the direct path and its key, and one off the road is handed its
+    /// key by the push. The millwright's login stays None
+    /// where the port does not give it: no de-duplication of App touches
+    /// by login runs while it is None, and `tehas setup` answers the
+    /// facts of its own App on the direct path.
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1822,38 +1838,72 @@ impl FactoryApp {
         tokens: &str,
     ) -> Result<FactoryApp, String> {
         let id = settings::app_id(s)?;
-        if f.app.is_some() {
+        if f.app.is_none() {
+            let road = upstream_push(s, f, &r.kit_words(), &f.tag).is_ok_and(|pair| pair.is_some());
+            if road {
+                // The road's copy holds no key: the pushes that give the
+                // upstream's pair remove any key an earlier setup left
+                // ([`app_key_removal`]), and the empty text travels no
+                // further than this answer.
+                return Ok(FactoryApp {
+                    app: App {
+                        id,
+                        pem: String::new(),
+                    },
+                    industry: App {
+                        id,
+                        pem: String::new(),
+                    },
+                    millwright: None,
+                });
+            }
+            // The direct path: industry's key, the settings' own words
+            // when it is not there, naming the command that sets it.
+            let industry = App {
+                id,
+                pem: settings::app_key(tokens)?,
+            };
+            return Ok(FactoryApp {
+                app: industry.clone(),
+                industry,
+                millwright: None,
+            });
+        }
+        let industry = App {
+            id,
+            pem: settings::app_key(tokens)?,
+        };
+        let app = App {
+            id: settings::view::acting_app_id(s, f)?,
+            pem: settings::factory_app_key(tokens, &f.name)?,
+        };
+        // Whose key a factory's secrets hold was settled by asking GitHub
+        // to answer as it and comparing the login: the ask is cut, and no
+        // offline source records which key belongs to which app. What can
+        // be said without GitHub is said here, before the bump and the
+        // drain, so a factory that copied a block instead of naming its
+        // own pair still stops where the ask stopped it: a key that is
+        // industry's key, or an app that is industry's app, answers no
+        // mint. A key of some other app cannot be told apart here; it
+        // fails at the mint, as a wrong token always has.
+        if app.pem == industry.pem {
             return Err(format!(
-                "{}: a factory with an App of its own stays on the direct path and its key: \
-                 the key is not read in the alpha; the reader that brings it back is the \
-                 sibling of this unit",
+                "{}: the key of the factory's app in its secrets is industry's key: put the \
+                 key of the app its settings name, the two of one app",
                 f.name
             ));
         }
-        let road = upstream_push(s, f, &r.kit_words(), &f.tag).is_ok_and(|pair| pair.is_some());
-        if !road {
-            // The settings' own words first: a key that is not there is
-            // said the settings' way, naming the command that sets it.
-            settings::app_key(tokens)?;
+        if app.id == industry.id {
             return Err(format!(
-                "{}: the App's key is not read in the alpha: the create and the upgrade of a \
-                 factory off the adapter upstream's path return with its key reader",
-                f.name
+                "{}: the factory names industry's app (ID {}) beside a key of its own: put \
+                 the slug and the key of one app of its own, or name no app and run as \
+                 industry",
+                f.name, app.id
             ));
         }
-        // The road's copy holds no key: the pushes that give the
-        // upstream's pair remove any key an earlier setup left
-        // ([`app_key_removal`]), and the empty text travels no further
-        // than this answer.
         Ok(FactoryApp {
-            app: App {
-                id,
-                pem: String::new(),
-            },
-            industry: App {
-                id,
-                pem: String::new(),
-            },
+            app,
+            industry,
             millwright: None,
         })
     }
@@ -5685,11 +5735,13 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// installer root later runs is the member
 /// `host/release/install` of the checked tarball, written beside the
 /// downloaded files: never a loose file from the download. The release is
-/// read as a stranger through the child host of the adapter release the pin
-/// names, on the one site the runner opens for the repository: no token
-/// travels, no row is opened, no gateway is asked and the App's key is
-/// never read. Where the stranger is refused because the repository is
-/// private, the run ends with the one line its kind names; and a fetch
+/// read through the child host of the adapter release the pin names, on
+/// the one site the runner opens for the repository: the stranger first,
+/// and only where the stranger is not shown the repository, the one
+/// files-scoped token of that repository, held inside the lent child for
+/// this read alone. The eye that answered decides the actor of every call
+/// of the fetch, and one eye alone; no row is opened, no gateway is
+/// asked and the App's key is never read here. A fetch
 /// that ends by naming its own failure takes the staging folder with it.
 /// A fetch killed outright names no failure and keeps its folder: the
 /// run made it, and no later run reuses it, each new run minting a
@@ -5704,11 +5756,12 @@ pub(crate) fn fetch_release<R: Runner>(
 ) -> Result<(), String> {
     let what = format!("download tehas {tag} from {repo}");
     say(&what);
-    // One child for the whole fetch: the runner opens the pinned adapter
-    // host for this repository and hands its peer over once. The laws
-    // stand in for the child at this same seam, handing a scripted site.
-    let site = runner.release_site(repo)?;
-    let read = read_release(&site, repo, tag, dir, say);
+    // One child for the whole fetch: the runner asks through the pinned
+    // adapter host for this repository and hands its peer over once,
+    // naming which eye answered. The laws stand in for the child at this
+    // same seam, handing a scripted site and the eye it stands for.
+    let (site, shown) = runner.release_site(repo)?;
+    let read = read_release(&site, shown, repo, tag, dir, say);
     if read.is_err() {
         // The fetch named its own failure, so the staging folder goes
         // whole: a second create beside a dead first one meets no half
@@ -5719,31 +5772,31 @@ pub(crate) fn fetch_release<R: Runner>(
     read
 }
 
-/// The fetch and the checks, in this order, none weaker: the stranger's
-/// view of the repository, the three names of the release, the downloads
-/// with their byte bounds and staging, the checksum against the named
-/// sum, the signature with the compiled-in key, and the installer out of
-/// the checked tarball. [`fetch_release`] holds the site across the
+/// The fetch and the checks, in this order, none weaker: the three names
+/// of the release, the downloads with their byte bounds and staging, the
+/// checksum against the named sum, the signature with the compiled-in
+/// key, and the installer out of the checked tarball. Every read goes out
+/// as `by`, the one eye the asking answered ([`crate::github::files_actor`]),
+/// and never as the other: the stranger's child is asked as a stranger,
+/// the lent child only with the handle of the files token it holds.
+/// [`fetch_release`] holds the site across the
 /// whole and removes the staging folder when this ends in Err.
 fn read_release(
     site: &std::sync::Arc<dyn tehas_ports::Site>,
+    shown: bool,
     repo: &str,
     tag: &str,
     dir: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let what = format!("download tehas {tag} from {repo}");
-    // The release repository is public: a stranger is shown what it
-    // carries. A repository a stranger is not shown is private, and the
-    // run ends here with the one line its kind names, nothing made.
-    if !crate::github::shown_to_stranger(site, repo)? {
-        return Err(format!(
-            "the release repository {repo} is private: private release repositories \
-             come back with the next head"
-        ));
-    }
-    let carried =
-        crate::github::release_files(site, repo, tag).map_err(|e| format!("{what}: {e}"))?;
+    // The eye that answered alone decides the actor of every call made
+    // here: the stranger's child as Anonymous, the lent child only as
+    // the files scope of the one token it holds. A refusal of the lent
+    // eye is never followed by a try as a stranger.
+    let by = crate::github::files_actor(shown);
+    let carried = crate::github::release_files_as(site, by.clone(), repo, tag)
+        .map_err(|e| format!("{what}: {e}"))?;
     let wanted = release_files(tag);
     let missing: Vec<&str> = wanted
         .iter()
@@ -5756,7 +5809,7 @@ fn read_release(
             missing.join(", ")
         ));
     }
-    crate::github::download_release(site, repo, tag, &wanted, dir)
+    crate::github::download_release_as(site, by, repo, tag, &wanted, dir)
         .map_err(|e| format!("{what}: {e}"))?;
     // The key is industry's own: the vendored text the binary carries,
     // given to the check directly. It is never read back from a file and
@@ -6294,9 +6347,9 @@ mod tests {
     //
     // The laws stand in for the child host at the seam production opens with
     // [`Runner::release_site`]: each hands tehas's fake site over a
-    // `World`, answering public release files, or the refusal for a private
-    // repository. Nothing of the fetch can tell the injected site from a
-    // started child.
+    // `World` and names the eye it stands for, the stranger's child for a
+    // shown repository and the lent child for a hidden one. Nothing of the
+    // fetch can tell the injected site from a started child.
 
     use super::{MachineHost, Machines, Output, Runner, fetch_release};
     use crate::github::PASS;
@@ -6308,10 +6361,14 @@ mod tests {
     /// the name the settings give the fetch when a host names none.
     const FETCH_REPO: &str = settings::RELEASE_REPO_DEFAULT;
 
-    /// A runner whose only answer is the injected site: nothing runs,
-    /// nothing is asked of a machine.
+    /// A runner whose only answer is the injected site and the eye it
+    /// stands for: nothing runs, nothing is asked of a machine. The eye
+    /// is the law's to name, as the asking in production is the
+    /// runner's: a stranger's child for a shown repository, the lent
+    /// child for a hidden one.
     struct SiteOnly {
         site: std::sync::Arc<dyn Site>,
+        shown: bool,
     }
 
     impl Runner for SiteOnly {
@@ -6331,8 +6388,8 @@ mod tests {
             Err(io::Error::other("nothing runs here"))
         }
 
-        fn release_site(&self, _repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
-            Ok(std::sync::Arc::clone(&self.site))
+        fn release_site(&self, _repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), String> {
+            Ok((std::sync::Arc::clone(&self.site), self.shown))
         }
     }
 
@@ -6353,6 +6410,7 @@ mod tests {
     fn fetcher(world: &World) -> SiteOnly {
         SiteOnly {
             site: std::sync::Arc::new(FakeSite::new(world)),
+            shown: true,
         }
     }
 
@@ -6395,21 +6453,34 @@ mod tests {
         );
     }
 
-    /// A repository a stranger is not shown is private: the run ends with
-    /// the one line its kind names, before any file of the release is
-    /// made.
+    /// A repository a stranger is not shown is read on the lent child:
+    /// every read of the fetch goes out as the eye the asking answered,
+    /// and the fetch never opens the other eye. The stranger is asked no
+    /// second time beside a lent read.
     #[test]
-    fn a_private_release_repository_is_said_by_its_own_line() {
+    fn a_private_release_repository_is_read_by_the_lent_eye() {
         let world = World::new().named(FETCH_REPO).private();
         give_release(&world, "v9.9.9");
         let dir = testing::TestDir::new("provision-fetch-private").join("release");
-        let e =
-            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        let lent = SiteOnly {
+            site: std::sync::Arc::new(FakeSite::new(&world)),
+            shown: false,
+        };
+        fetch_release(&lent, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
         assert!(
-            e.contains("is private: private release repositories come back with the next head"),
-            "{e}"
+            dir.join("install").is_file(),
+            "the lent read lands the installer whole"
         );
-        assert!(!dir.exists(), "nothing was made for a private repository");
+        assert_eq!(
+            world.sent_by(&Actor::Ours(tehas_ports::Scope::Files)),
+            world.sent(),
+            "every read went out on the lent eye"
+        );
+        assert_eq!(
+            world.sent_by(&Actor::Anonymous),
+            0,
+            "a lent fetch never opens the stranger's eye"
+        );
     }
 
     /// A fetch that does not finish leaves no half standing: the staging
@@ -6426,6 +6497,7 @@ mod tests {
                     .on(Op::CodeHost(CodeHostOp::Download), Fault::SignedOut)
                     .after(1),
             ),
+            shown: true,
         };
         let dir = testing::TestDir::new("provision-fetch-half").join("release");
         let e = fetch_release(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
@@ -6493,14 +6565,14 @@ mod tests {
             )))
         }
 
-        fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
-            crate::github::stranger_site(&crate::layout::Layout::under(&self.root), repo)
+        fn release_site(&self, repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), String> {
+            crate::github::files_site_eyes(self, &crate::layout::Layout::under(&self.root), repo)
         }
     }
 
     /// The proof the ruling asks beside the head: the fetch of a real
-    /// release, as a stranger, through the pinned adapter's own child,
-    /// into a folder of the run's own, checked and unpacked. It reaches
+    /// release, asked first as a stranger through the pinned adapter's
+    /// own child, into a folder of the run's own, checked and unpacked. It reaches
     /// the network and starts a real child, so it stands ignored: no
     /// chain and no forge runs it. A person runs it with the word
     /// `TEHAS_SERVED_PROOF` naming a root that holds the pinned adapter
