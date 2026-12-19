@@ -1305,10 +1305,12 @@ the release in place, without `--force`, when only the skills repositories
 changed. `industry bootstrap` installs the release's skills alone, as the host
 has no settings yet: `init` says when the repositories still wait for an
 upgrade. `industry status` lists each repository with the commit in place. In
-the workshop's container these skills are root's and read only. A host on
-2.1 that sets a hidden `[[skills]]` repository takes its entries out,
-upgrades, puts them back and upgrades again, so the pinned adapter
-program the asking reads through stands before the first such fetch.
+the workshop's container these skills are root's and read only.
+A host on 2.1 that sets a hidden `[[skills]]` repository takes its entries
+out, upgrades, puts them back and upgrades again: the 2.1 program writes
+no row for a hidden `[[skills]]` repository, so no files token can be
+minted for it and the asking has no road to take. Once the host runs the
+2.2 program the row stands, and the skills are read over the road.
 
 ## When something goes wrong
 
