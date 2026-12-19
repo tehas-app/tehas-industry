@@ -87,9 +87,6 @@ crates/workshop ticket_page::to_the_top_puts_it_first_in_priority
 crates/workshop ticket_page::too_many_open_pull_requests_leave_the_ticket_drawn_and_pressable
 crates/workshop ticket_page::without_standing_the_shell_refuses_as_the_chat_site_does
 
-# The same cut: xtask, 1 red, held open by tehas-app/tehas-industry#3093.
-crates/xtask openapi::the_documented_faults_answer_in_the_code
-
 # The mint cut, tehas-app/tehas-industry#2896: serve, 1 red.
 crates/workshop serve::serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes
 
