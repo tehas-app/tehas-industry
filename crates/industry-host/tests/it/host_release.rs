@@ -1284,3 +1284,76 @@ mod adapter_hosts {
         );
     }
 }
+
+/// The new package carries its members under the one top folder, and the
+/// bootstrap reads them from there: the programs out of the top's `bin`
+/// into `/usr/local/bin`, the skills out of the top's `skills` into the
+/// share folder, and the adapter's files out of the top's `adapter` into
+/// the installer folder of the tag: made new, and written by root's own
+/// hand alone. Nothing is read from a flat top.
+#[test]
+fn bootstrap_reads_a_new_release_from_under_its_one_top_folder() {
+    let steps = install_steps(
+        "root@factory-host",
+        "v9.0.0",
+        "x86_64",
+        Path::new("/tmp/d"),
+        None,
+    )
+    .unwrap();
+    let lines: Vec<String> = steps
+        .iter()
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "scp -q /tmp/d/tehas-industry-v9.0.0-linux-x86_64.tar.gz root@factory-host:/tmp/industry-v9.0.0.tar.gz",
+            "ssh root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz -C /usr/local/bin \
+             --strip-components=2 tehas-industry-v9.0.0/bin/industry \
+             tehas-industry-v9.0.0/bin/industry-gateway \
+             tehas-industry-v9.0.0/bin/industry-workshop tehas-industry-v9.0.0/bin/industry-mcp \
+             tehas-industry-v9.0.0/bin/industry-millwright",
+            "ssh root@factory-host sudo install -d -m 0755 /usr/local/share/industry",
+            "ssh root@factory-host sudo rm -rf /usr/local/share/industry/skills",
+            "ssh root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz -C /usr/local/share/industry \
+             --strip-components=1 tehas-industry-v9.0.0/skills",
+            "ssh root@factory-host sudo rm -rf /usr/local/lib/industry/adapter/v9.0.0",
+            "ssh root@factory-host sudo install -d -m 0755 /usr/local/lib/industry/adapter/v9.0.0",
+            "ssh root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz \
+             -C /usr/local/lib/industry/adapter/v9.0.0 --strip-components=2 \
+             tehas-industry-v9.0.0/adapter",
+            "ssh root@factory-host rm -f /tmp/industry-v9.0.0.tar.gz",
+        ]
+    );
+}
+
+/// A machine of another kind carries no adapter files: on an arm host the
+/// release's adapter folder is read into nothing, and no step names the
+/// adapter's folders at all.
+#[test]
+fn bootstrap_gives_an_arm_host_no_adapter_files() {
+    let steps = install_steps(
+        "root@factory-host",
+        "v9.0.0",
+        "aarch64",
+        Path::new("/tmp/d"),
+        None,
+    )
+    .unwrap();
+    let lines: Vec<String> = steps
+        .iter()
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
+        .collect();
+    assert!(
+        lines.iter().all(|l| !l.contains("adapter")),
+        "the arm host was given adapter files: {lines:#?}"
+    );
+    // The programs still come from under the top folder.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("--strip-components=2 tehas-industry-v9.0.0/bin/industry ")),
+        "{lines:#?}"
+    );
+}
