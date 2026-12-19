@@ -4933,7 +4933,6 @@ fn the_walk_refuses_what_a_release_may_not_carry_over_both_tops() {
     let walked = |gz: &[u8], top: Option<&str>| -> Result<Vec<String>, String> {
         let mut paths = Vec::new();
         provision::layout::walk_release(gz, "the release", top, |e| {
-            use std::io::Read;
             let mut sink = Vec::new();
             e.bytes
                 .read_to_end(&mut sink)

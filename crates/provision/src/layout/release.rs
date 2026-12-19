@@ -360,7 +360,6 @@ fn tehas_member_capped(
     entries_max: u64,
     bytes_max: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     let name = tehas_tarball(tag);
     let top = format!("tehas-{tag}");
     let member = format!("{top}/{inner}");
@@ -399,10 +398,12 @@ fn tehas_member_capped(
         gz,
         &name,
         Some(&top),
-        entries_max,
-        bytes_max,
-        None,
-        Some(&member),
+        Caps {
+            entries_max,
+            bytes_max,
+            member_max: None,
+            member: Some(&member),
+        },
         &mut on,
     )?;
     found.ok_or_else(|| format!("{name} holds no {member}"))
@@ -461,10 +462,12 @@ where
         gz,
         tarball,
         top,
-        INDUSTRY_RELEASE_ENTRIES_MAX,
-        INDUSTRY_RELEASE_BYTES_MAX,
-        Some(INDUSTRY_MEMBER_MAX),
-        None,
+        Caps {
+            entries_max: INDUSTRY_RELEASE_ENTRIES_MAX,
+            bytes_max: INDUSTRY_RELEASE_BYTES_MAX,
+            member_max: Some(INDUSTRY_MEMBER_MAX),
+            member: None,
+        },
         &mut on_entry,
     )
 }
@@ -481,14 +484,21 @@ where
 /// the member. The reader under the walk refuses the stream once it has
 /// yielded `bytes_max` plus the framing the tar format adds around the
 /// bytes themselves, exactly as [`tehas_member`]'s page says.
+/// The caps one walk holds to: the entries and total bytes the archive
+/// may unpack to, the bytes one member may hold when the caller bounds
+/// every member, and the one path the caller is bound to take whole.
+struct Caps<'a> {
+    entries_max: u64,
+    bytes_max: u64,
+    member_max: Option<u64>,
+    member: Option<&'a str>,
+}
+
 fn walk_entries<G, F>(
     gz: G,
     name: &str,
     top: Option<&str>,
-    entries_max: u64,
-    bytes_max: u64,
-    member_max: Option<u64>,
-    member: Option<&str>,
+    caps: Caps<'_>,
     on_entry: &mut F,
 ) -> Result<(), String>
 where
@@ -496,6 +506,12 @@ where
     F: FnMut(ReleaseEntry<'_>) -> Result<(), EntryRefusal>,
 {
     use std::io::Read as _;
+    let Caps {
+        entries_max,
+        bytes_max,
+        member_max,
+        member,
+    } = caps;
     let blown = std::rc::Rc::new(std::cell::Cell::new(false));
     let unreadable = |e: std::io::Error| {
         if blown.get() {
@@ -736,13 +752,13 @@ where
                     member_kind(kind)
                 ));
             }
-            if let Some(cap) = member_max {
-                if size > cap {
-                    return Err(format!(
-                        "{name}: {shown:?} is more than the {cap} bytes one member of a \
-                         release may hold"
-                    ));
-                }
+            if let Some(cap) = member_max
+                && size > cap
+            {
+                return Err(format!(
+                    "{name}: {shown:?} is more than the {cap} bytes one member of a \
+                     release may hold"
+                ));
             }
             let left = bytes_max - unpacked;
             if size > left {
@@ -1704,7 +1720,7 @@ mod cap_laws {
 /// the total past the cap, before a byte of it is read.
 #[cfg(test)]
 mod industry_walk_laws {
-    use super::{EntryRefusal, ReleaseEntry, walk_entries};
+    use super::{Caps, EntryRefusal, ReleaseEntry, walk_entries};
     use std::io::Write;
 
     /// One 512-byte tar header written by hand, checksum holding.
@@ -1752,10 +1768,12 @@ mod industry_walk_laws {
                 &gz[..],
                 "the release",
                 top,
-                16,
-                1 << 16,
-                Some(16 << 20),
-                None,
+                Caps {
+                    entries_max: 16,
+                    bytes_max: 1 << 16,
+                    member_max: Some(16 << 20),
+                    member: None,
+                },
                 &mut on,
             )
             .unwrap_err();

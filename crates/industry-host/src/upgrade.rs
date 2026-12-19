@@ -82,15 +82,16 @@ struct Kept {
 }
 
 /// The programs a release puts in place beside [`PROGRAMS`]: those this
-/// release names, then every other program the unpacked release in `new`
-/// carries. This program's lists are only as new as this release: a program
+/// release names, then every other program the unpacked release carries
+/// in `progs`, the programs folder the judge answered for it. This
+/// program's lists are only as new as this release: a program
 /// a later release adds is put in place from the release itself, so an
 /// upgrade to it needs no second, forced run (#753). `back` is a move to an
 /// older release, which may carry the program this one has a stub of.
-fn added_programs(new: &Path, back: bool) -> Result<Vec<String>, String> {
+fn added_programs(progs: &Path, back: bool) -> Result<Vec<String>, String> {
     let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
     let aside = not_a_hosts(back)?;
-    let mut more: Vec<String> = std::fs::read_dir(new)
+    let mut more: Vec<String> = std::fs::read_dir(progs)
         .into_iter()
         .flatten()
         .flatten()
@@ -413,20 +414,13 @@ pub fn run<R: HostRunner>(
         .and_then(|()| release::sum_holds(&work, &tag, arch))
         .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
-    run_steps(
-        r,
-        &[Step::new(
-            "unpack it",
-            "tar",
-            vec![
-                "-xzf".into(),
-                tarball.display().to_string(),
-                "-C".into(),
-                new.display().to_string(),
-            ],
-        )],
-        say,
-    )?;
+    // The walk reads the tarball only after the sum and the signature
+    // checks above, streaming each member onto the disk of the folder
+    // this run cleared and made: the plain root-run tar is gone.
+    say("unpack it");
+    let top = provision::layout::release_is_new(&tag).then(|| provision::layout::top_folder(&tag));
+    unpack_release(&tarball, top.as_deref(), &new)
+        .map_err(|e| format!("{e}; nothing was changed"))?;
     // The new release judges the settings as the rewrite leaves them.
     let check_settings = vec![
         "settings".to_owned(),
@@ -552,6 +546,78 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
+/// Unpack the verified tarball `tarball` into `new` through the shared
+/// walk, writing each member to disk as it is read: never the whole
+/// package in memory, never a member held whole past its own buffer.
+/// Only the root-owned work folder this run cleared and made (`new`,
+/// 0700, root's alone) is written, only regular files and directories
+/// are ever written, a name that stands already is refused rather than
+/// written through (the walk opens with exclusive create), directories
+/// go in with the host's own mode 0755 and files 0644, and the programs
+/// are made executable later by the swap's `install -m 0755`, as today.
+/// `top` is [`provision::layout::top_folder`] of the tag when the
+/// package has its one top folder, None for the flat shape.
+fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), String> {
+    use std::io::BufReader;
+    let file = std::fs::File::open(tarball).map_err(|e| format!("{tarball:?}: {e}"))?;
+    // A folder the walk makes is written by its owner alone, the folders
+    // above it too: create_dir_all gives every new ancestor the mode of
+    // the umask, and a release must not lean on that.
+    let made = |what: &Path| -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = what;
+        while !at.exists() {
+            missing.push(at.to_owned());
+            match at.parent() {
+                Some(p) => at = p,
+                None => break,
+            }
+        }
+        std::fs::create_dir_all(what)?;
+        for dir in missing {
+            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        }
+        Ok(())
+    };
+    let shown = tarball.display().to_string();
+    provision::layout::walk_release(
+        BufReader::new(file),
+        &shown,
+        top,
+        |e| -> Result<(), provision::layout::EntryRefusal> {
+            let at = new.join(e.path);
+            let say = |e: std::io::Error| format!("{}: {e}", at.display());
+            if e.dir {
+                made(&at).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+                return Ok(());
+            }
+            if let Some(p) = at.parent() {
+                made(p).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            }
+            let mut out = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&at)
+            {
+                Ok(f) => f,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(provision::layout::EntryRefusal::Say(format!(
+                        "{shown}: {} stands already: the release writes no member \
+                         through a name that exists",
+                        at.display()
+                    )));
+                }
+                Err(err) => return Err(provision::layout::EntryRefusal::Say(say(err))),
+            };
+            std::io::copy(e.bytes, &mut out)
+                .map_err(provision::layout::EntryRefusal::Unreadable)?;
+            out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                .map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            Ok(())
+        },
+    )
+}
+
 /// What standing the pinned adapter program before the fetch added: a
 /// refusal before the swap takes it back the way the other refusals
 /// before the swap take their work back. The placing reads the release's
@@ -598,6 +664,30 @@ fn members_base(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
     Ok(match provision::layout::judge_unpacked(new, tag)? {
         provision::layout::Unpacked::Flat => new.to_owned(),
         provision::layout::Unpacked::New => new.join(provision::layout::top_folder(tag)),
+    })
+}
+
+/// Where the members of an unpacked release stand, once the judge has
+/// answered its shape: the base folder, the folder the programs stand in,
+/// the skills folder, and the adapter folder a new-shape release carries
+/// beside them. Every host read of an unpacked release goes through here,
+/// so the flat roads of a 2.1 hand and the new roads ride the same code.
+struct Members {
+    base: std::path::PathBuf,
+    programs: std::path::PathBuf,
+    skills: std::path::PathBuf,
+}
+
+fn members_of(new: &Path, tag: &str) -> Result<Members, String> {
+    let base = members_base(new, tag)?;
+    let programs = match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => base.clone(),
+        provision::layout::Unpacked::New => base.join("bin"),
+    };
+    Ok(Members {
+        skills: base.join("skills"),
+        programs,
+        base,
     })
 }
 
@@ -732,6 +822,9 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
+    // The judge says where this release's members stand; everything below
+    // reads the unpacked release from there.
+    let at = members_of(&new, tag).map_err(|e| format!("{e}; nothing was changed"))?;
     // Armed until the swap begins: a refusal before it takes back what the placing added.
     let mut take = TakesBack::default();
     let fetched = if s.skills.is_empty() {
@@ -749,7 +842,7 @@ fn finish<R: HostRunner>(
         if !crate::adapter::folder_holds(&dir, &pin) {
             // Only a folder this run made where none stood goes back.
             let stood = dir.exists();
-            let tar = new.join(crate::adapter::ADAPTER_FILES);
+            let tar = at.base.join(crate::adapter::ADAPTER_FILES);
             let src = tar.is_file().then_some(tar.as_path());
             let made = crate::adapter::place_program(l, &pin, src, say)
                 .map_err(|e| format!("{e}; nothing was changed"))?;
@@ -762,7 +855,7 @@ fn finish<R: HostRunner>(
             r.release_site(repo)
         })
         .map_err(|e| format!("{e}\nnothing was changed"))?;
-        let release = skill_repos::release_skills(&new.join("skills"))
+        let release = skill_repos::release_skills(&at.skills)
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
         let clashes = skill_repos::clashes(&release, &fetched);
         if !clashes.is_empty() {
@@ -775,7 +868,8 @@ fn finish<R: HostRunner>(
         fetched
     };
     let older = version(tag)? < version(current)?;
-    let added = added_programs(&new, older).map_err(|e| format!("{e}; nothing was changed"))?;
+    let added =
+        added_programs(&at.programs, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -793,7 +887,7 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
+    let (keep, mut put) = swap(l, &at, tag, &kept, &added);
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -899,12 +993,13 @@ fn prev(p: &Path) -> std::path::PathBuf {
 }
 
 /// The steps that keep what is there as `.prev`, and those that put the
-/// release's programs, [`PROGRAMS`] and `added`, and its skills in place. The
+/// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
+/// read from the folders the judge answered for the unpacked release. The
 /// skills are replaced, not merged, so a skill or file the release dropped
 /// does not stay.
 fn swap(
     l: &Layout,
-    new: &Path,
+    at: &Members,
     tag: &str,
     kept: &Kept,
     added: &[String],
@@ -949,7 +1044,7 @@ fn swap(
             vec![
                 "-m".into(),
                 "0755".into(),
-                path(&new.join(p)),
+                path(&at.programs.join(p)),
                 path(&bin.join(p)),
             ],
         ));
@@ -965,7 +1060,7 @@ fn swap(
         Step::new(
             &format!("put {tag}'s skills in place"),
             "cp",
-            vec!["-a".into(), path(&new.join("skills")), path(&skills)],
+            vec!["-a".into(), path(&at.skills), path(&skills)],
         ),
     ]);
     (keep, put)
