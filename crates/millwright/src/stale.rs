@@ -15,7 +15,7 @@ use tehas_ports::{
 };
 pub use wire::refreshes::{Ask, AskOutcome};
 
-use crate::pulls::{ago, iso};
+use crate::pulls::{ago, iso, open_on_cut};
 use crate::site::{self, OPERATOR, Said};
 
 /// The mark a handoff puts on an issue beside the stop.
@@ -473,12 +473,20 @@ pub async fn read(
             siblings: Some(bound(SIBLINGS_MAX)),
             activity: Some(last(EVENTS)),
         };
-        let got = board.open_changes(&ask, bound(LIST_MAX));
-        (got, board.take_reports())
+        (
+            Ok(open_on_cut(
+                board.as_mut(),
+                h,
+                ask,
+                bound(LIST_MAX),
+                ("the open pull requests", "said stale"),
+            )),
+            board.take_reports(),
+        )
     })
     .await
-    .map_err(|o| site::failed("the open pull requests", &o))?;
-    for p in pulls.into_items() {
+    .map_err(|o| site::failed("the open pull requests", &o))??;
+    for p in pulls.into_iter() {
         if site::same_account(p.change.author.as_ref(), &factory)
             && let Some(it) = pull_item(&p)
         {
