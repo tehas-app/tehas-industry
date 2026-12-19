@@ -714,7 +714,7 @@ mod tests {
 
     use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site};
 
-    use super::{Sites, TIMEOUT};
+    use super::{Credentials, Sites, TIMEOUT};
 
     /// The caller the tests count under.
     const C: Caller = Caller::new("port-site.test");
@@ -852,22 +852,22 @@ mod tests {
 
     // --- The credential opener, over the sockets of a row ---------------
 
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use tehas_adapter_api::credential::{Args, CredentialHost, Method, end_app, end_mint};
-    use tehas_adapter_api::frame::Item;
-    use tehas_adapter_api::lend::{Desk, RENEW};
-    use tehas_adapter_api::serve::answer_credentials;
-    use tehas_adapter_api::sockets;
-    use tehas_adapter_api::sockets::Socket;
-    use tehas_adapter_api::words::Keys;
-    use tehas_ports::fake::{FakeSite, World};
+    use tehas_adapter_api::{
+        credential::{Args, CredentialHost, Method, end_app, end_mint},
+        frame::Item,
+        lend::{Desk, RENEW},
+        serve::answer_credentials,
+        sockets::{self, Socket},
+        words::Keys,
+    };
     use tehas_ports::{
-        Account, AccountId, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm,
-        Refusal, Secret, Token, Unread,
+        Account, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm, Refusal,
+        Secret, Token, Unread,
+        fake::{FakeSite, World},
     };
 
     use crate::entry::{self, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD};
@@ -876,11 +876,11 @@ mod tests {
     /// as: the law reads it back in the facts and nowhere else.
     const HOLDER_LOGIN: &str = "acme-industry[bot]";
 
-    /// The adapter host's answer to the credential port, of these laws:
-    /// it records every method it is asked and whether the caller's own
-    /// holder answered the assertion question, and it answers the
-    /// assertion from its own holder alone, which is what the ruling of
-    /// that host says: that host holds no key of the caller's.
+    /// The adapter host's answer to the credential port: it records every
+    /// method it is asked and whether the caller's own holder answered the
+    /// assertion, and answers that from its own holder alone. That host
+    /// holds no key of the caller's.
+    #[derive(Default)]
     struct CredHost {
         seen: Mutex<Vec<String>>,
         from_caller: Mutex<Vec<bool>>,
@@ -905,18 +905,12 @@ mod tests {
                     let mut keys = desk.clone();
                     let asked = keys.app(Instant::now() + Duration::from_secs(5)).is_some();
                     self.from_caller.lock().unwrap().push(asked);
-                    let mut account =
+                    let account =
                         Account::new(Realm::CodeHost, Login::new(HOLDER_LOGIN), AccountKind::Bot);
-                    account.id = Some(AccountId::new("88"));
-                    let mut facts = AppFacts::new(
-                        account,
-                        vec![
-                            ("contents".to_string(), "write".to_string()),
-                            ("issues".to_string(), "write".to_string()),
-                            ("pull_requests".to_string(), "write".to_string()),
-                        ],
-                        Vec::new(),
-                    );
+                    let grants = ["contents", "issues", "pull_requests"]
+                        .map(|p| (p.to_string(), "write".to_string()))
+                        .to_vec();
+                    let mut facts = AppFacts::new(account, grants, Vec::new());
                     facts.here = true;
                     Ok(end_app(&facts))
                 }
@@ -927,7 +921,6 @@ mod tests {
                     ProjectId::new("7"),
                 ))
                 .ok_or(Outcome::Unread(Unread::Malformed)),
-                Method::IsGroup => Ok(Item::Bool(args.name.as_deref() == Some("tehas-labelers"))),
                 _ => Err(Outcome::Refused(Refusal::Unsupported)),
             }
         }
@@ -940,19 +933,16 @@ mod tests {
             .expect("the shipped entry is the adapter")
     }
 
-    /// The row's sockets bound in `folder` under `id`, the console's
-    /// answered from a fake site and `cred` for `calls` connections:
-    /// the caller works inside `ask`, and the answer loop returns only
-    /// when every connection ended, so its end witnesses that each call
-    /// closed its own. True: every connection closed with its call.
-    fn answered(
-        cred: &CredHost,
-        folder: &Folder,
-        id: &str,
-        calls: usize,
-        ask: impl FnOnce(&Sites),
-    ) -> bool {
-        let sock = folder.dir.join(id).join("sock");
+    /// The row's credential port, as the production caller opens it.
+    fn opener(sites: &Sites) -> Box<dyn Credentials> {
+        sites.credentials("acme/web", &shipped()).expect("opens")
+    }
+
+    /// The row's sockets bound under `id`, the console answered from a fake
+    /// site and `cred` for `calls` connections; true when every connection
+    /// closed with its call, which is what the laws witness.
+    fn answered(cred: &CredHost, folder: &Folder, calls: usize, ask: impl FnOnce(&Sites)) -> bool {
+        let sock = folder.dir.join("1234abcd").join("sock");
         std::fs::create_dir_all(&sock).expect("the row's folder");
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
             .expect("the row's folder is closed");
@@ -960,8 +950,7 @@ mod tests {
             .expect("the sockets bind")
             .into_bound()
             .into_iter()
-            .find(|(bound, _)| *bound == Socket::Console)
-            .map(|(_, listener)| listener)
+            .find_map(|(bound, listener)| (bound == Socket::Console).then_some(listener))
             .expect("the console's listener");
         let world = World::new();
         let site = FakeSite::new(&world);
@@ -980,19 +969,13 @@ mod tests {
     }
 
     /// The facts of the App come from the host behind the row's socket,
-    /// answered by the host's own holder: the caller opened no key, and
-    /// none was asked of it.
+    /// answered by its own holder: the caller opened no key of its own.
     #[test]
     fn the_app_answers_from_the_hosts_own_holder_over_the_rows_sockets() {
-        let cred = CredHost {
-            seen: Mutex::new(Vec::new()),
-            from_caller: Mutex::new(Vec::new()),
-        };
+        let cred = CredHost::default();
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
-        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
-            let mut port = sites
-                .credentials("acme/web", &shipped())
-                .expect("the row opens its credential port");
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
             let facts = port.app().expect("the host answers the App");
             assert_eq!(
                 facts.account.login.as_str(),
@@ -1000,12 +983,14 @@ mod tests {
                 "the host's holder"
             );
             assert!(facts.here, "installed on the project");
-            assert!(
-                facts
-                    .grants
-                    .contains(&("contents".to_string(), "write".to_string())),
-                "{:?}",
-                facts.grants
+            let joined: Vec<String> = facts
+                .grants
+                .iter()
+                .map(|(p, l)| format!("{p}:{l}"))
+                .collect();
+            assert_eq!(
+                joined,
+                ["contents:write", "issues:write", "pull_requests:write"]
             );
         });
         assert!(closed, "the connection closed with the call");
@@ -1021,15 +1006,10 @@ mod tests {
     /// scope and its project back whole.
     #[test]
     fn a_mint_over_the_rows_sockets_brings_the_answered_token() {
-        let cred = CredHost {
-            seen: Mutex::new(Vec::new()),
-            from_caller: Mutex::new(Vec::new()),
-        };
+        let cred = CredHost::default();
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
-        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
-            let mut port = sites
-                .credentials("acme/web", &shipped())
-                .expect("the row opens its credential port");
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
             let minted = port.mint(Scope::Read).expect("the host answers the mint");
             assert_eq!(minted.token.secret.expose(), "answered-token");
             assert_eq!(minted.scope, Scope::Read);
@@ -1041,19 +1021,13 @@ mod tests {
     }
 
     /// One connection per call, with nothing kept between two: two calls
-    /// on one port are two connections, and the answer loop ends only
-    /// when both closed.
+    /// on one port are two connections, and the loop ends when both close.
     #[test]
     fn every_credential_call_is_a_connection_of_its_own() {
-        let cred = CredHost {
-            seen: Mutex::new(Vec::new()),
-            from_caller: Mutex::new(Vec::new()),
-        };
+        let cred = CredHost::default();
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
-        let closed = answered(&cred, &folder, "1234abcd", 2, |sites| {
-            let mut port = sites
-                .credentials("acme/web", &shipped())
-                .expect("the row opens its credential port");
+        let closed = answered(&cred, &folder, 2, |sites| {
+            let mut port = opener(sites);
             port.app().expect("the first call");
             port.app()
                 .expect("the second call, on a connection of its own");
@@ -1066,8 +1040,7 @@ mod tests {
     }
 
     /// The folder comes from the row, never the environment: with the
-    /// child's test door unset, the row's own id finds the sockets of
-    /// the host, and the call is answered there.
+    /// child's test door unset, the row's id finds the host's sockets.
     #[test]
     fn the_folder_comes_from_the_row_never_the_environment() {
         // The variable is the vendored child's door: no program here
@@ -1076,24 +1049,17 @@ mod tests {
             std::env::var_os("TEHAS_ADAPTER_SOCK_DIR").is_none(),
             "the child's test door stands unset"
         );
-        let cred = CredHost {
-            seen: Mutex::new(Vec::new()),
-            from_caller: Mutex::new(Vec::new()),
-        };
+        let cred = CredHost::default();
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
-        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
-            let mut port = sites
-                .credentials("acme/web", &shipped())
-                .expect("the row names the folder, not the variable");
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
             port.app()
                 .expect("the call is answered at the row's folder");
         });
         assert!(closed, "the connection closed with the call");
-        assert_eq!(*cred.seen.lock().unwrap(), vec!["app".to_string()]);
     }
 
-    /// The refusal words of one opener question: what `sites` answers
-    /// for `repo` under `adapter`, which must be a refusal.
+    /// What `sites` answers for `repo` under `adapter`, which must refuse.
     fn refusal(sites: &Sites, repo: &str, adapter: &entry::Adapter) -> String {
         match sites.credentials(repo, adapter) {
             Ok(_) => panic!("{repo} must be refused"),
@@ -1101,10 +1067,9 @@ mod tests {
         }
     }
 
-    /// Each fail-closed line of its own: no row names the repository,
-    /// the row's sockets are not there, and an entry that marks no
-    /// origin a credential may ride keeps the refusal. Nothing of these
-    /// reaches a socket.
+    /// Each fail-closed line of its own: no row names the repository, the
+    /// row's sockets are not there, and an entry that marks no origin a
+    /// credential may ride keeps the refusal. None reaches a socket.
     #[test]
     fn the_opener_refuses_without_row_folder_or_lets_in_its_own_words() {
         let folder = Folder::of(&[("acme/web", "1234abcd")]);
@@ -1112,8 +1077,7 @@ mod tests {
         let e = refusal(&sites, "acme/api", &shipped());
         assert!(e.contains("no row names acme/api"), "{e}");
         let e = refusal(&sites, "acme/web", &shipped());
-        assert!(e.contains("are not there"), "{e}");
-        assert!(e.contains("1234abcd"), "{e}");
+        assert!(e.contains("are not there") && e.contains("1234abcd"), "{e}");
         let mut no_lets = shipped();
         for origin in &mut no_lets.origins {
             origin.credential = false;

@@ -714,11 +714,8 @@ impl Runner for Fake {
     }
 
     /// The site of the labels pass: the factory's own repository, which
-    /// only that pass opens. The production opener takes it over the
-    /// row's socket as industry's own App, by the ID of the settings;
-    /// the ask is kept among the host's lines, so a law can pin it
-    /// between the install and `tehas setup`. Every other repository
-    /// has no row here.
+    /// only that pass opens, as industry's own App, by the ID of the
+    /// settings. The kept ask lets a law pin it before the install.
     fn labels_site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         if repo == ROAD_REPO {
             self.keep_said(&format!("said: github site {repo} as app {APP_ID}"));
@@ -10528,10 +10525,9 @@ fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
 }
 
 /// Each of the road's two calls, refused, stops the create before a
-/// machine is asked and before a byte is pushed; with the road whole
-/// again the next run asks it anew and goes through its end: nothing of
-/// the refusal is kept, and the row, the certificate and the unit that
-/// stand from before are simply taken as they are.
+/// machine is asked and before a byte is pushed; with the road whole again
+/// the next run asks it anew and goes through, the standing row,
+/// certificate and unit simply taken as they are.
 #[test]
 fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
     for refusal in [
@@ -10558,14 +10554,9 @@ fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
             fake.calls()
         );
         assert!(fake.pushed().is_empty(), "no byte is pushed");
-        // The next run asks the road again: the refusal left nothing to
-        // keep, and it reaches its end.
+        // The next run asks the road again: nothing of the refusal is kept.
         let again = checkout_create(&d, Some(login_open()));
-        assert!(
-            !again.calls().is_empty(),
-            "the next run ran its steps: {:?}",
-            again.calls()
-        );
+        assert!(!again.calls().is_empty(), "the next run went through");
     }
 }
 

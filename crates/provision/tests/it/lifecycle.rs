@@ -288,11 +288,9 @@ impl Runner for Fake {
         }))
     }
 
-    /// The site of the labels pass: the factory's own repository, which
-    /// only that pass opens; the ask is kept among the host's lines, so
-    /// a law can pin it between the install and the undrain. The
-    /// production opener takes it over the row's socket as industry's
-    /// own App, by the ID of the settings: 1 here.
+    /// The site of the labels pass: the factory's own repository, as
+    /// industry's own App, by the ID of the settings: 1 here. The kept
+    /// ask lets a law pin it between the install and the undrain.
     fn labels_site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         if repo == "acme/a" {
             self.keep(format!("github site {repo} as app 1"));
