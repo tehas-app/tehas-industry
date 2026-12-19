@@ -1192,7 +1192,9 @@ mod tests {
     fn the_shown_repository_answers_from_the_stranger_and_mints_no_token() {
         let (shown_site, _) = asked_sites();
         let asked = std::cell::RefCell::new(Vec::new());
-        let asked_in = asked.clone();
+        // A reference, never a clone: a cloned RefCell is a copy of the
+        // record, and then the law would read its own untouched copy.
+        let asked_in = &asked;
         let got = files_site_with(
             "acme/w",
             || {
@@ -1228,9 +1230,11 @@ mod tests {
     fn the_hidden_repository_is_read_by_a_child_that_holds_the_minted_token() {
         let (_, hidden_site) = asked_sites();
         let asked = std::cell::RefCell::new(Vec::new());
-        let asked_in = asked.clone();
+        // A reference, never a clone: a cloned RefCell is a copy of the
+        // record, and then the law would read its own untouched copy.
+        let asked_in = &asked;
         let lent_saw = std::cell::RefCell::new(None);
-        let lent_saw_in = lent_saw.clone();
+        let lent_saw_in = &lent_saw;
         let lent_site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new().named("acme/w")));
         let lent_site_in = lent_site.clone();
         let got = files_site_with(
