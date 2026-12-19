@@ -11,9 +11,12 @@
 # and LICENSE into the new one alone. Both tarballs are read back, as the
 # signing will see them, and refused together unless they hold the same
 # members with the same kinds, modes and bytes, unless every member of
-# the new package lives under the one top folder and nowhere else, and
-# unless each adapter member answers to the pin: the byte check of the
-# release job (design record DS10, sections 3.3 and 6). The readers of a
+# the new package lives under the one top folder and nowhere else, unless
+# each adapter member answers to the pin, and unless every file under
+# libexec of either package is one the pins name: the front member of the
+# front's pin and the files of the adapter pin, and no other
+# (tehas-app/tehas-industry#3106): the byte check of the release job
+# (design record DS10, sections 3.3 and 6). The readers of a
 # release never mix the shapes; the pack writes both, for every tag, and
 # says nothing about which one a tag has.
 #
@@ -69,12 +72,35 @@ refuse() { # why
 # field reads, the top folder and all.
 checked_pair() { # <top> <old> <new> [pin]
   local top=$1 old=$2 new=$3 pin=${4:-}
-  local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np
+  local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np f
+  local lib_known lib_keep lib_words
   od=$(mktemp -d) nd=$(mktemp -d)
   drop=$(mktemp) od_keep=$(mktemp) nd_keep=$(mktemp)
   tv_o=$(mktemp) tv_n=$(mktemp)
   new_list=$(mktemp) old_list=$(mktemp)
-  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n" "$new_list" "$old_list")
+  lib_known=$(mktemp) lib_keep=$(mktemp)
+  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n" "$new_list" "$old_list" \
+    "$lib_known" "$lib_keep")
+
+  # What may stand under libexec in either package: the files the pins
+  # name, the front's member beside the adapter pin's files, with the
+  # folders that hold them. No other file stands under libexec unseen
+  # (tehas-app/tehas-industry#3106). The listing forms carry a folder
+  # with its trailing slash, and the words are the same names without it,
+  # for the walks of the kinds and modes.
+  {
+    printf 'libexec/front/tehas-front\n'
+    [ -z "$pin" ] || sed -n 's#^file [0-9a-f]* \(libexec/.*\)$#\1#p' "$pin"
+  } >"$lib_known"
+  while IFS= read -r f; do
+    printf '%s\n%s/\n' "$f" "$f"
+    p=$f
+    while [ "${p%/*}" != "$p" ]; do
+      p=${p%/*}
+      printf '%s\n%s/\n' "$p" "$p"
+    done
+  done <"$lib_known" >"$lib_keep"
+  lib_words=$(sed 's#/$##' "$lib_keep" | LC_ALL=C sort -u | tr '\n' ' ')
 
   # The strict walk of the pack: every member of the new package lives
   # under the one top folder and nowhere else, with no empty, dot or
@@ -101,6 +127,14 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$new: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
+    if [ "$n" != "$top" ]; then
+      p=${n#"$top"/}
+      case $p in
+        libexec | libexec/*) grep -qxF "$p" "$lib_keep" ||
+          { refuse "$new: $p stands under libexec, which no pin names"
+            return 1; } ;;
+      esac
+    fi
   done <"$new_list"
   if ! LC_ALL=C tar -tzf "$old" >"$old_list"; then
     refuse "$old: the archive lister failed on it"
@@ -115,22 +149,30 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$old: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
+    case $n in
+      libexec | libexec/*) grep -qxF "$n" "$lib_keep" ||
+        { refuse "$old: $n stands under libexec, which no pin names"
+          return 1; } ;;
+    esac
   done <"$old_list"
 
   # The members each package may hold beside the other: the old keeps the
   # rows of the kind gone and the one tar in place of the adapter folder,
   # the new keeps VERSION, COMMIT and LICENSE at its top, the bin folder
-  # itself, and the adapter folder the old holds as a tar.
+  # itself, and the adapter folder the old holds as a tar. Under libexec
+  # the walks have left only the files the pins name, and those the keep
+  # lists drop by name, never the whole tree.
   gone=$(sed -n 's/^\([^ ]*\) gone$/\1/p' "$root/crates/industry/src/release-programs")
   {
     printf 'industry-adapter-files\n'
     [ -z "$gone" ] || printf '%s\n' $gone
   } >"$drop"
 
-  tar -tzf "$old" | grep -vxFf "$drop" | LC_ALL=C sort >"$od_keep" || true
+  tar -tzf "$old" | grep -vxFf "$drop" | grep -vxFf "$lib_keep" | LC_ALL=C sort >"$od_keep" || true
   tar -tzf "$new" |
     sed -e "\#^$top/*\$#d" -e "s#^$top/##" -e '\#^bin/*$#d' -e 's#^bin/##' |
-    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^libexec(/.*)?$|^$' | LC_ALL=C sort >"$nd_keep" || true
+    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^$' |
+    grep -vxFf "$lib_keep" | LC_ALL=C sort >"$nd_keep" || true
   if ! cmp -s "$od_keep" "$nd_keep"; then
     refuse "$old and $new do not hold the same members: $(diff "$od_keep" "$nd_keep" | tr '\n' ' ')"
     return 1
@@ -138,17 +180,22 @@ checked_pair() { # <top> <old> <new> [pin]
 
   # Path, kind, mode and size, entry by entry, so a double entry shows.
   LC_ALL=C tar -tvzf "$old" --numeric-owner |
-    gone="$gone" awk '
+    gone="$gone" known="$lib_words" awk '
       BEGIN { split(ENVIRON["gone"], g, " "); drop["industry-adapter-files"] = 1; drop[""] = 1
-              for (i in g) drop[g[i]] = 1 }
-      { p = $6; if (!(p in drop)) print $1, $3, p }' |
+              for (i in g) drop[g[i]] = 1
+              split(ENVIRON["known"], k, " "); for (i in k) known[k[i]] = 1 }
+      { p = $6; q = p; sub(/\/$/, "", q)
+        if (q in known) next
+        if (!(p in drop)) print $1, $3, p }' |
     LC_ALL=C sort >"$tv_o"
   LC_ALL=C tar -tvzf "$new" --numeric-owner |
-    top="$top" awk '
+    top="$top" known="$lib_words" awk '
+      BEGIN { split(ENVIRON["known"], k, " "); for (i in k) known[k[i]] = 1 }
       { p = $6; sub("^" ENVIRON["top"] "/?", "", p); sub("^bin/", "", p)
+        q = p; sub(/\/$/, "", q)
         if (p == "" || p == "bin" || p == "VERSION" || p == "COMMIT" ||
             p == "LICENSE" || p == "adapter" || p ~ /^adapter\// ||
-            p == "libexec" || p ~ /^libexec\//) next
+            q in known) next
         print $1, $3, p }' |
     LC_ALL=C sort >"$tv_n"
   if ! cmp -s "$tv_o" "$tv_n"; then

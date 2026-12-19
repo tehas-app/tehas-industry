@@ -687,4 +687,39 @@ out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
 [ "$st" = 64 ] || fail "a kind besides adapter and front was not refused with 64: $st"
 [ ! -e "$tmp/fetch/nofetch-kind" ] || fail "a bad kind reached for bytes"
 
+# A second file under libexec may not pass the pair check unseen
+# (tehas-app/tehas-industry#3106): the comparison of the two packages
+# leaves out precisely the files the pins name, the front member of the
+# front's pin and the files of the adapter pin, and refuses any other file
+# standing under libexec in either package.
+rm -rf "$tmp/libplant"
+mkdir -p "$tmp/libplant"
+tar -xzf "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/libplant"
+printf 'sneaky\n' >"$tmp/libplant/$atop/libexec/tehas-sneaky"
+repack "$tmp/libplant-new.tar.gz" "$tmp/libplant" "$atop"
+if check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/libplant-new.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a second file under libexec of the new package passed the pair check"
+fi
+grep -q 'stands under libexec' "$tmp/check-err" ||
+  fail "the planted libexec file was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The flat package is held to the same rule.
+rm -rf "$tmp/libplant-o"
+mkdir -p "$tmp/libplant-o"
+tar -xzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/libplant-o"
+mkdir -p "$tmp/libplant-o/libexec"
+printf 'sneaky\n' >"$tmp/libplant-o/libexec/tehas-sneaky"
+repack "$tmp/libplant-o-old.tar.gz" "$tmp/libplant-o"
+if check "$atop" "$tmp/libplant-o-old.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a second file under libexec of the flat package passed the pair check"
+fi
+grep -q 'stands under libexec' "$tmp/check-err" ||
+  fail "the planted libexec file of the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The known pinned files still pass: the front the pins name stands under
+# libexec of the new package, and its pair is not refused.
+check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" ||
+  fail "the pair with its pinned front was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+
 echo "pack-release: ok"
