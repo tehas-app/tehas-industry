@@ -4531,7 +4531,12 @@ async fn an_upgrade_carries_the_millwright_answer_from_before_the_bump() {
     )
     .await;
     assert_eq!(u.code, 0, "{}", u.e);
-    assert_eq!(u.envs.len(), 2, "before and after tehas update: {:#?}", u.envs);
+    assert_eq!(
+        u.envs.len(),
+        2,
+        "before and after tehas update: {:#?}",
+        u.envs
+    );
     for env in &u.envs {
         assert!(
             env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),

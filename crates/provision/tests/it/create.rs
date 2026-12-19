@@ -5995,7 +5995,11 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
     });
     f.tag = tag.to_owned();
     let own = if key {
-        format!("{}INDUSTRY_FACTORY_APP_KEY={}\n", own_layer(), b64(OWN_APP_KEY))
+        format!(
+            "{}INDUSTRY_FACTORY_APP_KEY={}\n",
+            own_layer(),
+            b64(OWN_APP_KEY)
+        )
     } else {
         own_layer()
     };
