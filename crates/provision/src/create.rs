@@ -6353,4 +6353,84 @@ mod tests {
         assert!(e.contains("timed out"), "{e}");
         assert!(!dir.exists(), "a fetch the bound refused leaves no folder");
     }
+
+    /// The runner of the proof below: it opens the real opener under the
+    /// run's own root and nothing else. The fetch asks no other call of a
+    /// runner, and a call that came anyway would name itself in the
+    /// refusal rather than run a thing on the host.
+    struct ProofRunner {
+        root: std::path::PathBuf,
+    }
+
+    impl Runner for ProofRunner {
+        fn machines(&self) -> impl Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other(format!(
+                "the proof runs nothing: {program}"
+            )))
+        }
+
+        fn run(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other(format!(
+                "the proof runs nothing: {program}"
+            )))
+        }
+
+        fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
+            crate::github::stranger_site(&crate::layout::Layout::under(&self.root), repo)
+        }
+    }
+
+    /// The proof the ruling asks beside the head: the fetch of a real
+    /// release, as a stranger, through the pinned adapter's own child,
+    /// into a folder of the run's own, checked and unpacked. It reaches
+    /// the network and starts a real child, so it stands ignored: no
+    /// chain and no forge runs it. A person runs it with the word
+    /// `TEHAS_SERVED_PROOF` naming a root that holds the pinned adapter
+    /// release under its own paths, and its log goes with the report.
+    /// The pin's tag names the release it reads, so the proof and the
+    /// tree's pin always stand on one release.
+    #[test]
+    #[ignore]
+    fn the_served_fetch_reads_the_real_release_through_the_pinned_child() {
+        let Some(root) = std::env::var_os("TEHAS_SERVED_PROOF") else {
+            panic!("the proof stands only with TEHAS_SERVED_PROOF naming its own root");
+        };
+        let root = std::path::PathBuf::from(root);
+        let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN).unwrap();
+        let repo = settings::RELEASE_REPO_DEFAULT;
+        let dir = root.join("fetch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = ProofRunner { root };
+        let mut said: Vec<String> = Vec::new();
+        fetch_release(&runner, repo, &pin.tag, &dir, &mut |w| {
+            said.push(w.to_owned())
+        })
+        .expect("the served fetch of the real release, checked");
+        for name in super::release_files(&pin.tag) {
+            let at = dir.join(&name);
+            let meta =
+                std::fs::symlink_metadata(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+            assert!(meta.is_file() && meta.len() > 0, "{name}: not landed whole");
+        }
+        let install = dir.join("install");
+        let meta =
+            std::fs::symlink_metadata(&install).expect("the installer, out of the checked tarball");
+        assert!(meta.is_file() && meta.len() > 0, "the installer is no file");
+        for w in &said {
+            eprintln!("proof: {w}");
+        }
+        eprintln!(
+            "proof: the fetch read {repo} at {} as a stranger, checked it whole and \
+             unpacked its installer",
+            pin.tag
+        );
+    }
 }
