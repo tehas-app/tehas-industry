@@ -10,12 +10,15 @@ use std::process::{Output, Stdio};
 use std::sync::Arc;
 
 use millwright::Said;
-use millwright::{Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, factorys, keep, stuck_of};
+use millwright::{
+    Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, exit, factorys, keep, overlap, overlap_line,
+    stale, stale_read, stuck_of,
+};
 use serde_json::json;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{
-    AccountKind, At, Check, CheckStatus, Conclusion, Happened, Mark, MarkName, Outcome, Overall,
-    Passing, Pool, Sent, Site, Standing, State, Write,
+    AccountKind, At, ChangeHappened, Check, CheckStatus, Conclusion, Happened, Mark, MarkName,
+    Outcome, Overall, Passing, Pool, Sent, Site, Standing, State, Write,
 };
 
 const BOT: &str = "factory[bot]";
@@ -651,4 +654,139 @@ async fn a_cut_open_changes_read_goes_on_in_smaller_asks() {
         "{e}"
     );
     assert!(w.wrote().is_empty(), "a cut read writes nothing");
+}
+
+/// The whole read, at [`LAW_NOW`] minus two days: the changes' events and
+/// openings are that old, and [`LAW_NOW`] alone is stale at twelve hours.
+const LAW_NOW: i64 = 1_793_620_800;
+const LAW_DAY: i64 = 86_400;
+
+/// The law's world, of the factory's own changes: #1 closes issue 11,
+/// #2 names issue 12 in its branch without closing it, #3 names no issue
+/// at all, #4 closes issue 44 whose ticket is gone, and #5 and #6 close
+/// the same issue 15. Issue 12 is the one the overlap check asks about,
+/// its paths met by #3 and #5 and by the running #13; issue 20 stands
+/// stopped on its own.
+fn law_world() -> World {
+    let w =
+        World::new()
+            .named("acme/web")
+            .with_account("alice", AccountKind::Person, Standing::Write);
+    w.set_now(At::new(LAW_NOW - 2 * LAW_DAY));
+    let w = w
+        .ticket(11, |t| t.title("eleven").mark(RUNNING))
+        .ticket(12, |t| {
+            t.title("twelve")
+                .text("Change `libexec/` and `tools/x.sh`.")
+        })
+        .ticket(13, |t| {
+            t.title("thirteen")
+                .mark(RUNNING)
+                .text("Change `libexec/work`.")
+        })
+        .ticket(15, |t| t.title("fifteen").mark(NEEDS))
+        .ticket(20, |t| t.title("twenty").mark(NEEDS));
+    let w = w.change(1, "feature/issue-11-a", |c| {
+        c.title("WIP: a")
+            .closes(11)
+            .event("factory", ChangeHappened::Pushed)
+    });
+    let w = w.change(2, "feature/issue-12-b", |c| {
+        c.title("b").event("factory", ChangeHappened::Pushed)
+    });
+    let w = w.change(3, "freeform-three", |c| {
+        c.title("c")
+            .file("tools/x.sh", 1, 0)
+            .event("factory", ChangeHappened::Pushed)
+    });
+    let w = w.change(4, "feature/issue-44-c", |c| {
+        c.title("d")
+            .closes(44)
+            .event("factory", ChangeHappened::Pushed)
+    });
+    let w = w.change(5, "feature/issue-15-a", |c| {
+        c.title("e")
+            .closes(15)
+            .file("libexec/work", 1, 0)
+            .event("factory", ChangeHappened::Pushed)
+    });
+    w.change(6, "feature/issue-15-b", |c| {
+        c.title("f")
+            .closes(15)
+            .event("factory", ChangeHappened::Pushed)
+    })
+}
+
+/// The one law of the cut read: over the same world, the answer of the
+/// smaller asks the board's cut sends the read into equals the answer of
+/// the whole ask, item by item, for each of the three callers. What comes
+/// out unequal is a fault. The law's world holds a change that closes its
+/// issue, one that does not, one whose branch names no issue, one whose
+/// issue is gone, and two that close the same issue.
+#[tokio::test(flavor = "current_thread")]
+async fn the_smaller_asks_answer_item_by_item_as_the_whole_ask_does() {
+    let cut_site = |w: &World| -> Arc<dyn Site> {
+        Arc::new(
+            Faulty::new(FakeSite::new(w))
+                .on(
+                    Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+                    Fault::Cut,
+                )
+                .times(1),
+        )
+    };
+    // The factory's pull request list: the same lines, the same writes.
+    let (w, c) = (law_world(), law_world());
+    let whole = titles(&site(&w)).await;
+    let cut = titles(&cut_site(&c)).await;
+    assert_eq!(cut, whole, "the cut read says other lines");
+    assert_eq!(writes(&c), writes(&w), "the cut read writes other things");
+    // The stale read: the same items, the same stale lines.
+    let (w, c) = (law_world(), law_world());
+    let said = Said::default();
+    let (items, ignore) = stale_read(&site(&w), &said, BOT, &[]).await.unwrap();
+    let (cut_items, cut_ignore) = stale_read(&cut_site(&c), &said, BOT, &[]).await.unwrap();
+    assert_eq!(cut_items, items, "the cut read reads other items");
+    assert_eq!(cut_ignore, ignore, "the cut read ignores other accounts");
+    assert_eq!(
+        stale(&cut_items, &[], &cut_ignore, 12, LAW_NOW),
+        stale(&items, &[], &ignore, 12, LAW_NOW),
+        "the cut read calls other things stale"
+    );
+    // The overlap check: the same line, the same findings, the same exit.
+    let (w, c) = (law_world(), law_world());
+    let said = Said::default();
+    let line = overlap_line(&site(&w), &Said::default(), 12).await.unwrap();
+    let cut_line = overlap_line(&cut_site(&c), &said, 12).await.unwrap();
+    assert_eq!(cut_line, line, "the cut read reads another line");
+    let (found, cut_found) = (overlap(12, &line), overlap(12, &cut_line));
+    assert_eq!(cut_found, found, "the cut check finds another overlap");
+    assert_eq!(
+        exit(&cut_line, &cut_found),
+        exit(&line, &found),
+        "the cut check exits otherwise"
+    );
+    // And the walk's reports are taken as the board's are, or the count
+    // of requests misses the walk: a code host read the walk made that
+    // failed is said, on a read that then fails closed.
+    let w = law_world();
+    let s: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+                Fault::Cut,
+            )
+            .times(1)
+            .on(Op::CodeHost(CodeHostOp::ChangedFiles), Fault::Timeout),
+    );
+    let said = Said::default();
+    assert!(
+        overlap_line(&s, &said, 12).await.is_err(),
+        "a cut file read fails closed"
+    );
+    assert!(
+        said.lines().iter().any(|l| l.starts_with("the code host:")),
+        "the walk's requests went uncounted: {:?}",
+        said.lines()
+    );
 }
