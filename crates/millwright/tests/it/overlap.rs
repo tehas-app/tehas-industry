@@ -388,3 +388,34 @@ fn bad_arguments_exit_64() {
     }
     assert!(fake.seen().is_empty(), "GitHub was asked on a bad argument");
 }
+
+/// A busy project: the board cuts the one call for the open changes,
+/// and the read asks again for less and walks the changes one by one for
+/// their files, so the verdict still sees the whole list. A second cut
+/// stops the read with the counting line, and no issue is called free of
+/// overlap (tehas-industry#3097).
+#[tokio::test(flavor = "current_thread")]
+async fn a_cut_open_changes_read_goes_on_in_smaller_asks() {
+    let w = world().change(21, "work-21", |c| {
+        c.file("libexec/work", 1, 0).file("README.md", 1, 0)
+    });
+    let s: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(Op::Board(BoardOp::OpenChanges), Fault::Cut)
+            .times(1),
+    );
+    let line = overlap_line(&s, &Said::default(), 12).await.unwrap();
+    let found = overlap(12, &line);
+    assert_eq!(
+        found.iter().map(OverlapFound::line).collect::<Vec<_>>(),
+        ["pull #21 libexec/work"]
+    );
+    assert_eq!(exit(&line, &found), 1);
+    let s: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Board(BoardOp::OpenChanges), Fault::Cut));
+    let e = overlap_line(&s, &Said::default(), 12).await.unwrap_err();
+    assert!(
+        e.contains("none read") && e.contains("called free of overlap"),
+        "{e}"
+    );
+}
