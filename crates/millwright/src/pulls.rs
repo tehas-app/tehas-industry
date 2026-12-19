@@ -12,14 +12,16 @@
 //! its head's checks (`CodeHost::checks`), and the writes `mark_change`,
 //! `unmark_change` and `edit_change` of the title alone.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use chrono::DateTime;
+use port_site::pass::Handles;
 use queue::Mark;
 use tehas_ports::{
-    Account, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, Conclusion, Depth,
-    Got, Happened, HappenedKind, MarkerEdit, Overall, Site, State, TicketDigest, Window,
+    Account, Board, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, Conclusion,
+    Depth, Got, Happened, HappenedKind, MarkerEdit, Outcome, Overall, Site, State, TicketDigest,
+    TicketKey, Unread, Window,
 };
 
 use crate::site::{self, OPERATOR, Said};
@@ -78,19 +80,104 @@ fn linked(p: &ChangeItem) -> Result<(u64, &TicketDigest), String> {
         .ok_or_else(|| format!("it does not close issue #{number}"))
 }
 
+/// The line a read the board cut says instead of acting: how many read.
+pub(crate) fn cut_said(read: usize, what: &str, doing: &str) -> String {
+    let n = if read == 0 {
+        "none".to_owned()
+    } else {
+        read.to_string()
+    };
+    format!(
+        "the board cut {what}: {n} read, so nothing is {doing}. Run it again when every change reads whole."
+    )
+}
+
+/// The open changes, going on in smaller asks when the board cuts: the ask
+/// again with nothing beside the changes, then each change gets back what
+/// that ask held; any further cut answers the counting line and no verb
+/// acts (the manager's ruling on tehas-industry#3097).
+pub(crate) fn open_on_cut(
+    board: &mut (dyn Board + Send),
+    h: &Handles,
+    ask: ChangeAsk,
+    list: Bound,
+    words: (&'static str, &'static str),
+) -> Result<Vec<ChangeItem>, String> {
+    let (what, doing) = words;
+    let mut code = match h.code_host(&OPERATOR) {
+        Ok(c) => c,
+        Err(o) => return Err(site::failed(what, &o)),
+    };
+    let (files, events, closing, siblings) = (ask.files, ask.activity, ask.closing, ask.siblings);
+    let mut items = match board.open_changes(&ask, list) {
+        Ok(whole) => return Ok(whole.into_items()),
+        Err(Outcome::Unread(Unread::Cut)) => {
+            let mut less = ask;
+            less.files = None;
+            less.closing = false;
+            less.siblings = None;
+            less.activity = None;
+            match board.open_changes(&less, list) {
+                Ok(whole) => whole.into_items(),
+                Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(0, what, doing)),
+                Err(o) => return Err(site::failed(what, &o)),
+            }
+        }
+        Err(o) => return Err(site::failed(what, &o)),
+    };
+    for (read, item) in items.iter_mut().enumerate() {
+        if let Some(each) = files {
+            match code.changed_files(item.change.no, each) {
+                Ok(read_files) => item.files = Some(read_files),
+                Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+                Err(o) => return Err(site::failed("a pull request's files", &o)),
+            }
+        }
+        if let Some(window) = events {
+            match code.activity(item.change.no, window) {
+                Ok(activity) => item.activity = Some(activity),
+                Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+                Err(o) => return Err(site::failed("a pull request's events", &o)),
+            }
+        }
+        if !closing {
+            continue;
+        }
+        let Some(no) = queue::issue_of(item.change.head.as_str()).and_then(NonZeroU64::new) else {
+            continue;
+        };
+        let mut wask = BoardAsk::new(Depth::Cut { notes: 0 });
+        wask.changes = siblings.map(|b| (tehas_ports::ChangeStates::Open, Window::Whole(b)));
+        match board.work_item(&TicketKey::Number(no), &wask) {
+            Ok(work) => {
+                if let Some(b) = work.blueprints.iter().find(|b| b.no.get() == no.get()) {
+                    item.closing
+                        .push((b.clone(), work.ticket.digest.clone().into()));
+                }
+                item.siblings = work.changes.items.clone();
+            }
+            Err(Outcome::NotFound) => {}
+            Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+            Err(o) => return Err(site::failed("the issue of a pull request", &o)),
+        }
+    }
+    Ok(items)
+}
+
 /// The factory's open pull requests from a cycle's branch, as the
 /// operator reads them: the factory's account by `login`, then the open
 /// pull requests that account opened, with the issues each closes, each
 /// held to that account again. A factory login that names no account of
 /// its kind with an id fails the read, as do more than [`PULLS_MAX`] open
-/// pull requests of the factory's.
+/// pull requests of the factory's. A cut of a busy project goes on in
+/// smaller asks ([`open_on_cut`]) or answers a counting line.
 pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<Factorys, String> {
     let factory = login.to_owned();
     let account = site::pass(site, said, move |h| site::factory_account(h, &factory))
         .await
         .map_err(|o| site::failed(&format!("the factory's login {login}"), &o))?;
     let author = account.id.clone();
-    let read = site::pass(site, said, move |h| {
+    let pulls = site::pass(site, said, move |h| {
         let mut board = match h.board(&OPERATOR) {
             Ok(b) => b,
             Err(o) => return (Err(o), Vec::new()),
@@ -107,16 +194,20 @@ pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<
             siblings: None,
             activity: None,
         };
-        let got = board.open_changes(
-            &ask,
-            Bound::from(NonZeroU32::new(PULLS_MAX).unwrap_or(NonZeroU32::MIN)),
-        );
-        (got, board.take_reports())
+        (
+            Ok(open_on_cut(
+                board.as_mut(),
+                h,
+                ask,
+                Bound::from(NonZeroU32::new(PULLS_MAX).unwrap_or(NonZeroU32::MIN)),
+                ("the open pull requests", "written"),
+            )),
+            board.take_reports(),
+        )
     })
     .await
-    .map_err(|o| site::failed("the open pull requests", &o))?;
-    let pulls = read
-        .into_items()
+    .map_err(|o| site::failed("the open pull requests", &o))??;
+    let pulls = pulls
         .into_iter()
         .filter(|p| {
             queue::issue_of(p.change.head.as_str()).is_some()
