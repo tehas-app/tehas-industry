@@ -3511,7 +3511,16 @@ fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
     let fake = fresh_release_machine();
     fake.exits("./install.sh --check", 1, "");
     run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
+    assert!(
+        fake.pushed()
+            .keys()
+            .any(|k| k.ends_with("github-app.pem.setup")),
+        "the key stood staged and pushed before the death"
+    );
     let scratch = std::env::temp_dir();
+    // Only this process's scratches: the name carries the process ID, and
+    // a create running beside this one keeps its own key staged by right.
+    let mine = format!("industry-create-acme-web-{}-", std::process::id());
     for entry in std::fs::read_dir(&scratch).expect("the temp dir reads") {
         let path = entry.expect("one entry").path();
         let name = path
@@ -3519,7 +3528,7 @@ fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
             .expect("a name")
             .to_string_lossy()
             .into_owned();
-        if name.starts_with("industry-create-acme-web-") {
+        if name.starts_with(&mine) {
             assert!(
                 !path.join("github-app.pem").exists(),
                 "{name}: a staged key outlived the create"
@@ -3825,10 +3834,7 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     // goes after the switch: the restart holds the last place among the
     // run's own steps, and the question the last place of all.
     assert_eq!(at(RESTART), calls.len() - 2);
-    assert!(
-        calls[calls.len() - 1].contains("tehas api --json"),
-        "{calls:#?}"
-    );
+    assert!(calls[calls.len() - 1].contains(SCRIPT_API), "{calls:#?}");
 }
 
 #[test]
