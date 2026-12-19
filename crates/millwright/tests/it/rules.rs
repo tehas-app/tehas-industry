@@ -167,7 +167,10 @@ fn a_park_of_another_issue_is_none_of_this_one() {
     // it on its own issue and says nothing on another.
     let p = park(7, SIG_A, true);
     item::marked(&p, &[park_marker(7, SIG_A, true)]);
-    assert_eq!(marker::park_sig(&item::given(&p), 7).as_deref(), Some(SIG_A));
+    assert_eq!(
+        marker::park_sig(&item::given(&p), 7).as_deref(),
+        Some(SIG_A)
+    );
     assert_eq!(marker::park_sig(&item::given(&p), 8), None);
 }
 
