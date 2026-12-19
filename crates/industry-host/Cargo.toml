@@ -38,6 +38,10 @@ wire = { path = "../wire" }
 # The machine port's fake world.
 provision = { path = "../provision", features = ["fakes"] }
 testing = { path = "../testing", features = ["fakes"] }
+# The handshake law stands the listener and a row's dial in memory, as the
+# gateway and the row's client do it: rustls with ring, and the PEM types.
+rustls.workspace = true
+rustls-pki-types.workspace = true
 # The front's laws make a release tarball the fake site can serve, with
 # the front member inside it, as the pack writes one.
 flate2.workspace = true

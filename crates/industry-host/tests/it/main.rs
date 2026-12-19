@@ -4,6 +4,7 @@
 
 mod common;
 
+mod adapter_handshake;
 mod bootstrap_download;
 mod host_annexes;
 mod host_check;

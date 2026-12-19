@@ -603,10 +603,9 @@ mod adapter_hosts {
         );
         let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
         assert_eq!(doc.rows.len(), 2, "{:?}", doc.rows);
-        assert_eq!(doc.credential, settings::view::credential_row().as_str());
-        // One user per row and the credential host, each with its unit and
-        // its drop-in; the sockets' folder is the row's own.
-        assert_eq!(h.count("useradd --system"), doc.rows.len() + 1);
+        // One user per row, each with its unit and its drop-in; the sockets'
+        // folder is the row's own.
+        assert_eq!(h.count("useradd --system"), doc.rows.len());
         for row in &doc.rows {
             assert!(
                 l.units()
@@ -637,6 +636,7 @@ mod adapter_hosts {
             said.iter().all(
                 |c| c.starts_with("systemctl enable --now industry-adapter@")
                     || c.starts_with("systemctl try-restart industry-adapter@")
+                    || c == "systemctl try-restart industry-gateway.service"
             ),
             "systemd was asked to do something else: {said:?}"
         );
@@ -834,9 +834,8 @@ mod adapter_hosts {
             );
         }
         assert!(
-            said.iter()
-                .any(|e| e.contains("the credential host") && e.contains("does not answer")),
-            "the credential host is not said: {said:?}"
+            said.iter().all(|e| !e.contains("the credential host")),
+            "the check still says a word about the credential host: {said:?}"
         );
         // The App's key on a 2.2 factory's machine fails the check, named.
         let user = match &s.backend {
@@ -909,6 +908,369 @@ mod adapter_hosts {
         assert!(
             fetch.contains("Trusted comment: tehas"),
             "the fetch does not check what tehas signed"
+        );
+    }
+
+    /// Sixty-four lower case hex digits of a pin, all one letter.
+    fn fake_pin(c: char) -> String {
+        (0..64).map(|_| c).collect()
+    }
+
+    /// The pin question of one certificate file, and its answer.
+    fn pin_answer(h: &common::Host, file: &Path, pin: &str) {
+        h.answer(
+            &format!("sh -c openssl x509 -pubkey -noout -in {}", file.display()),
+            0,
+            &format!("SHA256(stdin)= {pin}"),
+        );
+    }
+
+    /// The answers a rows run gives: no user stands, nothing is enabled,
+    /// the listener's certificate answers with `listener` and every row's
+    /// client certificate with `row`.
+    fn dial_answers(
+        h: &common::Host,
+        l: &Layout,
+        s: &settings::Settings,
+        listener: &str,
+        row: &str,
+    ) {
+        h.answer("id tehas-ad-", 1, "");
+        h.answer("sh -c test -f", 1, "");
+        // systemd says the units stand: rows only move when their own
+        // pins or files move, which is what these laws vary.
+        h.answer("systemctl is-enabled", 0, "");
+        pin_answer(
+            h,
+            &industry_host::adapter::etc(l).join("listener.pem"),
+            listener,
+        );
+        for x in host_rows(s) {
+            pin_answer(
+                h,
+                &industry_host::adapter::cert_dir(l, x.id.as_str()).join("client.pem"),
+                row,
+            );
+        }
+    }
+
+    /// The rows of the example at the host's place.
+    fn host_rows(s: &settings::Settings) -> Vec<settings::view::Row> {
+        settings::view::rows(s, settings::view::Place::Host, &named("acme/settings")).unwrap()
+    }
+
+    /// One sync of the example's rows, with nothing to say.
+    fn rows_sync(
+        h: &common::Host,
+        l: &Layout,
+        s: &settings::Settings,
+    ) -> industry_host::adapter::Sync {
+        industry_host::adapter::sync(h, l, s, &named("acme/settings"), None, &mut |_| {}).unwrap()
+    }
+
+    /// The pins a row's unit dials by, as its unit file says them.
+    fn unit_dial(l: &Layout, id: &str) -> String {
+        let at = l
+            .units()
+            .join(industry_host::adapter::adapter_unit_name(id));
+        let text = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+        let mark = "Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=";
+        let at = text
+            .find(mark)
+            .unwrap_or_else(|| panic!("the unit of {id} dials by no pins:\n{text}"));
+        text[at + mark.len()..]
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The example with its settings in place and every certificate file
+    /// standing, so each pin is read rather than kept empty.
+    fn dial_example(
+        what: &str,
+    ) -> (
+        testing::TestDir,
+        Layout,
+        settings::Settings,
+        Vec<settings::view::Row>,
+    ) {
+        let (d, at, s) = example(what, "v2.2.0");
+        let l = Layout::under(&d);
+        std::fs::create_dir_all(l.settings()).unwrap();
+        copy(&at, &l.settings());
+        let rows = host_rows(&s);
+        std::fs::create_dir_all(industry_host::adapter::etc(&l)).unwrap();
+        std::fs::write(
+            industry_host::adapter::etc(&l).join("listener.pem"),
+            b"the listener's certificate",
+        )
+        .unwrap();
+        for row in &rows {
+            let dir = industry_host::adapter::cert_dir(&l, row.id.as_str());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("client.pem"), b"the row's certificate").unwrap();
+        }
+        (d, l, s, rows)
+    }
+
+    /// Every row's unit dials by the listener pins of its own rows file:
+    /// the units and the file must never name the gateway apart, or the
+    /// rows dial at a listener their own file does not vouch for.
+    #[test]
+    fn each_row_unit_dials_by_the_listener_pins_of_its_own_file() {
+        let (_d, l, s, _rows) = dial_example("adapter-unit-pins");
+        let h = common::Host::default();
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert_eq!(doc.listener.spki, [fake_pin('a')], "{:?}", doc.listener);
+        for row in &doc.rows {
+            assert_eq!(
+                unit_dial(&l, &row.id),
+                doc.listener.spki.join(" "),
+                "the unit of {} does not dial by its own file's listener pins",
+                row.repository
+            );
+        }
+    }
+
+    /// A renewal of the listener's certificate: the new pin first and the
+    /// old kept beside it for exactly one run, in the rows file and in
+    /// every unit alike; on the run after it the old pin falls out of both.
+    #[test]
+    fn a_renewed_listener_moves_the_rows_file_and_the_units_together() {
+        let (_d, l, s, _rows) = dial_example("adapter-unit-renewal");
+        let h = common::Host::default();
+        // The first run: one pin.
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert_eq!(doc.listener.spki, [fake_pin('a')]);
+        for row in &doc.rows {
+            assert_eq!(unit_dial(&l, &row.id), doc.listener.spki.join(" "));
+        }
+        // The renewal: the new pin first, the old kept beside it, once.
+        dial_answers(&h, &l, &s, &fake_pin('b'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert_eq!(doc.listener.spki, [fake_pin('b'), fake_pin('a')]);
+        for row in &doc.rows {
+            assert_eq!(unit_dial(&l, &row.id), doc.listener.spki.join(" "));
+            assert_eq!(row.spki, [fake_pin('e')], "the row's own pin moved");
+        }
+        // The run after: the old pin has served its one run and is gone.
+        let _ = rows_sync(&h, &l, &s);
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert_eq!(doc.listener.spki, [fake_pin('b')]);
+        for row in &doc.rows {
+            assert_eq!(unit_dial(&l, &row.id), doc.listener.spki.join(" "));
+        }
+    }
+
+    /// A row entry keeps its client pin: the rows' own pins stand in the
+    /// file's entries, and the units' listener pins never move into them.
+    #[test]
+    fn a_row_entry_keeps_its_client_pin() {
+        let (_d, l, s, _rows) = dial_example("adapter-unit-rowpin");
+        let h = common::Host::default();
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        for row in &doc.rows {
+            assert_eq!(row.spki, [fake_pin('e')], "the entry of {}", row.repository);
+            assert!(
+                !row.spki.contains(&doc.listener.spki[0]),
+                "a listener pin moved into the entry of {}",
+                row.repository
+            );
+        }
+    }
+
+    /// Sync stands units for the rows alone: no unit, no drop-in, no user
+    /// and no record of the credential host, and no word of it in any
+    /// command. The credential host has left the host.
+    #[test]
+    fn sync_stands_units_for_the_rows_alone() {
+        let (_d, l, s, _rows) = dial_example("adapter-cred-gone");
+        let h = common::Host::default();
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        let cred = settings::view::credential_row();
+        let unit = industry_host::adapter::adapter_unit_name(cred.as_str());
+        assert!(
+            !l.units().join(&unit).exists(),
+            "a credential unit was stood"
+        );
+        assert!(
+            !l.units().join(format!("{unit}.d")).is_dir(),
+            "a credential drop-in was stood"
+        );
+        assert!(
+            !industry_host::adapter::instance_record(&l, cred.as_str()).exists(),
+            "a credential record was stood"
+        );
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert_eq!(
+            h.count("useradd --system"),
+            doc.rows.len(),
+            "a user beyond the rows was made"
+        );
+        assert!(
+            h.calls.borrow().iter().all(|c| !c.contains(cred.as_str())),
+            "a command spoke of the credential host: {:?}",
+            h.calls.borrow()
+        );
+    }
+
+    /// A machine that still carries the credential unit loses it: the sync
+    /// takes it beside the rows that are gone, its file and its drop-in,
+    /// stopped and disabled. Its user may stay.
+    #[test]
+    fn a_standing_credential_unit_is_stopped_disabled_and_taken_away() {
+        let (_d, l, s, _rows) = dial_example("adapter-cred-down");
+        let cred = settings::view::credential_row();
+        let unit = industry_host::adapter::adapter_unit_name(cred.as_str());
+        std::fs::create_dir_all(l.units()).unwrap();
+        std::fs::write(l.units().join(&unit), "[Unit]\n").unwrap();
+        std::fs::create_dir_all(l.units().join(format!("{unit}.d"))).unwrap();
+        std::fs::write(
+            l.units().join(format!("{unit}.d/zzzz-tehas.conf")),
+            "[Service]\n",
+        )
+        .unwrap();
+        let h = common::Host::default();
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let out = rows_sync(&h, &l, &s);
+        let said: Vec<String> = out.actions.iter().map(|(_, c)| c.join(" ")).collect();
+        assert!(
+            said.iter()
+                .any(|c| *c == format!("systemctl disable --now {unit}")),
+            "the standing credential unit was not stopped and disabled: {said:?}"
+        );
+        let cleaned: Vec<String> = out
+            .cleanup
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert!(
+            cleaned.iter().any(|p| p.ends_with(&unit)),
+            "the credential unit file stands: {cleaned:?}"
+        );
+        assert!(
+            cleaned.iter().any(|p| p.ends_with(&format!("{unit}.d"))),
+            "the credential drop-in folder stands: {cleaned:?}"
+        );
+        assert!(
+            !h.calls.borrow().iter().any(|c| c.starts_with("userdel")),
+            "the user was taken away, which may stay"
+        );
+    }
+
+    /// The operator's own listener certificate is only ever asked: a
+    /// nameless one is refused with one line naming the file and what it
+    /// lacks, its bytes are never touched, and the rest of the sync goes
+    /// on as it did.
+    #[test]
+    fn the_operators_nameless_certificate_is_refused_untouched() {
+        let (d, at, mut s) = example("adapter-operator-cert", "v2.2.0");
+        let l = Layout::under(&d);
+        std::fs::create_dir_all(l.settings()).unwrap();
+        copy(&at, &l.settings());
+        let cert = d.path().join("operator.pem");
+        // The sync only ever asks this file: its bytes need not be a
+        // certificate, and stand as proof that they are never touched.
+        let bytes = b"the operator's own bytes, nameless as far as the sync asks".to_vec();
+        std::fs::write(&cert, &bytes).unwrap();
+        let g = s.gateway.as_mut().unwrap();
+        g.adapter_listen = Some("192.0.2.1:8481".parse().unwrap());
+        g.adapter_cert = Some(cert.clone());
+        g.adapter_cert_key = Some(d.path().join("operator.key"));
+        let h = common::Host::default();
+        h.answer("id tehas-ad-", 1, "");
+        h.answer("sh -c test -f", 1, "");
+        h.answer("systemctl is-enabled", 1, "");
+        h.answer("sh -c openssl x509 -in", 1, "");
+        let out = rows_sync(&h, &l, &s);
+        let said: Vec<&String> = out
+            .failures
+            .iter()
+            .filter(|f| f.contains(&cert.display().to_string()))
+            .collect();
+        assert_eq!(
+            said.len(),
+            1,
+            "the nameless file is not refused by one line: {:?}",
+            out.failures
+        );
+        assert!(
+            said[0].contains("subject alternative name"),
+            "the refusal does not say what the file lacks: {}",
+            said[0]
+        );
+        assert_eq!(
+            std::fs::read(&cert).unwrap(),
+            bytes,
+            "the operator's file was touched"
+        );
+        assert!(
+            industry_host::adapter::rows_file(&l).is_file(),
+            "the sync stopped at the refusal"
+        );
+    }
+
+    /// The order of a renewal, to the step that bites: the certificate made
+    /// again, the rows file written, then the gateway made to serve the new
+    /// certificate, and only then the rows. A renewal from the same key
+    /// keeps the pin, so the rows file may stand equal byte for byte and
+    /// no row rule ever moves the listener, which would answer with the
+    /// old bytes until it reloads: its turn still stands in the plan.
+    #[test]
+    fn the_gateway_is_made_to_serve_the_renewed_listener_certificate() {
+        let (_d, l, s, rows) = dial_example("adapter-gateway-order");
+        let h = common::Host::default();
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        // A run that makes the certificate again with the same pin: the
+        // rows file stands equal byte for byte, and no row moves. Only the
+        // gateway's turn can carry the new bytes to the listener.
+        let before = std::fs::read(industry_host::adapter::rows_file(&l)).unwrap();
+        let out = rows_sync(&h, &l, &s);
+        assert_eq!(
+            std::fs::read(industry_host::adapter::rows_file(&l)).unwrap(),
+            before,
+            "the rows file moved on a run that changed no pin"
+        );
+        let said: Vec<String> = out.actions.iter().map(|(_, c)| c.join(" ")).collect();
+        assert!(
+            said.contains(&"systemctl try-restart industry-gateway.service".to_owned()),
+            "the listener answers with the old bytes: {said:?}"
+        );
+        assert!(
+            said.iter().all(|c| !c.contains("industry-adapter@")),
+            "a row moved although nothing of its own changed: {said:?}"
+        );
+        // A run where a row moves too: the gateway's turn stands before
+        // the rows' own words.
+        dial_answers(&h, &l, &s, &fake_pin('b'), &fake_pin('e'));
+        let first = industry_host::adapter::cert_dir(&l, rows[0].id.as_str()).join("client.pem");
+        pin_answer(&h, &first, &fake_pin('f'));
+        let out = rows_sync(&h, &l, &s);
+        let said: Vec<String> = out.actions.iter().map(|(_, c)| c.join(" ")).collect();
+        let at_gateway = said
+            .iter()
+            .position(|c| c == "systemctl try-restart industry-gateway.service")
+            .unwrap_or_else(|| panic!("the listener was never made to serve: {said:?}"));
+        let at_row = said
+            .iter()
+            .position(|c| {
+                c.starts_with("systemctl try-restart industry-adapter@")
+                    || c.starts_with("systemctl enable --now industry-adapter@")
+            })
+            .unwrap_or_else(|| panic!("no row was moved: {said:?}"));
+        assert!(
+            at_gateway < at_row,
+            "the rows were told before the listener served: {said:?}"
         );
     }
 }

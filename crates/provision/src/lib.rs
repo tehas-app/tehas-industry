@@ -53,8 +53,9 @@ mod journal;
 mod machines;
 
 pub use adapter::{
-    ADAPTER_PIN, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_pin, cert_probe,
-    ensure_cert, is_hex64, parse_pin, parse_rows, pin_of, render_rows, shift_pins, spki,
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
+    cert_pin, cert_probe, ensure_cert, is_hex64, parse_pin, parse_rows, pin_of, render_rows,
+    shift_pins, spki,
 };
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
