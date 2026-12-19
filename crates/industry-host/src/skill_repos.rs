@@ -294,3 +294,242 @@ pub fn put_lines(fetched: &[Fetched]) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    //! The laws of the module, with the eye answering through the seam.
+    use super::*;
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+    const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+    const FILES: Actor = Actor::Ours(tehas_ports::Scope::Files);
+    const SKILLS: Option<&str> = Some("skills");
+    struct Swap;
+    impl Runner for Swap {
+        fn machines(&self) -> impl provision::Machines + '_ {
+            provision::over_runner(self)
+        }
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            provision::over_runner(self)
+        }
+        fn ask(&self, p: &str, a: &[String]) -> std::io::Result<provision::Output> {
+            // Every program runs for real; tar takes the fixture's,
+            // as the fake's archive is no tarball.
+            let mut a = a.to_vec();
+            if p == "tar" && a[0] == "-xzf" {
+                a[1] = fixture().display().to_string();
+            }
+            eprintln!("RUN {p} {a:?}");
+            provision::create::System.ask(p, &a)
+        }
+        fn run(&self, p: &str, a: &[String]) -> std::io::Result<provision::Output> {
+            self.ask(p, a)
+        }
+    }
+    fn world(private: bool) -> (World, String) {
+        let mut w = World::new().named("acme/skills");
+        if private {
+            w = w.private();
+        }
+        let c = w.push("main", "skills", "someone");
+        (w.tag("v1.0.0", &c), c.as_str().to_owned())
+    }
+    fn site(w: &World) -> Arc<dyn Site> {
+        let f = Faulty::new(FakeSite::new(w)).on(Op::Identity(IdentityOp::Me), Fault::SignedOut);
+        Arc::new(f)
+    }
+    /// One repository through `fetch`: the eye hands back this site and
+    /// says whether it is shown; the actor of every read follows.
+    fn fetch_one(w: &World, shown: bool, path: Option<&str>) -> Result<Vec<Fetched>, String> {
+        let s = site(w);
+        let mut eye = |_: &str| Ok((s.clone(), shown));
+        fetch(&Swap, &[acme(path)], &scratch(), &mut |_| {}, &mut eye)
+    }
+    fn scratch() -> testing::TestDir {
+        testing::TestDir::new("skill-repos")
+    }
+    fn fixture() -> PathBuf {
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/skills-repo.tar.gz"
+        ))
+    }
+    fn acme(path: Option<&str>) -> SkillRepo {
+        SkillRepo {
+            repo: "acme/skills".into(),
+            git_ref: "v1.0.0".into(),
+            path: path.map(str::to_owned),
+        }
+    }
+    fn fetched(repo: &str, skills: &[&str]) -> Fetched {
+        let line = format!("{repo} {COMMIT} {COMMIT} {}", skills.join(" "));
+        Fetched {
+            installed: settings::installed_skill_repos(&line).remove(0),
+            dir: format!("/work/{repo}").into(),
+        }
+    }
+    fn step_line(s: &Step) -> String {
+        let l = s.line().unwrap();
+        format!("{} {}", l.program, l.args.join(" "))
+    }
+    #[test]
+    fn a_tag_resolves_to_its_commit() {
+        let (w, c) = world(true);
+        assert_eq!(resolve(&site(&w), FILES, &acme(None)).unwrap(), c);
+    }
+    #[test]
+    fn a_full_commit_is_its_own_commit_and_asks_github_nothing() {
+        let (w, c) = world(true);
+        let mut r = acme(None);
+        r.git_ref = c.clone();
+        assert_eq!(resolve(&site(&w), FILES, &r).unwrap(), c);
+        assert_eq!(w.sent(), 0);
+    }
+    #[test]
+    fn a_ref_that_is_no_tag_is_refused_naming_the_repository() {
+        let (w, _) = world(true);
+        let mut r = acme(None);
+        r.git_ref = "release-branch".into();
+        let e = resolve(&site(&w), FILES, &r).unwrap_err();
+        assert!(e.contains("skills acme/skills"), "{e}");
+        assert!(e.contains("\"release-branch\""), "{e}");
+    }
+    #[test]
+    fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
+        let (w, c) = world(true);
+        let work = scratch();
+        let s = site(&w);
+        let mut eye = |_: &str| Ok((s.clone(), false));
+        let got = fetch(&Swap, &[acme(SKILLS)], &work, &mut |_| {}, &mut eye).unwrap();
+        assert_eq!(got[0].installed.repo, "acme/skills");
+        assert_eq!(got[0].installed.commit, c);
+        assert_eq!(got[0].installed.git_ref, "v1.0.0");
+        assert_eq!(got[0].installed.skills, ["deploy", "review"]);
+        assert_eq!(got[0].dir, work.join("0/skills"));
+        assert!(work.join("0/skills/review/scripts/check.sh").is_file());
+    }
+    /// The eye's answer is the credential of the read: not shown is read
+    /// by the files actor, shown is read as a stranger alone.
+    #[test]
+    fn a_private_repository_is_read_with_a_token_and_a_public_one_with_none() {
+        let (w, _) = world(true);
+        fetch_one(&w, false, SKILLS).unwrap();
+        assert_eq!(w.sent_by(&FILES), 2, "the tag and the tarball");
+        let (w, _) = world(false);
+        fetch_one(&w, true, SKILLS).unwrap();
+        assert_eq!(w.sent_by(&FILES), 0);
+        assert_eq!(w.sent_by(&Actor::Anonymous), 2, "the tag and the tarball");
+    }
+    #[test]
+    fn the_host_reads_a_private_repository_holding_no_token() {
+        let (w, _) = world(true);
+        fetch_one(&w, false, SKILLS).unwrap();
+        assert_eq!(w.sent_by(&FILES), 2);
+    }
+    #[test]
+    fn a_repository_this_machine_cannot_read_names_it() {
+        let (w, _) = world(true);
+        // No token is held for it: the eye answers it shown to a stranger.
+        let e = fetch_one(&w, true, SKILLS).unwrap_err();
+        assert!(e.contains("skills acme/skills"), "{e}");
+        assert!(e.contains("\"v1.0.0\""), "{e}");
+    }
+    #[test]
+    fn a_path_with_no_skill_is_refused() {
+        let (w, _) = world(true);
+        // The repository's root holds skills/, not a skill.
+        let e = fetch_one(&w, false, None).unwrap_err();
+        assert!(e.contains("skills acme/skills at"), "{e}");
+        assert!(e.contains("no skill"), "{e}");
+    }
+    #[test]
+    fn a_skill_that_holds_a_link_is_refused() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("deploy")).unwrap();
+        std::fs::write(dir.join("deploy/SKILL.md"), "# deploy\n").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", dir.join("deploy/passwd")).unwrap();
+        let e = skills_in(&dir).unwrap_err();
+        assert!(e.contains("skill deploy: passwd: a link"), "{e}");
+    }
+    #[test]
+    fn a_path_through_a_link_is_refused() {
+        let (dir, outside) = (scratch(), scratch());
+        std::fs::create_dir_all(outside.join("deploy")).unwrap();
+        std::fs::write(outside.join("deploy/SKILL.md"), "# deploy\n").unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("tools/skills")).unwrap();
+        let e = skills_dir(&dir, Some("tools/skills")).unwrap_err();
+        assert!(e.contains("skills is a link"), "{e}");
+        assert_eq!(skills_dir(&dir, Some("tools")).unwrap(), dir.join("tools"));
+        assert_eq!(skills_dir(&dir, None).unwrap(), dir.path());
+    }
+    #[test]
+    fn a_skill_named_as_a_file_beside_the_skills_is_refused() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("REPOS")).unwrap();
+        std::fs::write(dir.join("REPOS/SKILL.md"), "# no\n").unwrap();
+        let e = skills_in(&dir).unwrap_err();
+        assert!(e.contains("\"REPOS\""), "{e}");
+    }
+    #[test]
+    fn every_clash_is_named_and_none_wins() {
+        let release = ["millwright"].map(String::from);
+        let a = fetched("acme/skills", &["deploy", "millwright"]);
+        let b = fetched("other/more", &["deploy", "tidy"]);
+        assert_eq!(
+            clashes(&release, &[a, b]).join("\n"),
+            "skills acme/skills: skill millwright is one of the release's skills\n\
+             skills other/more: skill deploy is a skill of acme/skills too"
+        );
+        assert!(clashes(&release, &[fetched("acme/skills", &["deploy"])]).is_empty());
+    }
+    #[test]
+    fn the_steps_copy_each_skill_then_the_record() {
+        let x = fetched("acme/skills", &["deploy"]);
+        let y = fetched("other/more", &["tidy"]);
+        let steps = install_steps(&[x, y], Path::new("/skills"), Path::new("/work/REPOS"));
+        let got: Vec<String> = steps.iter().map(step_line).collect();
+        assert_eq!(got[0], "cp -a /work/acme/skills/deploy /skills/deploy");
+        assert_eq!(got[1], "cp -a /work/other/more/tidy /skills/tidy");
+        assert_eq!(got[2], "install -m 0644 /work/REPOS /skills/REPOS");
+        assert!(install_steps(&[], Path::new("/skills"), Path::new("/work/REPOS")).is_empty());
+    }
+    #[test]
+    fn a_change_of_repository_or_ref_is_pending_and_the_same_is_not() {
+        let have = installed(Path::new("/nonexistent"));
+        assert!(have.is_empty());
+        assert!(!pending(&[], &have));
+        assert!(pending(&[acme(None)], &have));
+        let have = vec![InstalledSkillRepo {
+            repo: "acme/skills".to_owned(),
+            commit: COMMIT.to_owned(),
+            git_ref: "v1.0.0".to_owned(),
+            skills: vec!["deploy".to_owned()],
+        }];
+        assert!(!pending(&[acme(Some("skills"))], &have));
+        let mut moved = acme(None);
+        moved.git_ref = "v1.1.0".to_owned();
+        assert!(pending(&[moved], &have));
+        assert!(pending(&[], &have));
+    }
+    /// The record is read from `REPOS` beside the skills; a comment and a line
+    /// that does not read are passed over, and no file is none.
+    #[test]
+    fn installed_reads_the_record_beside_the_skills() {
+        let d = testing::TestDir::new("industry-skill-repos-installed");
+        std::fs::write(
+            d.join("REPOS"),
+            format!("# a comment\nacme/skills {COMMIT} v1.0.0 deploy review\nbroken line\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            installed(&d),
+            vec![InstalledSkillRepo {
+                repo: "acme/skills".to_owned(),
+                commit: COMMIT.to_owned(),
+                git_ref: "v1.0.0".to_owned(),
+                skills: vec!["deploy".to_owned(), "review".to_owned()],
+            }]
+        );
+        assert!(installed(&d.join("elsewhere")).is_empty());
+    }
+}

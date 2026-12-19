@@ -15,7 +15,6 @@ mod host_plugins;
 mod host_preflight;
 mod host_release;
 mod host_settings;
-mod host_skill_repos;
 mod host_upgrade;
 mod host_view_lists;
 mod ops;
