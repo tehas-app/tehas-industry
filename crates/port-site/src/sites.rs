@@ -13,14 +13,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites, Tickets,
-    Token,
+    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Credentials,
+    Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site,
+    TicketWrites, Tickets, Token,
 };
 
+use crate::entry::Adapter;
 use crate::rows::{ROWS, Rows};
 
 /// The tehas state folder: a row's sockets stand in `<root>/<id>/sock`.
@@ -32,6 +34,38 @@ const SLOTS: usize = 4;
 
 /// The length of the pass a handle asked of a row's site directly gets.
 const PASS: Duration = Duration::from_secs(120);
+
+/// The prefix the credential opener puts on the refusals that mean the
+/// units never stood: no rows file to read, no state folder, no row
+/// naming the repository, the sockets not coming up within the bound a
+/// host start takes. A caller reading it knows the thing to do is make
+/// the row and the units stand, not to look for a half answer. The
+/// refusals over a standing row carry no prefix, and neither does the
+/// vetted entry's own refusal, which comes before the sockets were
+/// looked at.
+pub const UNITS: &str = "units: ";
+
+/// Whether a refusal of [`Sites::open`] or [`Sites::at`] says the units
+/// never stood: the rows file does not read, or the tehas state folder
+/// is no folder. Such a host was never made ready, and its run must
+/// hear the command that makes the row and the units stand, never that
+/// they stand.
+pub fn never_stood(e: &str) -> bool {
+    e.contains("the rows file") || e.contains("the tehas state folder")
+}
+
+/// The road's words for a refusal of the opener itself: a state that
+/// never stood comes first prefixed [`UNITS`], before the repository's
+/// own words, so the create tells the operator the command that makes
+/// the row and the units stand instead of claiming they stand; any
+/// other refusal keeps the repository's words alone.
+pub fn open_words(repo: &str, e: String) -> String {
+    if never_stood(&e) {
+        format!("{UNITS}{repo}: {e}")
+    } else {
+        format!("{repo}: {e}")
+    }
+}
 
 /// A failed connect is tried again after this, doubling to this bound,
 /// for at most the whole, and never past the pass's deadline.
@@ -129,6 +163,29 @@ impl Sites {
         Sites::at(ROWS, STATE)
     }
 
+    /// The road's credential opener on the shipped paths: the sites of
+    /// this host, then the credential port of `repo` under the vetted
+    /// `adapter`. A refusal of the opener itself that says the units
+    /// never stood comes prefixed [`UNITS`] through [`open_words`], so
+    /// the create names the command that makes them stand instead of
+    /// claiming they stand.
+    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<Box<dyn Credentials>, String> {
+        Sites::open_credentials_at(ROWS, STATE, repo, adapter)
+    }
+
+    /// [`Self::open_credentials`] with the paths of a law's own folder:
+    /// the real opener, so a law drives it with the rows file absent
+    /// and the state folder missing instead of over a scripted line.
+    pub fn open_credentials_at(
+        rows_path: impl Into<PathBuf>,
+        state_root: impl Into<PathBuf>,
+        repo: &str,
+        adapter: &Adapter,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let sites = Sites::at(rows_path, state_root).map_err(|e| open_words(repo, e))?;
+        sites.credentials(repo, adapter)
+    }
+
     /// The sites of a program whose rows file and state folder stand
     /// elsewhere: the test host's folder, which a program under test is
     /// pointed at by the hidden `--adapter-rows` argument.
@@ -167,7 +224,7 @@ impl Sites {
     /// words: no row names the repository.
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         let want = repo.trim().to_lowercase();
-        let rows = self.inner.rows()?;
+        let rows = self.inner.rows().map_err(|e| format!("{UNITS}{e}"))?;
         match rows
             .rows
             .iter()
@@ -180,6 +237,104 @@ impl Sites {
             })),
             None => Err(format!("no row names {repo}")),
         }
+    }
+
+    /// The credential opener (the ruling of the real adapter host's
+    /// wiring): the credential port of `repo` over the sockets of its
+    /// row. The folder comes from the row alone — it is found by the
+    /// row's id under the state folder, and `TEHAS_ADAPTER_SOCK_DIR` is
+    /// the vendored child's test door, read by no caller of this crate.
+    /// The vetted `adapter` gates the opening: an entry that marks no
+    /// origin as one a credential may ride keeps the fail-closed
+    /// refusal. The port holds no key: the answerer is `None`, so the
+    /// host answers the App's assertion from the holder it stands with
+    /// itself, and no program of the caller opens the App key. Each
+    /// call is one connection and one instance of the port, with
+    /// nothing kept between two (the vendored `AdapterCredentials`'s
+    /// own rule), every call bound by the vendored caller's twenty
+    /// seconds. A row whose host has only just been started is waited
+    /// for: the opener tries the connect, the missing folder included,
+    /// up to the bound the vendored child names for a start, and no
+    /// longer. The sockets admit any process of the instance's login
+    /// user, named by `TEHAS_ADAPTER_LOGIN_UID`: the peer rule is the
+    /// host's and is not widened here. Err, in plain words, fail-closed.
+    /// The two refusals that mean the row or its sockets never stood
+    /// come first prefixed [`UNITS`], so the caller can tell them from a
+    /// refusal over standing units: no row names the repository, or the
+    /// row's sockets did not come up within the bound. The entry's own
+    /// refusal, that it marks no origin a credential may ride, is
+    /// refused before the sockets were looked at and carries no prefix:
+    /// a new run changes nothing there and nobody has seen the units
+    /// stand.
+    pub fn credentials(
+        &self,
+        repo: &str,
+        adapter: &Adapter,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let start = Instant::now();
+        self.credentials_within(repo, adapter, tehas_adapter_api::child::START, &mut || {
+            std::thread::sleep(RETRY_FIRST);
+            start.elapsed()
+        })
+    }
+
+    /// [`Self::credentials`] with its waiting told by an injected clock:
+    /// each round asks `standing` whether the console socket answers a
+    /// connect, and asks `clock` for the seconds gone so far. The
+    /// production opener sleeps between rounds; a law hands a clock that
+    /// only moves, so a socket that comes late is met without a test
+    /// ever waiting. Err keeps [`UNITS`] on the two refusals that mean
+    /// the row or its sockets never stood; the entry's own refusal, that
+    /// it marks no origin a credential may ride, comes before the
+    /// sockets were looked at and carries no prefix.
+    pub(crate) fn credentials_within(
+        &self,
+        repo: &str,
+        adapter: &Adapter,
+        bound: Duration,
+        clock: &mut dyn FnMut() -> Duration,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let want = repo.trim().to_lowercase();
+        // A rows file that vanished under a standing opener is a state
+        // that never stood too: its refusal gets the [UNITS] prefix
+        // like the opener's own, so the never-stood states are whole.
+        let rows = self.inner.rows().map_err(|e| format!("{UNITS}{e}"))?;
+        let row = rows
+            .rows
+            .iter()
+            .find(|row| row.repository.to_lowercase() == want)
+            .ok_or_else(|| {
+                format!("{UNITS}no row names {repo}: its adapter host answers no credential call")
+            })?;
+        if !adapter.origins.iter().any(|origin| origin.credential) {
+            return Err(format!(
+                "{}: the vetted entry marks no origin a credential may ride: {repo} keeps its credential calls refused",
+                adapter.name
+            ));
+        }
+        let dir = self.inner.sock_dir(&row.id);
+        let sock = dir.join(Socket::Console.name());
+        loop {
+            if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+                break;
+            }
+            if clock() >= bound {
+                return Err(format!(
+                    "{UNITS}the sockets of row {} do not answer a connect under {} within the bound a host start takes: its adapter host is not standing",
+                    row.id,
+                    dir.display()
+                ));
+            }
+        }
+        let lender: Arc<dyn Lender> = Arc::new(Resolved {
+            listener: self.inner.listener(),
+        });
+        Ok(Box::new(AdapterCredentials::new(
+            &dir,
+            Socket::Console,
+            lender,
+            None,
+        )))
     }
 
     /// The repositories the rows name, in the file's order.
@@ -654,7 +809,7 @@ mod tests {
 
     use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site};
 
-    use super::{Sites, TIMEOUT};
+    use super::{Credentials, Sites, TIMEOUT};
 
     /// The caller the tests count under.
     const C: Caller = Caller::new("port-site.test");
@@ -716,6 +871,67 @@ mod tests {
         assert!(e.contains("does not read"), "{e}");
         let e = Sites::at(folder.rows_path(), folder.dir.join("nowhere")).expect_err("no folder");
         assert!(e.contains("no folder"), "{e}");
+    }
+
+    /// A host the init never stood: the real road opener refuses it as
+    /// a state that never stood, prefixed [`UNITS`] before the
+    /// repository's own words, with no rows file and with no state
+    /// folder; the rows file gone under a standing opener is refused
+    /// the same way; and a refusal over standing units keeps its plain
+    /// words and never learns the prefix.
+    #[test]
+    fn the_road_opener_tells_a_host_the_init_never_stood_as_never_stood() {
+        let folder = Folder::of(&[]);
+        let e = match Sites::open_credentials_at(
+            folder.dir.join("no-rows.json"),
+            &folder.dir,
+            "acme/web",
+            &shipped(),
+        ) {
+            Ok(_) => panic!("a host the init never stood has no rows file to read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("acme/web") && e.contains("does not read"),
+            "{e}"
+        );
+        let e = match Sites::open_credentials_at(
+            folder.rows_path(),
+            folder.dir.join("no-state"),
+            "acme/web",
+            &shipped(),
+        ) {
+            Ok(_) => panic!("a state folder that is no folder never stood"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("no folder"),
+            "{e}"
+        );
+        // The rows file gone under a standing opener: the re-read is a
+        // never-stood refusal too, prefixed like the opener's own.
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        std::fs::remove_file(folder.rows_path()).expect("the rows file stood");
+        let e = refusal(&sites, "acme/web", &shipped());
+        assert!(
+            e.starts_with(super::UNITS) && e.contains("does not read"),
+            "{e}"
+        );
+        // The classifier speaks only of the states that never stood: a
+        // refusal over a standing row keeps its plain words.
+        assert!(super::never_stood("the rows file /x does not read: gone"));
+        assert!(super::never_stood("the tehas state folder /x is no folder"));
+        assert!(
+            !super::never_stood(
+                "no row names acme/web: its adapter host answers no credential call"
+            ),
+            "a refusal over standing units is told by its own prefix, not this one"
+        );
+        assert!(
+            !super::never_stood("the App acme-industry[bot] is not installed on acme/web"),
+            "a road refusal over standing units keeps its plain words"
+        );
     }
 
     /// A row is found by any case of its name, and a repository no row
@@ -787,6 +1003,330 @@ mod tests {
                 sent: Sent::No,
             }),
             "a free slot connects, and the socket of the folder is not there"
+        );
+    }
+
+    // --- The credential opener, over the sockets of a row ---------------
+
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use tehas_adapter_api::{
+        credential::{Args, CredentialHost, Method, end_app, end_mint},
+        frame::Item,
+        lend::{Desk, RENEW},
+        serve::answer_credentials,
+        sockets::{self, Socket},
+        words::Keys,
+    };
+    use tehas_ports::{
+        Account, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm, Refusal,
+        Secret, Token, Unread,
+        fake::{FakeSite, World},
+    };
+
+    use crate::entry::{self, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD};
+
+    /// The App login the test host's own holder answers the assertion
+    /// as: the law reads it back in the facts and nowhere else.
+    const HOLDER_LOGIN: &str = "acme-industry[bot]";
+
+    /// The adapter host's answer to the credential port: it records every
+    /// method it is asked and whether the caller's own holder answered the
+    /// assertion, and answers that from its own holder alone. That host
+    /// holds no key of the caller's.
+    #[derive(Default)]
+    struct CredHost {
+        seen: Mutex<Vec<String>>,
+        from_caller: Mutex<Vec<bool>>,
+    }
+
+    impl CredentialHost for CredHost {
+        fn credential(
+            &self,
+            _socket: Socket,
+            method: Method,
+            args: &Args,
+            _for_project: Option<&str>,
+            _at: Option<At>,
+            desk: &Desk,
+        ) -> Result<Item, Outcome> {
+            self.seen.lock().unwrap().push(method.word().to_string());
+            match method {
+                Method::App => {
+                    // The assertion is asked of the caller's holder as
+                    // the contract allows; this caller brings none, and
+                    // the answer comes from the host's own holder.
+                    let mut keys = desk.clone();
+                    let asked = keys.app(Instant::now() + Duration::from_secs(5)).is_some();
+                    self.from_caller.lock().unwrap().push(asked);
+                    let account =
+                        Account::new(Realm::CodeHost, Login::new(HOLDER_LOGIN), AccountKind::Bot);
+                    let grants = ["contents", "issues", "pull_requests"]
+                        .map(|p| (p.to_string(), "write".to_string()))
+                        .to_vec();
+                    let mut facts = AppFacts::new(account, grants, Vec::new());
+                    facts.here = true;
+                    Ok(end_app(&facts))
+                }
+                Method::Mint => end_mint(&Minted::new(
+                    Token::new(Secret::new("answered-token"), At::new(4_000_000_000)),
+                    args.scope.unwrap_or(Scope::Read),
+                    ProjectName::new("acme/web"),
+                    ProjectId::new("7"),
+                ))
+                .ok_or(Outcome::Unread(Unread::Malformed)),
+                _ => Err(Outcome::Refused(Refusal::Unsupported)),
+            }
+        }
+    }
+
+    /// The shipped vetted entry, which marks the api origin as one a
+    /// credential may ride.
+    fn shipped() -> entry::Adapter {
+        entry::adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped entry is the adapter")
+    }
+
+    /// The row's credential port, as the production caller opens it.
+    fn opener(sites: &Sites) -> Box<dyn Credentials> {
+        sites.credentials("acme/web", &shipped()).expect("opens")
+    }
+
+    /// The row's sockets bound under `id`, the console answered from a fake
+    /// site and `cred` for `calls` connections; true when every connection
+    /// closed with its call, which is what the laws witness.
+    fn answered(cred: &CredHost, folder: &Folder, calls: usize, ask: impl FnOnce(&Sites)) -> bool {
+        let sock = folder.dir.join("1234abcd").join("sock");
+        std::fs::create_dir_all(&sock).expect("the row's folder");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+            .expect("the row's folder is closed");
+        let listener = sockets::bind(&sock)
+            .expect("the sockets bind")
+            .into_bound()
+            .into_iter()
+            .find_map(|(bound, listener)| (bound == Socket::Console).then_some(listener))
+            .expect("the console's listener");
+        let world = World::new();
+        let site = FakeSite::new(&world);
+        let sites = folder.sites();
+        std::thread::scope(|s| {
+            let host = s.spawn(|| {
+                // The opener tries the socket before it connects for a
+                // call, and a tried connection the host meets is dropped
+                // with no method on it. As the real host's accept loop
+                // does, this one answers every connection and counts only
+                // those that asked a method.
+                let mut served = 0;
+                while served < calls {
+                    let (stream, _) = listener.accept().expect("a connection");
+                    let desk = Desk::new(RENEW);
+                    let before = cred.seen.lock().unwrap().len();
+                    answer_credentials(stream, Socket::Console, &site, &desk, None, Some(cred));
+                    if cred.seen.lock().unwrap().len() > before {
+                        served += 1;
+                    }
+                }
+            });
+            ask(&sites);
+            host.join().is_ok()
+        })
+    }
+
+    /// The facts of the App come from the host behind the row's socket,
+    /// answered by its own holder: the caller opened no key of its own.
+    #[test]
+    fn the_app_answers_from_the_hosts_own_holder_over_the_rows_sockets() {
+        let cred = CredHost::default();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
+            let facts = port.app().expect("the host answers the App");
+            assert_eq!(
+                facts.account.login.as_str(),
+                HOLDER_LOGIN,
+                "the host's holder"
+            );
+            assert!(facts.here, "installed on the project");
+            let joined: Vec<String> = facts
+                .grants
+                .iter()
+                .map(|(p, l)| format!("{p}:{l}"))
+                .collect();
+            assert_eq!(
+                joined,
+                ["contents:write", "issues:write", "pull_requests:write"]
+            );
+        });
+        assert!(closed, "the connection closed with the call");
+        assert_eq!(*cred.seen.lock().unwrap(), vec!["app".to_string()]);
+        assert_eq!(
+            *cred.from_caller.lock().unwrap(),
+            vec![false],
+            "the caller holds no key and answered no assertion"
+        );
+    }
+
+    /// A mint over the row's sockets brings the answered token, its
+    /// scope and its project back whole.
+    #[test]
+    fn a_mint_over_the_rows_sockets_brings_the_answered_token() {
+        let cred = CredHost::default();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
+            let minted = port.mint(Scope::Read).expect("the host answers the mint");
+            assert_eq!(minted.token.secret.expose(), "answered-token");
+            assert_eq!(minted.scope, Scope::Read);
+            assert_eq!(minted.project.as_str(), "acme/web");
+            assert_eq!(minted.id.as_str(), "7");
+        });
+        assert!(closed, "the connection closed with the call");
+        assert_eq!(*cred.seen.lock().unwrap(), vec!["mint".to_string()]);
+    }
+
+    /// One connection per call, with nothing kept between two: two calls
+    /// on one port are two connections, and the loop ends when both close.
+    #[test]
+    fn every_credential_call_is_a_connection_of_its_own() {
+        let cred = CredHost::default();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, 2, |sites| {
+            let mut port = opener(sites);
+            port.app().expect("the first call");
+            port.app()
+                .expect("the second call, on a connection of its own");
+        });
+        assert!(closed, "both connections closed with their calls");
+        assert_eq!(
+            *cred.seen.lock().unwrap(),
+            vec!["app".to_string(), "app".to_string()]
+        );
+    }
+
+    /// The folder comes from the row, never the environment: with the
+    /// child's test door unset, the row's id finds the host's sockets.
+    #[test]
+    fn the_folder_comes_from_the_row_never_the_environment() {
+        // The variable is the vendored child's door: no program here
+        // sets it, and the opener reads it nowhere.
+        assert!(
+            std::env::var_os("TEHAS_ADAPTER_SOCK_DIR").is_none(),
+            "the child's test door stands unset"
+        );
+        let cred = CredHost::default();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, 1, |sites| {
+            let mut port = opener(sites);
+            port.app()
+                .expect("the call is answered at the row's folder");
+        });
+        assert!(closed, "the connection closed with the call");
+    }
+
+    /// A console socket that comes up late is met by tries, never by real
+    /// waiting: the injected clock moves while the socket stands up after
+    /// a few rounds and the opener takes it. A socket that never stands
+    /// meets the row's own refusal at the bound the vendored child names
+    /// for a start, its clock already past, so the law waits on nothing.
+    #[test]
+    fn a_late_socket_is_met_by_tries_and_a_socket_that_never_stood_refuses_at_the_bound() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        let sock = folder.dir.join("1234abcd").join("sock");
+        std::fs::create_dir_all(&sock).expect("the socket folder");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+            .expect("the socket folder is closed");
+        let mut rounds = 0u32;
+        let mut late: Option<_> = None;
+        let port = sites
+            .credentials_within(
+                "acme/web",
+                &shipped(),
+                tehas_adapter_api::child::START,
+                &mut || {
+                    rounds += 1;
+                    if rounds == 3 {
+                        late = Some(
+                            sockets::bind(&sock)
+                                .expect("the sockets bind")
+                                .into_bound()
+                                .into_iter()
+                                .find_map(|(bound, l)| (bound == Socket::Console).then_some(l))
+                                .expect("the console's listener"),
+                        );
+                    }
+                    Duration::from_secs(u64::from(rounds))
+                },
+            )
+            .expect("the late socket is met within the bound");
+        drop(port);
+        assert_eq!(rounds, 3, "the socket stood up after a few tries");
+        // Never stood: the listener goes, the clock says the bound is
+        // spent on the first look, and the refusal is the row's own.
+        drop(late);
+        let e = match sites.credentials_within(
+            "acme/web",
+            &shipped(),
+            tehas_adapter_api::child::START,
+            &mut || tehas_adapter_api::child::START,
+        ) {
+            Ok(_) => panic!("a socket that never stood must be refused"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS)
+                && e.contains("do not answer a connect")
+                && e.contains("not standing"),
+            "{e}"
+        );
+    }
+
+    /// What `sites` answers for `repo` under `adapter`, which must refuse.
+    fn refusal(sites: &Sites, repo: &str, adapter: &entry::Adapter) -> String {
+        match sites.credentials(repo, adapter) {
+            Ok(_) => panic!("{repo} must be refused"),
+            Err(e) => e,
+        }
+    }
+
+    /// Each fail-closed line of its own: no row names the repository, the
+    /// row's sockets never stood, and an entry that marks no origin a
+    /// credential may ride keeps the refusal. None reaches a socket.
+    #[test]
+    fn the_opener_refuses_without_row_folder_or_lets_in_its_own_words() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        let e = refusal(&sites, "acme/api", &shipped());
+        assert!(e.contains("no row names acme/api"), "{e}");
+        // Sockets that never stood are tried to the bound a host start
+        // takes: the law hands a clock already past it, so the refusal
+        // comes at once and the test waits on nothing.
+        let e = match sites.credentials_within(
+            "acme/web",
+            &shipped(),
+            tehas_adapter_api::child::START,
+            &mut || tehas_adapter_api::child::START,
+        ) {
+            Ok(_) => panic!("sockets that never stood must be refused"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS)
+                && e.contains("do not answer a connect")
+                && e.contains("1234abcd"),
+            "{e}"
+        );
+        let mut no_lets = shipped();
+        for origin in &mut no_lets.origins {
+            origin.credential = false;
+        }
+        let e = refusal(&sites, "acme/web", &no_lets);
+        assert!(e.contains("marks no origin a credential may ride"), "{e}");
+        assert!(
+            !e.starts_with(super::UNITS),
+            "the entry refusal is no units' telling: {e}"
         );
     }
 }

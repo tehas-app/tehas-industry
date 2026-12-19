@@ -43,7 +43,9 @@ libc.workspace = true
 minisign-verify.workspace = true
 net = { path = "../net" }
 # The pass over a site and the caller names the meter counts passes
-# under: the release reader runs its passes through it.
+# under: the release reader runs its passes through it. The seam's
+# rows, vetted entry and sites: the real credential port and the labels
+# site of an upstream factory are opened through them.
 port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }

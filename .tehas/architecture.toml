@@ -665,13 +665,13 @@ why = "Added by #1552 at 0, so a new break in an owned piece fails: factory-api 
 [[check]]
 id = "labels-tsv"
 rule = "R1"
-what = "tehas's labels.tsv is read only by industry's adapter's words table (github-client ports/words.rs), and fetched only by xtask's vendoring"
+what = "tehas's labels.tsv is read only by the labels pass of provision (crates/provision/src/github.rs), and fetched only by xtask's vendoring"
 pattern = 'labels\.tsv'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/src/ports/words.rs", "crates/xtask/src/lib.rs"]
+allowed = ["crates/provision/src/github.rs", "crates/xtask/src/lib.rs"]
 comment = "//"
 max = 0
-why = "The move is done at I4's slice 6 (#1685): queue's rules read tehas-ports' Mark (FLOWS, CYCLE, starts, FACTORY_MARKS, source_of, read and phase_of), its list of tehas's labels (`label::ALL`) went, and queue/src/ticket.rs names labels.tsv no more, so its entry is out. Its label consts stay as the words `queue::fill!` puts in a text and the writers not yet on the ports send; github-client's tests hold each to the words table's label for its mark. One reader is left, the words table, and xtask fetches the file. Before: an ownership move at I4's slice 1 (#1674): the adapter's words table, github-client's private ports/words.rs, reads labels.tsv's port-word column for Site::mark_name, so it is named as an owner; queue/src/ticket.rs stayed named until slice 6. Before that: Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs; the labels industry dropped before tehas did were held apart until tehas dropped them too, #1577, and the last left with tehas:prototype). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
+why = "The words table's owner went with the client at tehas-app/tehas-industry#2902, and the reading rides the labels pass since tehas-app/tehas-industry#2904 head two: allowed names provision's github.rs beside the vendoring, the count the same at 0. Before: The move is done at I4's slice 6 (#1685): queue's rules read tehas-ports' Mark (FLOWS, CYCLE, starts, FACTORY_MARKS, source_of, read and phase_of), its list of tehas's labels (`label::ALL`) went, and queue/src/ticket.rs names labels.tsv no more, so its entry is out. Its label consts stay as the words `queue::fill!` puts in a text and the writers not yet on the ports send; github-client's tests hold each to the words table's label for its mark. One reader is left, the words table, and xtask fetches the file. Before: an ownership move at I4's slice 1 (#1674): the adapter's words table, github-client's private ports/words.rs, reads labels.tsv's port-word column for Site::mark_name, so it is named as an owner; queue/src/ticket.rs stayed named until slice 6. Before that: Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs; the labels industry dropped before tehas did were held apart until tehas dropped them too, #1577, and the last left with tehas:prototype). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
 
 [[check]]
 id = "factory-api-types"
