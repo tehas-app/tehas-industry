@@ -113,6 +113,10 @@ struct Serve {
     pi: PathBuf,
     gate: String,
     relay: Option<String>,
+    /// The rows file the hidden `--adapter-rows` gave, when a test's host
+    /// named one: the sites then open over that file and its folder. It is
+    /// cut in `main` before the verb parses, and stands in no help.
+    rows: Option<PathBuf>,
 }
 
 struct RelayArgs {
@@ -131,7 +135,7 @@ enum Command {
     Shell(String),
 }
 
-fn parse(args: &[String]) -> Result<Command, String> {
+fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
     match args {
         // As pi calls its shell: `-c` and the command, one argument.
         [flag, command] if flag == "-c" => Ok(Command::Shell(command.clone())),
@@ -192,6 +196,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
+                rows,
             }))
         }
         [verb, rest @ ..] if verb == "relay" => {
@@ -248,8 +253,17 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+    // The test host names the rows file with the hidden argument; the seam's
+    // cutter takes it out before any verb parses its arguments, and twice
+    // or without a value stops the start here, before anything opens.
+    let (args, rows) = match port_site::sites::adapter_rows(std::env::args().skip(1)) {
+        Ok(got) => got,
+        Err(why) => {
+            eprintln!("industry-workshop: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    let command = match parse(&args, rows) {
         Ok(c) => c,
         Err(why) => {
             eprintln!("industry-workshop: {why}");
@@ -758,7 +772,11 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // the repositories a host stands for, and each site's passes go on that
     // host's sockets (DS2). The rows not reading stops the start before
     // anything runs, as any missing setting does (fail closed).
-    let sites = match port_site::sites::Sites::open() {
+    let opened = match &s.rows {
+        Some(rows) => port_site::sites::Sites::at(rows, rows.parent().unwrap_or(Path::new("."))),
+        None => port_site::sites::Sites::open(),
+    };
+    let sites = match opened {
         Ok(sites) => sites,
         Err(why) => {
             eprintln!("industry-workshop: {why}");

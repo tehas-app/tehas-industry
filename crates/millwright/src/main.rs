@@ -419,30 +419,12 @@ fn number(n: &str) -> Result<u64, String> {
     }
 }
 
-/// The hidden `--adapter-rows <path>` of a test's host, and
-/// the arguments without it: no verb parses this one, so it is cut here,
-/// before any verb sees its arguments. A second one gives the file.
-fn adapter_rows(
-    args: impl Iterator<Item = String>,
-) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
-    let mut rest = Vec::new();
-    let mut rows = None;
-    let mut it = args;
-    while let Some(a) = it.next() {
-        if a == "--adapter-rows" {
-            let given = it.next().ok_or("--adapter-rows needs a value")?;
-            rows = Some(std::path::PathBuf::from(given));
-        } else {
-            rest.push(a);
-        }
-    }
-    Ok((rest, rows))
-}
-
 fn main() -> ExitCode {
     // The test host names the rows file with the hidden argument; the sites
     // open there, over that file's folder, before any verb reads a setting.
-    let (args, rows) = match adapter_rows(std::env::args().skip(1)) {
+    // The cutter is the seam's, the one every program that reads a rows
+    // file cuts with.
+    let (args, rows) = match port_site::sites::adapter_rows(std::env::args().skip(1)) {
         Ok(got) => got,
         Err(why) => {
             eprintln!("industry-millwright: {why}");
