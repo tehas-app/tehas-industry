@@ -212,11 +212,9 @@ fn the_rows_document_writes_the_credential_fields_no_more() {
     );
 }
 
-/// A making that fails half way leaves the old pair standing: a broken
-/// openssl begins the `.new` certificate and dies there, and the old
-/// certificate and the old key keep their bytes, never half-renamed, with
-/// no `.new` pair left to be mistaken for the pair. The remake from the
-/// standing key is driven the same way.
+/// A making that fails half way leaves the old pair standing: the broken
+/// openssl begins the `.new` certificate and dies there, and the old pair
+/// keeps its bytes, never half-renamed, with no `.new` pair left standing.
 #[test]
 fn a_making_that_fails_half_way_leaves_the_old_pair_standing() {
     let r = testing::TestDir::new("adapter-cert-half-way");
@@ -228,13 +226,12 @@ fn a_making_that_fails_half_way_leaves_the_old_pair_standing() {
     assert!(ask_ok(&line), "the pair did not make");
     let cert_bytes = std::fs::read(&cp).unwrap();
     let key_bytes = std::fs::read(&kp).unwrap();
-    let fake = dir.join("openssl");
     std::fs::write(
-        &fake,
+        dir.join("openssl"),
         "#!/bin/sh\nfor a in \"$@\"; do [ \"$p\" = -out ] && : > \"$a\"; p=$a\ndone\nexit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(dir.join("openssl"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let broken = Ahead(&dir);
     let old_stands = || {
         assert_eq!(
