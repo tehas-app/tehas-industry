@@ -676,10 +676,17 @@ fn a_front_with_no_good_signature_is_refused() {
     )
     .unwrap_err();
     assert!(err.contains(&format!("{file}'s signature")), "{err}");
-    // A real tar holding the front under its name, with its own correct
-    // hash line: the same refusal stops it, and no pin comes back.
+    // A real tar holding the front both under the asset name and under
+    // the member name the pin step reads it by, with its own correct hash
+    // line: the same refusal stops it, and no pin comes back. The member
+    // stands there under the name of its own, so this refusal can only
+    // come from the signature, not from a front the tar does not carry.
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     files.insert(provision::layout::tehas_front("v1.2.0"), b"front".to_vec());
+    files.insert(
+        provision::layout::TEHAS_FRONT_MEMBER.to_owned(),
+        b"front".to_vec(),
+    );
     let tar = source_of("tehas-v1.2.0", &files);
     let err = front_pin_from(
         &key,
