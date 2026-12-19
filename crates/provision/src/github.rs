@@ -24,7 +24,7 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
     CodeHostWrites, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm, Release,
-    RepoName, Scope, Site, TagName, TicketWrites, Tickets, Unread,
+    RepoName, Scope, Site, TagName, TicketWrites, Tickets, Token, Unread,
 };
 
 use crate::create::Runner;
@@ -204,16 +204,14 @@ const TABLE_TAIL: &str = "dist/routes.json";
 /// of their own without reaching into the module that reads the pin.
 pub use crate::adapter::Pin;
 
-/// The lender the stranger's open hands the child: it lends nothing,
-/// and it names the addresses of every origin host of the pinned
-/// adapter's own table. The host looks up no name of itself: the
-/// caller brings the addresses with each call, and every origin of the
-/// table goes with every call, since a hop may lead to a file host of
-/// the entry. The hosts are read from the pinned table, which stands
-/// in the folder whose members were just hashed, never from a list
-/// written by hand; a table that does not read is named here, before
-/// any child stands.
-pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
+/// The origin hosts of the pinned adapter's own table, read from the
+/// pinned route table, which stands in the folder whose members were
+/// just hashed, never from a list written by hand; a table that does
+/// not read is named here, before any child stands. The host looks up
+/// no name of itself: the caller brings the addresses with each call,
+/// and every origin of the table goes with every call, since a hop may
+/// lead to a file host of the entry.
+fn table_hosts(dir: &Path, pin: &crate::adapter::Pin) -> Result<Vec<String>, String> {
     let member = pin
         .files
         .keys()
@@ -240,17 +238,58 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
     if hosts.is_empty() {
         return Err("the pinned route table carries no origin host".to_owned());
     }
+    Ok(hosts)
+}
+
+/// The lender the stranger's open hands the child: it lends nothing,
+/// and it names the addresses of the pinned table.
+pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
     // The lender of the direct path over no lender: nothing to lend, so
     // every answer the child gives stays a stranger's, and the hosts
-    // above are what each call dials by.
-    Ok(tehas_adapter_api::direct::direct(hosts, None))
+    // are what each call dials by.
+    Ok(tehas_adapter_api::direct::direct(
+        table_hosts(dir, pin)?,
+        None,
+    ))
+}
+
+/// The one App token the lender of the lent read lends, with nothing
+/// else: minted for the repository alone under the `files` scope alone,
+/// it goes with every call of the child as the proof the code host
+/// asks for. It prints as its kind says, never as itself.
+struct Lent {
+    token: Token,
+}
+
+impl Lender for Lent {
+    fn lend(&self) -> Option<Token> {
+        Some(self.token.clone())
+    }
+
+    fn scope(&self) -> Option<Scope> {
+        Some(Scope::Files)
+    }
+}
+
+/// The lender of the lent read: the same addresses of the pinned table,
+/// and one token beside them.
+fn lent_lender(
+    dir: &Path,
+    pin: &crate::adapter::Pin,
+    token: Token,
+) -> Result<Arc<dyn Lender>, String> {
+    Ok(tehas_adapter_api::direct::direct(
+        table_hosts(dir, pin)?,
+        Some(Arc::new(Lent { token })),
+    ))
 }
 
 /// The uid and gid of the account `name`, from the text of the host's
 /// own account file: the line whose first field is the whole name, its
 /// third and fourth fields, both numbers. No answer is no account: the
-/// name is never taken on faith, and a uid of 0 is no account to hand
-/// out. Both accounts asked of here, the industry account and `nobody`,
+/// name is never taken on faith, and a uid of 0 or a gid of 0 is no
+/// account to hand out: the child must not stand as root's group either.
+/// Both accounts asked of here, the industry account and `nobody`,
 /// are local ones, so the file holds the whole answer and no program
 /// runs for it. The caller reads the text; the choice is pure.
 fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
@@ -263,6 +302,9 @@ fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
         return None;
     }
     let gid = fields.get(3)?.parse().ok()?;
+    if gid == 0 {
+        return None;
+    }
     Some((uid, gid))
 }
 
@@ -307,12 +349,76 @@ pub(crate) fn child_account_from(
 /// starts no child. The child refuses uid 0, so a caller that is root
 /// hands it an account of its own, per [`child_account_from`].
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
+    child_site(l, repo, |dir, pin| stranger_lender(dir, pin))
+}
+
+/// [`stranger_site`] over the child host of the lent read: the one App
+/// token of `repo` under the `files` scope alone stands beside the
+/// table's addresses, so the child answers what a stranger is not shown.
+pub fn lent_site(l: &Layout, repo: &str, token: Token) -> Result<Arc<dyn Site>, String> {
+    child_site(l, repo, |dir, pin| lent_lender(dir, pin, token.clone()))
+}
+
+/// The site a file of `repo` is read through, as production makes it:
+/// the reader asks first. Where a stranger is shown the repository the
+/// stranger's child answers and no token is minted; where it is hidden,
+/// one token of the App of `files` is minted for that repository alone
+/// and the child of the lent read stands.
+pub fn files_site<R: Runner + ?Sized>(
+    r: &R,
+    l: &Layout,
+    repo: &str,
+) -> Result<Arc<dyn Site>, String> {
+    files_site_with(
+        repo,
+        || stranger_site(l, repo),
+        |site| shown_to_stranger(site, repo),
+        || mint_of(r, repo, Scope::Files).map(|m| m.token),
+        |token| lent_site(l, repo, token),
+    )
+}
+
+/// [`files_site`] over seams, so the laws drive the asking without a
+/// child: the stranger's open, the asking of it, the minting of the one
+/// token and the lent open. A shown repository mints nothing; a hidden
+/// one opens a child only after a token stands in hand; a refusal of the
+/// asking ends the open with the stranger's child and no minting.
+fn files_site_with(
+    repo: &str,
+    stranger: impl Fn() -> Result<Arc<dyn Site>, String>,
+    shown: impl Fn(&Arc<dyn Site>) -> Result<bool, String>,
+    mint: impl FnOnce() -> Result<Token, String>,
+    lent: impl FnOnce(Token) -> Result<Arc<dyn Site>, String>,
+) -> Result<Arc<dyn Site>, String> {
+    let what = format!("the files of {repo}");
+    let site = stranger().map_err(|e| format!("{what}: {e}"))?;
+    match shown(&site) {
+        Ok(true) => Ok(site),
+        Ok(false) => {}
+        Err(e) => return Err(format!("{what}: {e}")),
+    }
+    // The stranger's child ends with this last view of it: a repository
+    // hidden from a stranger is read by a child that holds a proof,
+    // never by one that does not.
+    drop(site);
+    let token = mint().map_err(|e| format!("{what}: {e}"))?;
+    lent(token).map_err(|e| format!("{what}: {e}"))
+}
+
+/// The child host of the adapter release the pin names, started for
+/// `repo` alone with `lender` beside it: the one place the open lives,
+/// so the stranger's and the lent read share every step of it.
+fn child_site(
+    l: &Layout,
+    repo: &str,
+    lender: impl FnOnce(&Path, &Pin) -> Result<Arc<dyn Lender>, String>,
+) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
     let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
     holds_pinned(&dir, &pin)?;
     // Read before the child stands: a table that does not read ends the
     // open, named, with no child started.
-    let lender = stranger_lender(&dir, &pin)?;
+    let lender = lender(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
     // The account is chosen before the child stands, not after it dies:
