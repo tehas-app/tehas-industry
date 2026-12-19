@@ -2748,6 +2748,68 @@ fn a_plugin_naming_another_release_version_refuses_the_package() {
     refused_made(room_files(ANNEX, "9.9.9"), "at 9.9.9: the release is");
 }
 
+/// A host whose kept release of [`TAG`] is made here on disk: its tarball
+/// `data` signed by a fresh key as Obeya's of that tag, its `.sha256` and
+/// its declaration beside it: what the run refuses with `want`, keeping
+/// neither a bin nor a vouched set. The kept files answer the checks, so
+/// the run never asks the code host and the refusal is the legs' own.
+fn refused_kept(data: &[u8], want: &str) {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    std::fs::create_dir_all(w.kept()).unwrap();
+    let [tarball, sum_name, sig_name] = files(TAG, "x86_64");
+    let [requires_name, requires_sig] = requires_files(TAG);
+    std::fs::write(w.kept().join(&tarball), data).unwrap();
+    std::fs::write(w.kept().join(&sum_name), sum_line(&tarball, data)).unwrap();
+    let sig = key.sign(data, &format!("tehas-obeya {TAG} {tarball}"));
+    std::fs::write(w.kept().join(&sig_name), sig).unwrap();
+    let requires = obeya_fixture(&requires_name);
+    std::fs::write(w.kept().join(&requires_name), &requires).unwrap();
+    let sig = key.sign(&requires, &format!("tehas-obeya {TAG} {requires_name}"));
+    std::fs::write(w.kept().join(&requires_sig), sig).unwrap();
+    let f = fake();
+    f.answer(&["uname -m"], 0, "x86_64\n");
+    common::well_host(&f, &SUITE, ADDRESS);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(want), "{want}: {e}");
+            assert!(!w.kept().join("vouched.json").exists(), "{e}");
+            assert!(!w.kept().join("bin").exists(), "{e}");
+        }
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+}
+
+/// The caps of size are answered with a plain refusal: a plugin folder with
+/// more than a thousand entries, or more than sixty four MiB under `plugin/`,
+/// ends the run named by what it broke, and nothing of it is kept.
+#[test]
+fn the_caps_of_size_are_answered_with_a_plain_refusal() {
+    let mut files = vec![(
+        "tehas-plugin.json".to_owned(),
+        named_manifest("room", ANNEX, VERSION),
+    )];
+    for i in 0..1023 {
+        files.push((format!("dist/f{i}"), b"x".to_vec()));
+    }
+    let index = room_index(&files);
+    files.push(("tehas-package.sha256".to_owned(), index));
+    let data = plugins_tarball(&[("room", files)]);
+    refused_kept(&data, "holds more than 1024 entries under plugin/");
+    let mut fat = vec![
+        (
+            "tehas-plugin.json".to_owned(),
+            named_manifest("room", ANNEX, VERSION),
+        ),
+        ("dist/fat".to_owned(), vec![0u8; 64 * 1024 * 1024 + 1]),
+    ];
+    let index = room_index(&fat);
+    fat.push(("tehas-package.sha256".to_owned(), index));
+    let data = plugins_tarball(&[("room", fat)]);
+    refused_kept(&data, "holds more than 67108864 bytes under plugin/");
+}
+
 /// A declaration that fits this industry's served table, made here for a
 /// release signed with a test key: what the settings' check and the
 /// fixtures hold for [`TAG`], said again for any tag.
