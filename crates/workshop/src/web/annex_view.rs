@@ -226,8 +226,10 @@ pub(crate) fn annex_of(first: &str) -> Option<String> {
 
 /// The policy of every file the site serves: its own origin alone, no
 /// connection at all (a view reaches nothing but its host, over its port),
-/// and framed only by `ancestors`, the landing and factory sites, or by
-/// none. A plugin whose vouched manifest declares view modules
+/// framed only by `ancestors`, the landing and factory sites, or by none,
+/// and no form to post to and no base to resolve against, which neither
+/// falls back to `default-src` (a view opened on its own sends no form;
+/// #2865). A plugin whose vouched manifest declares view modules
 /// (`modules`) may also compile WebAssembly, and no other (#2582).
 pub(crate) fn policy(ancestors: &[String], modules: bool) -> String {
     let framed = if ancestors.is_empty() {
@@ -236,7 +238,10 @@ pub(crate) fn policy(ancestors: &[String], modules: bool) -> String {
         ancestors.join(" ")
     };
     let wasm = if modules { " 'wasm-unsafe-eval'" } else { "" };
-    format!("default-src 'self'{wasm}; connect-src 'none'; frame-ancestors {framed}")
+    format!(
+        "default-src 'self'{wasm}; connect-src 'none'; frame-ancestors {framed}; \
+         form-action 'none'; base-uri 'none'"
+    )
 }
 
 /// The path on the view site under which plugin `plugin`'s files are
@@ -950,11 +955,13 @@ mod tests {
         assert_eq!(annex_of(&format!("x{name}")), None);
         assert_eq!(
             policy(&[], false),
-            "default-src 'self'; connect-src 'none'; frame-ancestors 'none'"
+            "default-src 'self'; connect-src 'none'; frame-ancestors 'none'; \
+             form-action 'none'; base-uri 'none'"
         );
         assert_eq!(
             policy(&[], true),
-            "default-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-ancestors 'none'"
+            "default-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; \
+             frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
         );
     }
 
