@@ -2386,9 +2386,9 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     assert_eq!(
         read_as_stranger(&fake),
-        release_files("v2.0.0").len() as u64 + 3,
-        "every file once, and its release and repository each once, read as a \
-         stranger with no credential"
+        release_files("v2.0.0").len() as u64 + 2,
+        "every file once, and the release twice: once for the names it carries, once \
+         inside the download that takes them, all read as a stranger with no credential"
     );
     assert_eq!(
         fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
@@ -2405,7 +2405,11 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
         "the installer runs it"
     );
-    let check = calls.iter().rev().nth(1).unwrap();
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps, and its line
+    // the last two of what the run said.
+    let check = calls.iter().rev().nth(2).unwrap();
     assert!(check.ends_with("as tehas: ./install.sh --check"), "{check}");
     assert_eq!(said[said.len() - 2], "install.sh --check");
 }
@@ -2604,11 +2608,14 @@ fn the_create_runs_the_installer_whatever_the_current_link_claims() {
         calls.iter().any(|c| c.contains("/bin/tehas setup ")),
         "and setup, which changes nothing that is right"
     );
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps.
     assert!(
         calls
             .iter()
             .rev()
-            .nth(1)
+            .nth(2)
             .unwrap()
             .ends_with("./install.sh --check")
     );
@@ -3484,7 +3491,7 @@ fn a_factory_without_a_good_key_touches_nothing() {
     d.layer("acme-web.env", "TEHAS_MODEL_KEY_MAIN=m\n");
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
+    assert!(e.contains("INDUSTRY_ADAPTER_APP_KEY"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 
     d.with_key(&b64("not a key"));
@@ -3496,13 +3503,14 @@ fn a_factory_without_a_good_key_touches_nothing() {
 /// A create that dies after the key was staged leaves no key behind on
 /// this host: neither the staging file nor a half written one, and a
 /// second create goes through. The scratch the key is staged in is the
-/// run's own and dies with it, Ok or Err.
+/// run's own and dies with it, Ok or Err: the create dies here at the
+/// installer's own check, its last step, with the key long staged.
 #[test]
 fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.exits("tehas setup", 1, "");
-    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at setup");
+    fake.exits("./install.sh --check", 1, "");
+    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
     let scratch = std::env::temp_dir();
     for entry in std::fs::read_dir(&scratch).expect("the temp dir reads") {
         let path = entry.expect("one entry").path();
@@ -3813,7 +3821,14 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
         .unwrap();
     let check = at("./install.sh --check");
     assert!(tokens < check && check < at(ENABLE) && at(ENABLE) < at(RESTART));
-    assert_eq!(at(RESTART), calls.len() - 1);
+    // The one record question of the create (tehas-app/tehas-factory#5226)
+    // goes after the switch: the restart holds the last place among the
+    // run's own steps, and the question the last place of all.
+    assert_eq!(at(RESTART), calls.len() - 2);
+    assert!(
+        calls[calls.len() - 1].contains("tehas api --json"),
+        "{calls:#?}"
+    );
 }
 
 #[test]

@@ -1792,16 +1792,70 @@ pub struct Setup {
     pub app_id: Option<u64>,
 }
 
-/// The App an actor acts as on GitHub: its ID and the key's text as the
-/// tokens hold it, read by [`FactoryApp::of`] through the settings' own
-/// readers. The client decoded and checked the key before its crate
-/// went; nothing here decodes: a key of the wrong shape fails where it
-/// is used, at `tehas setup` on the direct path and at the mint on the
-/// road, and the text travels only into the staged file of mode 0600.
+/// The App an actor acts as on GitHub: its ID and the key's decoded PEM,
+/// read by [`FactoryApp::of`] through the settings' own readers and
+/// checked by [`pem_of_base64`], as the built-in client's reader checked
+/// it: a key of the wrong shape stops the run before anything is
+/// touched, with the reader's own words. The text travels only into the
+/// staged file of mode 0600. The type carries no `Debug` at all, so no
+/// formatter can print the pem.
 #[derive(Clone)]
 pub struct App {
     pub id: u64,
     pub pem: String,
+}
+
+/// What a refused key is called. Not the secret's name: the settings
+/// own that, and an app's key is under one of two names (industry's
+/// app or a factory's own).
+const KEY_WHAT: &str = "the app's private key";
+
+/// The PEM file whose base64 the tokens hold, checked to be an RSA key:
+/// the reader the built-in client carried, in its own words. The answer
+/// is the decoded text, for the staged file of mode 0600 alone: it
+/// never stands in an argument, a log or an error.
+fn pem_of_base64(b64: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    let pem = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(|| {
+            format!("{KEY_WHAT}: not the base64 of the app's .pem file (base64 -w0 key.pem)")
+        })?;
+    key_pair(&pem).map_err(|e| format!("{KEY_WHAT}: {e}"))?;
+    Ok(pem)
+}
+
+/// The RSA key of a PEM file, as GitHub hands it out (`BEGIN RSA PRIVATE
+/// KEY`, PKCS#1) or converted to PKCS#8 (`BEGIN PRIVATE KEY`).
+fn key_pair(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
+    use base64::Engine as _;
+    let block = |label: &str| {
+        let begin = format!("-----BEGIN {label}-----");
+        let end = format!("-----END {label}-----");
+        let start = pem.find(&begin)? + begin.len();
+        let len = pem[start..].find(&end)?;
+        Some(
+            pem[start..start + len]
+                .split_whitespace()
+                .collect::<String>(),
+        )
+    };
+    let bad = || "the app's key is not an RSA private key in PEM".to_owned();
+    if let Some(b64) = block("RSA PRIVATE KEY") {
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| bad())?;
+        ring::signature::RsaKeyPair::from_der(&der).map_err(|_| bad())
+    } else if let Some(b64) = block("PRIVATE KEY") {
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| bad())?;
+        ring::signature::RsaKeyPair::from_pkcs8(&der).map_err(|_| bad())
+    } else {
+        Err(bad())
+    }
 }
 
 /// The app a factory acts as and industry's app. The millwright's login,
@@ -1818,8 +1872,10 @@ impl FactoryApp {
     /// For `f`, from the settings and its tokens: the id it acts as is
     /// [`settings::view::acting_app_id`]'s line, and the keys come from
     /// the host's tokens as the settings read them, [`settings::app_key`]
-    /// and [`settings::factory_app_key`]; nothing here decodes what they
-    /// read. No App fact is asked of GitHub here: [`crate::github::road_gate`]
+    /// and [`settings::factory_app_key`], decoded and checked as
+    /// [`pem_of_base64`] checks them: a key of the wrong shape stops the
+    /// run here, before anything is touched, as it did in 2.1. No App
+    /// fact is asked of GitHub here: [`crate::github::road_gate`]
     /// asks them, and on the direct path the factory's own setup asks
     /// them itself. The key travels to the factory by the same push it
     /// took in 2.1, staged as a file of mode 0600, and never stands in an
@@ -1861,7 +1917,7 @@ impl FactoryApp {
             // when it is not there, naming the command that sets it.
             let industry = App {
                 id,
-                pem: settings::app_key(tokens)?,
+                pem: pem_of_base64(&settings::app_key(tokens)?)?,
             };
             return Ok(FactoryApp {
                 app: industry.clone(),
@@ -1871,11 +1927,11 @@ impl FactoryApp {
         }
         let industry = App {
             id,
-            pem: settings::app_key(tokens)?,
+            pem: pem_of_base64(&settings::app_key(tokens)?)?,
         };
         let app = App {
             id: settings::view::acting_app_id(s, f)?,
-            pem: settings::factory_app_key(tokens, &f.name)?,
+            pem: pem_of_base64(&settings::factory_app_key(tokens, &f.name)?)?,
         };
         // Whose key a factory's secrets hold was settled by asking GitHub
         // to answer as it and comparing the login: the ask is cut, and no

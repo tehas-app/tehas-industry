@@ -349,7 +349,7 @@ pub(crate) fn child_account_from(
 /// starts no child. The child refuses uid 0, so a caller that is root
 /// hands it an account of its own, per [`child_account_from`].
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
-    child_site(l, repo, |dir, pin| stranger_lender(dir, pin))
+    child_site(l, repo, stranger_lender)
 }
 
 /// [`stranger_site`] over the child host of the lent read: the one App
