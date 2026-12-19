@@ -452,7 +452,7 @@ struct Ready {
 
 /// The settings pull's gh directory under the state, as
 /// `industry-workshop-pull.service` names it.
-const PULL_GH: &str = "pull-gh";
+const PULL_GH: &str = "pull-adapter";
 
 /// The `owner/name` the settings clone at `repo` was cloned from.
 fn settings_repo(repo: &Path) -> Result<String, String> {

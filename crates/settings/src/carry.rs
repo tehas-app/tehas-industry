@@ -6,6 +6,7 @@
 #[rustfmt::skip]
 pub const CARRY: &[(&str, &str, &str)] = &[
     ("setting", "[github]", "[adapter]"),
+    ("state", "pull-gh", "pull-adapter"),
 ];
 
 /// The new name an old one of this kind became, if it is carried.
