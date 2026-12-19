@@ -5690,8 +5690,10 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// travels, no row is opened, no gateway is asked and the App's key is
 /// never read. Where the stranger is refused because the repository is
 /// private, the run ends with the one line its kind names; and a fetch
-/// that does not finish leaves no staging folder where the next create
-/// will look.
+/// that ends by naming its own failure takes the staging folder with it.
+/// A fetch killed outright names no failure and leaves its folder where
+/// it stood: the next create writes the same paths whole, and what it
+/// renames in replaces what the half fetch left behind.
 pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
@@ -5707,9 +5709,10 @@ pub(crate) fn fetch_release<R: Runner>(
     let site = runner.release_site(repo)?;
     let read = read_release(&site, repo, tag, dir, say);
     if read.is_err() {
-        // A fetch that did not finish leaves nothing half standing: the
-        // staging folder goes whole, so a second create beside a dead
-        // first one meets no half where it looks.
+        // The fetch named its own failure, so the staging folder goes
+        // whole: a second create beside a dead first one meets no half
+        // where it looks. A fetch killed outright never reaches this
+        // arm and leaves its folder standing.
         let _ = std::fs::remove_dir_all(dir);
     }
     read
@@ -6435,10 +6438,11 @@ mod tests {
         );
     }
 
-    /// The whole fetch carries its own bound: a site that stops answering
-    /// within it is refused by the fetch itself, and the staging folder
-    /// goes with the refusal. A site that answers within the bound is not
-    /// refused by it.
+    /// The bound is the three passes' own, each pass carrying a bound of
+    /// its own rather than the whole fetch one shared bound: a site that
+    /// stops answering within it is refused at the pass it stands in, and
+    /// the staging folder goes with the refusal. A site that answers each
+    /// pass within that pass's bound is not refused by it.
     #[test]
     fn the_fetch_carries_its_own_time_bound() {
         let world = World::new().named(FETCH_REPO);

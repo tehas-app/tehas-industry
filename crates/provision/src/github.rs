@@ -188,6 +188,10 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
 /// folder, where the release's other members stand beside it.
 const PROGRAM: &str = "tehas-adapter";
 
+/// The account a root caller falls back to when this host does not
+/// stand the industry account: the child only needs to not be root.
+const NOBODY: &str = "nobody";
+
 /// The most bytes a release file or a tarball may be. It is held in
 /// memory whole before it is written, so this is also what it may cost.
 const DOWNLOAD_MAX: u64 = 1 << 30;
@@ -242,6 +246,55 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
     Ok(tehas_adapter_api::direct::direct(hosts, None))
 }
 
+/// The uid and gid of the account `name`, asked of the host's own `id`
+/// as the incus lines ask their uid question. No answer is no account:
+/// the name is never taken on faith.
+fn account(name: &str) -> Option<(u32, u32)> {
+    let answer = std::process::Command::new("id")
+        .arg(name)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())?;
+    let number_after = |marker: &str| {
+        answer
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix(marker))
+            .and_then(|digits| digits.split('(').next())
+            .and_then(|digits| digits.parse().ok())
+    };
+    Some((number_after("uid=")?, number_after("gid=")?))
+}
+
+/// The account to start the adapter child as, chosen before it stands.
+/// The child refuses uid 0, so a caller that is root hands it an
+/// account of its own: the industry account where this host stands it,
+/// else `nobody`, and a root caller with neither gets one clear line
+/// before anything is made. A caller that is not root hands None and
+/// asks nothing of either account: the child runs as the caller. `me`
+/// is this process's effective uid, None where the machine does not
+/// say it, and the root rule then answers: the stricter way.
+pub(crate) fn child_account_from(
+    me: Option<u32>,
+    industry: impl FnOnce() -> Option<(u32, u32)>,
+    nobody: impl FnOnce() -> Option<(u32, u32)>,
+) -> Result<Option<(u32, u32)>, String> {
+    if me.is_some_and(|who| who != 0) {
+        return Ok(None);
+    }
+    if let Some(who) = industry() {
+        return Ok(Some(who));
+    }
+    if let Some(who) = nobody() {
+        return Ok(Some(who));
+    }
+    Err(format!(
+        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account to start the adapter child as: provision the `{}` account, or run the command as it",
+        crate::layout::USER,
+        crate::layout::USER
+    ))
+}
+
 /// The site the release of `repo` is read through, as production makes
 /// it: the child host of the adapter release the pin names, started for
 /// that one repository, its peer handed over once. Fail-closed (AGENTS.md
@@ -251,7 +304,8 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
 /// key to lend, so every read it answers is a stranger's, and it is
 /// opened with the lender that names the origins of the pinned table,
 /// which is read before the child stands: a table that does not read
-/// starts no child.
+/// starts no child. The child refuses uid 0, so a caller that is root
+/// hands it an account of its own, per [`child_account_from`].
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
     let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
@@ -261,7 +315,18 @@ pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     let lender = stranger_lender(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
-    let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, None)
+    // The account is chosen before the child stands, not after it dies:
+    // a root caller with no account to hand ends here, by one clear
+    // line, with nothing made.
+    let as_user = child_account_from(
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(crate::layout::effective_uid),
+        || account(crate::layout::USER),
+        || account(NOBODY),
+    )?;
+    let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, as_user)
         .map_err(|d| format!("{what}: {}", d.why))?;
     let site = child
         .site(Ok(None), Some(lender), None)
@@ -845,4 +910,85 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
         "{what}: the read of the repository's labels holds no {}",
         missing.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::child_account_from;
+
+    /// A root caller hands the child the industry account, and asks
+    /// nothing of nobody while that account stands.
+    #[test]
+    fn a_root_caller_hands_the_child_the_industry_account() {
+        let asked = std::cell::Cell::new(false);
+        let got = child_account_from(
+            Some(0),
+            || Some((999, 998)),
+            || {
+                asked.set(true);
+                Some((65534, 65534))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            Some((999, 998)),
+            "the child of a root caller runs as industry"
+        );
+        assert!(
+            !asked.get(),
+            "a standing industry account asks nothing of nobody"
+        );
+    }
+
+    /// A root caller whose host does not stand the industry account
+    /// hands the child nobody.
+    #[test]
+    fn a_root_caller_without_the_industry_account_hands_the_child_nobody() {
+        let got = child_account_from(Some(0), || None, || Some((65534, 65534))).unwrap();
+        assert_eq!(
+            got,
+            Some((65534, 65534)),
+            "where industry does not stand the child runs as nobody"
+        );
+    }
+
+    /// A root caller with neither account is answered by one clear line
+    /// naming both accounts and the fix.
+    #[test]
+    fn a_root_caller_with_neither_account_is_answered_by_one_clear_line() {
+        let e = child_account_from(Some(0), || None, || None).unwrap_err();
+        assert!(
+            e.contains("root") && e.contains("industry") && e.contains("nobody"),
+            "{e}"
+        );
+    }
+
+    /// A caller that is not root hands None and asks nothing of either
+    /// account: the child runs as the caller, as it always did.
+    #[test]
+    fn a_caller_that_is_not_root_hands_none_and_asks_nothing() {
+        let asked = std::cell::Cell::new(0);
+        let got = child_account_from(
+            Some(1000),
+            || {
+                asked.set(asked.get() + 1);
+                Some((999, 998))
+            },
+            || {
+                asked.set(asked.get() + 1);
+                Some((65534, 65534))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            got, None,
+            "the child of a non-root caller runs as the caller"
+        );
+        assert_eq!(
+            asked.get(),
+            0,
+            "a non-root caller asks nothing of the accounts"
+        );
+    }
 }
