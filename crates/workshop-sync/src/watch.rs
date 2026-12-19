@@ -616,10 +616,12 @@ pub async fn keep_token(
 /// names, through [`github::pull_port`]. A held token is renewed by its
 /// TRUE end, from the mint's answer, while a good part of its life is
 /// left; the renewed answer reaches the pull's `gh` on this pass or the
-/// next. A check that holds no token takes the written pair away and says
-/// why the pull stands, one line through the queue's `Notice` said once
-/// while it stands ([`github::Stood`]); `scrub` is told each token before
-/// the files go, and no token stands in any line.
+/// next. A failure that passes while the held token's true end has not
+/// come keeps the pair and asks again on the next check; every answer,
+/// and every failure past the true end, takes the written pair away. Each
+/// says why the pull stands, one line through the queue's `Notice` said
+/// once while it stands ([`github::Stood`]); `scrub` is told each token
+/// before the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
     dir: PathBuf,
@@ -664,6 +666,7 @@ pub async fn keep_pull_token(
                 held = Some((token, until, now));
                 stood.pass(None)
             }
+            github::PullPass::Passes(why) => stood.pass(Some(&why)),
             github::PullPass::Stands(why) => {
                 held = None;
                 stood.pass(Some(&why))

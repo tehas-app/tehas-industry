@@ -1272,6 +1272,7 @@ fn a_refused_mint_says_one_line_and_writes_no_file() {
         match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000) {
             github::PullPass::Stands(why) => lines.extend(stood.pass(Some(&why))),
             github::PullPass::Holds(..) => panic!("a refused mint writes no file"),
+            github::PullPass::Passes(..) => panic!("nothing is held, nothing is kept"),
         }
     }
     assert_eq!(
@@ -1385,6 +1386,172 @@ fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
         assert!(why.contains("not one word"), "{why}");
         assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
     }
+}
+
+/// The seed of the passing laws: the pair on disk by the keeper's own
+/// hand, the token its checks hold, its true end and the ask that gave it.
+fn pull_seeded(
+    token: &'static str,
+    answers: Vec<Result<Minted, Outcome>>,
+) -> (
+    testing::TestDir,
+    std::path::PathBuf,
+    workshop_sync::SiteOf,
+    github::PortOf,
+) {
+    let mut answers = answers;
+    answers.insert(0, answered(token, Scope::Files, SETTINGS, 10_000));
+    let (sites, open, _) = pull_rig(answers);
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    assert!(matches!(
+        github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 6_400),
+        github::PullPass::Holds(..)
+    ));
+    (d, gh, sites, open)
+}
+
+/// A failure that passes does not touch a good token: while its true end
+/// has not come the pair stands on disk, every check asks the port again,
+/// and the standing words are said once.
+#[test]
+fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() {
+    let (_d, gh, sites, open) = pull_seeded(
+        "ghs_law_pass_good",
+        vec![Err(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        })],
+    );
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let held = ("ghs_law_pass_good", At::new(10_000), 6_400);
+    let mut stood = github::Stood::default();
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        match github::pull_pass(
+            &sites,
+            &open,
+            &gh,
+            &Known::default(),
+            &want,
+            Some(held),
+            9_500,
+        ) {
+            github::PullPass::Passes(why) => lines.extend(stood.pass(Some(&why))),
+            _ => panic!("a passing failure keeps the pair"),
+        }
+    }
+    assert_eq!(
+        lines.len(),
+        1,
+        "the passing failure is said once: {lines:?}"
+    );
+    assert!(lines[0].contains("the mint"), "{lines:?}");
+    assert!(
+        std::fs::read_to_string(gh.join("hosts.yml"))
+            .unwrap()
+            .contains("ghs_law_pass_good"),
+        "the good token stands on disk"
+    );
+}
+
+/// The same failure at the true end goes: past it no keeping arm holds,
+/// the pair leaves and the pull says why it stands.
+#[test]
+fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
+    let (_d, gh, sites, open) = pull_seeded(
+        "ghs_law_pass_end",
+        vec![Err(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        })],
+    );
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let held = ("ghs_law_pass_end", At::new(10_000), 6_400);
+    match github::pull_pass(
+        &sites,
+        &open,
+        &gh,
+        &Known::default(),
+        &want,
+        Some(held),
+        10_000,
+    ) {
+        github::PullPass::Stands(why) => assert!(why.contains("the mint"), "{why}"),
+        _ => panic!("the pair goes when the true end is reached"),
+    }
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
+/// A word that is an answer goes at once even with life left: Forbidden
+/// takes the pair away, no keeping arm covers it.
+#[test]
+fn a_forbidden_answer_with_life_left_takes_the_pair_away() {
+    let (_d, gh, sites, open) = pull_seeded("ghs_law_pass_forbid", vec![Err(Outcome::Forbidden)]);
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let held = ("ghs_law_pass_forbid", At::new(10_000), 6_400);
+    match github::pull_pass(
+        &sites,
+        &open,
+        &gh,
+        &Known::default(),
+        &want,
+        Some(held),
+        9_500,
+    ) {
+        github::PullPass::Stands(why) => assert!(why.contains("Forbidden"), "{why}"),
+        _ => panic!("Forbidden is an answer, not a passing failure"),
+    }
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
+/// After a passing failure the next check mints again and writes the new
+/// token into the pair.
+#[test]
+fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
+    let (_d, gh, sites, open) = pull_seeded(
+        "ghs_law_pass_second",
+        vec![
+            Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            }),
+            answered("ghs_law_pass_third", Scope::Files, SETTINGS, 20_000),
+        ],
+    );
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let held = ("ghs_law_pass_second", At::new(10_000), 6_400);
+    match github::pull_pass(
+        &sites,
+        &open,
+        &gh,
+        &Known::default(),
+        &want,
+        Some(held),
+        9_500,
+    ) {
+        github::PullPass::Passes(_) => {}
+        _ => panic!("the failure passes and keeps"),
+    }
+    match github::pull_pass(
+        &sites,
+        &open,
+        &gh,
+        &Known::default(),
+        &want,
+        Some(held),
+        9_501,
+    ) {
+        github::PullPass::Holds(t, _) => assert_eq!(t.as_str(), "ghs_law_pass_third"),
+        _ => panic!("the next check mints and writes the new one"),
+    }
+    assert!(
+        std::fs::read_to_string(gh.join("hosts.yml"))
+            .unwrap()
+            .contains("ghs_law_pass_third"),
+        "the new token is written"
+    );
 }
 
 // --- GitHub's rate limit ---

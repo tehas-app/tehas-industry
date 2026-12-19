@@ -1658,6 +1658,10 @@ pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
 pub enum PullPass {
     /// The pair stands on `token`, whose true end the mint's answer gave.
     Holds(String, At),
+    /// A failure that passes, while the held token's true end has not
+    /// come: the pair and the held token stay, the line is said once, and
+    /// the next check asks again.
+    Passes(String),
     /// The pull stands without a token, in these words. The written pair
     /// went with this pass, so no old token lies about.
     Stands(String),
@@ -1696,9 +1700,14 @@ impl Stood {
 /// credential port must answer a files token over that repository alone.
 /// A held token with at least half of its answered life left is kept and
 /// asks nothing; when it renews, the new answer's end decides the next
-/// time, never a time made up here. A pass that holds no token takes the
-/// pair away and says why the pull stands, and the token goes to `scrub`
-/// before the files.
+/// time, never a time made up here. While the held token's TRUE end has
+/// not come, a failure that passes (an open that fails, [`Outcome::
+/// Unavailable`], [`Outcome::Spent`], [`Outcome::Unread`]) keeps the pair
+/// and the token and asks again next check; every other failure is an
+/// answer and takes the pair away at once, as does every failure once the
+/// true end is reached: what is not named passing goes. A pass that holds
+/// no token takes the pair away and says why the pull stands, and the
+/// token goes to `scrub` before the files.
 pub fn pull_pass(
     sites: &SiteOf,
     open: &PortOf,
@@ -1715,6 +1724,13 @@ pub fn pull_pass(
         let _ = clear_gh_config(dir);
         PullPass::Stands(format!("{repo}: the settings pull stands: {why}"))
     };
+    let passed = |why: String| {
+        if held.is_some_and(|(_, until, _)| now < until.secs()) {
+            PullPass::Passes(format!("{repo}: the pull stands on its held token: {why}"))
+        } else {
+            stood(why)
+        }
+    };
     if let Err(e) = sites(repo) {
         return stood(format!("the settings repository is gone: {e}"));
     }
@@ -1726,11 +1742,20 @@ pub fn pull_pass(
     }
     let mut port = match open(repo) {
         Ok(port) => port,
-        Err(e) => return stood(format!("the credential port: {e}")),
+        Err(e) => return passed(format!("the credential port: {e}")),
     };
     let minted = match port.mint(Scope::Files) {
         Ok(minted) => minted,
-        Err(o) => return stood(format!("the mint: {o:?}")),
+        Err(o) => {
+            let why = format!("the mint: {o:?}");
+            if matches!(
+                o,
+                Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::Unread(..)
+            ) {
+                return passed(why);
+            }
+            return stood(why);
+        }
     };
     if minted.scope != Scope::Files {
         return stood(format!(
