@@ -1246,16 +1246,27 @@ async fn sign_in_needs_the_client_id_and_no_secret() {
     assert!(!err.contains("CLIENT_SECRET"), "{err}");
 }
 
+/// The project id the row's site answers of `REPO`, as its own facts give
+/// it. The mint answer carries the same one, and `the_rig_mints...` pins it
+/// to what the row's site says, so the rig answers the truth about the
+/// project it stands for.
+const PROJECT_ID: &str = "project-1";
+
 /// The row's adapter host answering the credential port: it records the
 /// code and the back it was asked with, answers the good code with the
-/// person these laws sign in as and their token with its end, and refuses
-/// any other code, as the host refuses one it never took. No web exchange
-/// stands anywhere on this road (I-P15b).
+/// person these laws sign in as and their token with its end, mints the
+/// App's token over the home under the scope it was asked for, and refuses
+/// any other code and a mint for no scope, as the host refuses a code it
+/// never took and a mint for nothing. No web exchange stands anywhere on
+/// this road (I-P15b).
 #[derive(Default)]
 struct CredHost {
     /// Each `signed_in` ask: the code and the back, in the clear words of
     /// the question only. The answer's token is never a question.
     asked: std::sync::Mutex<Vec<(String, String)>>,
+    /// Each `mint` ask: the scope word of the question alone, empty when
+    /// the args carried no scope. The answered token is never a question.
+    mints: std::sync::Mutex<Vec<String>>,
 }
 
 impl tehas_adapter_api::credential::CredentialHost for CredHost {
@@ -1268,8 +1279,38 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
         _at: Option<tehas_ports::At>,
         _desk: &tehas_adapter_api::lend::Desk,
     ) -> Result<tehas_adapter_api::frame::Item, tehas_ports::Outcome> {
-        use tehas_adapter_api::credential::{Method, end_signed_in};
+        use tehas_adapter_api::credential::{Method, end_mint, end_signed_in};
         match method {
+            Method::Mint => {
+                // The ask goes down first, its scope word alone, as the
+                // sign-in arm records its asks: the answered token is
+                // never a question.
+                self.mints.lock().unwrap().push(
+                    args.scope
+                        .and_then(tehas_adapter_api::words::scope_word)
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                let Some(scope) = args.scope else {
+                    // A mint for nothing: refused, as the real host
+                    // refuses a mint whose args name no scope.
+                    return Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid));
+                };
+                // The honest stand-in of a host that holds the App and its
+                // upstream: the App token these laws wait for, under the
+                // scope it was asked for, over the home repository, with
+                // the id the row's own facts give it.
+                end_mint(&tehas_ports::Minted::new(
+                    tehas_ports::Token::new(
+                        tehas_ports::Secret::new(TOKEN),
+                        tehas_ports::At::new(4_000_000_000),
+                    ),
+                    scope,
+                    tehas_ports::ProjectName::new(REPO),
+                    tehas_ports::ProjectId::new(PROJECT_ID),
+                ))
+                .ok_or(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed))
+            }
             Method::SignedIn => {
                 let code = args.code.as_ref().map_or("", |c| c.expose()).to_owned();
                 self.asked
@@ -1300,6 +1341,70 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
             )),
         }
     }
+}
+
+/// The rig's mint arm, asked directly: it answers the App token these
+/// laws wait for, under the scope it was asked for, over the home the row
+/// stands for, with the id the row's own site gives it, and records the
+/// ask as the sign-in arm records its asks. A mint whose args name no
+/// scope is refused, as the host refuses a mint for nothing.
+#[test]
+fn the_rig_mints_the_app_token_and_refuses_a_mint_for_nothing() {
+    use tehas_adapter_api::credential::{Args, CredentialHost, Method, of_mint};
+    let cred = CredHost::default();
+    let ask = |scope: Option<tehas_ports::Scope>| Args {
+        scope,
+        name: None,
+        code: None,
+        back: None,
+    };
+    let desk = tehas_adapter_api::lend::Desk::new(tehas_adapter_api::lend::RENEW);
+    let console = tehas_adapter_api::sockets::Socket::Console;
+    let answered = cred
+        .credential(
+            console,
+            Method::Mint,
+            &ask(Some(tehas_ports::Scope::Agent)),
+            None,
+            None,
+            &desk,
+        )
+        .expect("the rig answers a mint over the home");
+    let minted = of_mint(&answered).expect("the end reads back as the port's reader reads it");
+    assert_eq!(
+        minted.token.secret.expose(),
+        TOKEN,
+        "the App token the laws wait for"
+    );
+    assert_eq!(
+        minted.scope,
+        tehas_ports::Scope::Agent,
+        "the scope it was asked under"
+    );
+    assert_eq!(minted.project.as_str(), REPO, "the home the row stands for");
+    // The rig tells the truth about the row it stands for: the id is the
+    // one the row's own site answers of the same project.
+    assert_eq!(minted.id, World::new().named(REPO).project_id());
+    assert_eq!(
+        *cred.mints.lock().unwrap(),
+        vec!["agent".to_string()],
+        "the ask, its scope word alone"
+    );
+    // A mint for nothing: refused, as the real host refuses it, and the
+    // ask still stands recorded.
+    let refused = cred
+        .credential(console, Method::Mint, &ask(None), None, None, &desk)
+        .expect_err("a mint for no scope is refused");
+    assert_eq!(
+        refused,
+        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid),
+        "the rig refuses a mint that names no scope"
+    );
+    assert_eq!(
+        *cred.mints.lock().unwrap(),
+        vec!["agent".to_string(), String::new()],
+        "a refused ask is recorded too, as a refused code is"
+    );
 }
 
 #[tokio::test]
