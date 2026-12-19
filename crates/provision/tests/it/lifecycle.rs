@@ -88,12 +88,13 @@ struct Fake {
     cred_calls: Arc<Mutex<Vec<String>>>,
 }
 
-/// `tehas-app/tehas-factory` on tehas's fake site.
+/// `tehas-app/tehas-factory` on tehas's fake site, public as the release
+/// repository is by ruling, so a stranger is shown its releases.
 struct Code(World);
 
 impl Default for Code {
     fn default() -> Code {
-        Code(World::new().named("tehas-app/tehas-factory").private())
+        Code(World::new().named("tehas-app/tehas-factory"))
     }
 }
 
@@ -263,6 +264,14 @@ impl Runner for Fake {
             .unwrap()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
+    }
+
+    /// The seam the release read opens in production by starting the
+    /// pinned adapter child: a law stands in for the child here, handing
+    /// the fake world's site instead. Nothing of the fetch can tell the
+    /// two apart.
+    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+        Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -7806,9 +7815,10 @@ async fn a_site_that_is_down_stops_the_upgrade_with_the_failure_not_the_settings
 }
 
 /// The two calls are asked before the bump, in their order: the App's
-/// facts first, the mint of the proof last. A gate that passes is met
-/// by the cut release reader after it, which says the reader, not the
-/// road.
+/// facts first, the mint of the proof last. A gate that passes hands the
+/// run to the served release read: the fetch follows the gate and holds
+/// before the bump, and the upgrade goes on past it. (The run of these
+/// laws ends at the App key reader, cut with another unit.)
 #[tokio::test]
 async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
     let mut d = Dirs::release("v2.31.0");
@@ -7817,21 +7827,20 @@ async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
     *f.words.lock().unwrap() = Some(login_open());
     publish(&f, "v2.31.0");
     runs_on(&f, &upstream_block());
-    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "the whole gate passes into the cut reader: {e}");
-    assert!(
-        e.contains("the reader that fetches a release is not served yet"),
-        "the release reader is next, cured with its unit: {e}"
-    );
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let download = said
+        .iter()
+        .position(|l| l == "download tehas v2.31.0 from tehas-app/tehas-factory")
+        .expect("the served reader fetched the release the install works from");
+    let bump = said
+        .iter()
+        .position(|l| l.ends_with("now says v2.31.0"))
+        .expect("the run reached its bump");
+    assert!(download < bump, "the fetch holds before the bump: {said:?}");
     assert_eq!(
         *f.cred_calls.lock().unwrap(),
         ["app", "mint"],
         "the two calls, in their order, once each"
     );
-    let calls = f.calls();
-    assert!(
-        !calls.iter().any(|c| c.contains("tehas@a drain")),
-        "never drained: {calls:#?}"
-    );
+    let _ = outcome(r);
 }

@@ -773,8 +773,7 @@ pub fn create_factory<R: Runner>(
 /// checked into a folder of the run's own. The pushes after the bump take
 /// the Apps and the bytes and download no more
 /// (tehas-app/tehas-industry#2664). The folder and the guard that removes
-/// it are the run's, and go with it whatever the upgrade did next. The
-/// release fetch is cut with the reader: the folder stands empty.
+/// it are the run's, and go with it whatever the upgrade did next.
 struct PreBump {
     /// The guard that removes the release folder; its path is inside it.
     _work: Option<create::Scratch>,
@@ -1030,8 +1029,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // did. The pushes take the Apps and the bytes from the
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
-    // nothing to read or fetch. The release fetch is cut with the
-    // reader: a run whose root step needs a release refuses below.
+    // nothing to read or fetch.
     let pre = if !target.no_drain
         && matches!(
             &settings.backend,
@@ -1067,18 +1065,29 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
         // words open the adapter upstream.
-        // The reader that fetched this step's release before the bump
-        // is cut, so a run whose root step is due refuses here.
         let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
             || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
         {
-            return Err(Stop::Failed(format!(
-                "the release {} is not on this host, and the reader that fetches a \
-                 release is not served yet",
-                tag.unwrap_or(&f.tag)
-            )));
+            let release_repo = match &settings.backend {
+                settings::Backend::Incus {
+                    source: settings::Source::Release { repo },
+                    ..
+                } => repo,
+                _ => unreachable!("the match above names the release source"),
+            };
+            let guard = create::Scratch::new(name)
+                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
+            let made = guard.0.join(create::RELEASE_FOLDER);
+            std::fs::create_dir(&made)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
+            // The release is read as a stranger through the child host
+            // the runner opens: no token travels, and the fetch reads, it
+            // does not mint.
+            create::fetch_release(runner, release_repo, tag.unwrap_or(&f.tag), &made, say)
+                .map_err(Stop::Failed)?;
+            (Some(guard), Some(made))
         } else {
             (None, None)
         };
