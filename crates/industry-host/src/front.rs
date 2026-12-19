@@ -237,7 +237,7 @@ fn fetch(
     let _ = std::fs::remove_dir_all(&part);
     let got = (|| {
         std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-        let tar = format!("tehas-{}-linux-x86_64.tar.gz", pin.tag);
+        let tar = layout::tehas_tarball(&pin.tag);
         let site = site()?;
         provision::github::download_release(
             &site,

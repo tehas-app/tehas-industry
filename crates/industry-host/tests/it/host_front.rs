@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use industry_host::{Pin, dir, install_from, parse, pinned, refused};
-use provision::layout::{Layout, TEHAS_FRONT_MEMBER};
+use provision::layout::{Layout, TEHAS_FRONT_MEMBER, tehas_tarball};
 use settings::RELEASE_REPO_DEFAULT as REPO;
 use sha2::{Digest, Sha256};
 use tehas_ports::Site;
@@ -42,8 +42,10 @@ fn tarball(tag: &str, body: &[u8]) -> Vec<u8> {
 
 /// The site that reads the release of `tag`: one world, its tarball
 /// holding the front member with exactly these bytes.
+/// The release tarball's name comes from its one owner, so the laws ask
+/// the front for that name and no second spelling stands.
 fn release_site(tag: &str, body: &[u8]) -> Arc<dyn Site> {
-    let tar = format!("tehas-{tag}-linux-x86_64.tar.gz");
+    let tar = tehas_tarball(tag);
     let bytes = tarball(tag, body);
     let world = World::new()
         .named(REPO)
@@ -336,5 +338,39 @@ fn the_check_says_a_front_that_is_not_the_pinned_one() {
         refused(&l, &p, "x86_64")
             .unwrap()
             .contains("does not read as")
+    );
+}
+
+/// The name of the release tarball the front reads is its one owner's,
+/// `provision::layout::tehas_tarball`: the release that carries its
+/// package under another name is refused, and the error names the file
+/// the owner names (tehas-app/tehas-industry#3106).
+#[test]
+fn the_front_reads_its_tarball_by_the_name_its_owner_names() {
+    let bytes = tarball("v1.2.0", BODY.as_bytes());
+    let d = testing::TestDir::new("industry-front-owner-name");
+    let l = Layout::under(d.path());
+    let p = pin("v1.2.0", BODY);
+    let world = World::new().named(REPO).release(
+        "v1.2.0",
+        &[("tehas-v1.2.0-linux-amd64.tar.gz", bytes.as_slice())],
+    );
+    let err = install_from(&l, &p, "x86_64", || Ok(Arc::new(FakeSite::new(&world)))).unwrap_err();
+    assert!(err.contains(&tehas_tarball("v1.2.0")), "{err}");
+    assert!(
+        std::fs::symlink_metadata(l.bin().join("tehas")).is_err(),
+        "a release read under another name puts nothing in place"
+    );
+    // The owner's own name is the one that reads.
+    let d = testing::TestDir::new("industry-front-owner-name-good");
+    let l = Layout::under(d.path());
+    let world = World::new().named(REPO).release(
+        "v1.2.0",
+        &[(tehas_tarball("v1.2.0").as_str(), bytes.as_slice())],
+    );
+    install_from(&l, &p, "x86_64", || Ok(Arc::new(FakeSite::new(&world)))).unwrap();
+    assert_eq!(
+        link(&l),
+        Path::new("../lib/industry/tehas-front-v1.2.0-linux-x86_64")
     );
 }
