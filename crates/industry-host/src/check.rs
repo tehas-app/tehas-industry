@@ -219,10 +219,10 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
 }
 
 /// The adapter hosts, as the check opens them: every row the rows file
-/// names answers on its socket, the credential host with them, and a
-/// factory of 2.2 or later that runs on the pair industry made has left
-/// its machine's copy of the App's key behind. No rows file says nothing:
-/// `init` has not stood the hosts up yet.
+/// names answers on its socket, and a factory of 2.2 or later that runs on
+/// the pair industry made has left its machine's copy of the App's key
+/// behind. The credential host is gone and is knocked no more, nor said.
+/// No rows file says nothing: `init` has not stood the hosts up yet.
 fn adapter_hosts<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -253,10 +253,6 @@ fn adapter_hosts<R: HostRunner>(
     for row in &rows.rows {
         knock(&row.id, &row.repository);
     }
-    knock(
-        settings::view::credential_row().as_str(),
-        "the credential host",
-    );
     let settings::Backend::Incus { user, .. } = &s.backend;
     for (name, f) in &s.factories {
         if !super::adapter::crosses_2_2(&f.tag)

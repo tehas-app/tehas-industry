@@ -32,8 +32,8 @@ pub const ADAPTER_FILES: &str = "industry-adapter-files";
 /// file must pass. These names stand here as the machine's own words, so
 /// every caller keeps asking them of this module.
 pub use provision::{
-    ADAPTER_PIN, FactoryPin, Listener, Pin, RowEntry, RowsDoc, ensure_cert, parse_pin, parse_rows,
-    render_rows, shift_pins, spki,
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, ensure_cert, parse_pin,
+    parse_rows, render_rows, shift_pins, spki,
 };
 
 /// Where the adapter's folders live under a layout's root.
@@ -467,7 +467,6 @@ pub fn sync<R: Runner>(
     let placed = place_program(l, &pin, src, say)?;
     out.changed |= placed;
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
-    let cred = credential_row();
     let (name, port, address) = listener_of(s);
     // The address a host is told to reach: the name, and the port when it
     // is not the https one.
@@ -483,8 +482,7 @@ pub fn sync<R: Runner>(
     // sockets' group is the caller's own: the industry user, so a new row
     // needs no new group and a running program reaches it without a
     // restart.
-    let mut ids: Vec<String> = host_rows.iter().map(|x| x.id.as_str().to_owned()).collect();
-    ids.push(cred.as_str().to_owned());
+    let ids: Vec<String> = host_rows.iter().map(|x| x.id.as_str().to_owned()).collect();
     for id in &ids {
         let user = format!("tehas-ad-{id}");
         if !r
@@ -511,34 +509,41 @@ pub fn sync<R: Runner>(
 
     // Certificates, the factories' pairs with them.
     let listener_dir = etc(l);
-    let names_listener = s
+    let operator_cert = s
         .gateway
         .as_ref()
-        .is_some_and(|g| g.adapter_cert.is_some() && g.adapter_cert_key.is_some());
+        .filter(|g| g.adapter_cert.is_some() && g.adapter_cert_key.is_some())
+        .and_then(|g| g.adapter_cert.clone());
     let mut listener_spki: Vec<String> = had
         .as_ref()
         .map(|h| h.listener.spki.clone())
         .unwrap_or_default();
-    if names_listener {
+    // True when this run made the industry's own listener certificate anew:
+    // the gateway holds the old bytes until it is made to serve the new.
+    let mut listener_made = false;
+    if let Some(cert) = operator_cert.as_ref() {
+        // The file is the operator's, never industry's to write. Its bytes
+        // are only asked: one line names what it lacks, and the sync goes
+        // on without it.
+        let asked = provision::cert_names(&cert.display().to_string(), &name);
+        if !r.ask("sh", &["-c".to_owned(), asked]).is_ok_and(|o| o.ok()) {
+            out.failures.push(format!(
+                "{}: its certificate names no subject alternative name for {name}",
+                cert.display()
+            ));
+        }
         listener_spki = s
             .gateway
             .as_ref()
             .map(|g| g.adapter_server_spki.iter().map(hex32).collect())
             .unwrap_or_default();
     } else {
-        let renewed = ensure_cert(
-            r,
-            &listener_dir,
-            "listener",
-            &name,
-            "0640",
-            Some(provision::layout::USER),
-            say,
-        )?;
+        let renewed = ensure_cert(r, &listener_dir, &CertSpec::listener(&name), say)?;
         if let Some(pin_now) = spki(r, &listener_dir.join("listener.pem"))? {
             listener_spki = shift_pins(&listener_spki, &pin_now);
         }
         out.changed |= renewed;
+        listener_made = renewed;
     }
     // Rows whose certificate or unit changed this run are restarted; the
     // others are left alone.
@@ -554,7 +559,7 @@ pub fn sync<R: Runner>(
         .unwrap_or_default();
     for row in &host_rows {
         let id = row.id.as_str();
-        let renewed = match ensure_cert(r, &cert_dir(l, id), "client", id, "0600", None, say) {
+        let renewed = match ensure_cert(r, &cert_dir(l, id), &CertSpec::client(id), say) {
             Ok(renewed) => renewed,
             Err(e) => {
                 out.failures.push(e);
@@ -596,7 +601,7 @@ pub fn sync<R: Runner>(
             continue;
         }
         let dir = upstream_dir(l, factory);
-        let renewed = match ensure_cert(r, &dir, "client", factory, "0600", None, say) {
+        let renewed = match ensure_cert(r, &dir, &CertSpec::client(factory), say) {
             Ok(renewed) => renewed,
             Err(e) => {
                 out.failures.push(e);
@@ -699,7 +704,10 @@ pub fn sync<R: Runner>(
         }
     }
 
-    // The rows file, whole.
+    // The rows file, whole. The rows' units dial by these same listener
+    // pins, new first with the old beside after a renewal; the rows' own
+    // client pins stand in the entries below alone.
+    let unit_pins = listener_spki.clone();
     let doc = RowsDoc {
         listener: Listener {
             name: name.clone(),
@@ -707,8 +715,6 @@ pub fn sync<R: Runner>(
             addresses: vec![address.clone()],
             spki: listener_spki,
         },
-        credential: cred.as_str().to_owned(),
-        client: cred.as_str().to_owned(),
         also: Vec::new(),
         rows: host_rows
             .iter()
@@ -729,7 +735,9 @@ pub fn sync<R: Runner>(
     };
     write_rows(l, &doc)?;
 
-    // The units, one per row and the credential host, each with its drop-in.
+    // The units, one per row, each with its drop-in. The credential host is
+    // gone: a machine that still carries its unit loses it below, beside
+    // the rows that are gone, where the scan of the units folder finds it.
     let lib = lib(l).display().to_string();
     let mut want: BTreeMap<String, String> = BTreeMap::new();
     let mut rows_text = Vec::new();
@@ -740,7 +748,6 @@ pub fn sync<R: Runner>(
         } else {
             Vec::new()
         };
-        let pins_now = row_spki.get(id).cloned().unwrap_or_default();
         for (name, text) in provision::layout::adapter_unit(&provision::layout::AdapterSpec {
             id,
             repo: &row.repository,
@@ -748,7 +755,7 @@ pub fn sync<R: Runner>(
             tag: &pin.tag,
             login_uid,
             listener: &host,
-            pins: &pins_now,
+            pins: &unit_pins,
             listener_addresses: std::slice::from_ref(&address),
             extra_env: &extra_env,
             extra_paths: &[],
@@ -756,21 +763,6 @@ pub fn sync<R: Runner>(
             want.insert(name.clone(), text.clone());
             rows_text.push((name, text));
         }
-    }
-    for (name, text) in provision::layout::adapter_unit(&provision::layout::AdapterSpec {
-        id: cred.as_str(),
-        repo: "",
-        lib: &lib,
-        tag: &pin.tag,
-        login_uid,
-        listener: &host,
-        pins: &[],
-        listener_addresses: std::slice::from_ref(&address),
-        extra_env: &[],
-        extra_paths: &[],
-    }) {
-        want.insert(name.clone(), text.clone());
-        rows_text.push((name, text));
     }
     // A row whose unit file stands already and changes is restarted; one
     // whose file is written for the first time is new, and systemd is told
@@ -831,6 +823,19 @@ pub fn sync<R: Runner>(
         }
         out.changed = true;
     }
+    // The order of a renewal: the certificate made again, the rows file
+    // written, then the listener made to serve the new certificate, and
+    // only then the rows. The pin stays the same across a renewal from the
+    // same key, so the rows file may stand equal byte for byte and the row
+    // rules alone never move the listener, which would answer with the old
+    // bytes until it reloads: this is the turn that bites, so it stands in
+    // the plan before the rows', even on a run where nothing else moves.
+    if listener_made {
+        out.actions.push((
+            format!("{GATEWAY}: the listener certificate stands again, its turn to serve it"),
+            systemctl("try-restart", &[], GATEWAY),
+        ));
+    }
     for row in &host_rows {
         let id = row.id.as_str();
         let unit = adapter_unit_name(id);
@@ -848,16 +853,12 @@ pub fn sync<R: Runner>(
             };
         out.actions.push((what, systemctl(verb, flags, &unit)));
     }
-    let cred_unit = adapter_unit_name(cred.as_str());
-    let probe = systemctl("is-enabled", &["--quiet"], &cred_unit);
-    if !r.ask(&probe[0], &probe[1..]).is_ok_and(|o| o.ok()) {
-        out.actions.push((
-            format!("enable and start {cred_unit}"),
-            systemctl("enable", &["--now"], &cred_unit),
-        ));
-    }
     Ok(out)
 }
+
+/// The gateway's unit: the listener it serves reads its certificate only at
+/// its start, so a made-again certificate asks this turn (`sync`).
+const GATEWAY: &str = "industry-gateway.service";
 
 /// Run what [`sync`] planned, after systemd has read the units: each
 /// enable, restart and disable in turn. A row that fails is said and does

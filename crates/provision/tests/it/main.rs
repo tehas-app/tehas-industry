@@ -4,6 +4,7 @@
 mod common;
 
 mod adapter;
+mod adapter_cert;
 mod adopt;
 mod archive;
 mod backend;

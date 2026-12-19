@@ -1849,10 +1849,11 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
 // bottom of this file read the container's unit and drop-in against
 // the machine's own files and refuse drift.
 //
-// The container's copy of the rows says its rows alone: the credential
-// host, the also list and the factories belong to the machine's file and
-// stand in this one in no shape, which the read-back below refuses as
-// strictly as the reader the hosts themselves use.
+// The container's copy of the rows says its rows alone: the also list and
+// the factories belong to the machine's file and stand in this one in no
+// shape, and no key outside the listener and the rows does, which the
+// read-back below refuses as strictly as the reader the hosts themselves
+// use.
 
 /// Where one row's certificates stand, as they do on the machine.
 const ADAPTER_ETC: &str = "/etc/industry/adapter";
@@ -2032,10 +2033,11 @@ struct ContainerListener {
 }
 
 /// The container's rows file, rendered whole: the listener, and rows of
-/// the workshop's place alone, each with what it dials by. The keys the
-/// machine's file carries for the gateway and the credential host are
-/// written in no shape here, and [`reads_back`] refuses any of them as
-/// strictly as the hosts' own reader does.
+/// the workshop's place alone, each with what it dials by. The rows' units
+/// dial by this file's listener pins, the same value [`container_adapter_unit`]
+/// fills; each row entry keeps its own client pins. The keys the machine's
+/// file once carried for the credential host are written in no shape here,
+/// and [`reads_back`] refuses any key outside the listener and the rows.
 fn render_container_rows(listener: &ContainerListener, rows: &[ContainerRow]) -> String {
     let doc = serde_json::json!({
         "api": 1,
@@ -2196,9 +2198,11 @@ fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String
 }
 
 /// One row's unit and its drop-in, from the container's own template: the
-/// machine's listener, reached at the bridge address, the row's pins, and
-/// nothing else, the marks filled in the order the machine's own render
-/// fills them.
+/// machine's listener, reached at the bridge address, its listener pins,
+/// and nothing else, the marks filled in the order the machine's own render
+/// fills them. The unit dials by the machine's listener pins, the same
+/// value the container's rows file carries in its listener section; the
+/// row's own client pins stand in its file entry alone.
 fn container_adapter_unit(
     id: &str,
     repo: &str,
@@ -2206,7 +2210,6 @@ fn container_adapter_unit(
     login_uid: u32,
     listener: &MachineListener,
     address: &str,
-    pins: &[String],
 ) -> Vec<(String, String)> {
     let host = if listener.port == 443 {
         listener.name.clone()
@@ -2220,7 +2223,7 @@ fn container_adapter_unit(
         .replace("@TAG@", tag)
         .replace("@UID@", &login_uid.to_string())
         .replace("@LISTENER@", &host)
-        .replace("@PINS@", &pins.join(" "))
+        .replace("@PINS@", &listener.spki.join(" "))
         .replace("@LISTENER_ADDRESSES@", address)
         .replace("@EXTRA_ENV@\n", "")
         .replace("@EXTRA_PATHS@\n", "");
@@ -2268,10 +2271,12 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
             unless(
                 exec(
                     "make the adapter host's certificate",
-                    &["sh", "-c", &cert_make(&cert, &key, id, "0600", None)],
+                    // The row's client certificate is known by its pin
+                    // alone: it carries no name.
+                    &["sh", "-c", &cert_make(&cert, &key, id, "0600", None, None)],
                 )?,
                 ON,
-                root(&["sh", "-c", &cert_probe(&cert, &key)])?,
+                root(&["sh", "-c", &cert_probe(&cert, &key, None)])?,
             ),
             machine::dir_of(ON, "root", "root", &format!("{TEHAS_HOME}/{id}"), "0755")?,
             machine::dir_of(ON, &user, USER, &format!("{TEHAS_HOME}/{id}/sock"), "2750")?,
@@ -2411,15 +2416,8 @@ fn stand_adapter_hosts<R: Runner>(
             mode: "0644",
             text: format!("{}\n", adapter_instance_home(id)),
         });
-        let files = container_adapter_unit(
-            id,
-            &row.repository,
-            &tag,
-            login_uid,
-            &listener,
-            &address,
-            &pins,
-        );
+        let files =
+            container_adapter_unit(id, &row.repository, &tag, login_uid, &listener, &address);
         // What a host was started by is its unit and its drop-in as they
         // stand: a row whose files are the same is left to run, a new row
         // is enabled and started, and a changed one is restarted. The
@@ -2695,9 +2693,9 @@ mod tests {
         let listener = MachineListener {
             name: "adapter.industry.internal".to_owned(),
             port: 8481,
-            spki: Vec::new(),
+            spki: vec!["c".repeat(64)],
         };
-        let pins = vec!["c".repeat(64)];
+        let pins = listener.spki.clone();
         let files = container_adapter_unit(
             "1234abcd",
             "acme/web",
@@ -2705,7 +2703,6 @@ mod tests {
             990,
             &listener,
             "192.0.2.1",
-            &pins,
         );
         assert_eq!(files.len(), 2, "the unit and its drop-in");
         for (_, text) in &files {
@@ -2740,5 +2737,60 @@ mod tests {
                 .1
                 .contains("/etc/industry/adapter/1234abcd/client.pem")
         );
+    }
+
+    /// The container's unit dials by the machine's listener pins: the unit
+    /// and the container's rows file carry one and the same value, a
+    /// renewed listener standing new first with the old beside, and the row
+    /// entry keeping its client pins.
+    #[test]
+    fn the_container_unit_dials_by_the_machines_listener_pins() {
+        let listener = MachineListener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            // a renewed listener: the new pin first, the old one beside
+            spki: vec!["a".repeat(64), "b".repeat(64)],
+        };
+        let files = container_adapter_unit(
+            "1234abcd",
+            "acme/web",
+            "v2.2.0-alpha.2",
+            990,
+            &listener,
+            "192.0.2.1",
+        );
+        let rows = vec![ContainerRow {
+            id: "1234abcd".to_owned(),
+            repository: "acme/web".to_owned(),
+            spki: vec!["c".repeat(64)],
+        }];
+        let text = render_container_rows(
+            &ContainerListener {
+                name: listener.name.clone(),
+                port: listener.port,
+                addresses: vec!["192.0.2.1".to_owned()],
+                spki: listener.spki.clone(),
+            },
+            &rows,
+        );
+        let doc: serde_json::Value = serde_json::from_str(&text).expect("its own document reads");
+        let one = |list: &serde_json::Value| -> Vec<String> {
+            list.as_array()
+                .expect("a list")
+                .iter()
+                .map(|v| v.as_str().expect("a pin").to_owned())
+                .collect()
+        };
+        assert_eq!(one(&doc["listener"]["spki"]), listener.spki);
+        assert!(
+            files[0].1.contains(&format!(
+                "TEHAS_ADAPTER_UPSTREAM_SPKI={}",
+                listener.spki.join(" ")
+            )),
+            "the unit does not dial by its own file's listener pins:\n{}",
+            files[0].1
+        );
+        // the row entry keeps its client pin: not the listener's
+        assert_eq!(one(&doc["rows"][0]["spki"]), ["c".repeat(64)]);
     }
 }

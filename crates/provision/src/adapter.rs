@@ -78,27 +78,123 @@ pub fn parse_pin(text: &str) -> Result<Pin, String> {
     Ok(Pin { tag, files })
 }
 
-/// The question a certificate still has its ten years' worth of days left.
-pub fn cert_probe(cert: &str, key: &str) -> String {
-    format!(
+/// What one certificate stands on: the base of its file and its common
+/// name, the key's mode and the group it widens for, and the alternative
+/// name it carries, which only the listener's certificate has.
+#[derive(Clone, Copy)]
+pub struct CertSpec<'a> {
+    pub base: &'a str,
+    pub cn: &'a str,
+    pub key_mode: &'a str,
+    pub group: Option<&'a str>,
+    pub name: Option<&'a str>,
+}
+
+impl<'a> CertSpec<'a> {
+    /// The client certificate of a row or a factory: known by its pin
+    /// alone, nameless, its key the owner's own.
+    pub fn client(id: &'a str) -> CertSpec<'a> {
+        CertSpec {
+            base: "client",
+            cn: id,
+            key_mode: "0600",
+            group: None,
+            name: None,
+        }
+    }
+
+    /// The listener's certificate: named as the rows reach it, its key
+    /// readable by the gateway's group.
+    pub fn listener(name: &'a str) -> CertSpec<'a> {
+        CertSpec {
+            base: "listener",
+            cn: name,
+            key_mode: "0640",
+            group: Some(crate::layout::USER),
+            name: Some(name),
+        }
+    }
+}
+
+/// The question a certificate still has its ten years' worth of days left,
+/// and the listener's name among its subject alternative names when one is
+/// asked: a certificate the industry made that stands without its name is
+/// made again, as one past its days is.
+pub fn cert_probe(cert: &str, key: &str, name: Option<&str>) -> String {
+    let days = format!(
         "test -f {cert} && test -f {key} && openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in {cert}"
+    );
+    match name {
+        None => days,
+        Some(name) => format!("{days} && {}", cert_names(cert, name)),
+    }
+}
+
+/// The question whether the certificate names `name` among its subject
+/// alternative names, as the client's name check reads them: `DNS:` for a
+/// name, `IP:` for an address, each whole. It only asks the certificate:
+/// the operator's file is never touched.
+pub fn cert_names(cert: &str, name: &str) -> String {
+    let san = san_of(name).replace('.', "\\.");
+    format!(
+        "openssl x509 -in {cert} -noout -ext subjectAltName 2>/dev/null | tr -d ' \\n' | grep -qE '{san}(,|$)'"
     )
+}
+
+/// The listener's name as a certificate's alternative name: `IP:` for an
+/// address, `DNS:` for a name. The rows' and factories' certificates are
+/// known by their pins alone and carry no name.
+fn san_of(name: &str) -> String {
+    match name.parse::<std::net::IpAddr>() {
+        Ok(_) => format!("IP:{name}"),
+        Err(_) => format!("DNS:{name}"),
+    }
 }
 
 /// The documented one-liner, the making and the modes in one line, so a
 /// half pair never stands: the certificate is world readable and its key
 /// belongs to the certificate's owner alone, widened only for the
 /// listener's group. `key_mode` is the key file's mode, and `group` its
-/// owner group.
-pub fn cert_make(cert: &str, key: &str, cn: &str, key_mode: &str, group: Option<&str>) -> String {
+/// owner group. `name` is the listener's name, carried beside the common
+/// name as a subject alternative name; None makes a certificate known by
+/// its pin alone. The pair is written beside the standing files and
+/// renamed into place, so a making that fails half way leaves the old
+/// pair standing.
+pub fn cert_make(
+    cert: &str,
+    key: &str,
+    cn: &str,
+    key_mode: &str,
+    group: Option<&str>,
+    name: Option<&str>,
+) -> String {
+    let addext = match name {
+        Some(n) => format!(" -addext subjectAltName={}", san_of(n)),
+        None => String::new(),
+    };
     format!(
         "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
-         -subj /CN={cn} -out {cert} -keyout {key} \
-         && chmod 0644 {cert} && chmod {key_mode} {key}{group}",
+         -subj /CN={cn}{addext} -out {cert}.new -keyout {key}.new \
+         && chmod 0644 {cert}.new && chmod {key_mode} {key}.new{group} \
+         && mv {cert}.new {cert} && mv {key}.new {key}",
         group = match group {
-            Some(g) => format!(" && chgrp {g} {key}"),
+            Some(g) => format!(" && chgrp {g} {key}.new"),
             None => String::new(),
         }
+    )
+}
+
+/// The making of a certificate anew from the key that stands: the same
+/// subject and the same extension, so the subject public key and every
+/// pin a factory holds of the old certificate stay good across it.
+fn cert_remake(cert: &str, key: &str, cn: &str, name: Option<&str>) -> String {
+    let addext = match name {
+        Some(n) => format!(" -addext subjectAltName={}", san_of(n)),
+        None => String::new(),
+    };
+    format!(
+        "openssl req -x509 -key {key} -nodes -days 3650 -subj /CN={cn}{addext} \
+         -out {cert}.new && chmod 0644 {cert}.new && mv {cert}.new {cert}"
     )
 }
 
@@ -128,22 +224,32 @@ pub fn shift_pins(have: &[String], now: &str) -> Vec<String> {
 }
 
 /// Stand one certificate and its key, made with the documented one-liner
-/// when the file is not there or holds fewer than four hundred days; true
-/// when it was made anew. `mode` is the key file's mode, and its owner
-/// group only ever widens for the listener's key.
+/// when the file is not there, holds fewer than four hundred days, or — when
+/// the spec names a listener — carries no subject alternative name; true
+/// when it was made anew. A key that stands is kept: the certificate is
+/// made again from it, so its subject public key and every pin held of the
+/// old one stay good.
 pub fn ensure_cert(
     r: &impl Runner,
     dir: &Path,
-    base: &str,
-    cn: &str,
-    key_mode: &str,
-    group: Option<&str>,
+    spec: &CertSpec,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
+    let CertSpec {
+        base,
+        cn,
+        key_mode,
+        group,
+        name,
+    } = *spec;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cert = dir.join(format!("{base}.pem"));
     let key = dir.join(format!("{base}.key"));
-    let good = cert_probe(&cert.display().to_string(), &key.display().to_string());
+    let good = cert_probe(
+        &cert.display().to_string(),
+        &key.display().to_string(),
+        name,
+    );
     if r.ask("sh", &["-c".to_owned(), good.clone()])
         .is_ok_and(|o| o.ok())
     {
@@ -153,13 +259,25 @@ pub fn ensure_cert(
     // The making and the modes in one line, so a half pair never stands:
     // the certificate is world readable and its key belongs to the
     // certificate's owner alone, widened only for the listener's group.
-    let make = cert_make(
-        &cert.display().to_string(),
-        &key.display().to_string(),
-        cn,
-        key_mode,
-        group,
-    );
+    // A key that stands answers for the new certificate too: no new key is
+    // generated, so the pins held of the old one stay good.
+    let make = if key.is_file() {
+        cert_remake(
+            &cert.display().to_string(),
+            &key.display().to_string(),
+            cn,
+            name,
+        )
+    } else {
+        cert_make(
+            &cert.display().to_string(),
+            &key.display().to_string(),
+            cn,
+            key_mode,
+            group,
+            name,
+        )
+    };
     let out = r
         .ask("sh", &["-c".to_owned(), make])
         .map_err(|e| format!("{}: {e}", cert.display()))?;
@@ -227,12 +345,13 @@ pub struct Listener {
     pub spki: Vec<String>,
 }
 
-/// The whole rows file. It holds no secret.
+/// The whole rows file. It holds no secret. The keys an older file carries
+/// for the credential host, `credential` and `client`, are read as ignored
+/// and written no more: the credential host left, and a file that stands
+/// on a machine reads both ways.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowsDoc {
     pub listener: Listener,
-    pub credential: String,
-    pub client: String,
     pub also: Vec<String>,
     pub rows: Vec<RowEntry>,
     pub factories: Vec<FactoryPin>,
@@ -249,8 +368,6 @@ pub fn render_rows(d: &RowsDoc) -> String {
             "addresses": d.listener.addresses,
             "spki": d.listener.spki,
         },
-        "credential": d.credential,
-        "client": d.client,
         "also": d.also,
         "rows": d
             .rows
@@ -412,10 +529,11 @@ pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
             })
             .collect::<Result<_, _>>()?
     };
+    // `credential` and `client` are in the known keys above and read
+    // nowhere: an older file that carries them reads, and this program
+    // writes them no more.
     Ok(RowsDoc {
         listener,
-        credential: str_of(obj, "credential")?,
-        client: str_of(obj, "client")?,
         also,
         rows,
         factories,
