@@ -4,6 +4,11 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- A plant that answers the request for its view list with an error status
+  and a large body no longer drops the list industry had kept: the ask now
+  reads the status before the body, so an error page of any size keeps the
+  list, as the same status with a small body always did.
+  (tehas-app/tehas-industry#2866)
 - The annex view site now sends `form-action 'none'` and `base-uri 'none'`
   in its content security policy. Those two do not fall back to
   `default-src`, so a view opened on its own answered forms and a base
