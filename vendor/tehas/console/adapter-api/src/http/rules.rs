@@ -234,6 +234,24 @@ pub fn query_ok(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
     })
 }
 
+/// Whether a hop's `query` keeps the route's listed `keys` of their
+/// types and lets every other key pass (tehas-app/tehas-factory#5526).
+pub fn query_listed(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
+    query.iter().all(|(k, v)| {
+        keys.iter()
+            .find(|(q, _)| q == k)
+            .is_none_or(|(_, t)| typed(v, *t))
+    })
+}
+
+/// Whether a hop's carried pairs stand whole: each key once, no value
+/// with a control character (tehas-app/tehas-factory#5526).
+pub fn query_once(query: &[(String, String)]) -> bool {
+    query.iter().enumerate().all(|(n, (k, v))| {
+        !query[..n].iter().any(|(j, _)| j == k) && !v.chars().any(char::is_control)
+    })
+}
+
 /// `value` percent-encoded as one segment, every byte but the unreserved
 /// ones of RFC 3986; None where it is empty, `.` or `..`, or holds a `/`,
 /// a `%`, a control character or NUL.
@@ -478,8 +496,8 @@ mod tests {
             ),
             (
                 Type::Login,
-                &["octo-cat", "app[bot]"],
-                &["-a", "a-", "a--b", "", &"a".repeat(40)],
+                &["octo-cat", "app[bot]", "name_company", "name_company[bot]"],
+                &["-a", "a-", "a--b", "_a", "a_", "a__b", "", &"a".repeat(40)],
             ),
             (
                 Type::Datetime,
@@ -545,7 +563,17 @@ mod tests {
             (
                 "login",
                 Type::Login,
-                &["octo-cat", "app[bot]", "-a", "a--b", &"a".repeat(40)],
+                &[
+                    "octo-cat",
+                    "app[bot]",
+                    "name_company",
+                    "_a",
+                    "a_",
+                    "a__b",
+                    "-a",
+                    "a--b",
+                    &"a".repeat(40),
+                ],
             ),
             (
                 "datetime",
@@ -638,6 +666,13 @@ mod tests {
         assert!(!query_ok(&keys, &q(&[("page", "x")])));
         assert!(!query_ok(&keys, &q(&[("sig", "abc")])));
         assert!(!query_ok(&keys, &q(&[("page", "1"), ("page", "2")])));
+        // The carried hop: listed keys of their types, others standing,
+        // no key twice and no control value (tehas-app/tehas-factory#5526).
+        assert!(query_listed(&keys, &q(&[("page", "2"), ("sig", "abc")])));
+        assert!(!query_listed(&keys, &q(&[("page", "x"), ("sig", "abc")])));
+        assert!(query_once(&q(&[("sp", "1"), ("sig", "a")])));
+        assert!(!query_once(&q(&[("sp", "1"), ("sp", "2")])));
+        assert!(!query_once(&q(&[("sig", "a\u{1}b")])));
     }
 
     #[test]

@@ -89,7 +89,7 @@ mod lock;
 mod pages;
 mod pi;
 mod programs;
-mod push;
+pub(crate) mod push;
 #[cfg(test)]
 mod rehearsal;
 pub mod release;

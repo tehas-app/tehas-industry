@@ -117,7 +117,7 @@ pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own gh configuration, with a token that only reads
 /// the settings repository: `industry-workshop-pull.service` names it and
 /// serve keeps it fresh.
-pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
+pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-adapter";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";

@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.2.0-alpha.10"
+version = "2.2.0-alpha.11"
 dependencies = [
  "chrono",
  "serde",
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.2.0-alpha.10"
+version = "2.2.0-alpha.11"
 dependencies = [
  "base64",
  "chrono",
@@ -1639,6 +1639,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "net",
+ "port-site",
  "provision",
  "queue",
  "redact",
@@ -1648,6 +1649,7 @@ dependencies = [
  "settings",
  "sha2",
  "tar",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "tokio",

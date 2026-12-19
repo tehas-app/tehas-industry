@@ -6,8 +6,11 @@
 //! changed files of a refreshed pull request are read only for a
 //! held ticket, and the requests of a sync are pinned (ruling 5); one
 //! ticket that does not read fails alone, never clears the start order
-//! and holds every ticket that names a path; and a spent budget is one
-//! failed sync with the store as it was.
+//! and holds every ticket that names a path; a spent budget is one
+//! failed sync with the store as it was; a failed or cut read is never an
+//! empty queue; a mark written in a pass comes only from a read of that
+//! pass; and one pass asks the board's open work once, at ten and at two
+//! hundred open tickets.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
@@ -786,4 +789,122 @@ fn the_operator_words_of_a_failed_read_are_as_they_were() {
     want.push("more than the read takes");
     want.extend(["GitHub's answer could not be read"; 4]);
     assert_eq!(said, want);
+}
+
+/// A failed or cut read of the open tickets is never an empty queue: the
+/// pass ends with its reason, sends no order, and writes no mark, as if
+/// the sync had not run at all. An empty view would read as "nothing
+/// waits, nothing starts", and a clear of the order would let the factory
+/// start what the queue never saw.
+#[tokio::test]
+async fn a_failed_or_cut_read_is_never_an_empty_queue() {
+    for (fault, why) in [
+        (Fault::Cut, "more than the read takes"),
+        (Fault::Unreachable, "GitHub could not be reached"),
+        (Fault::Malformed, "GitHub's answer could not be read"),
+    ] {
+        let world = World::new();
+        world.clone().ticket(3, |t| t.title("Fine").mark(ready()));
+        let orders = Orders::default();
+        let site: Arc<dyn Site> = Arc::new(
+            Faulty::new(FakeSite::new(&world))
+                .on(Op::Board(tehas_ports::fake::BoardOp::OpenWork), fault),
+        );
+        let err = sync_ordering(site, &BTreeSet::new(), &orders)
+            .await
+            .expect_err("the pass ends with its reason, not an empty queue");
+        assert_eq!(err, format!("the open tickets' read: {why}"));
+        assert!(orders.asked.lock().unwrap().is_empty(), "no order is sent");
+        assert!(world.wrote().is_empty(), "no mark is written");
+    }
+}
+
+/// Nothing is kept between passes, so no mark is written from a read of
+/// the pass before: a mark written in a pass comes only from a read made
+/// in that same pass. The first pass reads two epics and its marks are
+/// refused; both titles then lose their marker and a third epic appears.
+/// The next pass marks only the ticket its own read calls an epic: the two
+/// the earlier pass had read as needing the mark stay unmarked for good.
+#[tokio::test]
+async fn a_mark_written_in_a_pass_comes_only_from_a_read_of_that_pass() {
+    let world = World::new();
+    world
+        .clone()
+        .ticket(40, |t| t.title("Epic: search").text("- #41"));
+    world
+        .clone()
+        .ticket(50, |t| t.title("Epic: extra").text("- #41"));
+    world.clone().ticket(41, |t| t.title("Index").mark(ready()));
+
+    // The pass reads both epics as needing the mark, and the write is
+    // refused: nothing goes on, and the read of this pass is the only one.
+    let refused: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&world)).on(
+        Op::Tickets(TicketsOp::Mark),
+        Fault::Refused(Refusal::ReadOnly),
+    ));
+    let report = sync_over(refused, &BTreeSet::new()).await.unwrap();
+    assert!(report.labelled.is_empty(), "{:?}", report.labelled);
+    assert_eq!(report.unlabelled.len(), 2, "{:?}", report.unlabelled);
+
+    // Both lose their markers, and a new epic appears. What the next pass
+    // marks can only come from what it reads now.
+    world.clone().ticket(40, |t| t.title("Search"));
+    world.clone().ticket(50, |t| t.title("Extra"));
+    world
+        .clone()
+        .ticket(60, |t| t.title("Epic: more").text("- #41"));
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let report = sync_over(site, &BTreeSet::new()).await.unwrap();
+    assert_eq!(report.labelled, [60], "{:?}", report.unlabelled);
+    let marked: Vec<_> = world
+        .wrote()
+        .into_iter()
+        .filter(|w| matches!(w.what, tehas_ports::Write::Mark { .. }))
+        .map(|w| w.what)
+        .collect();
+    assert_eq!(
+        marked,
+        [tehas_ports::Write::Mark {
+            ticket: world.key(60),
+            mark: Mark::Epic,
+        }],
+        "no mark comes from the read of the pass before"
+    );
+}
+
+/// The open tickets of a factory, `n` of them, ready and naming no path:
+/// nothing to hold, nothing to mark, the whole ranking sent.
+fn line(n: u64) -> World {
+    let world = World::new();
+    for i in 1..=n {
+        world
+            .clone()
+            .ticket(i, |t| t.title(&format!("Ticket {i}")).mark(ready()));
+    }
+    world
+}
+
+/// One pass asks the board's open work once, over the fake, for a queue
+/// of ten items and for one of two hundred: pinned so a pass that starts
+/// asking the list again, once per ticket or twice over, is seen on the
+/// pull request. A sync asks its list once and reads each ticket from
+/// it, never a second time from a read of the pass before. What a pass
+/// costs on GitHub is the queue document's pages, not the fake's counts
+/// inside one ticket's read: the page holds twenty-five open issues
+/// whole, so ten tickets ride one request and two hundred ride eight.
+#[tokio::test]
+async fn one_pass_asks_the_board_open_work_once_at_ten_and_two_hundred() {
+    for n in [10u64, 200u64] {
+        let world = line(n);
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&world)));
+        let site: Arc<dyn Site> = faulty.clone();
+        let report = sync_over(site, &BTreeSet::new()).await.unwrap();
+        let asked = faulty.calls(Op::Board(tehas_ports::fake::BoardOp::OpenWork));
+        assert_eq!(
+            asked, 1,
+            "the board open work asks of a pass over {n} tickets"
+        );
+        assert_eq!(report.ranked.len(), n as usize, "{n} rank");
+        assert!(report.labelled.is_empty(), "nothing to mark");
+    }
 }

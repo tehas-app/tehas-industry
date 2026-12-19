@@ -380,6 +380,42 @@ pub trait Runner {
     ) -> Result<Option<Vec<u8>>, String> {
         crate::downloads::fetch(url, limit, within)
     }
+    /// The credential port for `repo` (`owner/name`): the App's facts,
+    /// the group question of the labelers, and one token for that project
+    /// alone. The adapter host of the pinned release answers over its
+    /// socket and signs the App's assertion from its own holder: no
+    /// program of provision opens the App key. A test gives tehas's fake
+    /// world in its place. Err, fail-closed: this host answers no
+    /// credential call (AGENTS.md rule 2).
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        Err(format!(
+            "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
+        ))
+    }
+    /// The site tehas's release of `repo` is read through, as a stranger:
+    /// production starts the child host of the pinned adapter release for
+    /// that one repository and hands over its peer, with no key to lend
+    /// (AGENTS.md rule 5: no token, and the release repository is public).
+    /// A test gives tehas's fake site over a `World` in its place, so no
+    /// law starts a child. Err, fail-closed: no child stands without the
+    /// pinned program hashed where it will run.
+    fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        crate::github::stranger_site(&crate::layout::Layout::system(), repo)
+    }
+
+    /// The code host site the labels pass opens for `repo`
+    /// (`owner/name`): the row's socket of the adapter host of the
+    /// release the pin names, taken through port-site's rows and vetted
+    /// entry. The pass makes tehas's labels there and reads them back,
+    /// as industry's own App: the factory on the upstream's path is
+    /// given no App key and could not make them itself. A test gives its
+    /// scripted site. Err, fail-closed: no row stands for this program.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        Err(format!(
+            "{repo}: the adapter host of the release the pin names stands no row for this program yet"
+        ))
+    }
+
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
     /// The install, the upgrade and their plugin and upstream lines read
@@ -511,6 +547,14 @@ impl Runner for OnProject {
         System.run_last_error_within(program, args, env, bound)
     }
 
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        System.credentials(repo)
+    }
+
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        System.labels_site(repo)
+    }
+
     fn pause(&self, time: Duration) {
         System.pause(time);
     }
@@ -525,6 +569,31 @@ impl Runner for System {
 
     fn machine_host(&self) -> impl MachineHost + '_ {
         IncusMachines::new(Local)
+    }
+
+    /// The credential port of `repo`: port-site's road opener reads the
+    /// rows file, finds the folder by the row's id under its state
+    /// folder, and the vetted entry gates the ride. The port holds no
+    /// key: the host of the row signs the App's assertion from the
+    /// holder it stands with, and the peer rule of those sockets is the
+    /// host's own. Where the units never stood, no rows file and no
+    /// state folder among them, the refusal comes prefixed `units: `
+    /// from port-site, so the create names the command that makes them
+    /// stand instead of claiming they stand.
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .map_err(|e| format!("{repo}: {e}"))?;
+        port_site::sites::Sites::open_credentials(repo, &adapter)
+    }
+
+    /// The site of `repo`s row, opened over the rows socket of the
+    /// adapter host: what the labels pass runs its pass on.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        port_site::sites::Sites::open()?.site(repo)
     }
 
     fn pause(&self, time: Duration) {
@@ -1478,6 +1547,13 @@ pub fn release_files(tag: &str) -> [String; 3] {
     ]
 }
 
+/// The most bytes [`fetch_release`] takes for the installer member of a
+/// checked tarball. The installer is one shell script: tehas packs far
+/// under this. A release holding a bigger member is refused, so a packed
+/// bomb ends in a refusal at the member rather than in memory or on a
+/// machine.
+const INSTALLER_MAX: u64 = 1 << 20;
+
 mod release {
     use super::*;
 
@@ -1730,23 +1806,56 @@ pub struct FactoryApp {
 }
 
 impl FactoryApp {
-    /// For `f` at `tag`, from its tokens. The Apps were read from the
-    /// settings and the tokens, and the client checked each key: nothing
-    /// here decodes, and a key that cannot be checked must not reach a
-    /// machine (AGENTS.md rule 2). So every path that needs a key stops
-    /// here, before anything is touched, and returns on the credential
-    /// port (I-P17b, I-P18b).
+    /// For `f`, from the settings and its tokens: the id it acts as is
+    /// [`settings::view::acting_app_id`]'s line, and the settings say in
+    /// their own words when the App or its key is not there. No App fact
+    /// is asked of GitHub here: [`crate::github::road_gate`] asks them.
+    /// The gateway road needs no key of provision's; a factory with an
+    /// App of its own stays on the direct path and its key (DS8 3.7),
+    /// and one off the road is still handed one by the push, so those
+    /// paths stop here, before anything is touched, until the key reader
+    /// lands (I-P17b).
     pub fn of<R: Runner>(
-        _r: &R,
-        _s: &settings::Settings,
+        r: &R,
+        s: &settings::Settings,
         f: &settings::Factory,
-        _tokens: &str,
+        tokens: &str,
     ) -> Result<FactoryApp, String> {
-        Err(format!(
-            "{}: the App's key is not read in the alpha: the decoder went with the built-in \
-             GitHub client; the create and the upgrade return on the credential port",
-            f.name
-        ))
+        let id = settings::app_id(s)?;
+        if f.app.is_some() {
+            return Err(format!(
+                "{}: a factory with an App of its own stays on the direct path and its key: \
+                 the key is not read in the alpha; the reader that brings it back is the \
+                 sibling of this unit",
+                f.name
+            ));
+        }
+        let road = upstream_push(s, f, &r.kit_words(), &f.tag).is_ok_and(|pair| pair.is_some());
+        if !road {
+            // The settings' own words first: a key that is not there is
+            // said the settings' way, naming the command that sets it.
+            settings::app_key(tokens)?;
+            return Err(format!(
+                "{}: the App's key is not read in the alpha: the create and the upgrade of a \
+                 factory off the adapter upstream's path return with its key reader",
+                f.name
+            ));
+        }
+        // The road's copy holds no key: the pushes that give the
+        // upstream's pair remove any key an earlier setup left
+        // ([`app_key_removal`]), and the empty text travels no further
+        // than this answer.
+        Ok(FactoryApp {
+            app: App {
+                id,
+                pem: String::new(),
+            },
+            industry: App {
+                id,
+                pem: String::new(),
+            },
+            millwright: None,
+        })
     }
 }
 
@@ -2100,14 +2209,16 @@ pub struct UpgradeFiles {
 }
 
 /// What the push before `tehas update` hands to the machine beyond the
-/// shared files: the four lines, or the App key. A factory gets the four
-/// lines or its key back, never both. The login the tokens the gateway
-/// mints act as was looked up as an App fact and the lookup is cut, so
-/// the four lines carry no fifth line beside them.
+/// shared files: the four lines with the fifth beside them, or the App
+/// key. A factory gets the four lines or its key back, never both.
 pub enum MachineTake<'a> {
     /// The four lines the machine carries now, byte for byte, pushed
-    /// exactly as they were.
-    FourLines { lines: &'a [String; 4] },
+    /// exactly as they were, with the login of the fifth line when the
+    /// road's gate named one before the bump.
+    FourLines {
+        lines: &'a [String; 4],
+        bot_login: Option<&'a str>,
+    },
     /// The key of the App its settings name, for the factory whose pushed
     /// copy names no upstream while the release it runs took the adapter
     /// upstream's path: its `tehas update` reads that copy and wants the
@@ -2120,10 +2231,8 @@ pub enum MachineTake<'a> {
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
 /// `machine` names what the machine is given beyond the shared files
-/// ([`MachineTake`]): the four lines, or the App key, never both; `None`
-/// when the run owes neither. The login the gateway's tokens act as was
-/// looked up as an App fact and the lookup is cut, so the four lines
-/// carry no fifth line beside them.
+/// ([`MachineTake`]): the four lines with the fifth login, or the App
+/// key, never both; `None` when the run owes neither.
 pub fn upgrade_files(
     f: &settings::Factory,
     app_id: u64,
@@ -2133,10 +2242,10 @@ pub fn upgrade_files(
     plugins: &[(String, String)],
     machine: Option<MachineTake<'_>>,
 ) -> Result<UpgradeFiles, String> {
-    let (upstream, app_key) = match machine {
-        Some(MachineTake::FourLines { lines }) => (Some(lines), None),
-        Some(MachineTake::AppKey(pem)) => (None, Some(pem)),
-        None => (None, None),
+    let (upstream, bot_login, app_key) = match machine {
+        Some(MachineTake::FourLines { lines, bot_login }) => (Some(lines), bot_login, None),
+        Some(MachineTake::AppKey(pem)) => (None, None, Some(pem)),
+        None => (None, None, None),
     };
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
@@ -2157,11 +2266,11 @@ pub fn upgrade_files(
             // upstream's settings first and stops on them (tehas-factory's
             // operator spec, revision 14), and then the lines the machine
             // carries now ([`upstream_on_machine`]), which its units agree
-            // with (decision 1312). The fifth line went with the cut of
-            // the App facts: nothing writes it until the credential port
-            // answers the login.
+            // with (decision 1312). The fifth line is the answer the
+            // upgrade's road gate gave before the bump; the four with no
+            // login push the block exactly as it was.
             upstream,
-            bot_login: None,
+            bot_login,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -3841,6 +3950,8 @@ pub fn create<R: Runner>(
         // update, brings the machine to the tag.
         false,
         industry_version,
+        // The create asks the road's three calls itself, below.
+        None,
         // The create fetches and checks the release itself, below, before
         // anything of the machine is touched.
         None,
@@ -4779,6 +4890,12 @@ pub fn install<R: Runner>(
     // installer, not an update, brings the machine to the tag.
     updated: bool,
     industry_version: &str,
+    // The fifth line of the adapter upstream's block, from the upgrade's
+    // road gate before its bump: `Some` with the answer, `Some(None)`
+    // when the gate found no push owed the line, which beside an open
+    // gate of this install the install refuses. `None` is the create's
+    // and a checkout upgrade's: the road's calls are asked here instead.
+    bot_login: Option<Option<&str>>,
     // The folder holding the release this run fetched and checked before
     // its bump: the only bytes an upgrade's root step works from. The
     // create passes `None` and fetches its own, into a folder of this
@@ -4856,12 +4973,60 @@ pub fn install<R: Runner>(
         }
     };
     let app = apps.app.clone();
+    // The road's two calls, before the first write anywhere: the App's
+    // facts, then one token as the proof. The create asks them here, as
+    // every other read of the create is; the upgrade asked them before
+    // its bump and carries the answer to both pushes (#2667). Closed as
+    // it lands: until tehas-app/tehas-industry#3100 stands on both sides
+    // the gateway answers no App fact, so an upstream create stops at
+    // this question; nothing here promises the calls get answers.
+    let asked = match bot_login {
+        Some(asked) => asked.map(str::to_owned),
+        // Two tellings, never both at once. Where the opener saw the row
+        // and its sockets standing and the road still refused, the row,
+        // the certificate and the unit stand, written by the host's
+        // prepare before this command asked anything, and the next run
+        // takes them as they are. Where the opener answered that no row
+        // stands or its sockets never came up (its UNITS refusal), the
+        // create says the thing to do instead: this command writes
+        // nothing of the three, sudo industry init --units-only does.
+        None if upstream.is_some() => Some(
+            crate::github::road_gate(runner, &f.repo).map_err(|e| {
+                match e.strip_prefix(port_site::sites::UNITS) {
+                    Some(rest) => format!(
+                        "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again."
+                    ),
+                    // The vetted entry that marks no origin a credential
+                    // may ride is refused before the sockets were looked
+                    // at: it carries neither telling, for a new run
+                    // changes nothing there and nobody has seen the units
+                    // stand.
+                    None if e.contains("marks no origin a credential may ride") => e,
+                    None => format!(
+                        "{e}. The row, the certificate and the unit stand; the next run takes them as they are."
+                    ),
+                }
+            })?,
+        ),
+        None => None,
+    };
+    // The fifth line goes with the four only when the kit's words open
+    // the word that loads it; and the upgrade's gate and this install's
+    // may not disagree, for nothing here can say which side is wrong.
+    let writes_line = upstream.is_some() && words.contains(&crate::github::LOGIN_WORD);
+    let bot_login = match (&asked, writes_line) {
+        (None, true) => {
+            return Err(format!(
+                "{name}: this install is to write the adapter upstream's lines with the \
+                 login's word open, and the upgrade passed that no push was to write the \
+                 login's line: the two gates disagree, and nothing was pushed"
+            ));
+        }
+        (Some(login), true) => Some(login.as_str()),
+        _ => None,
+    };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
-    // The login the tokens the gateway mints act as, the fifth line of the
-    // adapter upstream's block, was looked up as an App fact through the
-    // built-in client: the lookup is cut, so no path writes the line until
-    // the credential port answers the login.
     let pushed_env = settings::view::instance_env(
         &repo_text,
         &settings::view::Pushed {
@@ -4872,7 +5037,7 @@ pub fn install<R: Runner>(
             slice_containers: f.cycles,
             plugins: &plugin_lines,
             upstream: upstream.as_ref().map(|u| &u.lines),
-            bot_login: None,
+            bot_login,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -4916,6 +5081,15 @@ pub fn install<R: Runner>(
         None => None,
     };
     let app_key_file = work.0.join("github-app.pem");
+    if gives_key && app.pem.is_empty() {
+        // The answer this run holds came from the gateway road, which
+        // reads no key: a push that now wants one contradicts it, and
+        // nothing goes to the machine (AGENTS.md rule 2).
+        return Err(format!(
+            "{name}: the push owes the machine an App key, and the Apps of this run hold none: \
+             the factory is on the gateway road and its settings name no adapter upstream"
+        ));
+    }
     if gives_key {
         std::fs::OpenOptions::new()
             .write(true)
@@ -4956,6 +5130,10 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
+    // The repository the settings loaded and checked with every other
+    // value, not a second, lenient read of the file: the repository the
+    // labels pass makes tehas's labels on.
+    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -4982,6 +5160,16 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            if !upgrade && client.on() {
+                // On the adapter upstream's path the factory is given no
+                // App key, so its cycles could not make the labels they
+                // read: industry's own agent makes them here, from a
+                // checkout, before the install pushes any file and runs
+                // `bootstrap.sh root`. From a release they are made
+                // after its installer and before `tehas setup`; both
+                // orders are before any cycle can run.
+                crate::github::prepare_labels(runner, &labels_repo)?;
+            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -5083,18 +5271,24 @@ pub fn install<R: Runner>(
             } else {
                 None
             };
-            // The create carried its own copy of the release; the reader
-            // that fetched it is cut, so a create refuses where it did.
-            // An upgrade carries the folder its own run made, if any.
+            // The create's own copy of the release, fetched and checked
+            // here over the bytes as they were downloaded: its sum, its
+            // signature and the installer taken out of it. The installer
+            // and the root step work from the same file; no second read
+            // of another one. The release is read as a stranger through
+            // the child host of the adapter release the pin names: the
+            // release repository is public, and no credential travels
+            // with the read. An upgrade carries the folder its own run
+            // made before the bump, and downloads nothing here
+            // (tehas-app/tehas-industry#2664).
             let work_dir = work.0.join(RELEASE_FOLDER);
             let dir: &Path = if upgrade {
                 checked.unwrap_or(&work_dir)
             } else {
-                return Err(format!(
-                    "the release {} of {release_repo} is not on this host, and the reader \
-                     that fetches a release is not served yet",
-                    f.tag
-                ));
+                std::fs::create_dir(&work_dir)
+                    .map_err(|e| format!("{}: {e}", work_dir.display()))?;
+                fetch_release(runner, release_repo, &f.tag, &work_dir, say)?;
+                &work_dir
             };
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -5208,6 +5402,22 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
+            if !upgrade && client.on() {
+                // The same call as the checkout's arm, whose order it
+                // differs from in its place alone: here, from a release,
+                // after its installer and before `tehas setup` runs; from
+                // a checkout, before the install. Both are before any
+                // cycle can run. The client's files are on the machine
+                // since before the installer, so a failure here puts them
+                // back, as every later failure does.
+                match crate::github::prepare_labels(runner, &labels_repo) {
+                    Ok(()) => {}
+                    Err(e) if first => {
+                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    }
+                    Err(e) => return Err(after_root(e)),
+                }
+            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
@@ -5220,7 +5430,20 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)
+            apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)?;
+            // Once, after the setup of its own create, the factory is
+            // asked whether its record holds the project's id, the
+            // answer it gives ending the command with the line naming
+            // what to run (tehas-app/tehas-factory#5226). The upgrade
+            // asks after its update instead (lifecycle).
+            if !upgrade
+                && let Some(line) =
+                    crate::lifecycle::project_record(runner, &m, ids, name, &f.repo, false)
+            {
+                say(&line);
+                return Err(after_root(line));
+            }
+            Ok(())
         }
     }
 }
@@ -5380,7 +5603,6 @@ fn is_plain_path(v: &str) -> bool {
 /// The keys a shipped build trusts for a tehas release: the vendored key
 /// the binary carries, [`RELEASE_KEY`], and nothing else. A constant so
 /// the law under it holds at compile time, in every build that ships.
-#[cfg_attr(feature = "fakes", allow(dead_code))]
 const SHIPPED_TEHAS_KEYS: &[&str] = &[RELEASE_KEY];
 
 /// Whether two texts hold the same bytes, written for the law under it:
@@ -5419,6 +5641,169 @@ const _: () = {
     );
 };
 
+/// The keys [`fetch_release`] trusts for a tehas release, in the order it
+/// tries them. The compile time law above holds [`SHIPPED_TEHAS_KEYS`] to
+/// exactly [`RELEASE_KEY`], and this body returns that constant mapped
+/// and nothing else, one expression with no list to grow.
+#[cfg(not(feature = "fakes"))]
+fn trusted_tehas_keys() -> Vec<String> {
+    SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect()
+}
+
+/// The same constant under the `fakes` feature, with the seeded fixture
+/// key of the tests pushed after it, so a test can build a release
+/// without tehas's private key. This body exists only under the feature.
+#[cfg(feature = "fakes")]
+fn trusted_tehas_keys() -> Vec<String> {
+    let mut keys: Vec<String> = SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect();
+    keys.push(crate::layout::tehas_fixture_key());
+    keys
+}
+
+/// Download the release and check it in process, stopping when the release
+/// lacks one of the three tarball files, when its SHA-256 is not the one its
+/// `.sha256` names, when its signature does not hold against a key from
+/// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
+/// release of that shape cannot make a factory this way. It runs before
+/// any machine is touched: on a create, so nothing is pushed; on an
+/// upgrade, before the bump and the drain, so a refusal leaves
+/// `factory.toml` as it was and the factory undrained
+/// (tehas-app/tehas-industry#2664). No key file is read and none is written: the
+/// check is given the vendored text directly, and never a key from the
+/// download. Under the `fakes` feature the seeded fixture key of the tests
+/// holds beside the vendored one, so a test can build a release without
+/// tehas's private key; a shipped binary builds without the feature and only
+/// the vendored key holds. The create calls it before any machine is
+/// touched; the upgrade calls it before its bump and drain, and its
+/// install works from those bytes (tehas-app/tehas-industry#2664). The
+/// installer root later runs is the member
+/// `host/release/install` of the checked tarball, written beside the
+/// downloaded files: never a loose file from the download. The release is
+/// read as a stranger through the child host of the adapter release the pin
+/// names, on the one site the runner opens for the repository: no token
+/// travels, no row is opened, no gateway is asked and the App's key is
+/// never read. Where the stranger is refused because the repository is
+/// private, the run ends with the one line its kind names; and a fetch
+/// that ends by naming its own failure takes the staging folder with it.
+/// A fetch killed outright names no failure and keeps its folder: the
+/// run made it, and no later run reuses it, each new run minting a
+/// scratch of its own; what the killed run left lies there until a
+/// person clears it.
+pub(crate) fn fetch_release<R: Runner>(
+    runner: &R,
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let what = format!("download tehas {tag} from {repo}");
+    say(&what);
+    // One child for the whole fetch: the runner opens the pinned adapter
+    // host for this repository and hands its peer over once. The laws
+    // stand in for the child at this same seam, handing a scripted site.
+    let site = runner.release_site(repo)?;
+    let read = read_release(&site, repo, tag, dir, say);
+    if read.is_err() {
+        // The fetch named its own failure, so the staging folder goes
+        // whole: a second create beside a dead first one meets no half
+        // where it looks. A fetch killed outright never reaches this
+        // arm and leaves its folder standing.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    read
+}
+
+/// The fetch and the checks, in this order, none weaker: the stranger's
+/// view of the repository, the three names of the release, the downloads
+/// with their byte bounds and staging, the checksum against the named
+/// sum, the signature with the compiled-in key, and the installer out of
+/// the checked tarball. [`fetch_release`] holds the site across the
+/// whole and removes the staging folder when this ends in Err.
+fn read_release(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let what = format!("download tehas {tag} from {repo}");
+    // The release repository is public: a stranger is shown what it
+    // carries. A repository a stranger is not shown is private, and the
+    // run ends here with the one line its kind names, nothing made.
+    if !crate::github::shown_to_stranger(site, repo)? {
+        return Err(format!(
+            "the release repository {repo} is private: private release repositories \
+             come back with the next head"
+        ));
+    }
+    let carried =
+        crate::github::release_files(site, repo, tag).map_err(|e| format!("{what}: {e}"))?;
+    let wanted = release_files(tag);
+    let missing: Vec<&str> = wanted
+        .iter()
+        .filter(|f| !carried.contains(f))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "the release {tag} of {repo} lacks {}; industry installs from a release tarball with its sum and signature",
+            missing.join(", ")
+        ));
+    }
+    crate::github::download_release(site, repo, tag, &wanted, dir)
+        .map_err(|e| format!("{what}: {e}"))?;
+    // The key is industry's own: the vendored text the binary carries,
+    // given to the check directly. It is never read back from a file and
+    // never a key from the download. Under `fakes` the seeded fixture key
+    // of the tests holds beside it, so a test can build a release without
+    // tehas's private key.
+    say(&format!("check the tarball of tehas {tag}"));
+    // The keys the fetch trusts, tried in turn: the vendored key the binary
+    // carries is first and alone in a shipped build; under `fakes` the
+    // seeded fixture key of the tests holds beside it, so a test can build
+    // a release without tehas's private key. It is never a key from the
+    // download, and none is read back from a file. When every key refuses,
+    // the last refusal is what a person sees, so a trusted-comment refusal
+    // of a fixture-signed tarball reads as the key that matches the bytes
+    // would.
+    let mut tarball = None;
+    let mut refusal = String::new();
+    for key in trusted_tehas_keys() {
+        match crate::layout::checked_tehas_tarball(dir, &key, tag) {
+            Ok(bytes) => {
+                tarball = Some(bytes);
+                break;
+            }
+            Err(e) => refusal = e,
+        }
+    }
+    let tarball = match tarball {
+        Some(tarball) => tarball,
+        None => return Err(format!("check tehas {tag} from {repo}: {refusal}")),
+    };
+    let installer = crate::layout::tehas_member(
+        &tarball[..],
+        tag,
+        crate::layout::TEHAS_INSTALLER,
+        INSTALLER_MAX,
+    )
+    .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    // 0644 is enough: root runs it as `sh install`, never through its own
+    // name, and the push keeps the file off every path the factory's user
+    // can write.
+    let install = dir.join("install");
+    std::fs::write(&install, &installer).map_err(|e| format!("{}: {e}", install.display()))?;
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("{}: {e}", install.display()))?;
+    Ok(())
+}
+
 /// A directory of this run's own, removed when dropped: the copy of
 /// `instance.env` an upgrade pushes before `tehas update` is written here.
 /// Only `create` mints one, so only `create` deletes a directory it made.
@@ -5452,9 +5837,10 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
-        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
+        WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
+        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, trusted_tehas_keys,
+        work_dir,
     };
     use std::process::Command;
 
@@ -5877,5 +6263,284 @@ mod tests {
         for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
             assert!(!is_plain_path(no), "{no:?}");
         }
+    }
+
+    /// The fetch trusts the vendored key first. Under `fakes` the seeded
+    /// fixture key of the tests stands second, and never in place of the
+    /// vendored key. That a shipped build trusts the vendored key alone
+    /// is no test's work: this module can only run with `fakes`, so the
+    /// law lives beside [`trusted_tehas_keys`] as a const check the
+    /// compiler makes of every build that ships.
+    #[test]
+    fn the_fetch_trusts_the_vendored_key_and_no_other_shipped() {
+        let keys = trusted_tehas_keys();
+        assert_eq!(
+            keys.first().map(String::as_str),
+            Some(RELEASE_KEY),
+            "the vendored key the binary carries is the one the fetch checks against first"
+        );
+        assert_eq!(
+            keys.len(),
+            2,
+            "under `fakes` the fixture key stands beside it"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "the fixture key never stands in place of the vendored"
+        );
+    }
+
+    // --- The fetch over the injected site (I-P17b) --------------------------
+    //
+    // The laws stand in for the child host at the seam production opens with
+    // [`Runner::release_site`]: each hands tehas's fake site over a
+    // `World`, answering public release files, or the refusal for a private
+    // repository. Nothing of the fetch can tell the injected site from a
+    // started child.
+
+    use super::{MachineHost, Machines, Output, Runner, fetch_release};
+    use crate::github::PASS;
+    use std::io;
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+    use tehas_ports::{Actor, At, Site};
+
+    /// The release repository of these laws, public as it is by ruling:
+    /// the name the settings give the fetch when a host names none.
+    const FETCH_REPO: &str = settings::RELEASE_REPO_DEFAULT;
+
+    /// A runner whose only answer is the injected site: nothing runs,
+    /// nothing is asked of a machine.
+    struct SiteOnly {
+        site: std::sync::Arc<dyn Site>,
+    }
+
+    impl Runner for SiteOnly {
+        fn machines(&self) -> impl Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other("nothing runs here"))
+        }
+
+        fn run(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other("nothing runs here"))
+        }
+
+        fn release_site(&self, _repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
+            Ok(std::sync::Arc::clone(&self.site))
+        }
+    }
+
+    /// The release `tag`, a real tarball signed with the tests' fixture
+    /// key and holding the installer, on `world`'s code host.
+    fn give_release(world: &World, tag: &str) {
+        let (files, _key) = crate::layout::signed_tehas_release(
+            tag,
+            &[(crate::layout::TEHAS_INSTALLER, b"sh install\n")],
+        );
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let _ = world.clone().release(tag, &files);
+    }
+
+    fn fetcher(world: &World) -> SiteOnly {
+        SiteOnly {
+            site: std::sync::Arc::new(FakeSite::new(world)),
+        }
+    }
+
+    /// The fetch of a public release lands the three files whole, writes
+    /// the installer out of the checked tarball beside them, and asks
+    /// nothing with a credential: every answer went to a stranger.
+    #[test]
+    fn the_fetch_lands_the_files_and_the_installer_and_carries_no_credential() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-whole");
+        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        let tarball = crate::layout::tehas_tarball("v9.9.9");
+        for name in [tarball.as_str(), "install"] {
+            assert!(dir.join(name).is_file(), "{name} did not land");
+        }
+        assert!(
+            !dir.join(format!("{tarball}.part")).exists(),
+            "no part file"
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(dir.join("install"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644,
+            "the installer is a file root runs as sh, nothing more"
+        );
+        assert_eq!(
+            world.sent_by(&Actor::Anonymous),
+            world.sent(),
+            "every read went out as a stranger"
+        );
+        assert_eq!(
+            world.sent_by(&Actor::Ours(tehas_ports::Scope::Files)),
+            0,
+            "no read carried a token"
+        );
+    }
+
+    /// A repository a stranger is not shown is private: the run ends with
+    /// the one line its kind names, before any file of the release is
+    /// made.
+    #[test]
+    fn a_private_release_repository_is_said_by_its_own_line() {
+        let world = World::new().named(FETCH_REPO).private();
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-private").join("release");
+        let e =
+            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(
+            e.contains("is private: private release repositories come back with the next head"),
+            "{e}"
+        );
+        assert!(!dir.exists(), "nothing was made for a private repository");
+    }
+
+    /// A fetch that does not finish leaves no half standing: the staging
+    /// folder goes whole, and a second create beside the dead first one
+    /// meets no half where it looks.
+    #[test]
+    fn a_fetch_that_dies_in_the_middle_leaves_no_half_for_the_next() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        // The second download of the first fetch dies mid-file.
+        let dead = SiteOnly {
+            site: std::sync::Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::CodeHost(CodeHostOp::Download), Fault::SignedOut)
+                    .after(1),
+            ),
+        };
+        let dir = testing::TestDir::new("provision-fetch-half").join("release");
+        let e = fetch_release(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(e.contains("no longer good"), "{e}");
+        assert!(!dir.exists(), "no half of the dead fetch stands");
+        // The second fetch, to the same path, meets no half and stands.
+        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        assert!(
+            dir.join("install").is_file(),
+            "the second fetch stands whole"
+        );
+    }
+
+    /// The bound is the three passes' own, each pass carrying a bound of
+    /// its own rather than the whole fetch one shared bound: a site that
+    /// stops answering within it is refused at the pass it stands in, and
+    /// the staging folder goes with the refusal. A site that answers each
+    /// pass within that pass's bound is not refused by it.
+    #[test]
+    fn the_fetch_carries_its_own_time_bound() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-bound").join("release");
+        // The clock past the bound the fetch takes for its passes: every
+        // view of the site is already past its deadline.
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        world
+            .clock()
+            .set(At::new(wall + PASS.as_secs() as i64 + 60));
+        let e =
+            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(!dir.exists(), "a fetch the bound refused leaves no folder");
+    }
+
+    /// The runner of the proof below: it opens the real opener under the
+    /// run's own root and nothing else. The fetch asks no other call of a
+    /// runner, and a call that came anyway would name itself in the
+    /// refusal rather than run a thing on the host.
+    struct ProofRunner {
+        root: std::path::PathBuf,
+    }
+
+    impl Runner for ProofRunner {
+        fn machines(&self) -> impl Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other(format!(
+                "the proof runs nothing: {program}"
+            )))
+        }
+
+        fn run(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other(format!(
+                "the proof runs nothing: {program}"
+            )))
+        }
+
+        fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
+            crate::github::stranger_site(&crate::layout::Layout::under(&self.root), repo)
+        }
+    }
+
+    /// The proof the ruling asks beside the head: the fetch of a real
+    /// release, as a stranger, through the pinned adapter's own child,
+    /// into a folder of the run's own, checked and unpacked. It reaches
+    /// the network and starts a real child, so it stands ignored: no
+    /// chain and no forge runs it. A person runs it with the word
+    /// `TEHAS_SERVED_PROOF` naming a root that holds the pinned adapter
+    /// release under its own paths, and its log goes with the report.
+    /// The pin's tag names the release it reads, so the proof and the
+    /// tree's pin always stand on one release.
+    #[test]
+    #[ignore]
+    fn the_served_fetch_reads_the_real_release_through_the_pinned_child() {
+        let Some(root) = std::env::var_os("TEHAS_SERVED_PROOF") else {
+            panic!("the proof stands only with TEHAS_SERVED_PROOF naming its own root");
+        };
+        let root = std::path::PathBuf::from(root);
+        let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN).unwrap();
+        let repo = settings::RELEASE_REPO_DEFAULT;
+        let dir = root.join("fetch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = ProofRunner { root };
+        let mut said: Vec<String> = Vec::new();
+        fetch_release(&runner, repo, &pin.tag, &dir, &mut |w| {
+            said.push(w.to_owned())
+        })
+        .expect("the served fetch of the real release, checked");
+        for name in super::release_files(&pin.tag) {
+            let at = dir.join(&name);
+            let meta =
+                std::fs::symlink_metadata(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+            assert!(meta.is_file() && meta.len() > 0, "{name}: not landed whole");
+        }
+        let install = dir.join("install");
+        let meta =
+            std::fs::symlink_metadata(&install).expect("the installer, out of the checked tarball");
+        assert!(meta.is_file() && meta.len() > 0, "the installer is no file");
+        for w in &said {
+            eprintln!("proof: {w}");
+        }
+        eprintln!(
+            "proof: the fetch read {repo} at {} as a stranger, checked it whole and \
+             unpacked its installer",
+            pin.tag
+        );
     }
 }

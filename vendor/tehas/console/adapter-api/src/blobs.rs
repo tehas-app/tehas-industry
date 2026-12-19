@@ -56,6 +56,14 @@ pub trait Given {
     /// data that keeps no clock of its own (a test's) says nothing.
     fn bounded(&mut self, _end: At, _call: Entered<'_>) {}
 
+    /// The credential export enters the adapter while the host has
+    /// already armed the gate's call for it: every bound `bounded`
+    /// gives, save the ending of the gate and the new begin, so the
+    /// armed call of the credential ports lives from its arming to its
+    /// answer and never stands for the next caller. The data that
+    /// keeps no gate says nothing (tehas-app/tehas-factory#5533).
+    fn bounded_export(&mut self, _end: At) {}
+
     /// The factory's own account id the entry brings, for the comment
     /// edit alone: the gate holds that call's comment write to an author
     /// the answer GitHub gave named a bot of this id. Called before every

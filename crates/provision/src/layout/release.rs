@@ -1042,6 +1042,15 @@ pub fn checked_tehas_tarball(dir: &Path, key: &str, tag: &str) -> Result<Vec<u8>
 #[cfg(feature = "fakes")]
 const TEHAS_TEST_SEED: u8 = 7;
 
+/// The public half of the seeded fixture key the made releases sign with:
+/// the text a fetch under the `fakes` feature trusts beside the vendored
+/// one, so a test can build a release without tehas's private key. The
+/// same bytes [`signed_tehas_release`] returns as its key.
+#[cfg(feature = "fakes")]
+pub fn tehas_fixture_key() -> String {
+    TestKey::from_seed(TEHAS_TEST_SEED).public_text()
+}
+
 /// tehas's release of `tag` for the tests: the tarball, its `.sha256` and
 /// its `.minisig`, as the name and bytes each ships under, and the public
 /// half of the key that holds them. The tarball is a real gzip tar: the

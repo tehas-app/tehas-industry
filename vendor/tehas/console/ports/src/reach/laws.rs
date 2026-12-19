@@ -310,6 +310,30 @@ pub(super) fn installation_row() -> Exact {
     }
 }
 
+/// The App's installed list, as the shipped entry words it: no answer
+/// part at all, so the row takes nothing, and the code host answers it
+/// with a list, not an object (tehas-app/tehas-factory#5533).
+pub(super) fn listings_row() -> Exact {
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/installations".to_string(),
+        vars: BTreeMap::new(),
+        keys: text(&[]),
+        body: None,
+        credential: Class::App,
+        search: None,
+        methods: words(&["credentials.app"]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
 /// The row that mints: it takes the token and proves it against the
 /// list that was sent, and its project through the one element of the
 /// list the site answers by. The body names the project by its name
@@ -759,6 +783,63 @@ fn a_h19_holder_secret_goes_into_the_body_of_a_write_alone() {
     assert!(r.check().is_err(), "no body, no holder secret (H19)");
     // And the fixture keeps it: the exchange fills both holder values.
     assert_eq!(credential_rows().check(), Ok(()));
+}
+
+#[test]
+fn a_credentials_row_names_only_kinds_and_sources_the_host_knows() {
+    // The five credential calls are the host's to plan from the vetted
+    // entry's rows: a row naming a kind the host cannot fill, or a source
+    // it does not fill, is refused at the load of the entry, not at the
+    // call that would have asked it (tehas-app/tehas-factory#5533).
+    // A kind outside the closed list is refused whole.
+    let mut r = credential_rows();
+    r.exact[3]
+        .vars
+        .insert("flavour".to_string(), var("colour", Source::Argument));
+    assert!(
+        r.check().is_err(),
+        "a credentials row names a kind the host has no check for"
+    );
+    // A source the host does not fill is refused whole with it: the
+    // host's intent never reaches a path or body part, and the adapter
+    // names nothing on a credential row.
+    let mut r = credential_rows();
+    r.exact[3]
+        .vars
+        .insert("turn".to_string(), var("word", Source::Intent));
+    assert!(
+        r.check().is_err(),
+        "a credentials row names the host's intent as a source"
+    );
+    let mut r = credential_rows();
+    r.exact[3]
+        .vars
+        .insert("flavour".to_string(), var("word", Source::Adapter));
+    assert!(
+        r.check().is_err(),
+        "a credentials row names the adapter's word as a source"
+    );
+    // A kind the host knows stands whole, with a bare word, a bounded
+    // text, the nullable question mark and the four credential words.
+    let mut r = credential_rows();
+    for (word, ty) in [
+        ("w", "word"),
+        ("t", "text(100)"),
+        ("n", "number?"),
+        ("c", "code"),
+        ("l", "link"),
+        ("cl", "client"),
+        ("cd", "code"),
+    ] {
+        r.exact[3]
+            .vars
+            .insert(word.to_string(), var(ty, Source::Argument));
+    }
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "the kinds and sources the host fills stand whole"
+    );
 }
 
 #[test]

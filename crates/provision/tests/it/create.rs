@@ -12,8 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::common;
-use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
-use tehas_ports::{Actor, Scope};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{
+    Actor, AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Pool, Reports, Scope,
+    SetupCode, SignInCode, SignedIn, Site, WebLink,
+};
 
 use decision::Priority;
 use provision::Output;
@@ -84,6 +87,21 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: std::cell::Cell<bool>,
+    /// The recorded answers of the credential port's fake world: the
+    /// group the labeler names, the App of the road and its installation
+    /// on the project. The everyday run holds the whole road, as the
+    /// ruling of the unit says: the road's calls answer from rows, and
+    /// no program of provision opens the App key. A law that wants a
+    /// refusal takes the world back and changes a row.
+    cred: RefCell<Option<World>>,
+    /// The outcome every credential call answers when a law says the
+    /// site is down or its budget spent; `None` takes the world.
+    cred_refusal: RefCell<Option<Outcome>>,
+    /// The opener's own refusal line, when a law scripts the row itself
+    /// as missing or its sockets as never stood; `None` opens the world.
+    cred_err: RefCell<Option<String>>,
+    /// The scripted answers of the labels pass, and its ask log.
+    labels: common::Labels,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -97,8 +115,8 @@ struct Guest {
     valid: Option<Responder>,
 }
 
-/// `tehas-app/tehas-factory` on tehas's fake site, private to a stranger as the
-/// 1.x tests had it, so a release is read as the App with a token; and a
+/// `tehas-app/tehas-factory` on tehas's fake site, public as the release
+/// repository is by ruling, so a stranger is shown its releases; and a
 /// fault every call of one method answers, if any.
 struct Code {
     world: World,
@@ -108,7 +126,7 @@ struct Code {
 impl Default for Code {
     fn default() -> Code {
         Code {
-            world: World::new().named("tehas-app/tehas-factory").private(),
+            world: World::new().named("tehas-app/tehas-factory"),
             fault: RefCell::default(),
         }
     }
@@ -226,7 +244,65 @@ impl Default for Fake {
             words: RefCell::new(Some(closed_words())),
             clone_features: RefCell::default(),
             mark_check: std::cell::Cell::new(false),
+            // The everyday run answers the road's calls from the whole
+            // road's rows: the App with every permission the road
+            // needs, installed on the project.
+            cred: RefCell::new(Some(whole_road())),
+            cred_refusal: RefCell::default(),
+            cred_err: RefCell::default(),
+            labels: common::Labels::default(),
         }
+    }
+}
+
+/// The project the create laws speak of, and the App of the road they
+/// answer with, in the shape a mint answers: the login of a gateway's
+/// tokens is the App's own.
+const ROAD_REPO: &str = "acme/web";
+const ROAD_LOGIN: &str = "acme-industry[bot]";
+
+/// The world of a whole road: the App holds every permission
+/// [`ROAD_GRANTS`] needs, and it is installed on the project, so its
+/// proof token can be minted.
+fn whole_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+        .install(ROAD_REPO, "9876543210")
+}
+
+/// The credential port of a law that says the site is down or its budget
+/// spent: every call answers one outcome. The fake world holds neither.
+pub(crate) struct CredRefused {
+    pub(crate) o: Outcome,
+}
+
+impl Reports for CredRefused {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        Vec::new()
+    }
+}
+
+impl Credentials for CredRefused {
+    fn app(&mut self) -> Got<AppFacts> {
+        Err(self.o.clone())
+    }
+
+    fn is_group(&mut self, _name: &Login) -> Got<bool> {
+        Err(self.o.clone())
+    }
+
+    fn mint(&mut self, _scope: Scope) -> Got<Minted> {
+        Err(self.o.clone())
+    }
+
+    fn signed_in(&mut self, _code: &SignInCode, _back: &WebLink) -> Got<SignedIn> {
+        Err(self.o.clone())
+    }
+
+    fn app_made(&mut self, _code: &SetupCode) -> Got<AppMade> {
+        Err(self.o.clone())
     }
 }
 
@@ -624,6 +700,46 @@ impl Runner for Fake {
             .borrow()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
+    }
+
+    /// The seam the release read opens in production by starting the
+    /// pinned adapter child: a law stands in for the child here, handing
+    /// the fake world's site instead, its release answers or its refusal.
+    /// Nothing of the fetch can tell the two apart.
+    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+        let site = FakeSite::new(&self.code.world);
+        Ok(match *self.code.fault.borrow() {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
+    }
+
+    /// The credential port of the road: the fake world's rows, or the
+    /// one outcome of a law that says the site is down or its budget spent.
+    fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
+        if let Some(e) = self.cred_err.borrow().clone() {
+            return Err(e);
+        }
+        if let Some(o) = self.cred_refusal.borrow().clone() {
+            return Ok(Box::new(CredRefused { o }));
+        }
+        let world = self
+            .cred
+            .borrow()
+            .clone()
+            .ok_or_else(|| "this law gives no credential world".to_owned())?;
+        Ok(Box::new(FakeSite::new(&world)))
+    }
+
+    /// The site of the labels pass: the factory's own repository, which
+    /// only that pass opens, as industry's own App, by the ID of the
+    /// settings. The kept ask lets a law pin it before the install.
+    fn labels_site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        if repo == ROAD_REPO {
+            self.keep_said(&format!("said: github site {repo} as app {APP_ID}"));
+            return Ok(self.labels.site(repo, "app"));
+        }
+        Err(format!("{repo}: no row stands for it here"))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -2173,11 +2289,11 @@ fn untouched_machine(fake: &Fake) {
     );
 }
 
-/// How many of the code host's answers went to the App with a token that
-/// reads code alone: the release read twice (its files, then before the
-/// download) and each file once.
-fn read_as_files(fake: &Fake) -> u64 {
-    fake.code.world.sent_by(&Actor::Ours(Scope::Files))
+/// How many of the code host's answers went to a stranger with no
+/// credential: the view of the repository, the release read twice (its
+/// files, then before the download) and each file once.
+fn read_as_stranger(fake: &Fake) -> u64 {
+    fake.code.world.sent_by(&Actor::Anonymous)
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -2264,9 +2380,15 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         calls[push]
     );
     assert_eq!(
-        read_as_files(&fake),
-        release_files("v2.0.0").len() as u64 + 2,
-        "every file once, as the App with a token that reads code alone"
+        read_as_stranger(&fake),
+        release_files("v2.0.0").len() as u64 + 3,
+        "every file once, and its release and repository each once, read as a \
+         stranger with no credential"
+    );
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "no read of the release carries a token"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
@@ -3323,17 +3445,25 @@ fn create_passes_app_id_and_key_to_setup() {
     );
 }
 
+/// The release read carries no credential: every answer went to a
+/// stranger, none to the operator or to a minted token, and no token of
+/// any kind reaches a command line.
 #[test]
-fn a_factory_is_downloaded_with_a_token_and_set_up_as_the_app() {
+fn a_release_is_read_as_a_stranger_with_no_token() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
-    assert!(read_as_files(&fake) > 0, "read as the App, with a token");
+    assert!(read_as_stranger(&fake) > 0, "read as a stranger");
     assert_eq!(
         fake.code.world.sent_by(&Actor::Operator),
         0,
         "never as the operator"
+    );
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "never with a token"
     );
     assert!(
         !calls
@@ -6319,6 +6449,9 @@ fn the_install_refuses_the_root_step_when_this_run_saw_no_update_exit_0() {
         // step of the release is refused by name, not run.
         false,
         INDUSTRY_VERSION,
+        // The upgrade asked the road's calls itself before its bump; this
+        // law is not on the road, and its install asks them here.
+        None,
         // The folder of checked bytes is there: only the missing exit of
         // this run's own update stops the step.
         Some(&checked),
@@ -9906,5 +10039,706 @@ fn a_failed_manager_restart_stops_the_create_naming_the_unit() {
     assert!(
         !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
         "setup never ran: {calls:#?}"
+    );
+}
+
+// --- The road's three calls: the group, the App's facts, the mint (I-P18b) ---
+
+/// The kit words with the login's word open beside the upstream's.
+fn login_open() -> Vec<&'static str> {
+    let mut words = upstream_open();
+    words.push(ADAPTER_UPSTREAM_LOGIN);
+    words
+}
+
+/// The block the push writes when the login's word stands open too: the
+/// five lines under the comment that names the login, and the size's
+/// line after it.
+const LOGIN_BLOCK: &str = "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+     TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+     TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
+     2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+     TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+     # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
+
+/// A fresh release machine for a refusal of the road, held to `words`
+/// and answered from `s`'s rows, the release published beside: the law
+/// runs it itself, so its calls hold only this run's.
+fn road_fake(s: &settings::Settings, words: Vec<&'static str>) -> Fake {
+    let fake = fresh_release_machine();
+    let tag = s.factories["acme-web"].tag.clone();
+    publish_signed(&fake, &tag);
+    *fake.words.borrow_mut() = Some(words);
+    fake
+}
+
+/// The five lines, and the login of the App's own answer after the four,
+/// with the one proof token of the read scope minted for this project.
+#[test]
+fn with_the_login_word_open_a_create_writes_the_fifth_line_and_asks_the_login() {
+    let d = Dirs::new();
+    // The checkout road runs whole in the alpha: the release road stops at
+    // the reader that fetches a release, with its unit.
+    let fake = checkout_create(&d, Some(login_open()));
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
+    let world = fake.cred.borrow().clone().unwrap();
+    assert_eq!(
+        world
+            .minted()
+            .iter()
+            .map(|(s, p)| (*s, p.as_str().to_owned()))
+            .collect::<Vec<_>>(),
+        [(provision::github::ROAD_SCOPE, ROAD_REPO.to_owned())],
+        "the one proof token of the read scope, for this project alone"
+    );
+}
+
+/// With the upstream's word open and the login's closed, the block stays
+/// the four lines, byte for byte as before the fifth line existed; and
+/// with the upstream's word closed no road call is asked at all.
+#[test]
+fn a_create_without_the_login_word_writes_no_fifth_line() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(upstream_open()));
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
+    // With the upstream's word closed the factory is not on the road at
+    // all, whatever the login's word says: nothing of the road is asked,
+    // and the factory keeps the key path, which returns with the key
+    // reader (I-P17b).
+    let mut closed = closed_words();
+    closed.push(ADAPTER_UPSTREAM_LOGIN);
+    let fake = fresh_machine();
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    *fake.words.borrow_mut() = Some(closed);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("the App's key is not read in the alpha"), "{e}");
+    assert!(
+        fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
+        "off the road nothing is minted"
+    );
+    assert!(fake.pushed().is_empty(), "and nothing is pushed");
+}
+
+/// The repository's own file holds no login line: the fifth line is
+/// industry's to write on the copy it pushes, and its alone.
+#[test]
+fn the_fifth_line_is_industry_s_to_write_alone() {
+    let d = Dirs::new();
+    let text = std::fs::read_to_string(d.repo.join("factories/acme-web/instance.env")).unwrap();
+    assert!(!text.contains("TEHAS_BOT_LOGIN"), "{text}");
+    let fake = checkout_create(&d, Some(login_open()));
+    assert!(
+        Dirs::instance_env_pushed(&fake).ends_with(LOGIN_BLOCK),
+        "the pushed copy carries it"
+    );
+}
+
+/// The upgrade's answer and this install's own gate may not disagree: a
+/// login the upgrade says no push owed, beside an install that finds one
+/// is owed, stops before anything is pushed.
+#[test]
+fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_open() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = running_factory();
+    publish_checked(&fake);
+    *fake.words.borrow_mut() = Some(login_open());
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        true,
+        INDUSTRY_VERSION,
+        Some(None),
+        // No folder of checked bytes: the disagreement of the gates is
+        // refused before the release folder is even asked for.
+        None,
+        // The install reads its Apps itself: this call is a create's,
+        // with nothing carried from a bump.
+        None,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("the two gates disagree"), "{e}");
+    assert!(
+        fake.pushed().is_empty(),
+        "nothing pushed: {:?}",
+        fake.pushed()
+    );
+}
+
+/// Every refusal of the road names its reason and touches nothing: the
+/// App not installed, the permission that is lacking, the grant the
+/// mint would prove, the site that is down and the budget that is
+/// spent. None reaches a machine, pushes a byte or mints a token, and
+/// none borrows the settings' exit.
+/// One refusal of the road: its name, the words the command must say,
+/// and the world or outcome that brings it about.
+type RoadCase = (
+    &'static str,
+    &'static [&'static str],
+    Option<World>,
+    Option<Outcome>,
+);
+
+#[test]
+fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
+    let grants = provision::github::ROAD_GRANTS;
+    let uninstalled = World::new().named(ROAD_REPO).with_app(ROAD_LOGIN, &grants);
+    let lacking = World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &[("contents", "write"), ("issues", "write")])
+        .install(ROAD_REPO, "9876543210");
+    let lost = World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &grants)
+        .install(ROAD_REPO, "9876543210");
+    lost.lose_grant(provision::github::ROAD_SCOPE);
+    let down = Outcome::Unavailable {
+        why: tehas_ports::Passing::Unreachable,
+        sent: tehas_ports::Sent::No,
+    };
+    let spent = Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(1_800_000_600),
+    };
+    let cases: Vec<RoadCase> = vec![
+        (
+            "an App not installed",
+            &[
+                ROAD_LOGIN,
+                ROAD_REPO,
+                "https://github.com/settings/apps/acme-industry/installations",
+            ],
+            Some(uninstalled),
+            None,
+        ),
+        (
+            "a permission that is lacking",
+            &[
+                "pull_requests (write)",
+                "contents (write), issues (write), pull_requests (write)",
+                "nothing was made",
+            ],
+            Some(lacking),
+            None,
+        ),
+        (
+            "the grant a mint would prove",
+            &[
+                "the App may not do what this road needs of it",
+                "nothing was touched",
+            ],
+            Some(lost),
+            None,
+        ),
+        (
+            "a site that is down",
+            &[
+                "site is down or does not answer in time",
+                "nothing was touched",
+            ],
+            None,
+            Some(down),
+        ),
+        (
+            "a budget that is spent",
+            &[
+                "spent until 1800000600",
+                "nothing was touched, and ask again when it answers",
+            ],
+            None,
+            Some(spent),
+        ),
+    ];
+    for (name, wants, world, refusal) in cases {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        if let Some(w) = world {
+            *fake.cred.borrow_mut() = Some(w);
+        }
+        if let Some(o) = refusal {
+            *fake.cred_refusal.borrow_mut() = Some(o);
+        }
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        for want in wants {
+            assert!(e.contains(want), "{name} must say {want}: {e}");
+        }
+        assert!(
+            fake.calls().is_empty(),
+            "{name} asks nothing of a machine: {:?}",
+            fake.calls()
+        );
+        assert!(fake.pushed().is_empty(), "{name} pushes nothing");
+        assert!(
+            fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
+            "{name} mints no token"
+        );
+    }
+}
+
+/// The two tellings of a road refusal never both appear, driven over
+/// the real opener and real refusals: where the units never stood — a
+/// rows file the init never wrote, no row, sockets that never came up —
+/// the line names the command that makes them stand and never claims
+/// they stand; over a refusal of a road that walked past standing units
+/// the three stand and the next run takes them, and no init command is
+/// spoken; and the entry that marks no origin a credential may ride is
+/// refused before the sockets were looked at and carries neither
+/// telling. The never-stood case comes from the real opener over a
+/// folder with no rows file, its own bytes, never a scripted line.
+#[test]
+fn the_two_tellings_of_a_road_refusal_never_both_appear() {
+    let never_stood = {
+        let root = testing::TestDir::new("industry-road-never-stood");
+        let shipped = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .expect("the shipped entry reads");
+        match port_site::sites::Sites::open_credentials_at(
+            root.join("no-rows.json"),
+            root.join("no-state"),
+            ROAD_REPO,
+            &shipped,
+        ) {
+            Ok(_) => panic!("a host the init never stood has no rows file to read"),
+            Err(e) => e,
+        }
+    };
+    for (err, want, bans) in [
+        (
+            format!("{}no row names {ROAD_REPO}", port_site::sites::UNITS),
+            "Make the row and the units stand with sudo industry init --units-only",
+            &["The row, the certificate and the unit stand"][..],
+        ),
+        (
+            never_stood,
+            "Make the row and the units stand with sudo industry init --units-only",
+            &["The row, the certificate and the unit stand"][..],
+        ),
+        (
+            format!(
+                "the App {ROAD_LOGIN} is not installed on {ROAD_REPO}: install it at https://github.com/settings/apps/acme-industry/installations, then run the command again"
+            ),
+            "The row, the certificate and the unit stand; the next run takes them as they are.",
+            &["units-only"][..],
+        ),
+        (
+            "the pinned release: the vetted entry marks no origin a credential may ride: acme/web keeps its credential calls refused".to_string(),
+            "marks no origin a credential may ride",
+            &["The row, the certificate", "units-only", "units: "][..],
+        ),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        *fake.cred_err.borrow_mut() = Some(err);
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.contains(want), "the line says {want}: {e}");
+        for ban in bans {
+            assert!(!e.contains(ban), "never both at once: {e}");
+        }
+        assert!(fake.pushed().is_empty(), "a road refusal pushes nothing");
+    }
+}
+
+/// The key-holder's law: on the road the adapter host signs from its own
+/// holder, so no create reads the App key into a file, a push or the
+/// setup's arguments.
+#[test]
+fn the_road_create_opens_no_app_key_anywhere() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(login_open()));
+    for call in fake.calls() {
+        assert!(!call.contains("--app-key-file"), "no key option in {call}");
+    }
+    for (path, text) in fake.pushed() {
+        assert!(!text.contains(APP_KEY.trim()), "no key bytes in {path}");
+    }
+    for (line, bytes) in fake.guest.lock().unwrap().inputs.clone() {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(APP_KEY.trim()),
+            "no key bytes in the input of {line}"
+        );
+    }
+}
+
+// --- The labels of an upstream factory, made through industry's App (#2685) ----
+
+/// The position of the first call holding `what`, or none.
+fn holding(calls: &[String], what: &str) -> Option<usize> {
+    calls.iter().position(|c| c.contains(what))
+}
+
+/// The create of a factory beside a named adapter listener, on a kit whose
+/// words open the upstream: the adapter upstream's path.
+fn upstream_create(d: &Dirs) -> (Fake, Result<Vec<String>, String>) {
+    create_held_to(d, &beside(d, named_listener()), Some(upstream_open()))
+}
+
+/// On the adapter upstream's path a create makes the factory's labels on
+/// its own repository through industry's own App: once, as the App of
+/// `[adapter] app_id`, after the root step of the install and before
+/// `tehas setup` runs, so no cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_makes_the_labels_between_the_install_and_the_setup() {
+    let d = Dirs::new();
+    let (fake, r) = upstream_create(&d);
+    r.expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    let site = asks.iter().position(|a| a.starts_with("site acme/web "));
+    let prepare = asks.iter().position(|a| a == "prepare");
+    let marks = asks.iter().position(|a| a == "marks");
+    assert!(
+        site < prepare && prepare < marks,
+        "write then read: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let install = holding(&calls, "/install --version v2.31.0").expect("the root step ran");
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let setup = holding(&calls, "/bin/tehas setup ").expect("setup ran");
+    assert!(
+        install < site && site < setup,
+        "between the install and the setup: {calls:#?}"
+    );
+}
+
+/// On the direct path, with no upstream named, a create asks nothing of
+/// the labels: neither the write nor the read, not even a site on the
+/// factory's repository.
+#[test]
+fn a_direct_create_asks_nothing_of_the_labels() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the create reaches its end");
+    assert!(fake.labels.asks().is_empty(), "{:#?}", fake.labels.asks());
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("github site acme/web")),
+        "{:#?}",
+        fake.calls()
+    );
+}
+
+/// The client's files are back where they were, and the error says the
+/// words every other failure after the push carries.
+fn assert_put_back(fake: &Fake, e: &str) {
+    assert!(
+        e.contains("the client's files are as they were before the run"),
+        "the put back ran and says so: {e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas")),
+        "the kept files came back: {calls:#?}"
+    );
+    assert!(
+        fake.files_under(CLIENT_DIR).is_empty(),
+        "{:#?}",
+        fake.files_under(CLIENT_DIR)
+    );
+    assert!(
+        fake.files_under("/etc/tehas/upstream-kept").is_empty(),
+        "{:#?}",
+        fake.files_under("/etc/tehas/upstream-kept")
+    );
+}
+
+/// When the write succeeds but the read of the repository's labels holds
+/// no row of the table, the create stops naming that label, before
+/// `tehas setup` ever runs: an absent row is no footing for a cycle. The
+/// client's files, which went on before the installer, are put back.
+#[test]
+fn a_create_stops_naming_a_label_the_read_does_not_hold() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    fake.labels.hold(held);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// A repository that spells one of tehas's labels differently from the
+/// table, `Epic` where the table says `epic`, holds the row all the same:
+/// the site compares a label name ignoring ASCII case, and `prepare`
+/// keeps the case the project's label has. The scripted read here names
+/// that row as a project's own mark, which the real read gives no more
+/// for a row name, knowing such a name for tehas's own: what the law
+/// holds is the read back's own agreement with `prepare` on case,
+/// whatever case the read hands it. The create the port's own check
+/// allowed stands: the factory is set up and reaches its end.
+#[test]
+fn an_upstream_create_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epic").expect("Epic is a mark name"),
+    ));
+    fake.labels.hold(held);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    assert_eq!(fake.labels.prepares(), 1, "the write is asked once");
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "the create set the factory up: {calls:#?}"
+    );
+}
+
+/// A label that differs in more than case is no row of the table: where
+/// the read holds `Epick` and no `epic`, the create still stops naming
+/// `epic`, as it does for a row that is absent outright.
+#[test]
+fn a_create_stops_naming_a_label_that_differs_in_more_than_case() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epick").expect("Epick is a mark name"),
+    ));
+    fake.labels.hold(held);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("epic"), "the lacking row is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// A create of a fresh machine from a checkout, beside a named listener,
+/// the kit's words open, with the factory's client files: the adapter
+/// upstream's path from a checkout.
+fn upstream_checkout(d: &Dirs) -> (Fake, settings::Settings) {
+    let fake = fresh_machine();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    (fake, s)
+}
+
+/// An upstream create from a checkout asks prepare once, on the factory's
+/// repository, as industry's own App, before the install: the pass comes
+/// before the push of the checkout and before `bootstrap.sh root`, so no
+/// cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a.starts_with("site acme/web ")),
+        "the pass opened the factory's repository: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let push = holding(&calls, "port push --recursive").expect("the install pushed the checkout");
+    let root = holding(&calls, "./bootstrap.sh root").expect("the install ran the root step");
+    assert!(
+        site < push && site < root,
+        "the labels come before the install: {calls:#?}"
+    );
+}
+
+/// Each of the road's two calls, refused, stops the create before a
+/// machine is asked and before a byte is pushed; with the road whole the
+/// next run asks it anew and goes through the standing row whole.
+#[test]
+fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
+    for refusal in [
+        Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        },
+        Outcome::Forbidden,
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_machine();
+        *fake.words.borrow_mut() = Some(login_open());
+        let mut s = d.settings();
+        s.gateway = Some(named_listener());
+        let f = s.factories.get_mut("acme-web").unwrap();
+        f.tag = PAST_THE_KIT.to_owned();
+        d.client().give(f);
+        *fake.cred_refusal.borrow_mut() = Some(refusal);
+        let e = run_create(&fake, &d, &s).expect_err("the refusal stops the create");
+        assert!(e.contains("nothing was touched"), "{e}");
+        assert!(
+            fake.calls().is_empty(),
+            "no machine is asked: {:?}",
+            fake.calls()
+        );
+        assert!(fake.pushed().is_empty(), "no byte is pushed");
+        // The next run asks the road again: nothing of the refusal is kept.
+        let again = checkout_create(&d, Some(login_open()));
+        assert!(!again.calls().is_empty(), "the next run went through");
+    }
+}
+
+// --- The factory's record of the project's id (tehas-app/tehas-factory#5226) ---
+
+/// The script of the one question, as the machine is asked to run it.
+const SCRIPT_API: &str =
+    ". /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas api --json";
+
+/// The one law of the question, in its shapes: where the release on the
+/// machine carries no `project` at all, where its answer is null, where
+/// the answer does not read and where the question cannot be asked at
+/// all, nothing is said and the run goes on; `recorded` true answers
+/// with silence; `recorded` false ends the command with the line naming
+/// the command that is right there — `create` for the create's question,
+/// `upgrade` for the upgrade's — and the answer's bytes travel no
+/// further.
+/// One shape of the record question: the answer's exit and stdout, and
+/// the line it may give back.
+type RecordShape = (i32, &'static str, Option<&'static str>);
+
+#[test]
+fn the_record_question_says_only_the_one_line_it_may() {
+    let shapes: Vec<RecordShape> = vec![
+        (1, "", None),
+        (0, "", None),
+        (0, "not json at all", None),
+        (0, "{}", None),
+        (0, "{\"project\":null}", None),
+        (0, "{\"project\":{}}", None),
+        (0, "{\"project\":{\"recorded\":\"yes\"}}", None),
+        (0, "{\"project\":{\"recorded\":true}}", None),
+        (
+            0,
+            "{\"project\":{\"recorded\":false}}",
+            Some("the factory's own record holds no id for acme/web"),
+        ),
+    ];
+    for (we, wo, want) in shapes {
+        for upgrading in [false, true] {
+            let fake = Fake::default();
+            fake.answers_with(&format!("bash -c {SCRIPT_API}"), ran(we, wo.as_bytes(), ""));
+            let line = provision::lifecycle::project_record(
+                &fake,
+                &machine(),
+                USER_IDS,
+                "acme-web",
+                ROAD_REPO,
+                upgrading,
+            );
+            match (line, want) {
+                (None, None) => {}
+                (Some(line), Some(want)) => {
+                    assert!(line.contains(want), "exit {we} with answer {wo:?}: {line}");
+                    let verb = if upgrading { "upgrade" } else { "create" };
+                    assert!(
+                        line.contains(&format!("industry factory {verb} acme-web"))
+                            && line.contains("the factory keeps that id"),
+                        "{line}"
+                    );
+                    assert!(fake.pushed().is_empty(), "the question pushes nothing");
+                }
+                (line, want) => {
+                    panic!("exit {we} with answer {wo:?}: {line:?} not {want:?}")
+                }
+            }
+        }
+    }
+    let fake = Fake::default();
+    assert!(
+        !provision::lifecycle::project_record(
+            &fake,
+            &machine(),
+            USER_IDS,
+            "acme-web",
+            ROAD_REPO,
+            false,
+        )
+        .is_some()
+            && !fake
+                .calls()
+                .iter()
+                .any(|c| c.contains("runuser") && c.contains("setup")),
+        "and sets up nothing: {:?}",
+        fake.calls()
     );
 }

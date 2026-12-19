@@ -418,45 +418,136 @@ include!(concat!(env!("OUT_DIR"), "/site_name.rs"));
 /// there, beside the site's own name (`name_repository`).
 const NAMING: &str = "configure-instance";
 
-/// The credential interface the host calls raw on the component, by the
-/// name `api/adapter/credential.wit` gives it: the five credential
-/// exports answer off the instance, untyped, as the naming does
-/// (tehas-app/tehas-factory#5179).
-const CREDENTIAL: &str = "credential";
+// The credential interface, `CREDENTIAL`, comes from the recipe beside
+// `SITE`: the component exports it under the full name with its package
+// and version, exactly as the site's exports stand under `SITE`, so the
+// five credential exports are asked by the name `api/adapter/credential.wit`
+// and the world's package line give together (tehas-app/tehas-factory#5179).
 
-/// The result one credential export gave, read off the variant: `ok`
-/// is the unit answer, and the ports' outcome the `err` variant carries
-/// reads back from the world's words. A variant this copy does not know
-/// is the ports' unread: nothing unreadable reads as an answer.
-fn decode_credential_result(val: &wasmtime::component::Val) -> Result<(), tehas_ports::Outcome> {
-    let wasmtime::component::Val::Variant(tag, payload) = val else {
+/// What one credential export answered, payload and all. The `app`
+/// export answers the App's own facts and the `is-group` export the
+/// group answer: those two are the component's to answer, and the host
+/// passes them on — the fault cured here was the host throwing that
+/// answer away and re-reading the facts out of the rows it had taken
+/// for the other calls (tehas-app/tehas-factory#5533). The unit answer
+/// stands for `mint`, `signed-in` and `app-made`, whose ends the host
+/// reads from its own taken words.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CredentialAnswer {
+    /// The component's own answer of the `app` export.
+    App {
+        grants: Vec<(String, String)>,
+        on: Vec<String>,
+        here: bool,
+    },
+    /// The component's own answer of the `is-group` export.
+    Group(bool),
+    /// The unit answer of the three host-read calls.
+    Unit,
+}
+
+/// The app-facts record of the `app` export, field by field: the two
+/// word lists and the flag. An answer that is not this record, or a
+/// list not of its shape, is one the host cannot read.
+fn decode_app_facts(fields: &[(String, wasmtime::component::Val)]) -> Option<CredentialAnswer> {
+    let get = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    let grants = match get("grants")? {
+        wasmtime::component::Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let wasmtime::component::Val::Tuple(pair) = item else {
+                    return None;
+                };
+                let [wasmtime::component::Val::String(name), wasmtime::component::Val::String(level)] =
+                    pair.as_slice()
+                else {
+                    return None;
+                };
+                out.push((name.clone(), level.clone()));
+            }
+            out
+        }
+        _ => return None,
+    };
+    let on = match get("on")? {
+        wasmtime::component::Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let wasmtime::component::Val::String(name) = item else {
+                    return None;
+                };
+                out.push(name.clone());
+            }
+            out
+        }
+        _ => return None,
+    };
+    let here = match get("here")? {
+        wasmtime::component::Val::Bool(b) => *b,
+        _ => return None,
+    };
+    Some(CredentialAnswer::App { grants, on, here })
+}
+
+fn decode_credential_result(
+    val: &wasmtime::component::Val,
+) -> Result<CredentialAnswer, tehas_ports::Outcome> {
+    // The five functions of `api/adapter/credential.wit` each give a
+    // result. Lifted, `Val::Result` carries the one field of a result:
+    // the ok half (a bool for `is-group`, the record for `app`, the
+    // unit of the three host-read calls) or the err half, which is the
+    // `outcome` variant, each an optional boxed value. Ask which half
+    // it is, then read the value inside it: asked for a variant at the
+    // top, the result was never read and every call ended unread
+    // (tehas-app/tehas-factory#5533).
+    let wasmtime::component::Val::Result(res) = val else {
         return Err(tehas_ports::Outcome::Unread(
             tehas_ports::Unread::Inconsistent,
         ));
     };
-    match tag.as_str() {
-        "ok" => Ok(()),
-        "not-found" => Err(tehas_ports::Outcome::NotFound),
-        "forbidden" => Err(tehas_ports::Outcome::Forbidden),
-        "signed-out" => Err(tehas_ports::Outcome::SignedOut),
-        "conflict" => Err(tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed)),
-        "refused" => Err(tehas_ports::Outcome::Refused(refusal_of(word(
-            payload.as_deref(),
-        )))),
-        "unread" => Err(tehas_ports::Outcome::Unread(unread_of(word(
-            payload.as_deref(),
-        )))),
-        "spent" => Err(tehas_ports::Outcome::Spent {
-            pool: tehas_ports::Pool::Unknown,
-            until: tehas_ports::At::new(num(payload.as_deref(), "until")),
+    match res {
+        Err(outcome) => {
+            let Some(wasmtime::component::Val::Variant(tag, payload)) = outcome.as_deref() else {
+                return Err(tehas_ports::Outcome::Unread(
+                    tehas_ports::Unread::Inconsistent,
+                ));
+            };
+            Err(match tag.as_str() {
+                "not-found" => tehas_ports::Outcome::NotFound,
+                "forbidden" => tehas_ports::Outcome::Forbidden,
+                "signed-out" => tehas_ports::Outcome::SignedOut,
+                "conflict" => tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed),
+                "refused" => tehas_ports::Outcome::Refused(refusal_of(word(payload.as_deref()))),
+                "unread" => tehas_ports::Outcome::Unread(unread_of(word(payload.as_deref()))),
+                "spent" => tehas_ports::Outcome::Spent {
+                    pool: tehas_ports::Pool::Unknown,
+                    until: tehas_ports::At::new(num(payload.as_deref(), "until")),
+                },
+                "unavailable" => tehas_ports::Outcome::Unavailable {
+                    why: passing_of(word_of(payload.as_deref(), "why")),
+                    sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
+                },
+                _ => tehas_ports::Outcome::Unread(tehas_ports::Unread::Inconsistent),
+            })
+        }
+        Ok(ok) => Ok(match ok.as_deref() {
+            // The group answer crosses as a plain bool.
+            Some(wasmtime::component::Val::Bool(b)) => CredentialAnswer::Group(*b),
+            // The unit answer of the three host-read calls, and the
+            // app-facts record of the App: told apart by shape.
+            None => CredentialAnswer::Unit,
+            Some(wasmtime::component::Val::Record(fields)) if fields.is_empty() => {
+                CredentialAnswer::Unit
+            }
+            Some(wasmtime::component::Val::Record(fields)) => decode_app_facts(fields).ok_or(
+                tehas_ports::Outcome::Unread(tehas_ports::Unread::Inconsistent),
+            )?,
+            Some(_) => {
+                return Err(tehas_ports::Outcome::Unread(
+                    tehas_ports::Unread::Inconsistent,
+                ))
+            }
         }),
-        "unavailable" => Err(tehas_ports::Outcome::Unavailable {
-            why: passing_of(word_of(payload.as_deref(), "why")),
-            sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
-        }),
-        _ => Err(tehas_ports::Outcome::Unread(
-            tehas_ports::Unread::Inconsistent,
-        )),
     }
 }
 
@@ -541,6 +632,23 @@ fn cred_sent_of(word: Option<&str>) -> tehas_ports::Sent {
 /// site's, the one the ports' deadline laws already hold the call to.
 fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&Entry>) {
     let end = bound_data(pass.store.data_mut(), until, entry);
+    pass.store.set_epoch_deadline(ticks_of(end));
+}
+
+/// The bound of a credential export call whose gate call the host has
+/// already armed (`Table::credential_call`, `Gate::begin_entry`):
+/// every bound `bound_pass` gives, the marks and the deadline, save
+/// that the gate keeps its call: neither the ending of it nor a new
+/// begin, so the armed call of the credential ports lives from its
+/// arming to its answer. No call can meet one left over: each
+/// credential call has its own instance and its own gate
+/// (tehas-app/tehas-factory#5533).
+fn bound_export<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
+    let end = cap(until);
+    let data = pass.store.data_mut();
+    data.owner(None);
+    data.stranger(false);
+    data.bounded_export(end);
     pass.store.set_epoch_deadline(ticks_of(end));
 }
 
@@ -852,11 +960,19 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// host's own view of the world is written without the export, and
     /// the component that answers the credential calls carries it (the
     /// socket's pass). None where the component has no such export, or
-    /// the call trapped; else the export's result: the unit answer, or
-    /// the ports' outcome read off the variant the component gave.
-    pub fn credential_call(&self, name: &str) -> Option<Result<(), tehas_ports::Outcome>> {
+    /// the call trapped; else the export's result, payload and all: the
+    /// App's own facts, the group answer, the unit answer of the three
+    /// host-read calls, or the ports' outcome read off the variant the
+    /// component gave (tehas-app/tehas-factory#5533).
+    pub fn credential_call(
+        &self,
+        name: &str,
+    ) -> Option<Result<CredentialAnswer, tehas_ports::Outcome>> {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, None);
+        // The gate call the host armed for this credential export
+        // stands: the bound and the deadline are given, no gate call
+        // ends and none begins (tehas-app/tehas-factory#5533).
+        bound_export(&mut pass, self.until);
         let Pass {
             store, instance, ..
         } = &mut *pass;
