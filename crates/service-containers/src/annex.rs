@@ -685,11 +685,12 @@ fn program<R: Runner>(
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
         release.tarball
     } else {
-        // The asking makes the eye: a stranger's where the repository is
-        // shown, else the child that holds the one files token minted for
-        // this repository alone; every read below is made as the eye that
+        // The asking of the runner makes the eye, at the same seam the
+        // release fetch takes: a stranger's where the repository is shown,
+        // else the child that holds the one files token minted for this
+        // repository alone; every read below is made as the eye that
         // answered, and a refusal of either ends the run here.
-        let (site, shown) = provision::github::files_site_eyes(r, l, spec.repo).map_err(failed)?;
+        let (site, shown) = r.release_site(spec.repo).map_err(failed)?;
         let by = provision::github::files_actor(shown);
         // What the release carries, asked as a value before anything of it
         // is downloaded or written: a release that carries no declaration is

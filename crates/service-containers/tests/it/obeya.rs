@@ -1060,6 +1060,90 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     assert!(!kept.join("bin").exists());
 }
 
+/// A repository the stranger is shown is read on the stranger's eye:
+/// every read goes out as a stranger, no token is minted, and the tarball
+/// and the declaration land checked. No child stands here.
+#[test]
+fn a_shown_repository_is_read_on_the_strangers_eye_and_nothing_is_minted() {
+    let w = world();
+    let f = Fake::new(Some((SPEC.repo, CodeWorld::new().named(SPEC.repo))));
+    fresh(&f);
+    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        f.eyes(),
+        [(SPEC.repo.to_owned(), true)],
+        "asked of the runner"
+    );
+    // The asking, the carried list, the release once per download, five files.
+    assert_eq!(f.code().sent_by(&Actor::Anonymous), 9, "each read once");
+    assert_eq!(
+        f.code().sent(),
+        f.code().sent_by(&Actor::Anonymous),
+        "every read went out as a stranger"
+    );
+    assert_eq!(
+        f.code().sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "no read carried a token"
+    );
+    assert!(
+        f.code().minted().is_empty(),
+        "a shown repository mints nothing"
+    );
+    let [tarball, sum, sig] = files(TAG, "x86_64");
+    let [requires, requires_sig] = requires_files(TAG);
+    for name in [&tarball, &sum, &sig, &requires, &requires_sig] {
+        assert!(w.kept().join(name).is_file(), "{name} did not land");
+    }
+    assert_eq!(
+        std::fs::read(w.kept().join(&tarball)).unwrap(),
+        obeya_fixture(&tarball)
+    );
+    assert_eq!(
+        std::fs::read(w.kept().join(&requires)).unwrap(),
+        obeya_fixture(&requires)
+    );
+    assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
+    let declared = format!("{requires}: signed with Obeya's key");
+    assert!(said.contains(&declared), "{said:#?}");
+}
+
+/// A repository the stranger is not shown is read on the lent eye, and a
+/// refusal of that eye ends the run: the run names its refusal, nothing is
+/// downloaded, and no read goes out on the stranger's eye after the mint.
+#[test]
+fn a_refused_lent_eye_ends_the_run_with_no_try_as_a_stranger() {
+    let w = world();
+    let f = fake();
+    f.refuse_lent_eye();
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(&format!("Obeya {TAG}")), "{e}");
+            assert!(e.contains("no longer good"), "{e}");
+        }
+        other => panic!("the refused eye did not end the run: {other:?}"),
+    }
+    assert_eq!(
+        f.eyes(),
+        [(SPEC.repo.to_owned(), false)],
+        "the asking answered on the lent eye"
+    );
+    let at_mint = f.stranger_reads_at_mint().expect("the mint stood");
+    assert_eq!(
+        f.code().sent_by(&Actor::Anonymous),
+        at_mint,
+        "no read went out on the stranger's eye after the mint"
+    );
+    assert_eq!(
+        f.code().sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "the refused lent eye answered no read"
+    );
+    assert_eq!(downloads(&f), 0, "nothing was downloaded");
+    assert!(!w.kept().exists(), "the refused run left no release folder");
+}
+
 #[test]
 fn an_architecture_with_no_release_is_refused() {
     let w = world();

@@ -18,6 +18,8 @@ use provision::{
     Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
 };
 use tehas_ports::fake::World as CodeWorld;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op as SiteOp};
+use tehas_ports::{Actor, Caller, Outcome, Scope, Site};
 
 /// A line in the order asked: whether it was a question, and its text.
 pub type Line = (bool, String);
@@ -34,6 +36,13 @@ struct Shared {
     /// standard input, by its line.
     inputs: Vec<(String, String)>,
     envs: Vec<(String, String)>,
+    /// Each asking the release legs made, and whether the stranger was
+    /// shown the repository.
+    eyes: Vec<(String, bool)>,
+    /// The stranger's reads counted when each lent child stood.
+    stranger_at_mint: Vec<u64>,
+    /// Whether the lent eye refuses: hidden reads answer `SignedOut`.
+    refuse_lent: bool,
 }
 
 impl Shared {
@@ -312,6 +321,23 @@ impl Fake {
         &self.code.as_ref().expect("this host has no code host").1
     }
 
+    /// Which eye answered each asking, in order: `true` where the stranger
+    /// was shown the repository, `false` where the lent child stood.
+    pub fn eyes(&self) -> Vec<(String, bool)> {
+        self.shared().eyes.clone()
+    }
+
+    /// The stranger's reads counted when the last lent child stood.
+    pub fn stranger_reads_at_mint(&self) -> Option<u64> {
+        self.shared().stranger_at_mint.last().copied()
+    }
+
+    /// The lent eye refuses: hidden reads answer `SignedOut`, and no
+    /// other eye opens in its place.
+    pub fn refuse_lent_eye(&self) {
+        self.shared().refuse_lent = true;
+    }
+
     /// Every call that reached a factory's machine, and every line that ran
     /// tehas.
     pub fn factory_lines(&self) -> Vec<String> {
@@ -390,6 +416,43 @@ impl Runner for Fake {
         s.inputs
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
         Ok(Fake::out(s.run(&l)))
+    }
+
+    /// The asking the release legs make, answered from the world this host
+    /// carries for `repo`: the facts read as a stranger name the eye. A
+    /// shown repository answers on the stranger's eye and mints nothing; a
+    /// hidden one on the lent child holding its one files token alone.
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+        let (given, world) = self
+            .code
+            .as_ref()
+            .ok_or(format!("{repo}: this host has no code host to ask"))?;
+        if *given != repo {
+            return Err(format!("{repo}: this host reads {given} alone"));
+        }
+        let asked = FakeSite::new(world);
+        let shown = match asked
+            .code_host(&Actor::Anonymous, Caller::new("annex.asking"))
+            .and_then(|mut h| h.facts())
+        {
+            Ok(facts) => facts.public,
+            // A hidden repository answers a stranger as one it does not know.
+            Err(ref o) if matches!(o, Outcome::NotFound) => false,
+            Err(o) => return Err(format!("the release repository {repo}: {}", o.line())),
+        };
+        let mut s = self.shared();
+        s.eyes.push((repo.to_owned(), shown));
+        if shown {
+            return Ok((Arc::new(asked), true));
+        }
+        s.stranger_at_mint.push(world.sent_by(&Actor::Anonymous));
+        if s.refuse_lent {
+            let refused = Faulty::new(FakeSite::new(world))
+                .on(SiteOp::CodeHost(CodeHostOp::Release), Fault::SignedOut)
+                .by(Actor::Ours(Scope::Files));
+            return Ok((Arc::new(refused), false));
+        }
+        Ok((Arc::new(asked), false))
     }
 }
 
