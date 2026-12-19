@@ -26,8 +26,8 @@ use provision::{
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    AccountKind, AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope,
-    SetupCode, SignInCode, SignedIn, Standing, WebLink,
+    AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope, SetupCode,
+    SignInCode, SignedIn, WebLink,
 };
 
 use crate::create::CredRefused;
@@ -83,8 +83,8 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: Mutex<Option<Outcome>>,
-    /// The credential calls made, in their order: `is_group`, `app`,
-    /// `mint`, one entry per call.
+    /// The credential calls made, in their order: `app`, `mint`, one
+    /// entry per call.
     cred_calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -128,12 +128,12 @@ impl Default for Fake {
 const ROAD_LOGIN: &str = "acme-industry[bot]";
 const ROAD_REPO: &str = "acme/a";
 
-/// The world of a whole road for the factory `a` of these laws.
+/// The world of a whole road for the factory `a` of these laws: the App
+/// with every permission the road needs, installed on the project.
 fn whole_road() -> World {
     use provision::github::ROAD_GRANTS;
     World::new()
         .named(ROAD_REPO)
-        .organisation("alice")
         .with_app(ROAD_LOGIN, &ROAD_GRANTS)
         .install(ROAD_REPO, "9876543210")
 }
@@ -7773,19 +7773,18 @@ async fn gate_stops_the_upgrade(e_want: &str, o: Option<Outcome>, world: Option<
     );
 }
 
-/// The first of the three: a labeler who is a person is refused by name,
-/// and the App's calls never follow.
+/// The other call refused: an App the site does not have installed on
+/// the project ends the command with its line, and the factory is
+/// running, undrained and unbumped as much as for the site that is down.
 #[tokio::test]
-async fn a_person_labeler_stops_the_upgrade_before_the_bump_and_the_drain() {
+async fn an_uninstalled_app_stops_the_upgrade_before_the_bump_and_the_drain() {
     gate_stops_the_upgrade(
-        "the labeler alice names a person, not a group",
+        "is not installed on",
         None,
         Some(
             World::new()
                 .named(ROAD_REPO)
-                .with_account("alice", AccountKind::Person, Standing::Read)
-                .with_app(ROAD_LOGIN, &provision::github::ROAD_GRANTS)
-                .install(ROAD_REPO, "9876543210"),
+                .with_app(ROAD_LOGIN, &provision::github::ROAD_GRANTS),
         ),
     )
     .await;
@@ -7806,10 +7805,10 @@ async fn a_site_that_is_down_stops_the_upgrade_with_the_failure_not_the_settings
     .await;
 }
 
-/// The three calls are asked before the bump, in their order: the
-/// group's first, for it asks no credential; the App's facts next; the
-/// mint of the proof last. A gate that passes is met by the cut release
-/// reader after it, which says the reader, not the road.
+/// The two calls are asked before the bump, in their order: the App's
+/// facts first, the mint of the proof last. A gate that passes is met
+/// by the cut release reader after it, which says the reader, not the
+/// road.
 #[tokio::test]
 async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
     let mut d = Dirs::release("v2.31.0");
@@ -7827,8 +7826,8 @@ async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
     );
     assert_eq!(
         *f.cred_calls.lock().unwrap(),
-        ["is_group", "app", "mint"],
-        "the three calls, in their order, once each"
+        ["app", "mint"],
+        "the two calls, in their order, once each"
     );
     let calls = f.calls();
     assert!(

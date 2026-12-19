@@ -4909,18 +4909,13 @@ pub fn install<R: Runner>(
         }
     };
     let app = apps.app.clone();
-    // The road's three calls, before the first write anywhere: the
-    // labelers' names, for that call asks no credential, then the App's
+    // The road's two calls, before the first write anywhere: the App's
     // facts, then one token as the proof. The create asks them here, as
     // every other read of the create is; the upgrade asked them before
     // its bump and carries the answer to both pushes (#2667).
     let asked = match bot_login {
         Some(asked) => asked.map(str::to_owned),
-        None if upstream.is_some() => Some(crate::github::road_gate(
-            runner,
-            &f.repo,
-            &settings::instance_in_env(&env_text).labellers,
-        )?),
+        None if upstream.is_some() => Some(crate::github::road_gate(runner, &f.repo)?),
         None => None,
     };
     // The fifth line goes with the four only when the kit's words open
@@ -5314,7 +5309,8 @@ pub fn install<R: Runner>(
             // what to run (tehas-app/tehas-factory#5226). The upgrade
             // asks after its update instead (lifecycle).
             if !upgrade
-                && let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo)
+                && let Some(line) =
+                    crate::lifecycle::project_record(runner, &m, ids, name, &f.repo, false)
             {
                 say(&line);
                 return Err(after_root(line));

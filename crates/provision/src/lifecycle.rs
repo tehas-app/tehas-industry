@@ -792,44 +792,49 @@ struct PreBump {
     bot_login: Option<String>,
 }
 
-/// The word `tehas api` would name when the release on the machine
-/// carries the factory's record of its project's id
-/// (tehas-app/tehas-factory#5226).
-const RECORD_WORD: &str = "project-pin";
-
 /// The one question of the factory's own record of the project's id, and
-/// the one line it can cost a command (tehas-app/tehas-factory#5226). The
-/// id is the factory's to keep: provision writes it nowhere and in no
-/// secret of its layer, and only asks, once, of the release on the
-/// machine. A release with no record's word, and a question the machine
-/// cannot answer, are the same nothing: say nothing and go on. A record
-/// that holds the id costs no word either; one that is there and empty
-/// ends the command with the line this gives back, naming what to run.
+/// the one line it can cost a command (tehas-app/tehas-factory#5226).
+/// The id is the factory's to keep: provision writes it nowhere and in
+/// no secret of its layer, and only asks, once, of the release on the
+/// machine: `tehas api --json`, read as JSON, holds the answer in the
+/// field `project.recorded`. A release that carries no `project` at
+/// all, one whose `project` is null, a question the machine cannot
+/// answer and an answer that does not read are all the same nothing:
+/// say nothing and go on. `recorded` true costs no word either;
+/// `recorded` false ends the command with the line this gives back,
+/// naming the command that is right there: `create` for the create's
+/// question, `upgrade` for the upgrade's.
 pub fn project_record<R: Runner>(
     runner: &R,
     m: &create::Machine<'_>,
     ids: create::Ids,
     name: &str,
     repo: &str,
+    upgrading: bool,
 ) -> Option<String> {
     let home = m.home();
-    let asked = |what: &str, args: &str| {
-        let script = crate::incus::factory::tehas_script(&home, args);
-        create::ask_as_user(runner, m, ids, &home, what, &["bash", "-c", &script]).ok()
+    let script = crate::incus::factory::tehas_script(&home, "api --json");
+    let answer = create::ask_as_user(
+        runner,
+        m,
+        ids,
+        &home,
+        "ask the factory for its record",
+        &["bash", "-c", &script],
+    )
+    .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&answer).ok()?;
+    if value.get("project")?.get("recorded")?.as_bool()? {
+        return None;
+    }
+    let (verb, why) = if upgrading {
+        ("upgrade", "to finish the move to the tag")
+    } else {
+        ("create", "to take the factory's setup")
     };
-    let words = asked("read the factory's words", "api --json")?;
-    if !String::from_utf8_lossy(&words).contains(RECORD_WORD) {
-        return None;
-    }
-    let answer = asked("ask the factory for its record", "project-pin --json")?;
-    let text = String::from_utf8_lossy(&answer);
-    if text.contains("\"recorded\": true") || text.contains("\"recorded\":true") {
-        return None;
-    }
     Some(format!(
         "{name}: the factory's own record holds no id for {repo}: the factory keeps that id, \
-         and industry records it nowhere; run `industry factory create {name}` again to take \
-         the factory's setup"
+         and industry records it nowhere; run `industry factory {verb} {name}` again {why}"
     ))
 }
 
@@ -1056,15 +1061,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let repo_env = f.dir.join("instance.env");
-            let env_text = std::fs::read_to_string(&repo_env)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", repo_env.display())))?;
-            let login = crate::github::road_gate(
-                runner,
-                &f.repo,
-                &settings::instance_in_env(&env_text).labellers,
-            )
-            .map_err(Stop::Failed)?;
+            let login = crate::github::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
             bot_login = words.contains(&crate::github::LOGIN_WORD).then_some(login);
         }
         // Only what the install is to use: its root step of the
@@ -1505,7 +1502,7 @@ async fn move_at<R: Runner, B: Backend>(
         // empty ends the command with the line naming what to run
         // (tehas-app/tehas-factory#5226). The create asks after its
         // setup instead (create).
-        if let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo) {
+        if let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo, true) {
             say(&line);
             return Err(format!("{line}{stays}"));
         }

@@ -1,14 +1,14 @@
 //! GitHub as industry asks it from the laptop and from the gateway road:
 //! the token `gh` is signed in with here, read by nothing else; and the
-//! three credential calls of the road, `app`, `is_group` and `mint`, on
-//! the vendored port whose answerer on a host is the adapter host of the
-//! release the pin names. The command site, the App and the reach of the
-//! direct reads are cut with the built-in client and return as a child
-//! host (I-P17b).
+//! two credential calls of the road, `app` and `mint`, on the vendored
+//! port whose answerer on a host is the adapter host of the release the
+//! pin names. The command site, the App and the reach of the direct
+//! reads are cut with the built-in client and return as a child host
+//! (I-P17b).
 
 use std::time::Duration;
 
-use tehas_ports::{AppFacts, Login, Minted, Outcome, Scope};
+use tehas_ports::{AppFacts, Minted, Outcome, Scope};
 
 use crate::create::Runner;
 
@@ -87,14 +87,6 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
         .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
 }
 
-/// Whether `name` names a group and not a person. The call asks no
-/// credential: the answer is the site's, and no key goes with it.
-pub fn is_group<R: Runner + ?Sized>(r: &R, repo: &str, name: &str) -> Result<bool, String> {
-    let mut port = r.credentials(repo)?;
-    port.is_group(&Login::new(name))
-        .map_err(|o| road_words(&format!("whether the labeler {name} names a group"), &o))
-}
-
 /// A token of the App for `repo` alone, under `scope` alone. The answer
 /// carries the project's own id; provision records it nowhere.
 pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
@@ -103,22 +95,12 @@ pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Mi
         .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
 }
 
-/// The road's three calls, asked before the first write anywhere and
-/// before any drain: the labelers' names, for that call asks no
-/// credential; the App's facts; one token as the proof. Ok: the App's
-/// login, the fifth line. Err says why nothing was made.
-pub fn road_gate<R: Runner + ?Sized>(
-    r: &R,
-    repo: &str,
-    labellers: &[String],
-) -> Result<String, String> {
-    for name in labellers {
-        if !is_group(r, repo, name)? {
-            return Err(format!(
-                "{repo}: the labeler {name} names a person, not a group: name the group whose labels the factory reads"
-            ));
-        }
-    }
+/// The road's two calls, asked before the first write anywhere and
+/// before any drain: the App's facts, then one token as the proof. Ok:
+/// the App's login, the fifth line. Err says why nothing was made. The
+/// labelers' names are not asked of the road: no call ever asked who
+/// sets a label.
+pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String> {
     let facts = app_facts(r, repo)?;
     let login = facts.account.login.as_str();
     if !facts.here {

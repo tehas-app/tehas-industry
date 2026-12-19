@@ -1,15 +1,15 @@
 //! What industry still asks of GitHub from the laptop: the token `gh`
-//! is signed in with here, and the three credential calls of the gateway
-//! road, `app`, `is_group` and `mint`, on the vendored port over the
-//! fake world's recorded answers. The stranger's view of a repository
-//! went with the built-in GitHub client: its laws travel back with the
-//! credential port's site (I-P17b).
+//! is signed in with here, and the two credential calls of the gateway
+//! road, `app` and `mint`, on the vendored port over the fake world's
+//! recorded answers. The stranger's view of a repository went with the
+//! built-in GitHub client: its laws travel back with the credential
+//! port's site (I-P17b).
 
 use std::io;
 
 use provision::Output;
 use provision::create::Runner;
-use provision::github::{ambient_token, is_group};
+use provision::github::{ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, mint_of};
 use tehas_ports::Credentials;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -76,12 +76,29 @@ impl Runner for Laptop {
     }
 }
 
-/// The group's question carries no credential: the world holds no App at
-/// all, and it still answers who is a group and who is a person.
+/// The two calls of the road over the laptop's port: the fake world
+/// answers the App's facts whole and mints the one proof token for the
+/// project, and `gh` is asked for neither: the port answers on its own.
 #[test]
-fn the_group_answer_asks_no_credential_of_its_own() {
-    let l = Laptop::new(None).with_world(World::new().named("acme/web").organisation("alice"));
-    assert!(is_group(&l, "acme/web", "alice").unwrap());
+fn the_two_calls_answer_from_the_world_and_never_from_gh() {
+    let l = Laptop::new(None).with_world(
+        World::new()
+            .named("acme/web")
+            .with_app("acme-industry[bot]", &ROAD_GRANTS)
+            .install("acme/web", "9876543210"),
+    );
+    let facts = app_facts(&l, "acme/web").unwrap();
+    assert!(facts.here, "the App is installed on the project");
+    assert_eq!(facts.account.login.as_str(), "acme-industry[bot]");
+    for (need, level) in ROAD_GRANTS {
+        assert!(
+            facts.grants.iter().any(|(g, l)| g == need && l == level),
+            "the grant {need} ({level}) is answered"
+        );
+    }
+    let minted = mint_of(&l, "acme/web", ROAD_SCOPE).unwrap();
+    assert_eq!(minted.scope, ROAD_SCOPE, "the one scope the road names");
+    assert_eq!(minted.project.as_str(), "acme/web", "the one project");
     assert_eq!(
         *l.asked.borrow(),
         Vec::<String>::new(),

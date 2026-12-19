@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use crate::common;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Op, World};
 use tehas_ports::{
-    AccountKind, Actor, AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Pool,
-    Reports, Scope, SetupCode, SignInCode, SignedIn, Standing, WebLink,
+    Actor, AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Pool, Reports, Scope,
+    SetupCode, SignInCode, SignedIn, WebLink,
 };
 
 use decision::Priority;
@@ -240,8 +240,8 @@ impl Default for Fake {
             clone_features: RefCell::default(),
             mark_check: std::cell::Cell::new(false),
             // The everyday run answers the road's calls from the whole
-            // road's rows: the group the labeler names, the App with
-            // every permission the road needs, installed on the project.
+            // road's rows: the App with every permission the road
+            // needs, installed on the project.
             cred: RefCell::new(Some(whole_road())),
             cred_refusal: RefCell::default(),
         }
@@ -254,14 +254,13 @@ impl Default for Fake {
 const ROAD_REPO: &str = "acme/web";
 const ROAD_LOGIN: &str = "acme-industry[bot]";
 
-/// The world of a whole road: the labeler `alice` of [`ENV`] names a
-/// group, the App holds every permission [`ROAD_GRANTS`] needs, and it
-/// is installed on the project, so its proof token can be minted.
+/// The world of a whole road: the App holds every permission
+/// [`ROAD_GRANTS`] needs, and it is installed on the project, so its
+/// proof token can be minted.
 fn whole_road() -> World {
     use provision::github::ROAD_GRANTS;
     World::new()
         .named(ROAD_REPO)
-        .organisation("alice")
         .with_app(ROAD_LOGIN, &ROAD_GRANTS)
         .install(ROAD_REPO, "9876543210")
 }
@@ -10134,15 +10133,10 @@ fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_ope
 }
 
 /// Every refusal of the road names its reason and touches nothing: the
-/// person who is no group, the App not installed, the permission that is
-/// lacking, the grant the mint would prove, the site that is down and
-/// the budget that is spent. None of them reaches a machine, pushes a
-/// byte or mints a token, and none borrows the settings' exit.
-/// Every refusal of the road names its reason and touches nothing: the
-/// person who is no group, the App not installed, the permission that is
-/// lacking, the grant the mint would prove, the site that is down and
-/// the budget that is spent. None reaches a machine, pushes a byte or
-/// mints a token, and none borrows the settings' exit.
+/// App not installed, the permission that is lacking, the grant the
+/// mint would prove, the site that is down and the budget that is
+/// spent. None reaches a machine, pushes a byte or mints a token, and
+/// none borrows the settings' exit.
 /// One refusal of the road: its name, the words the command must say,
 /// and the world or outcome that brings it about.
 type RoadCase = (
@@ -10155,23 +10149,13 @@ type RoadCase = (
 #[test]
 fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
     let grants = provision::github::ROAD_GRANTS;
-    let person = World::new()
-        .named(ROAD_REPO)
-        .with_account("alice", AccountKind::Person, Standing::Read)
-        .with_app(ROAD_LOGIN, &grants)
-        .install(ROAD_REPO, "9876543210");
-    let uninstalled = World::new()
-        .named(ROAD_REPO)
-        .organisation("alice")
-        .with_app(ROAD_LOGIN, &grants);
+    let uninstalled = World::new().named(ROAD_REPO).with_app(ROAD_LOGIN, &grants);
     let lacking = World::new()
         .named(ROAD_REPO)
-        .organisation("alice")
         .with_app(ROAD_LOGIN, &[("contents", "write"), ("issues", "write")])
         .install(ROAD_REPO, "9876543210");
     let lost = World::new()
         .named(ROAD_REPO)
-        .organisation("alice")
         .with_app(ROAD_LOGIN, &grants)
         .install(ROAD_REPO, "9876543210");
     lost.lose_grant(provision::github::ROAD_SCOPE);
@@ -10184,12 +10168,6 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
         until: At::new(1_800_000_600),
     };
     let cases: Vec<RoadCase> = vec![
-        (
-            "a labeler who is a person",
-            &["the labeler alice names a person, not a group"],
-            Some(person),
-            None,
-        ),
         (
             "an App not installed",
             &[
@@ -10289,88 +10267,80 @@ fn the_road_create_opens_no_app_key_anywhere() {
 
 // --- The factory's record of the project's id (tehas-app/tehas-factory#5226) ---
 
-/// The script of the words question, as the machine is asked to run it.
-const SCRIPT_WORDS: &str =
+/// The script of the one question, as the machine is asked to run it.
+const SCRIPT_API: &str =
     ". /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas api --json";
-/// The script of the record question.
-const SCRIPT_RECORD: &str =
-    ". /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas project-pin --json";
 
-/// The one law of the question, in its four shapes: where the release
-/// carries no record to ask, and where the question cannot be asked at
-/// all, nothing is said and the run goes on; a factory that has recorded
-/// answers with silence; a record that is there and empty ends the
-/// command with the line naming what to run, and the answer's bytes
-/// travel no further.
-/// One shape of the record question: the words answer's exit and
-/// stdout, the record answer if any, and the line it may give back.
-type RecordShape = (
-    i32,
-    &'static str,
-    Option<(i32, &'static str)>,
-    Option<&'static str>,
-);
+/// The one law of the question, in its shapes: where the release on the
+/// machine carries no `project` at all, where its answer is null, where
+/// the answer does not read and where the question cannot be asked at
+/// all, nothing is said and the run goes on; `recorded` true answers
+/// with silence; `recorded` false ends the command with the line naming
+/// the command that is right there — `create` for the create's question,
+/// `upgrade` for the upgrade's — and the answer's bytes travel no
+/// further.
+/// One shape of the record question: the answer's exit and stdout, and
+/// the line it may give back.
+type RecordShape = (i32, &'static str, Option<&'static str>);
 
 #[test]
 fn the_record_question_says_only_the_one_line_it_may() {
-    // The words answer's exit and stdout, the record answer if any, and
-    // the line the question may give back.
     let shapes: Vec<RecordShape> = vec![
-        (1, "", None, None),
-        (0, "", None, None),
+        (1, "", None),
+        (0, "", None),
+        (0, "not json at all", None),
+        (0, "{}", None),
+        (0, "{\"project\":null}", None),
+        (0, "{\"project\":{}}", None),
+        (0, "{\"project\":{\"recorded\":\"yes\"}}", None),
+        (0, "{\"project\":{\"recorded\":true}}", None),
         (
             0,
-            "{\"features\":[\"project-pin\"]}",
-            Some((0, "{\"recorded\": true}")),
-            None,
-        ),
-        (
-            0,
-            "{\"features\":[\"project-pin\"]}",
-            Some((0, "{\"recorded\": false}")),
+            "{\"project\":{\"recorded\":false}}",
             Some("the factory's own record holds no id for acme/web"),
         ),
     ];
-    for (we, wo, record, want) in shapes {
-        let fake = Fake::default();
-        fake.answers_with(
-            &format!("bash -c {SCRIPT_WORDS}"),
-            ran(we, wo.as_bytes(), ""),
-        );
-        if let Some((re, ro)) = record {
-            fake.answers_with(
-                &format!("bash -c {SCRIPT_RECORD}"),
-                ran(re, ro.as_bytes(), ""),
+    for (we, wo, want) in shapes {
+        for upgrading in [false, true] {
+            let fake = Fake::default();
+            fake.answers_with(&format!("bash -c {SCRIPT_API}"), ran(we, wo.as_bytes(), ""));
+            let line = provision::lifecycle::project_record(
+                &fake,
+                &machine(),
+                USER_IDS,
+                "acme-web",
+                ROAD_REPO,
+                upgrading,
             );
+            match (line, want) {
+                (None, None) => {}
+                (Some(line), Some(want)) => {
+                    assert!(line.contains(want), "exit {we} with answer {wo:?}: {line}");
+                    let verb = if upgrading { "upgrade" } else { "create" };
+                    assert!(
+                        line.contains(&format!("industry factory {verb} acme-web"))
+                            && line.contains("the factory keeps that id"),
+                        "{line}"
+                    );
+                    assert!(fake.pushed().is_empty(), "the question pushes nothing");
+                }
+                (line, want) => {
+                    panic!("exit {we} with answer {wo:?}: {line:?} not {want:?}")
+                }
+            }
         }
-        let line = provision::lifecycle::project_record(
+    }
+    let fake = Fake::default();
+    assert!(
+        !provision::lifecycle::project_record(
             &fake,
             &machine(),
             USER_IDS,
             "acme-web",
             ROAD_REPO,
-        );
-        match (line, want) {
-            (None, None) => {}
-            (Some(line), Some(want)) => {
-                assert!(
-                    line.contains(want),
-                    "words exit {we} with record {record:?}: {line}"
-                );
-                assert!(
-                    line.contains("industry factory create acme-web")
-                        && line.contains("the factory keeps that id"),
-                    "{line}"
-                );
-                assert!(fake.pushed().is_empty(), "the question pushes nothing");
-            }
-            (line, want) => panic!("words exit {we} with record {record:?}: {line:?} not {want:?}"),
-        }
-    }
-    let fake = Fake::default();
-    assert!(
-        !provision::lifecycle::project_record(&fake, &machine(), USER_IDS, "acme-web", ROAD_REPO)
-            .is_some()
+            false,
+        )
+        .is_some()
             && !fake
                 .calls()
                 .iter()
