@@ -21,7 +21,7 @@ use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
 use workshop_sync::github::Speaker;
-use workshop_sync::milestones::{Kind, Offer, Offers, Refused, Sites, Stage};
+use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
@@ -52,6 +52,8 @@ const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
+/// A prepare GitHub's state refused after the offer allowed it.
+const PREPARE_REFUSED: &str = "The release cannot be prepared now. Look at the releases again.";
 const NO_CURRENT: &str =
     "There is no current release before the first one. Move it to the next release.";
 /// How long what GitHub said of a person's write access is used again, in
@@ -735,14 +737,21 @@ impl App {
         v
     }
 
-    /// The sites a release press would go through, and the offer the named
-    /// kind stands on: the kind is checked here, though the press that
-    /// would use it is not served yet.
+    /// The milestones pass of `f` reads the releases again, and every
+    /// stream of the factory is told to.
+    fn release_pressed(&self, f: &str) {
+        if let Some(w) = self.milestones_wanted(f) {
+            w.notify_one();
+        }
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
+    }
+
+    /// The kind of release a press names, and the sites to make it through.
     async fn release_press<B>(
         &self,
         f: &str,
         req: Request<B>,
-    ) -> Result<(Option<Sites>, Offer), Box<Response<Out>>>
+    ) -> Result<(Kind, Option<Sites>, Offer), Box<Response<Out>>>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -765,72 +774,138 @@ impl App {
         } else {
             offers.patch
         };
-        Ok((gh, offer))
+        Ok((kind, gh, offer))
+    }
+
+    /// A press that GitHub failed: a sign-in it no longer takes
+    /// (`Refused::SignedOut`, read from the outcome) ends the person's
+    /// sessions, as the other writes do.
+    fn release_failed(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        why: &str,
+        signed_out: bool,
+    ) -> Response<Out> {
+        eprintln!("industry-workshop: {f}: release: {why}");
+        if signed_out && let Some(auth) = self.auth.get() {
+            auth.end_login(&person.login);
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        }
+        error(
+            StatusCode::BAD_GATEWAY,
+            "The tracker did not take the press.",
+        )
     }
 
     /// `POST .../releases/prepare {"kind"}`: the first step of a release,
-    /// the Milestones page's own press. It opened the version bump pull
-    /// request as the person; a press as the person is not served yet, so
-    /// it is refused fail closed once the offer stands, and no pull request
-    /// is opened.
+    /// the Milestones page's own press. It opens the version bump pull
+    /// request as the person, and nothing is merged.
     async fn obeya_prepare<B>(
         &self,
         f: &str,
-        _person: &auth::Person,
+        person: &auth::Person,
         req: Request<B>,
     ) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let (gh, offer) = match self.release_press(f, req).await {
+        let (kind, gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
         };
         if let Some(why) = offer.prepare.why.as_deref().filter(|_| !offer.prepare.can) {
             return error(StatusCode::CONFLICT, why);
         }
-        if self.milestone_setup(f).is_none() || gh.is_none() {
+        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
-        }
-        error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ticket_port::PERSON_NOT_SERVED,
+        };
+        let what = if kind == Kind::Minor {
+            Press::Release
+        } else {
+            Press::Patch
+        };
+        let key = self.hold_person(person);
+        let done = workshop_sync::milestones::press(
+            &gh,
+            setup,
+            &self.store,
+            &person.login,
+            key,
+            &what,
+            now(),
         )
+        .await;
+        self.release_pressed(f);
+        match done {
+            Ok(Pressed {
+                pending: Some(p), ..
+            }) => json_answer(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "said": format!("The release of {} is prepared.", p.version),
+                    "version": p.version,
+                    "pull": { "number": p.pull, "url": p.url },
+                }),
+            ),
+            Ok(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Nothing was prepared."),
+            Err(Refused::Conflict(why)) => {
+                eprintln!("industry-workshop: {f}: prepare refused: {why}");
+                error(StatusCode::CONFLICT, PREPARE_REFUSED)
+            }
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
+        }
     }
 
-    /// `POST .../releases/release {"kind"}`: the second step, which merged
-    /// the prepared bump as the person, so a person still merged every
-    /// release. A press as the person is not served yet: refused fail
-    /// closed once the offer stands, and nothing is merged.
+    /// `POST .../releases/release {"kind"}`: the second step, which merges
+    /// the prepared bump as the person. The person presses it, so a person
+    /// still merges every release. Read again from GitHub first; the pass
+    /// then tags the merge commit.
     async fn obeya_release<B>(
         &self,
         f: &str,
-        _person: &auth::Person,
+        person: &auth::Person,
         req: Request<B>,
     ) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let (gh, offer) = match self.release_press(f, req).await {
+        let (kind, gh, offer) = match self.release_press(f, req).await {
             Ok(k) => k,
             Err(r) => return *r,
         };
-        // The gate itself was read again above; what the pass read last
-        // only answers a release that is not prepared.
+        // The gate itself is read again from GitHub below; what the pass
+        // read last only answers a release that is not prepared.
         if offer.state == Stage::None
             && let Some(why) = offer.release.why.as_deref()
         {
             return error(StatusCode::CONFLICT, why);
         }
-        if self.milestone_setup(f).is_none() || gh.is_none() {
+        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
+        };
+        let key = self.hold_person(person);
+        let done =
+            workshop_sync::milestones::release_bump(&gh, setup, &self.store, key, kind).await;
+        self.release_pressed(f);
+        match done {
+            Ok(r) => json_answer(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "said": format!("The version bump to {} is merged. The release is tagged next.", r.version),
+                    "version": r.version,
+                    "pull": { "number": r.pull, "url": r.url },
+                }),
+            ),
+            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
+            Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
         }
-        error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ticket_port::PERSON_NOT_SERVED,
-        )
     }
 
     /// `POST .../releases/plan`: what Auto release would move. Nothing is
