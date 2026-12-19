@@ -85,8 +85,8 @@ pub const STATES_MAX: usize = 1024;
 pub struct Person {
     pub login: String,
     /// GitHub's account id, as the exchange answered it. The sessions a
-    /// test opens without a sign-in carry 0.
-    account: u64,
+    /// test opens without a sign-in carry one account of their own.
+    account: String,
     token: Secret,
     /// The token's true end, in seconds since the epoch, as the gateway
     /// answered it. The sessions a test opens end far away.
@@ -97,14 +97,15 @@ pub struct Person {
 
 impl Person {
     /// A person with a token, for a test and for the hand-offs of one
-    /// already signed in: account 0, and a kept end far away.
+    /// already signed in: account "1", an account of the test's own, and
+    /// a kept end far away.
     pub fn new(login: String, token: String) -> Person {
-        Person::signed_in(login, 0, token, i64::MAX)
+        Person::signed_in(login, "1".into(), token, i64::MAX)
     }
 
     /// The person the gateway's exchange answered, whose token is good as
     /// `account` until `ends`, the true end it answered.
-    pub fn signed_in(login: String, account: u64, token: String, ends: i64) -> Person {
+    pub fn signed_in(login: String, account: String, token: String, ends: i64) -> Person {
         Person {
             login,
             account,
@@ -123,8 +124,8 @@ impl Person {
     }
 
     /// GitHub's account id, for the person token the lender lends.
-    pub fn account(&self) -> u64 {
-        self.account
+    pub fn account(&self) -> &str {
+        &self.account
     }
 
     /// The token's true end, in seconds since the epoch.

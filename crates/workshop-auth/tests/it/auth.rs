@@ -823,7 +823,7 @@ fn ids_from_auths_made_without_with_ids_differ_and_vary_at_every_place() {
 /// The person as the gateway's exchange answered them: account 7, and a
 /// token whose kept end is `ends`.
 fn signed_in(login: &str, token: &str, ends: i64) -> Person {
-    Person::signed_in(login.into(), 7, token.into(), ends)
+    Person::signed_in(login.into(), "7".into(), token.into(), ends)
 }
 
 #[test]
@@ -838,12 +838,17 @@ fn two_browsers_of_one_login_are_two_sessions_with_two_keys() {
     let id_two = a.open_session(two.clone(), 1_000).unwrap();
     // One browser signs out; the other still presses with its own token.
     a.sign_out(Some(&format!("{COOKIE}={id_one}")));
-    let lent = a.person_by_key(two.key(), 1_001).expect("the other session lends");
+    let lent = a
+        .person_by_key(two.key(), 1_001)
+        .expect("the other session lends");
     assert_eq!(lent.token(), "gho_second");
-    assert_eq!(lent.account(), 7);
+    assert_eq!(lent.account(), "7");
     assert_eq!(lent.key(), two.key());
     assert_eq!(lent.ends(), i64::MAX);
-    assert!(a.person(Some(&format!("{COOKIE}={id_two}")), 1_001).is_some());
+    assert!(
+        a.person(Some(&format!("{COOKIE}={id_two}")), 1_001)
+            .is_some()
+    );
     assert!(
         a.person_by_key(one.key(), 1_001).is_none(),
         "the signed-out key lends nothing"
@@ -874,7 +879,10 @@ fn the_kept_end_ends_every_session_of_the_login() {
         a.person(Some(&format!("{COOKIE}={one}")), 2_000).is_none(),
         "the whole login ends, not the one browser"
     );
-    assert!(a.person_by_key(&key, 2_000).is_none(), "nothing after the end");
+    assert!(
+        a.person_by_key(&key, 2_000).is_none(),
+        "nothing after the end"
+    );
 }
 
 #[test]
