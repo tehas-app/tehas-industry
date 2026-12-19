@@ -13,8 +13,10 @@
 //! A `tehas` that is not that link is someone else's and is left.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use provision::layout::{self, Layout};
+use tehas_ports::Site;
 
 /// The most bytes the front member may unpack to: the front is a small
 /// program, and a tar that claims more is refused where it stands.
@@ -104,6 +106,20 @@ fn is_ours(text: &Path) -> bool {
 /// something changed or was left, `None` when all was as it should be. An
 /// error is said by the caller and stops nothing: `industry` still runs.
 pub fn install(l: &Layout, pin: &Pin, arch: &str) -> Result<Option<String>, String> {
+    install_from(l, pin, arch, || {
+        provision::github::stranger_site(l, settings::RELEASE_REPO_DEFAULT)
+    })
+}
+
+/// [`install`] over a release reader made only where bytes are wanted:
+/// production arrives through [`install`], the child host of the pinned
+/// adapter, and the laws hand their fake site over the fake world.
+pub fn install_from(
+    l: &Layout,
+    pin: &Pin,
+    arch: &str,
+    site: impl FnOnce() -> Result<Arc<dyn Site>, String>,
+) -> Result<Option<String>, String> {
     let link = l.bin().join(PROGRAM);
     let shown = link.display();
     let want = link_text(&pin.tag);
@@ -140,7 +156,7 @@ pub fn install(l: &Layout, pin: &Pin, arch: &str) -> Result<Option<String>, Stri
     let fresh = if placed {
         false
     } else {
-        fetch(l, &dir, pin)?;
+        fetch(&dir, pin, site)?;
         true
     };
     if current.as_deref() == Some(want.as_path()) && !fresh {
@@ -176,7 +192,10 @@ pub fn refused(l: &Layout, pin: &Pin) -> Option<String> {
                 Err(e) => return Some(format!("{shown}: {e}")),
             };
             if !is_ours(&text) {
-                return Some(format!("{shown} is a link to {}, not industry's", text.display()));
+                return Some(format!(
+                    "{shown} is a link to {}, not industry's",
+                    text.display()
+                ));
             }
             if text != link_text(&pin.tag) {
                 return Some(format!(
@@ -202,14 +221,18 @@ pub fn refused(l: &Layout, pin: &Pin) -> Option<String> {
 /// Read the front member out of the signed release tarball of the pin's
 /// tag, check it against the pin's hash, and make it the placed file,
 /// mode 755. A member that does not match is refused and nothing stands.
-fn fetch(l: &Layout, dir: &Path, pin: &Pin) -> Result<(), String> {
+fn fetch(
+    dir: &Path,
+    pin: &Pin,
+    site: impl FnOnce() -> Result<Arc<dyn Site>, String>,
+) -> Result<(), String> {
     let what = format!("read the front of tehas {}", pin.tag);
     let part = dir.join(".download");
     let _ = std::fs::remove_dir_all(&part);
     let got = (|| {
         std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         let tar = format!("tehas-{}-linux-x86_64.tar.gz", pin.tag);
-        let site = provision::github::stranger_site(l, settings::RELEASE_REPO_DEFAULT)?;
+        let site = site()?;
         provision::github::download_release(
             &site,
             settings::RELEASE_REPO_DEFAULT,
@@ -218,10 +241,14 @@ fn fetch(l: &Layout, dir: &Path, pin: &Pin) -> Result<(), String> {
             &part,
         )
         .map_err(|e| format!("{what}: {e}"))?;
-        let bytes = std::fs::read(part.join(&tar))
-            .map_err(|e| format!("{tar}: {e}"))?;
-        let member = provision::layout::tehas_member(bytes.as_slice(), &pin.tag, &pin.file, FRONT_MEMBER_MAX)
-            .map_err(|e| format!("{what}: {e}; nothing was put in place"))?;
+        let bytes = std::fs::read(part.join(&tar)).map_err(|e| format!("{tar}: {e}"))?;
+        let member = provision::layout::tehas_member(
+            bytes.as_slice(),
+            &pin.tag,
+            &pin.file,
+            FRONT_MEMBER_MAX,
+        )
+        .map_err(|e| format!("{what}: {e}; nothing was put in place"))?;
         if sha256_hex(&member) != pin.sha256 {
             return Err(format!(
                 "{what}: {} is not the member industry pins; nothing was put in place",

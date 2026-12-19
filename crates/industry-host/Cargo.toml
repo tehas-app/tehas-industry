@@ -37,6 +37,10 @@ provision = { path = "../provision", features = ["fakes"] }
 # tehas's fake site over a World, the code host the tests read from.
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+# The front's laws make a release tarball the fake site can serve, with
+# the front member inside it, as the pack writes one.
+flate2.workspace = true
+tar.workspace = true
 
 [lints]
 workspace = true
