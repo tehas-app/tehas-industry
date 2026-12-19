@@ -9,5 +9,5 @@ Description=industry-workshop: pull the settings clone
 [Service]
 Type=oneshot
 User=millwright
-Environment=GH_CONFIG_DIR=@STATE@/pull-gh
+Environment=GH_CONFIG_DIR=@STATE@/pull-adapter
 ExecStart=/usr/bin/git -C @CLONE@ pull --ff-only --quiet

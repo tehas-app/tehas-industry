@@ -24,7 +24,13 @@ use provision::{
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
-use tehas_ports::fake::World;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{
+    AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope, SetupCode,
+    SignInCode, SignedIn, Site, WebLink,
+};
+
+use crate::create::CredRefused;
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -67,14 +73,30 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: Mutex<bool>,
+    /// The recorded answers of the credential port's fake world: the
+    /// group the labeler `alice` of the factory's file names, the App of
+    /// the road and its installation on `acme/a`. The everyday run holds
+    /// the whole road: the road's calls answer from rows, and no program
+    /// of provision opens the App key. A law that wants a refusal takes
+    /// the world back and changes a row.
+    cred: Mutex<Option<World>>,
+    /// The outcome every credential call answers when a law says the
+    /// site is down or its budget spent; `None` takes the world.
+    cred_refusal: Mutex<Option<Outcome>>,
+    /// The credential calls made, in their order: `app`, `mint`, one
+    /// entry per call.
+    cred_calls: Arc<Mutex<Vec<String>>>,
+    /// The scripted answers of the labels pass, and its ask log.
+    labels: common::Labels,
 }
 
-/// `tehas-app/tehas-factory` on tehas's fake site.
+/// `tehas-app/tehas-factory` on tehas's fake site, public as the release
+/// repository is by ruling, so a stranger is shown its releases.
 struct Code(World);
 
 impl Default for Code {
     fn default() -> Code {
-        Code(World::new().named("tehas-app/tehas-factory").private())
+        Code(World::new().named("tehas-app/tehas-factory"))
     }
 }
 
@@ -93,8 +115,31 @@ impl Default for Fake {
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
             mark_check: Mutex::new(false),
+            // The everyday run answers the road's calls from the whole
+            // road's rows: the labeler `alice` of the factory's file
+            // names a group, the App of the road holds every permission
+            // the road needs, installed on the factory's project.
+            cred: Mutex::new(Some(whole_road())),
+            cred_refusal: Mutex::new(None),
+            cred_calls: Arc::new(Mutex::new(Vec::new())),
+            labels: common::Labels::default(),
         }
     }
+}
+
+/// The App of the road the lifecycle laws answer with, in the shape a
+/// mint answers, and its project.
+const ROAD_LOGIN: &str = "acme-industry[bot]";
+const ROAD_REPO: &str = "acme/a";
+
+/// The world of a whole road for the factory `a` of these laws: the App
+/// with every permission the road needs, installed on the project.
+fn whole_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+        .install(ROAD_REPO, "9876543210")
 }
 
 impl Fake {
@@ -222,6 +267,84 @@ impl Runner for Fake {
             .unwrap()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
+    }
+
+    /// The seam the release read opens in production by starting the
+    /// pinned adapter child: a law stands in for the child here, handing
+    /// the fake world's site instead. Nothing of the fetch can tell the
+    /// two apart.
+    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+        Ok(Arc::new(FakeSite::new(&self.code.0)))
+    }
+
+    /// The credential port of the road: the fake world's rows, or the
+    /// one outcome of a law that says the site is down or its budget
+    /// spent. The calls are logged, in their order, for the laws.
+    fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
+        if let Some(o) = self.cred_refusal.lock().unwrap().clone() {
+            return Ok(Box::new(CredRefused { o }));
+        }
+        let world = self
+            .cred
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "this law gives no credential world".to_owned())?;
+        Ok(Box::new(CredRecorded {
+            inner: FakeSite::new(&world),
+            log: Arc::clone(&self.cred_calls),
+        }))
+    }
+
+    /// The site of the labels pass: the factory's own repository, as
+    /// industry's own App, by the ID of the settings: 1 here. The kept
+    /// ask lets a law pin it between the install and the undrain.
+    fn labels_site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        if repo == "acme/a" {
+            self.keep(format!("github site {repo} as app 1"));
+            return Ok(self.labels.site(repo, "app"));
+        }
+        Err(format!("{repo}: no row stands for it here"))
+    }
+}
+
+/// The fake world's site, logging the credential calls it answers, in
+/// their order.
+struct CredRecorded {
+    inner: FakeSite,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reports for CredRecorded {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl Credentials for CredRecorded {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.log.lock().unwrap().push("app".to_owned());
+        self.inner.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.log.lock().unwrap().push("is_group".to_owned());
+        self.inner.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.log.lock().unwrap().push("mint".to_owned());
+        self.inner.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.log.lock().unwrap().push("signed_in".to_owned());
+        self.inner.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.log.lock().unwrap().push("app_made".to_owned());
+        self.inner.app_made(code)
     }
 }
 
@@ -6641,7 +6764,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "ac32a344037003414c68183c5659ad59cabc240dcd6605512bed517bc5dabccb",
+        "df574ff5fea0381b38330f0dab108ba7f56877b1bd06de123b7663ccb76182d4",
     ),
     (
         "pages.rs",
@@ -6657,7 +6780,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "ca5cf3cdc1d038f3113c3083e674e29da2036f8b3a742645f24af2a3a559cf9d",
+        "41952e3f3475a2157dc6d81021116c131dbda7e9d21e608093b1eb221bf8eee6",
     ),
     (
         "rehearsal.rs",
@@ -7614,4 +7737,408 @@ async fn an_upgrade_leaves_a_manager_without_a_main_pid_alone() {
             u.calls
         );
     }
+}
+
+// --- The road's gate before the bump: the three calls (I-P18b) -----------
+
+/// The kit words with the login's word open beside the upstream's.
+fn login_open() -> Vec<&'static str> {
+    let mut words = upstream_open();
+    words.push(ADAPTER_UPSTREAM_LOGIN);
+    words
+}
+
+/// The upgrade of a factory on the gateway road asks the road's three
+/// calls with its other pre-bump checks: a refusal at any of them ends
+/// the command as its own failure, exit 1, with `factory.toml` as it
+/// was, nothing pushed, no drain asked and the factory running.
+async fn gate_stops_the_upgrade(e_want: &str, o: Option<Outcome>, world: Option<World>) {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    if let Some(w) = world {
+        *f.cred.lock().unwrap() = Some(w);
+    }
+    if let Some(o) = o {
+        *f.cred_refusal.lock().unwrap() = Some(o);
+    }
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(
+        code, 1,
+        "the road's refusal is the command's, never 78: {e}"
+    );
+    assert!(e.contains(e_want), "{e}");
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml is left byte for byte as it was"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("now says")),
+        "the refusal comes before the bump, so no bump is said: {said:?}"
+    );
+    assert_eq!(
+        machine(&f, "a"),
+        Ok(Machine::Running),
+        "the factory is left running and undrained"
+    );
+}
+
+/// The other call refused: an App the site does not have installed on
+/// the project ends the command with its line, and the factory is
+/// running, undrained and unbumped as much as for the site that is down.
+#[tokio::test]
+async fn an_uninstalled_app_stops_the_upgrade_before_the_bump_and_the_drain() {
+    gate_stops_the_upgrade(
+        "is not installed on",
+        None,
+        Some(
+            World::new()
+                .named(ROAD_REPO)
+                .with_app(ROAD_LOGIN, &provision::github::ROAD_GRANTS),
+        ),
+    )
+    .await;
+}
+
+/// A site that is down takes the command's failure, exit 1, and never
+/// the settings' 78.
+#[tokio::test]
+async fn a_site_that_is_down_stops_the_upgrade_with_the_failure_not_the_settings() {
+    gate_stops_the_upgrade(
+        "site is down or does not answer in time",
+        Some(Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        }),
+        None,
+    )
+    .await;
+}
+
+/// The two calls are asked before the bump, in their order: the App's
+/// facts first, the mint of the proof last. A gate that passes hands the
+/// run to the served release read: the fetch follows the gate and holds
+/// before the bump, and the upgrade goes on past it. (The run of these
+/// laws ends at the App key reader, cut with another unit.)
+#[tokio::test]
+async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let download = said
+        .iter()
+        .position(|l| l == "download tehas v2.31.0 from tehas-app/tehas-factory")
+        .expect("the served reader fetched the release the install works from");
+    let bump = said
+        .iter()
+        .position(|l| l.ends_with("now says v2.31.0"))
+        .expect("the run reached its bump");
+    assert!(download < bump, "the fetch holds before the bump: {said:?}");
+    assert_eq!(
+        *f.cred_calls.lock().unwrap(),
+        ["app", "mint"],
+        "the two calls, in their order, once each"
+    );
+    let _ = outcome(r);
+}
+
+// --- The labels of an upstream factory, made through industry's App (#2685) ----
+
+/// An upgrade on the adapter upstream's path makes the factory's labels
+/// on its own repository through industry's own App: once, after the
+/// install that follows `tehas update` and before the undrain, so a cycle
+/// that starts after the undrain never reads a label that is not there.
+#[tokio::test]
+async fn an_upstream_upgrade_makes_the_labels_after_the_install_and_before_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let asks = f.labels.asks();
+    assert_eq!(f.labels.prepares(), 1, "the write is asked once: {asks:#?}");
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            update_cmd("v2.31.0").as_str(),
+            "/bin/tehas setup ",
+            "github site acme/a as app 1",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// When the port's write refuses, the upgrade stops with the named cause
+/// (the labels, the repository and the port's own why), the factory
+/// drained: as the other failures after the drain do, it names the
+/// undrain that clears it once an upgrade succeeds.
+#[tokio::test]
+async fn a_refused_prepare_leaves_the_upgraded_factory_drained_and_names_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before it refused"
+    );
+}
+
+/// When the write answers Ok but the read of the repository's labels
+/// holds no row of the table, the upgrade stops naming that label, the
+/// factory drained: as the other failures after the drain do, it names
+/// the undrain that clears it once an upgrade succeeds.
+#[tokio::test]
+async fn an_upgrade_stops_naming_a_label_the_read_does_not_hold() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    f.labels.hold(held);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before the read lacked the row"
+    );
+}
+
+/// A repository that spells one of tehas's labels differently from the
+/// table, `Epic` where the table says `epic`, holds the row all the same:
+/// the site compares a label name ignoring ASCII case, and `prepare`
+/// keeps the case the project's label has. The scripted read here names
+/// that row as a project's own mark, which the real read gives no more
+/// for a row name, knowing such a name for tehas's own: what the law
+/// holds is the read back's own agreement with `prepare` on case,
+/// whatever case the read hands it. The upgrade the port's own check
+/// allowed stands: the factory is undrained at its end.
+#[tokio::test]
+async fn an_upstream_upgrade_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone()
+{
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epic").expect("Epic is a mark name"),
+    ));
+    f.labels.hold(held);
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "the factory was undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once: {:#?}",
+        f.labels.asks()
+    );
+}
+
+/// A label that differs in more than case is no row of the table: where
+/// the read holds `Epick` and no `epic`, the upgrade still stops naming
+/// `epic`, as it does for a row that is absent outright, the factory left
+/// drained and the undrain named.
+#[tokio::test]
+async fn an_upgrade_stops_naming_a_label_that_differs_in_more_than_case() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let mut held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    held.push(tehas_ports::Mark::Project(
+        tehas_ports::MarkName::new("Epick").expect("Epick is a mark name"),
+    ));
+    f.labels.hold(held);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("epic"), "the lacking row is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before the read lacked the row"
+    );
+}
+
+/// On the direct path, with no upstream named, an upgrade asks nothing of
+/// the labels: neither the write nor the read, not even a site on the
+/// factory's repository.
+#[tokio::test]
+async fn a_direct_upgrade_asks_nothing_of_the_labels() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a direct upgrade stands: {e:?}\nsaid: {said:#?}"));
+    assert!(f.labels.asks().is_empty(), "{:#?}", f.labels.asks());
+    assert!(
+        !f.calls().iter().any(|c| c.contains("github site acme/a")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+/// The same pass over the checkout's road, where no release is fetched:
+/// the labels stand green here while the release's road waits for its
+/// reader. The write is asked once, after the install and before the
+/// undrain.
+#[tokio::test]
+async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_and_before_the_undrain()
+ {
+    let mut d = Dirs::new("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy checkout upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let asks = f.labels.asks();
+    assert_eq!(f.labels.prepares(), 1, "the write is asked once: {asks:#?}");
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "./install.sh --check",
+            "github site acme/a as app 1",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// The labels pass driven itself over the scripted site, three answers
+/// of its own: the whole table held stands, a read that holds no row
+/// names it, and a refused write gets the pass's words — what stands and
+/// the command that goes on — never the road's clause that nothing was
+/// touched, for the machine was already made.
+#[test]
+fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
+    let f = upgradable("v2.30.0", "v2.31.0");
+    provision::github::prepare_labels(&f, "acme/a").expect("the whole table is held");
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    f.labels.hold(held);
+    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    assert!(
+        e.contains("holds no") && e.contains("epic"),
+        "the row is named: {e}"
+    );
+    f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
+    assert!(
+        e.contains("the App may not make the labels of this repository"),
+        "{e}"
+    );
+    assert!(e.contains("the machine stands as the run left it"), "{e}");
+    assert!(
+        e.contains("running the command again goes on with the labels"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("nothing was touched"),
+        "the road's clause is not this pass's: {e}"
+    );
 }

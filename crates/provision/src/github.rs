@@ -1,12 +1,34 @@
-//! GitHub as industry asks it from the laptop: the token `gh` is signed
-//! in with here, read by nothing else in this crate. The command site,
-//! the App, the reach and the API root are cut with the built-in
-//! client: the paths that asked them stop working in the alpha and
-//! return on the credential port (I-P17b, I-P18b).
+//! GitHub as industry asks it from the laptop and from the gateway road:
+//! the token `gh` is signed in with here, read by nothing else; and the
+//! two credential calls of the road, `app` and `mint`, on the vendored
+//! port whose answerer on a host is the adapter host of the release the
+//! pin names.
+//!
+//! A tehas release is read as a stranger through the child host
+//! (I-P17b): the pinned adapter program of the industry-host's own folder
+//! is started for the repository, and the release is read over its peer
+//! with no credential. No token travels, no row is opened, no gateway is
+//! asked and the App's key is never read: the child has no key to lend,
+//! so every answer it gives is a stranger's. The release repository is
+//! public; a repository a stranger is not shown is private, and the run
+//! that meets one ends with the line its kind names, with nothing made.
 
-use std::time::Duration;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tehas_adapter_api::child::Child;
+use tehas_adapter_api::site::{AdapterSite, Lender};
+use tehas_adapter_api::sockets::Socket;
+use tehas_ports::{
+    ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
+    CodeHostWrites, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm, Release,
+    RepoName, Scope, Site, TagName, TicketWrites, Tickets, Unread,
+};
 
 use crate::create::Runner;
+use crate::layout::Layout;
 
 /// The user agent GitHub requires.
 pub const AGENT: &str = "industry";
@@ -30,4 +52,981 @@ pub fn ambient_token<R: Runner + ?Sized>(r: &R) -> Option<String> {
     }
     let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (!token.is_empty()).then_some(token)
+}
+
+/// The kit word that says the factory's tehas loads the fifth line of
+/// the adapter upstream's block beside its four; the login is the App's,
+/// and the App's facts answer it here.
+pub(crate) const LOGIN_WORD: &str = "adapter-upstream-login";
+
+/// The permissions the gateway road needs of the App, each with its
+/// level. The road refuses by name, before anything is made, when the
+/// App's answer lacks one.
+pub const ROAD_GRANTS: [(&str, &str); 3] = [
+    ("contents", "write"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+];
+
+/// The scope the road's proof mints: the read of the moment, nothing
+/// wider. A token that cannot be minted says the App may not act on the
+/// project, and the command stops before it makes anything.
+pub const ROAD_SCOPE: Scope = Scope::Read;
+
+/// The operator's words for a refused credential call, from the kind of
+/// the answer alone, never text of the site: down and spent take the
+/// command's failure (exit 1), never the settings' 78.
+pub(crate) fn road_words(what: &str, o: &Outcome) -> String {
+    let why = match o {
+        Outcome::Spent { until, .. } => {
+            return format!(
+                "{what}: the site's budget for this machine is spent until {}; nothing was touched, and ask again when it answers",
+                until.secs()
+            );
+        }
+        Outcome::Unavailable { .. } => "the site is down or does not answer in time",
+        Outcome::SignedOut => {
+            "the site will not take the App's assertion, or this machine's clock is off"
+        }
+        Outcome::Forbidden => "the App may not do what this road needs of it",
+        Outcome::NotFound => "the site does not know it",
+        Outcome::Unread(_) => "the site's answer could not be read whole",
+        _ => "the site refused the call",
+    };
+    format!("{what}: {why}; nothing was touched")
+}
+
+/// The operator's words for a refused labels pass. The pass comes after
+/// the machine was made or upgraded, so the road words' clause that
+/// nothing was touched belongs to another moment: these name what stands
+/// (the machine as the run left it) and the command that goes on (run the
+/// command again, and the labels follow).
+pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
+    let why = match o {
+        Outcome::Spent { until, .. } => {
+            return format!(
+                "{what}: the site's budget for this machine is spent until {}; the machine stands as the run left it, and running the command again goes on with the labels",
+                until.secs()
+            );
+        }
+        Outcome::Unavailable { .. } => "the host of the row is down or does not answer in time",
+        Outcome::SignedOut => {
+            "the site will not take the App's assertion, or this machine's clock is off"
+        }
+        Outcome::Forbidden => "the App may not make the labels of this repository",
+        Outcome::NotFound => "the site does not know it",
+        Outcome::Unread(_) => "the site's answer could not be read whole",
+        _ => "the site refused the call",
+    };
+    format!(
+        "{what}: {why}; the machine stands as the run left it, and running the command again goes on with the labels"
+    )
+}
+
+/// The facts of the App the road acts as, through the runner's port; the
+/// pinned host signs from its own holder, so no program of provision
+/// opens the App key. Err names the kind of the refusal.
+pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, String> {
+    let mut port = r.credentials(repo)?;
+    port.app()
+        .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
+}
+
+/// A token of the App for `repo` alone, under `scope` alone. The answer
+/// carries the project's own id; provision records it nowhere.
+pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
+    let mut port = r.credentials(repo)?;
+    port.mint(scope)
+        .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
+}
+
+/// The road's two calls, asked before the first write anywhere and
+/// before any drain: the App's facts, then one token as the proof. Ok:
+/// the App's login, the fifth line. Err says why nothing was made. The
+/// labelers' names are not asked of the road: no call ever asked who
+/// sets a label.
+pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String> {
+    let facts = app_facts(r, repo)?;
+    let login = facts.account.login.as_str();
+    if !facts.here {
+        let slug = login.strip_suffix("[bot]").unwrap_or(login);
+        return Err(format!(
+            "the App {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
+        ));
+    }
+    let need = ROAD_GRANTS
+        .iter()
+        .map(|(perm, level)| format!("{perm} ({level})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lacked: Vec<String> = ROAD_GRANTS
+        .iter()
+        .filter(|(need, level)| {
+            !facts
+                .grants
+                .iter()
+                .any(|(grant, at)| grant == need && at == level)
+        })
+        .map(|(perm, level)| format!("{perm} ({level})"))
+        .collect();
+    if !lacked.is_empty() {
+        return Err(format!(
+            "the App {login} lacks {} of {repo}: the road needs {}; nothing was made",
+            lacked.join(", "),
+            need
+        ));
+    }
+    // One token of the read scope, used for nothing and gone with this
+    // answer: where it cannot be minted the App may not act here.
+    mint_of(r, repo, ROAD_SCOPE)?;
+    Ok(login.to_owned())
+}
+
+// --- The release reader: the stranger's pass over the child host -------------
+
+/// The program of the pinned adapter release, by its name in the pinned
+/// folder, where the release's other members stand beside it.
+const PROGRAM: &str = "tehas-adapter";
+
+/// The account a root caller falls back to when this host does not
+/// stand the industry account: the child only needs to not be root.
+const NOBODY: &str = "nobody";
+
+/// The most bytes a release file or a tarball may be. It is held in
+/// memory whole before it is written, so this is also what it may cost.
+const DOWNLOAD_MAX: u64 = 1 << 30;
+
+/// The tail of the pinned member that carries the route table, by the
+/// name the pin gives it once the release's shelf is taken off.
+const TABLE_TAIL: &str = "dist/routes.json";
+
+/// The pin the pinned folder is held to, so the laws can name a folder
+/// of their own without reaching into the module that reads the pin.
+pub use crate::adapter::Pin;
+
+/// The lender the stranger's open hands the child: it lends nothing,
+/// and it names the addresses of every origin host of the pinned
+/// adapter's own table. The host looks up no name of itself: the
+/// caller brings the addresses with each call, and every origin of the
+/// table goes with every call, since a hop may lead to a file host of
+/// the entry. The hosts are read from the pinned table, which stands
+/// in the folder whose members were just hashed, never from a list
+/// written by hand; a table that does not read is named here, before
+/// any child stands.
+pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
+    let member = pin
+        .files
+        .keys()
+        .find(|name| name.ends_with(TABLE_TAIL))
+        .ok_or("the pin names no route table")?;
+    let bytes = std::fs::read(dir.join(member))
+        .map_err(|e| format!("the pinned route table of {member}: {e}"))?;
+    let table: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("the pinned route table does not read: {e}"))?;
+    let rows = table
+        .get("origins")
+        .and_then(|o| o.as_array())
+        .ok_or("the pinned route table names no origins")?;
+    let mut hosts: Vec<String> = Vec::new();
+    for row in rows {
+        let host = row
+            .get("host")
+            .and_then(|h| h.as_str())
+            .ok_or_else(|| "a row of the pinned route table names no host".to_string())?;
+        if !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_owned());
+        }
+    }
+    if hosts.is_empty() {
+        return Err("the pinned route table carries no origin host".to_owned());
+    }
+    // The lender of the direct path over no lender: nothing to lend, so
+    // every answer the child gives stays a stranger's, and the hosts
+    // above are what each call dials by.
+    Ok(tehas_adapter_api::direct::direct(hosts, None))
+}
+
+/// The uid and gid of the account `name`, from the text of the host's
+/// own account file: the line whose first field is the whole name, its
+/// third and fourth fields, both numbers. No answer is no account: the
+/// name is never taken on faith, and a uid of 0 is no account to hand
+/// out. Both accounts asked of here, the industry account and `nobody`,
+/// are local ones, so the file holds the whole answer and no program
+/// runs for it. The caller reads the text; the choice is pure.
+fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
+    let line = passwd
+        .lines()
+        .find(|line| line.split(':').next() == Some(name))?;
+    let fields: Vec<&str> = line.split(':').collect();
+    let uid = fields.get(2)?.parse().ok()?;
+    if uid == 0 {
+        return None;
+    }
+    let gid = fields.get(3)?.parse().ok()?;
+    Some((uid, gid))
+}
+
+/// The account to start the adapter child as, chosen before it stands.
+/// The child refuses uid 0, so a caller that is root hands it an
+/// account of its own: the industry account where this host stands it,
+/// else `nobody`, and a root caller with neither gets one clear line
+/// before anything is made. A caller that is not root hands None and
+/// asks nothing of either account: the child runs as the caller. `me`
+/// is this process's effective uid, None where the machine does not
+/// say it, and the root rule then answers: the stricter way.
+pub(crate) fn child_account_from(
+    me: Option<u32>,
+    industry: impl FnOnce() -> Option<(u32, u32)>,
+    nobody: impl FnOnce() -> Option<(u32, u32)>,
+) -> Result<Option<(u32, u32)>, String> {
+    if me.is_some_and(|who| who != 0) {
+        return Ok(None);
+    }
+    if let Some(who) = industry() {
+        return Ok(Some(who));
+    }
+    if let Some(who) = nobody() {
+        return Ok(Some(who));
+    }
+    Err(format!(
+        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account to start the adapter child as: provision the `{}` account, or run the command as it",
+        crate::layout::USER,
+        crate::layout::USER
+    ))
+}
+
+/// The site the release of `repo` is read through, as production makes
+/// it: the child host of the adapter release the pin names, started for
+/// that one repository, its peer handed over once. Fail-closed (AGENTS.md
+/// rule 2): the program folder must hold exactly the pinned members,
+/// each hashed where it will run, before any child starts; a folder that
+/// does not is named and no child stands. The child is started with no
+/// key to lend, so every read it answers is a stranger's, and it is
+/// opened with the lender that names the origins of the pinned table,
+/// which is read before the child stands: a table that does not read
+/// starts no child. The child refuses uid 0, so a caller that is root
+/// hands it an account of its own, per [`child_account_from`].
+pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
+    let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
+    let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
+    holds_pinned(&dir, &pin)?;
+    // Read before the child stands: a table that does not read ends the
+    // open, named, with no child started.
+    let lender = stranger_lender(&dir, &pin)?;
+    let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
+    let what = format!("the adapter child of {}", pin.tag);
+    // The account is chosen before the child stands, not after it dies:
+    // a root caller with no account to hand ends here, by one clear
+    // line, with nothing made. The account file is read at this one
+    // caller, and only where the answer can change the choice.
+    let passwd = || std::fs::read_to_string("/etc/passwd").ok();
+    let as_user = child_account_from(
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(crate::layout::effective_uid),
+        || passwd().and_then(|text| account_from(&text, crate::layout::USER)),
+        || passwd().and_then(|text| account_from(&text, NOBODY)),
+    )?;
+    let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, as_user)
+        .map_err(|d| format!("{what}: {}", d.why))?;
+    let site = child
+        .site(Ok(None), Some(lender), None)
+        .map_err(|d| format!("{what}: {}", d.why))?;
+    Ok(Arc::new(HeldChild {
+        keep: Arc::new(Mutex::new(child)),
+        site,
+    }))
+}
+
+/// The site of a started child with the child held beside it: the last
+/// holder of `keep` ends the child, and every view of this site holds a
+/// holder of its own, so a child answers for as long as any pass reads
+/// through it. A child hands its peer once; this is the one peer.
+struct HeldChild {
+    /// The child, parked behind a lock and never asked for again: its
+    /// drop ends the child, and the shared count keeps it alive for
+    /// every view of the site.
+    keep: Arc<Mutex<Child>>,
+    site: AdapterSite,
+}
+
+impl Site for HeldChild {
+    fn realms(&self) -> &[Realm] {
+        self.site.realms()
+    }
+
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.site.tickets(by, caller)
+    }
+
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.site.ticket_writes(by, caller)
+    }
+
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.site.blueprints(by, caller)
+    }
+
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, caller)
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.site.code_host(by, caller)
+    }
+
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, caller)
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.site.identity(by, caller)
+    }
+
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.site.board(by, caller)
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        self.site.meter()
+    }
+
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.site.mark_name(mark)
+    }
+
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bounded {
+            keep: Arc::clone(&self.keep),
+            view: self.site.until(until),
+        })
+    }
+}
+
+/// A view of the child's site with a deadline, as [`Site::until`] makes
+/// it. It holds a holder of the child of its own, so the child answers
+/// every view of itself for as long as any is read.
+struct Bounded {
+    /// A holder of the child, parked and never asked for: its presence
+    /// alone keeps the child standing while this view reads through it.
+    keep: Arc<Mutex<Child>>,
+    view: Arc<dyn Site>,
+}
+
+impl Site for Bounded {
+    fn realms(&self) -> &[Realm] {
+        self.view.realms()
+    }
+
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.view.tickets(by, caller)
+    }
+
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.view.ticket_writes(by, caller)
+    }
+
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.view.blueprints(by, caller)
+    }
+
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.view.blueprint_writes(by, caller)
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.view.code_host(by, caller)
+    }
+
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.view.code_host_writes(by, caller)
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.view.identity(by, caller)
+    }
+
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.view.board(by, caller)
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        self.view.meter()
+    }
+
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.view.mark_name(mark)
+    }
+
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bounded {
+            keep: Arc::clone(&self.keep),
+            view: self.view.until(until),
+        })
+    }
+}
+
+/// The view's end for a pass made now: [`PASS`] seconds after this
+/// machine's clock. A clock that cannot say names a bound already passed:
+/// the pass then answers nothing, which is the side to fail on.
+fn deadline() -> At {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    At::new(now + PASS.as_secs() as i64)
+}
+
+/// One pass of the reader over the child's site, `run` given its
+/// handles: the outcome it fails with said after `what`, in our words.
+/// The handles are made from the site's view that stops at [`deadline`],
+/// so the whole pass carries its own bound.
+fn pass<T>(
+    site: &Arc<dyn Site>,
+    what: &str,
+    run: impl FnOnce(&port_site::pass::Handles) -> Got<T> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let bounded = Arc::clone(site);
+    port_site::pass::on_own_runtime(
+        move || Ok(Arc::clone(&bounded).until(deadline())),
+        port_site::callers::HOST,
+        run,
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    .map_err(|o| format!("{what}: {}", o.line()))
+}
+
+fn tag_of(tag: &str) -> Result<TagName, String> {
+    TagName::new(tag).map_err(|_| format!("{tag:?} is not a tag"))
+}
+
+/// Whether the child's site shows `repo` to a stranger: `CodeHost::facts`
+/// as `Actor::Anonymous`, with no credential, so it sees no more than a
+/// stranger does. A repository the stranger is not shown even is answered
+/// as unknown: that refusal is the private answer. Any other refusal
+/// stands as itself.
+pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, String> {
+    let what = format!("the release repository {repo}");
+    let bounded = Arc::clone(site);
+    match port_site::pass::on_own_runtime(
+        move || Ok(Arc::clone(&bounded).until(deadline())),
+        port_site::callers::HOST,
+        |h| h.code_host(&Actor::Anonymous)?.facts(),
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    {
+        Ok(facts) => Ok(facts.public),
+        // The stranger's refusal of a private repository: GitHub answers
+        // it as one it does not know.
+        Err(Outcome::NotFound) => Ok(false),
+        Err(o) => Err(format!("{what}: {}", o.line())),
+    }
+}
+
+/// `repo`'s published release at `tag`. A draft is no release here: the
+/// release is found among the releases, drafts among them for a reader
+/// who may see them, where 1.x's read by its tag never gave one. A
+/// release still being made is not one to install.
+fn published(code: &mut dyn CodeHost, tag: &TagName) -> Got<Release> {
+    let release = code.release(tag)?;
+    if release.draft {
+        return Err(Outcome::NotFound);
+    }
+    Ok(release)
+}
+
+/// The names of the files `repo`'s release at `tag` carries, read as a
+/// stranger. None when there is no published release at `tag`, for a
+/// caller that words that its own way.
+pub fn release_files_if_any(
+    site: &Arc<dyn Site>,
+    repo: &str,
+    tag: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let what = format!("the release {tag} of {repo}");
+    let name = tag_of(tag)?;
+    pass(site, &what, move |h| {
+        match published(h.code_host(&Actor::Anonymous)?.as_mut(), &name) {
+            Ok(release) => Ok(Some(
+                release
+                    .files
+                    .iter()
+                    .map(|f| f.name.as_str().to_owned())
+                    .collect(),
+            )),
+            Err(Outcome::NotFound) => Ok(None),
+            Err(o) => Err(o),
+        }
+    })
+}
+
+/// The names of the files `repo`'s release at `tag` carries, read as a
+/// stranger.
+pub fn release_files(site: &Arc<dyn Site>, repo: &str, tag: &str) -> Result<Vec<String>, String> {
+    release_files_if_any(site, repo, tag)?.ok_or_else(|| format!("{repo} has no release {tag}"))
+}
+
+/// What went wrong on this machine's own disk during a pass, said in
+/// place of the port's outcome: a disk that is full or a folder that
+/// cannot be written is no answer of GitHub's.
+type Disk = Arc<Mutex<Option<String>>>;
+
+/// A file being written: the first error of the disk kept in `disk`, and
+/// the bytes it took counted.
+struct Local {
+    file: std::fs::File,
+    part: PathBuf,
+    disk: Disk,
+    wrote: u64,
+}
+
+impl Local {
+    fn fail(&self, e: &std::io::Error) {
+        let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        disk.get_or_insert_with(|| format!("{}: {e}", self.part.display()));
+    }
+}
+
+impl Write for Local {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf).inspect_err(|e| self.fail(e))?;
+        self.wrote += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush().inspect_err(|e| self.fail(e))
+    }
+}
+
+/// The file at `path`, written by `write` to `<path>.part` and renamed to
+/// `path` once whole, so a download cut short never leaves a file that
+/// looks finished: the bytes written. A failure of the disk is kept in
+/// `disk`.
+fn into_file(path: &Path, disk: &Disk, write: impl FnOnce(&mut dyn Write) -> Got<()>) -> Got<u64> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let file = match std::fs::File::create(&part) {
+        Ok(f) => f,
+        Err(e) => {
+            let mut d = disk.lock().unwrap_or_else(PoisonError::into_inner);
+            d.get_or_insert_with(|| format!("{}: {e}", part.display()));
+            return Err(Outcome::Unread(Unread::Malformed));
+        }
+    };
+    let mut local = Local {
+        file,
+        part: part.clone(),
+        disk: Arc::clone(disk),
+        wrote: 0,
+    };
+    let wrote = write(&mut local)
+        .and_then(|()| {
+            local
+                .file
+                .sync_all()
+                .inspect_err(|e| local.fail(e))
+                .map_err(|_| Outcome::Unread(Unread::Malformed))
+        })
+        .and_then(|()| {
+            std::fs::rename(&part, path)
+                .inspect_err(|e| local.fail(e))
+                .map_err(|_| Outcome::Unread(Unread::Malformed))
+        });
+    let bytes = local.wrote;
+    drop(local);
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    wrote.map(|()| bytes)
+}
+
+/// `pass` for a pass that writes files: a failure of this machine's disk
+/// is said as itself, never as the port's outcome it ended the pass with.
+fn pass_to_disk<T>(
+    site: &Arc<dyn Site>,
+    what: &str,
+    run: impl FnOnce(&port_site::pass::Handles, &Disk) -> Got<T> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let disk = Disk::default();
+    let seen = Arc::clone(&disk);
+    let answer = pass(site, what, move |h| run(h, &seen));
+    let disk = disk.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match (answer, disk) {
+        (Err(_), Some(e)) => Err(format!("{what}: {e}")),
+        (answer, _) => answer,
+    }
+}
+
+/// The files `names` of `repo`'s release at `tag`, each into `dir` under
+/// its own name, read as a stranger in one pass. `dir` is made when it is
+/// not there. A draft is no release: not found. A name that is no file
+/// name stops it before any read, and one the release does not carry
+/// before any download. The read carries no credential: the repository is
+/// public, and a stranger's read is the only eye the release has.
+pub fn download_release(
+    site: &Arc<dyn Site>,
+    repo: &str,
+    tag: &str,
+    names: &[String],
+    dir: &Path,
+) -> Result<(), String> {
+    let what = format!("the release {tag} of {repo}");
+    let name = tag_of(tag)?;
+    let mut files = Vec::with_capacity(names.len());
+    for n in names {
+        // The name becomes a file in `dir`, so it may not leave it.
+        if n.is_empty() || n.contains('/') || n == "." || n == ".." {
+            return Err(format!("{n:?} is not a file name"));
+        }
+        let file = FileName::new(n.as_str()).map_err(|_| format!("{n:?} is not a file name"))?;
+        files.push((file, dir.join(n)));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let missing = pass_to_disk(site, &what, move |h, disk| {
+        let mut code = h.code_host(&Actor::Anonymous)?;
+        let carried = published(code.as_mut(), &name)?.files;
+        if let Some((file, _)) = files
+            .iter()
+            .find(|(f, _)| !carried.iter().any(|c| c.name == *f))
+        {
+            return Ok(Some(file.as_str().to_owned()));
+        }
+        for (file, path) in files {
+            into_file(&path, disk, |f| {
+                code.download(&name, &file, DOWNLOAD_MAX, f)
+            })?;
+        }
+        Ok(None)
+    })?;
+    match missing {
+        Some(file) => Err(format!("the release {tag} has no {file}")),
+        None => Ok(()),
+    }
+}
+
+/// Whether the folder at `dir` holds exactly the pinned members of
+/// `pin`, each a plain file with the hash its pin names, and nothing
+/// else beside them: the check the industry-host's own folder is held to,
+/// made here before any child starts. Err names what refused.
+fn holds_pinned(dir: &Path, pin: &crate::adapter::Pin) -> Result<(), String> {
+    if std::fs::read_dir(dir).is_err() {
+        return Err(format!(
+            "{}: the adapter program of the pinned release does not stand here",
+            dir.display()
+        ));
+    }
+    for (member, hash) in &pin.files {
+        let at = dir.join(member);
+        let meta = std::fs::symlink_metadata(&at)
+            .map_err(|_| format!("{}: no pinned member", dir.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{}: not a plain file", at.display()));
+        }
+        let bytes = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        if sha256_hex(&bytes) != *hash {
+            return Err(format!("{}: its hash is not the pin's", at.display()));
+        }
+    }
+    // Nothing else may stand in the folder: walk it and let no link or
+    // stranger through.
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(top) = stack.pop() {
+        let entries = std::fs::read_dir(&top).map_err(|e| format!("{}: {e}", top.display()))?;
+        for e in entries.flatten() {
+            let meta = std::fs::symlink_metadata(e.path())
+                .map_err(|e| format!("{}: {e}", top.display()))?;
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else if !meta.is_file() {
+                return Err(format!("{}: no link of any kind", e.path().display()));
+            } else {
+                let path = e.path();
+                let rel = path
+                    .strip_prefix(dir)
+                    .map_err(|_| format!("{}: outside the pinned folder", path.display()))?;
+                if !pin.files.contains_key(rel.display().to_string().as_str()) {
+                    return Err(format!("{}: no pinned member", path.display()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// tehas's labels: name, colour, text and the port's word, a tab
+/// between. The vendored copy is the one owner, so a label tehas adds,
+/// renames or drops reaches industry with the next pull.
+const LABELS: &str = include_str!("../../../vendor/tehas/host/labels.tsv");
+
+/// One row of tehas's label table: the label and the mark it is.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LabelRow {
+    /// The label's name, as the board reads it.
+    pub name: String,
+    /// The mark it is.
+    pub mark: Mark,
+}
+
+/// The rows of tehas's own vendored table: every row must read.
+pub fn label_rows() -> Result<Vec<LabelRow>, String> {
+    label_rows_at(LABELS)
+}
+
+/// The table's rows, read from `table`: every line that is no comment
+/// and no blank must give a name and the port's word as a mark the
+/// ports know. A row that cannot be read ends the pass with its name:
+/// it is not skipped, for a label silently gone from the table is a
+/// label the board never sees. Production reads the vendored table
+/// through [`label_rows`]; a law drives this over the whole table and
+/// over rows that cannot read.
+pub fn label_rows_at(table: &str) -> Result<Vec<LabelRow>, String> {
+    let mut rows = Vec::new();
+    for (at, line) in table.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [name, _colour, _about, word] = cols[..] else {
+            return Err(format!(
+                "line {at}, the row of {:?}, does not read: it holds {} columns, not the four of the table",
+                cols.first().copied().unwrap_or(""),
+                cols.len()
+            ));
+        };
+        if name.is_empty() {
+            return Err(format!("line {at}, the row of {line:?}, names no label"));
+        }
+        let mark = port_word(word).ok_or_else(|| {
+            format!(
+                "line {at}, the row of {name:?}, names the word {word:?}, which this copy of the ports does not know"
+            )
+        })?;
+        rows.push(LabelRow {
+            name: (*name).to_owned(),
+            mark,
+        });
+    }
+    Ok(rows)
+}
+
+/// A mark from the port's word in the labels' table, `Act::Approve` or
+/// `Mark::Epic`, read by `Mark`'s own Deserialize. A word this copy of
+/// the ports does not know is no word.
+fn port_word(word: &str) -> Option<Mark> {
+    let (group, name) = word.split_once("::")?;
+    let shape = match group {
+        "Mark" => serde_json::json!({ "type": name }),
+        _ => serde_json::json!({ "type": group, "value": name }),
+    };
+    let mark: Mark = serde_json::from_value(shape).ok()?;
+    let unknown = matches!(
+        mark,
+        Mark::Unknown
+            | Mark::Project(_)
+            | Mark::Act(tehas_ports::Act::Unknown)
+            | Mark::State(tehas_ports::State::Unknown)
+            | Mark::Choice(tehas_ports::Choice::Unknown)
+    );
+    (!unknown).then_some(mark)
+}
+
+/// The word a held mark is known by, for the read back: a project's own
+/// mark by its name, every other mark by the label of its table row,
+/// and `""` for a mark no label is, which no row name equals.
+fn held_name(mark: &Mark, rows: &[LabelRow]) -> String {
+    match mark {
+        Mark::Project(name) => name.as_str().to_owned(),
+        _ => rows
+            .iter()
+            .find(|row| row.mark == *mark)
+            .map(|row| row.name.to_owned())
+            .unwrap_or_default(),
+    }
+}
+
+/// Make every label of tehas's table on the factory's repository `repo`,
+/// and read the repository's marks back through the same site: Ok when
+/// the read holds every row of the table. The pass runs on the row's
+/// socket as industry's own agent: `prepare` under `Actor::Ours(Agent)`
+/// makes or puts back only what differs, so a second run on a
+/// repository that has them sends nothing, and it keeps the case the
+/// project's label has. The read back compares a row's name ignoring
+/// ASCII case, as the site compares label names: a repository that
+/// spells a row differently holds that row. Err: a named cause that
+/// says labels, names the repository and gives the why, the site's own
+/// when the write failed and the labels it lacks when the read does not
+/// hold a row. Called only on the create and the upgrade of an upstream
+/// factory, which is given no App key and could not make them itself.
+pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
+    let what = format!("the labels of {repo}");
+    // The table is read before the pass opens: a row that cannot be
+    // read ends it with its name, and nothing is half made.
+    let rows = label_rows().map_err(|e| format!("{what}: {e}"))?;
+    let missing = port_site::pass::on_own_runtime(
+        || r.labels_site(repo),
+        port_site::callers::HOST,
+        move |h| -> tehas_ports::Got<Vec<String>> {
+            let mut w = h.ticket_writes(&Actor::Ours(Scope::Agent))?;
+            w.prepare().map_err(|u| u.why)?;
+            let held = w.marks(ALL_MAX)?;
+            let have: Vec<String> = held
+                .items()
+                .iter()
+                .map(|m| held_name(&m.mark, &rows))
+                .collect();
+            Ok(rows
+                .iter()
+                .filter(|row| {
+                    !have
+                        .iter()
+                        .any(|have| have.eq_ignore_ascii_case(row.name.as_str()))
+                })
+                .map(|row| row.name.clone())
+                .collect())
+        },
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    .map_err(|o| label_words(&what, &o))?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{what}: the read of the repository's labels holds no {}",
+        missing.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{account_from, child_account_from};
+
+    /// The line of the name is the one whose first field is the whole
+    /// name: its third and fourth fields give the uid and the gid.
+    #[test]
+    fn the_line_of_the_name_gives_its_uid_and_gid() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\n\
+                      industry:x:998:997:the industry account:/srv/industry:/usr/sbin/nologin\n";
+        assert_eq!(account_from(passwd, "industry"), Some((998, 997)));
+    }
+
+    /// A name that is only the beginning of another account's name is
+    /// no account: the first field must be the whole name, never a
+    /// longer one that starts with it.
+    #[test]
+    fn a_name_that_is_only_the_beginning_of_another_is_no_account() {
+        let passwd = "industryman:x:990:990::/:/usr/sbin/nologin\n";
+        assert_eq!(account_from(passwd, "industry"), None);
+    }
+
+    /// A broken line for the name is no account: the third or fourth
+    /// field missing, or one of them no number.
+    #[test]
+    fn a_broken_line_of_the_name_is_no_account() {
+        assert_eq!(account_from("industry:x:998\n", "industry"), None);
+        assert_eq!(account_from("industry:x:nine:997::/:/\n", "industry"), None);
+    }
+
+    /// uid 0 is no account to hand out: the child refuses to run as
+    /// root, so the file's answer for uid 0 is refused here too.
+    #[test]
+    fn an_account_at_uid_zero_is_refused() {
+        assert_eq!(
+            account_from("root:x:0:0:root:/root:/bin/sh\n", "root"),
+            None
+        );
+    }
+
+    /// A root caller hands the child the industry account, and asks
+    /// nothing of nobody while that account stands.
+    #[test]
+    fn a_root_caller_hands_the_child_the_industry_account() {
+        let asked = std::cell::Cell::new(false);
+        let got = child_account_from(
+            Some(0),
+            || Some((999, 998)),
+            || {
+                asked.set(true);
+                Some((65534, 65534))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            Some((999, 998)),
+            "the child of a root caller runs as industry"
+        );
+        assert!(
+            !asked.get(),
+            "a standing industry account asks nothing of nobody"
+        );
+    }
+
+    /// A root caller whose host does not stand the industry account
+    /// hands the child nobody.
+    #[test]
+    fn a_root_caller_without_the_industry_account_hands_the_child_nobody() {
+        let got = child_account_from(Some(0), || None, || Some((65534, 65534))).unwrap();
+        assert_eq!(
+            got,
+            Some((65534, 65534)),
+            "where industry does not stand the child runs as nobody"
+        );
+    }
+
+    /// A root caller with neither account is answered by one clear line
+    /// naming both accounts and the fix.
+    #[test]
+    fn a_root_caller_with_neither_account_is_answered_by_one_clear_line() {
+        let e = child_account_from(Some(0), || None, || None).unwrap_err();
+        assert!(
+            e.contains("root") && e.contains("industry") && e.contains("nobody"),
+            "{e}"
+        );
+    }
+
+    /// A caller that is not root hands None and asks nothing of either
+    /// account: the child runs as the caller, as it always did.
+    #[test]
+    fn a_caller_that_is_not_root_hands_none_and_asks_nothing() {
+        let asked = std::cell::Cell::new(0);
+        let got = child_account_from(
+            Some(1000),
+            || {
+                asked.set(asked.get() + 1);
+                Some((999, 998))
+            },
+            || {
+                asked.set(asked.get() + 1);
+                Some((65534, 65534))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            got, None,
+            "the child of a non-root caller runs as the caller"
+        );
+        assert_eq!(
+            asked.get(),
+            0,
+            "a non-root caller asks nothing of the accounts"
+        );
+    }
 }

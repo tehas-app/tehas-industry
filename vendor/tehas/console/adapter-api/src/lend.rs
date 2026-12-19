@@ -564,8 +564,13 @@ impl Desk {
         }
     }
 
-    /// The connection this desk serves, from its first frame.
-    pub(crate) fn attach(&self, stream: UnixStream) {
+    /// The connection this desk serves, from its first frame. Part of
+    /// the line's own protocol, next to `open`, `recv` and `detach`:
+    /// the host attaches the accepted stream, and a law that runs a
+    /// call over a real line attaches its own paired end (the rig of
+    /// tehas-app/tehas-factory#5533 does that, and nothing stands
+    /// aside for it).
+    pub fn attach(&self, stream: UnixStream) {
         *lock(&self.inner.line) = Some(Line {
             stream,
             out: Direction::new(),
@@ -612,8 +617,10 @@ impl Desk {
     /// with it beside the token. Its links and its bot id, where it
     /// carried them, are the call's whatever its token. Its person token,
     /// where the call carried one, is the call's too: watched like every
-    /// lent token, and none where the watch has no room for it.
-    pub(crate) fn open(
+    /// lent token, and none where the watch has no room for it. Part of
+    /// the line's own protocol beside `attach`: the host opens a call as
+    /// it dispatches it, and a law that runs one opens its own.
+    pub fn open(
         &self,
         call: u64,
         lent: Option<(u64, Token)>,

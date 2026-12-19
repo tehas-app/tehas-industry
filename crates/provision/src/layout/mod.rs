@@ -29,7 +29,7 @@ pub use release::{
 #[cfg(feature = "fakes")]
 pub use release::{
     signed_tehas_release, signed_tehas_release_of_key, signed_tehas_release_under_comment,
-    signed_tehas_release_with_sum,
+    signed_tehas_release_with_sum, tehas_fixture_key,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{

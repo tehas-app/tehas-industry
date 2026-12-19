@@ -773,8 +773,7 @@ pub fn create_factory<R: Runner>(
 /// checked into a folder of the run's own. The pushes after the bump take
 /// the Apps and the bytes and download no more
 /// (tehas-app/tehas-industry#2664). The folder and the guard that removes
-/// it are the run's, and go with it whatever the upgrade did next. The
-/// release fetch is cut with the reader: the folder stands empty.
+/// it are the run's, and go with it whatever the upgrade did next.
 struct PreBump {
     /// The guard that removes the release folder; its path is inside it.
     _work: Option<create::Scratch>,
@@ -784,6 +783,58 @@ struct PreBump {
     apps: create::FactoryApp,
     /// The tokens the pushes read.
     tokens: String,
+    /// The answer of the road's three calls, asked with the other
+    /// pre-bump checks: the login the gateway's minted tokens act as, the
+    /// fifth line, when one of the two pushes is to write it. The pushes
+    /// and the install's gate take it as read and ask nothing after the
+    /// bump.
+    bot_login: Option<String>,
+}
+
+/// The one question of the factory's own record of the project's id, and
+/// the one line it can cost a command (tehas-app/tehas-factory#5226).
+/// The id is the factory's to keep: provision writes it nowhere and in
+/// no secret of its layer, and only asks, once, of the release on the
+/// machine: `tehas api --json`, read as JSON, holds the answer in the
+/// field `project.recorded`. A release that carries no `project` at
+/// all, one whose `project` is null, a question the machine cannot
+/// answer and an answer that does not read are all the same nothing:
+/// say nothing and go on. `recorded` true costs no word either;
+/// `recorded` false ends the command with the line this gives back,
+/// naming the command that is right there: `create` for the create's
+/// question, `upgrade` for the upgrade's.
+pub fn project_record<R: Runner>(
+    runner: &R,
+    m: &create::Machine<'_>,
+    ids: create::Ids,
+    name: &str,
+    repo: &str,
+    upgrading: bool,
+) -> Option<String> {
+    let home = m.home();
+    let script = crate::incus::factory::tehas_script(&home, "api --json");
+    let answer = create::ask_as_user(
+        runner,
+        m,
+        ids,
+        &home,
+        "ask the factory for its record",
+        &["bash", "-c", &script],
+    )
+    .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&answer).ok()?;
+    if value.get("project")?.get("recorded")?.as_bool()? {
+        return None;
+    }
+    let (verb, why) = if upgrading {
+        ("upgrade", "to finish the move to the tag")
+    } else {
+        ("create", "to take the factory's setup")
+    };
+    Some(format!(
+        "{name}: the factory's own record holds no id for {repo}: the factory keeps that id, \
+         and industry records it nowhere; run `industry factory {verb} {name}` again {why}"
+    ))
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
@@ -978,8 +1029,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // did. The pushes take the Apps and the bytes from the
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
-    // nothing to read or fetch. The release fetch is cut with the
-    // reader: a run whose root step needs a release refuses below.
+    // nothing to read or fetch.
     let pre = if !target.no_drain
         && matches!(
             &settings.backend,
@@ -990,21 +1040,54 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        let words = runner.kit_words();
+        // The three credential calls of the gateway road, with the other
+        // pre-bump checks and before every write. A refusal at any of the
+        // three stops the upgrade here, before the bump, the drain and
+        // every push, so the factory is left running and undrained.
+        // Either push being on the path asks: the one before the update
+        // reads the release the machine runs, the install's the tag the
+        // file now names.
+        let on_path = |release: &str| {
+            create::upstream_push(settings, f, &words, release)
+                .map_err(Stop::Settings)
+                .map(|pair| pair.is_some())
+        };
+        let mut on_road = on_path(tag.unwrap_or(&f.tag))?;
+        if let Some(running) = running.as_ref().and_then(|r| r.as_deref()) {
+            on_road |= on_path(running)?;
+        }
+        let mut bot_login = None;
+        if on_road {
+            let login = crate::github::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
+            bot_login = words.contains(&crate::github::LOGIN_WORD).then_some(login);
+        }
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
         // words open the adapter upstream.
-        // The reader that fetched this step's release before the bump
-        // is cut, so a run whose root step is due refuses here.
-        let (work, dir) = if runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
-            || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+        let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
+            || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
         {
-            return Err(Stop::Failed(format!(
-                "the release {} is not on this host, and the reader that fetches a \
-                 release is not served yet",
-                tag.unwrap_or(&f.tag)
-            )));
+            let release_repo = match &settings.backend {
+                settings::Backend::Incus {
+                    source: settings::Source::Release { repo },
+                    ..
+                } => repo,
+                _ => unreachable!("the match above names the release source"),
+            };
+            let guard = create::Scratch::new(name)
+                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
+            let made = guard.0.join(create::RELEASE_FOLDER);
+            std::fs::create_dir(&made)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
+            // The release is read as a stranger through the child host
+            // the runner opens: no token travels, and the fetch reads, it
+            // does not mint.
+            create::fetch_release(runner, release_repo, tag.unwrap_or(&f.tag), &made, say)
+                .map_err(Stop::Failed)?;
+            (Some(guard), Some(made))
         } else {
             (None, None)
         };
@@ -1013,6 +1096,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             dir,
             apps,
             tokens: all,
+            bot_login,
         })
     } else {
         None
@@ -1381,7 +1465,12 @@ async fn move_at<R: Runner, B: Backend>(
                 // owed: a run that finds otherwise stops, it does not
                 // choose.
                 match (was.as_ref(), key.as_deref()) {
-                    (Some(lines), None) => Some(create::MachineTake::FourLines { lines }),
+                    (Some(lines), None) => Some(create::MachineTake::FourLines {
+                        // The fifth line the road's gate named before
+                        // the bump: this push writes no login of its own.
+                        lines,
+                        bot_login: pre.as_ref().and_then(|p| p.bot_login.as_deref()),
+                    }),
                     (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
                     (None, None) => None,
                     (Some(_), Some(_)) => {
@@ -1414,6 +1503,18 @@ async fn move_at<R: Runner, B: Backend>(
         .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
         updated = true;
+        // After the update of its own upgrade, and once, the factory is
+        // asked whether its record holds the project's id. The id is the
+        // factory's to keep: provision writes it nowhere and in no secret
+        // of its layer, and only asks. A release that carries no record
+        // to ask says nothing and goes on; a record that is there and
+        // empty ends the command with the line naming what to run
+        // (tehas-app/tehas-factory#5226). The create asks after its
+        // setup instead (create).
+        if let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo, true) {
+            say(&line);
+            return Err(format!("{line}{stays}"));
+        }
     }
     if !no_drain {
         install(
@@ -1435,6 +1536,10 @@ async fn move_at<R: Runner, B: Backend>(
             // step, and its install arm runs no root step.
             updated,
             industry_version,
+            // As the gate answered before the bump: `Some(None)` when it
+            // found no push owed the line. A checkout upgrade carries no
+            // pre-bump read at all, and its install asks the road itself.
+            pre.map(|p| p.bot_login.as_deref()),
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
             // release of its own (tehas-app/tehas-industry#2664).
@@ -1445,6 +1550,21 @@ async fn move_at<R: Runner, B: Backend>(
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;
+    }
+    if !no_drain
+        && create::upstream_push(settings, f, &runner.kit_words(), to)
+            .map_err(|e| format!("{e}{stays}"))?
+            .is_some()
+    {
+        // On the adapter upstream's path the factory is given no App key,
+        // so its cycles could not make the labels they read: industry's
+        // own agent makes or puts them back here, after the install that
+        // follows `tehas update` and before the undrain, so no cycle
+        // reads a label that is not there. `prepare` puts back only what
+        // differs, so a resumed upgrade asks them with nothing to send.
+        // The repository the settings loaded and checked with every other
+        // value, not a second, lenient read of the file.
+        crate::github::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {

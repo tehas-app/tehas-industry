@@ -851,6 +851,82 @@ impl Call {
         }
         Ok(())
     }
+
+    /// The rules of a call the host planned from the rows of the vetted
+    /// entry (`Table::credential_call`, tehas-app/tehas-factory#5533):
+    /// the gate holds such a route by the row itself and never reads its
+    /// text as a template again. The rows of the credential ports are of
+    /// the entry's own grammar, which the acceptance of the entry held
+    /// once; the rules above judge a template the adapter speaks, and no
+    /// word of a row goes through them. Each route must be one of the
+    /// entry's credential rows — the same origin, verb and place — under
+    /// the entry's name of this very call, so one call goes under its own
+    /// row and no row answers for another. Such a route names the place
+    /// alone: no source of its own, for the host fills the row from the
+    /// call's armed values; no query key, no operation of the table. The
+    /// origin, its methods, its body and the call's writes are held as
+    /// for any call, and two rows of one place and verb of another class
+    /// refuse the call whole, read off the rows themselves.
+    pub fn check_entry(&self, grant: &Grant) -> Result<(), String> {
+        let Some(reach) = grant.reach() else {
+            return Err(format!(
+                "{}: a call of the entry's rows needs the entry's reach",
+                self.method
+            ));
+        };
+        for (i, r) in self.routes.iter().enumerate() {
+            let at = format!("{} {} {}", self.method, r.method, r.path);
+            let Some(o) = grant.origin(&r.origin) else {
+                return Err(format!("{at}: the origin is not granted"));
+            };
+            if !o.methods.contains(&r.method) {
+                return Err(format!("{at}: not a method of the origin"));
+            }
+            if !reach.exact.iter().any(|row| {
+                row.origin == r.origin
+                    && row.method == r.method
+                    && row.path == r.path
+                    && row.is_credential()
+                    && row.methods.iter().any(|m| m == &self.method)
+            }) {
+                return Err(format!(
+                    "{at}: the entry carries no row of this call at this place"
+                ));
+            }
+            if !r.vars.is_empty() {
+                return Err(format!("{at}: a row of the entry is the host's to fill"));
+            }
+            if !r.query.is_empty() {
+                return Err(format!(
+                    "{at}: a row of the entry is named by its place alone"
+                ));
+            }
+            if r.persisted.is_some() {
+                return Err(format!(
+                    "{at}: no operation of the table rides a row of the entry"
+                ));
+            }
+            if r.body.is_some() && matches!(r.method.as_str(), "GET" | "HEAD") {
+                return Err(format!("{at}: a read method takes no body"));
+            }
+            if r.body.is_some() && o.body == Body::None {
+                return Err(format!("{at}: the origin takes no body"));
+            }
+            if r.write && self.writes == 0 {
+                return Err(format!("{at}: a write in a call of no writes"));
+            }
+            let twin = self.routes[..i].iter().any(|p| {
+                p.origin == r.origin
+                    && p.method == r.method
+                    && p.path == r.path
+                    && (p.write, p.idempotent) != (r.write, r.idempotent)
+            });
+            if twin {
+                return Err(format!("{at}: one place of two classes"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Why graphql route `r` of `op` breaks the rules of one, `before` the

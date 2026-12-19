@@ -1178,6 +1178,37 @@ impl Reach {
             if v.ty.is_empty() || !v.ty.chars().all(|c| c.is_ascii_graphic()) {
                 return Err(format!("{at} gives {name} no kind"));
             }
+            if name == "bot" {
+                // The bots own variable stands only as the design
+                // words it: the taken login read under the literal,
+                // on a row of no credential, and only behind a row
+                // of the same method that took that login
+                // (tehas-app/tehas-factory#5533).
+                if v.source != Source::Taken || v.ty != "login" {
+                    return Err(format!(
+                        "{at} fills the bot from what is not the taken login"
+                    ));
+                }
+                if v.after.as_deref() != Some("[bot]") {
+                    return Err(format!("{at} puts no bot literal behind the bot"));
+                }
+                if !matches!(row.credential, Class::None) {
+                    return Err(format!(
+                        "{at} asks the bots place under a credential of its own"
+                    ));
+                }
+                let login_before = self.exact[..n].iter().any(|e| {
+                    e.methods.iter().any(|m| row.methods.contains(m))
+                        && e.answer
+                            .as_ref()
+                            .is_some_and(|a| a.take.contains_key("login"))
+                });
+                if !login_before {
+                    return Err(format!(
+                        "{at} reads a login no earlier row of the method took"
+                    ));
+                }
+            }
             if LOCATORS.contains(&name.as_str()) && v.source != Source::Instance {
                 return Err(format!("{at} fills the locator {name} from elsewhere"));
             }
@@ -1224,6 +1255,26 @@ impl Reach {
     fn check_credential(&self) -> Result<(), String> {
         for (n, row) in self.exact.iter().enumerate() {
             let at = format!("row {n}");
+            // The rows of the credential ports alone are the host's to
+            // plan: a row of them that names a kind or a source the host
+            // does not know is refused at the load of the entry, not at
+            // the call, so no credential call dies of a fact the entry
+            // carried from the first (tehas-app/tehas-factory#5533).
+            if !row.methods.is_empty() && row.methods.iter().all(|m| is_credentials(m)) {
+                for (name, v) in &row.vars {
+                    if !known_kind(&v.ty) {
+                        return Err(format!(
+                            "{at} gives {name} no kind the host knows: {}",
+                            v.ty
+                        ));
+                    }
+                    if matches!(v.source, Source::Intent | Source::Adapter) {
+                        return Err(format!(
+                            "{at} fills {name} from a source the host does not know"
+                        ));
+                    }
+                }
+            }
             if let Some(a) = &row.answer {
                 self.check_answer(&at, a)?;
             }
@@ -1981,14 +2032,19 @@ pub fn label_ok(value: &str) -> bool {
 }
 
 /// A supplier account name: 1 to 39 letters, digits or single inner
-/// hyphens, with an optional `[bot]` suffix.
+/// hyphens, and at most one inner underscore — the account of a managed
+/// user is written `name_company`, so one underscore must be able to
+/// stand inside — with an optional `[bot]` suffix.
 pub fn login_ok(v: &str) -> bool {
     let name = v.strip_suffix("[bot]").unwrap_or(v);
     (1..=39).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !name.starts_with(['-', '_'])
+        && !name.ends_with(['-', '_'])
         && !name.contains("--")
+        && name.matches('_').count() <= 1
 }
 
 /// An RFC 3339 time in UTC with a `Z`, to the second.
@@ -2058,6 +2114,38 @@ pub fn kind_ok(kind: &str, value: &str) -> bool {
             None => false,
         },
     }
+}
+
+/// Whether `kind` is a kind the host knows: the eleven typed values, the
+/// bounded text, the four credential words and the scope. These are the
+/// kinds the fill of a row answers for; the load of an entry refuses any
+/// other on a row the host plans, so no row waits for a call to
+/// discover that no check of the house knows its kind. A trailing
+/// question mark is the nullable's own.
+fn known_kind(kind: &str) -> bool {
+    let kind = kind.strip_suffix('?').unwrap_or(kind);
+    matches!(
+        kind,
+        "number"
+            | "bigid"
+            | "sha"
+            | "ref"
+            | "tag"
+            | "label"
+            | "login"
+            | "datetime"
+            | "bool"
+            | "cursor"
+            | "word"
+            | "client"
+            | "code"
+            | "link"
+            | "scope"
+    ) || kind
+        .strip_prefix("text(")
+        .and_then(|r| r.strip_suffix(')'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some()
 }
 
 /// A page's host: the shape of an origin's name, lower case letters,

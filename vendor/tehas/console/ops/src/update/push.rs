@@ -30,8 +30,16 @@ const PUSH_LIMIT: u32 = 60;
 const REFSPEC: &str = "HEAD:refs/heads/tehas-preflight";
 /// The token is read from this variable by the helper below.
 const TOKEN_VAR: &str = "GH_TOKEN";
-/// git's credential helper for the proof: the token from the environment.
-const HELPER: &str = "credential.helper=!f() { test \"$1\" = get || exit 0; echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f";
+/// git's credential helper for the proof: the token from the environment,
+/// signed with the one word [`crate::github::GIT_ACCESS_TOKEN`], which the
+/// mint keeps as `user` beside the token too
+/// (tehas-app/tehas-factory#5087).
+pub(crate) fn helper() -> String {
+    format!(
+        "credential.helper=!f() {{ test \"$1\" = get || exit 0; echo username={}; echo \"password=$GH_TOKEN\"; }}; f",
+        crate::github::GIT_ACCESS_TOKEN
+    )
+}
 /// The lines of what git or tehasbot said that a finding shows.
 const SHOWN: usize = 3;
 
@@ -109,7 +117,7 @@ fn push(tree: &Path, token: &str) -> Command {
     let mut git = timed(PUSH_LIMIT, "git");
     git.arg("-C")
         .arg(tree)
-        .args(["-c", "credential.helper=", "-c", HELPER])
+        .args(["-c", "credential.helper=", "-c", &helper()])
         .args(["push", "--dry-run", "origin", REFSPEC])
         .env(TOKEN_VAR, token)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -341,7 +349,7 @@ mod tests {
                 "-c",
                 "credential.helper=",
                 "-c",
-                HELPER,
+                helper().as_str(),
                 "push",
                 "--dry-run",
                 "origin",
@@ -360,7 +368,8 @@ mod tests {
 
     #[test]
     fn the_helper_answers_only_a_get_with_the_token_of_its_environment() {
-        let script = HELPER.strip_prefix("credential.helper=!").unwrap();
+        let built = helper();
+        let script = built.strip_prefix("credential.helper=!").unwrap();
         // git runs the helper as `<script> <verb>` in a shell.
         let run = |verb: &str| {
             let out = Command::new("sh")
@@ -370,7 +379,14 @@ mod tests {
                 .unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        assert_eq!(run("get"), "username=x-access-token\npassword=ghs_x\n");
+        // The name it answers is the one constant the mint names with too.
+        assert_eq!(
+            run("get"),
+            format!(
+                "username={}\npassword=ghs_x\n",
+                crate::github::GIT_ACCESS_TOKEN
+            )
+        );
         assert_eq!(run("store"), "");
         assert_eq!(run("erase"), "");
     }
