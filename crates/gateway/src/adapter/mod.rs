@@ -58,9 +58,14 @@
 //! document of the entry alone, and only the body the board ([`board`])
 //! reads and judges lets it through: one released query of the entry,
 //! held to the factory's own project, out byte for byte as it was read
-//! with the factory's minted token. The `open` class, what the site says of the App, and the
-//! fetch route await the entry reader and the credential host, and are
-//! answered `503` and `not-served` too; their grammar is the gate's.
+//! with the factory's minted token. The listener answers its own `GET
+//! /v2/app` for real: the App's own record and the installation of the
+//! row's repository, signed by the App, and the App's bot account, asked
+//! without a credential, say what the App is and how far it reaches, and
+//! a suspension answers not-installed with its cause on the record line.
+//! The `open` class and the fetch route await the
+//! entry reader and the credential host, and are answered `503` and
+//! `not-served` too; their grammar is the gate's.
 //!
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
@@ -661,6 +666,7 @@ async fn connection(
                 request_id: None,
                 supplier_request_id: None,
                 status: StatusCode::BAD_REQUEST.as_u16(),
+                cause: None,
             });
             return;
         }
@@ -708,6 +714,10 @@ struct Line {
     #[serde(skip_serializing_if = "Option::is_none")]
     supplier_request_id: Option<String>,
     status: u16,
+    /// The cause the answer owes beside its state: GitHub's word of a
+    /// suspended installation, when a suspension answered not-installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
 }
 
 /// A body of an answer: whole pieces, or a stream, so every way an answer
@@ -902,6 +912,28 @@ async fn handle(
             held.supplier_request_id(id);
             reply.map(boxed_body)
         }
+        Work::App(deadline) => {
+            match reach
+                .minter
+                .app_facts(supplier, &bound.factory, &bound.repo, deadline)
+                .await
+            {
+                Ok(facts) => {
+                    held.supplier_request_id(facts.supplier_request_id.clone());
+                    if facts.suspended {
+                        held.cause(mint::SUSPENDED);
+                    }
+                    app_answer(&facts, &bound.repo).map(boxed_body)
+                }
+                Err(refused) => {
+                    held.supplier_request_id(refused.supplier_request_id);
+                    match refused.spent {
+                        Some(until) => spent_answer(&until).map(boxed_body),
+                        None => refused.failure.response().map(boxed_body),
+                    }
+                }
+            }
+        }
     };
     held.send(reply.status().as_u16());
     reply
@@ -985,6 +1017,55 @@ fn mint_answer(minted: &Minted, scope: &str) -> Response<Full<Bytes>> {
     json_answer(body.to_string(), minted.supplier_request_id.as_deref())
 }
 
+/// The two words the App answer's `state` may hold, and no other.
+const INSTALLED: &str = "installed";
+/// The word for a row that holds no installed, unsuspended installation
+/// of the App: a state, never a refusal.
+const NOT_INSTALLED: &str = "not-installed";
+
+/// The answer of `GET /v2/app`: exactly four keys, in this order, built
+/// field by field from the three look ups and never GitHub's answer passed
+/// through: `repository` the row's own and nothing else, `account` the
+/// App's own id and bot login, `grants` every permission the
+/// installation holds at the level GitHub wrote it (an unknown level
+/// dropped its permission alone in the reading), and `state` one of
+/// [`INSTALLED`] and [`NOT_INSTALLED`]. No key, no token and no other repository's name
+/// stands in it. As JSON, never to be kept by a cache, with GitHub's
+/// request id of the installation's look up.
+fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
+    let mut account = serde_json::Map::new();
+    account.insert("id".to_owned(), serde_json::json!(facts.account_id));
+    account.insert("login".to_owned(), serde_json::json!(facts.account_login));
+    let mut body = serde_json::Map::new();
+    body.insert("repository".to_owned(), serde_json::json!(repo));
+    body.insert("account".to_owned(), serde_json::Value::Object(account));
+    body.insert(
+        "grants".to_owned(),
+        serde_json::Value::Object(facts.grants.clone()),
+    );
+    let state = if facts.installed {
+        INSTALLED
+    } else {
+        NOT_INSTALLED
+    };
+    body.insert("state".to_owned(), serde_json::json!(state));
+    let body = serde_json::Value::Object(body);
+    json_answer(body.to_string(), facts.supplier_request_id.as_deref())
+}
+
+/// The refusal GitHub's rate limit drew: `429`, the word `spent`, and one
+/// JSON body of one key, the moment to come back.
+fn spent_answer(until: &str) -> Response<Full<Bytes>> {
+    let mut body = serde_json::Map::new();
+    body.insert("until".to_owned(), serde_json::json!(until));
+    let mut response = json_answer(serde_json::Value::Object(body).to_string(), None);
+    *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+    response
+        .headers_mut()
+        .insert(UPSTREAM_ERROR, HeaderValue::from_static("spent"));
+    response
+}
+
 /// One JSON answer of the listener's own: `application/json`, never to be
 /// kept by a cache, with GitHub's request id when the mint or the exchange
 /// had one.
@@ -1017,6 +1098,12 @@ impl Held {
     fn supplier_request_id(&mut self, id: Option<String>) {
         if let Some(line) = self.line.as_mut() {
             line.supplier_request_id = id;
+        }
+    }
+
+    fn cause(&mut self, word: &'static str) {
+        if let Some(line) = self.line.as_mut() {
+            line.cause = Some(word);
         }
     }
 
@@ -1065,6 +1152,9 @@ enum Work {
     Mint(String, DateTime<Utc>),
     /// `signin/exchange`: check the body's form, then make the exchange.
     Signin(Version, DateTime<Utc>),
+    /// `GET /v2/app`: the two look ups of GitHub's own, and the answer
+    /// they make for the row.
+    App(DateTime<Utc>),
 }
 
 impl Answer {
@@ -1226,6 +1316,7 @@ fn line_of(
         request_id,
         supplier_request_id: None,
         status,
+        cause: None,
     }
 }
 
@@ -1387,7 +1478,10 @@ fn answer<B>(
         }
         Route::Core(version, core)
             if bound.own_app
-                && matches!(core, Core::MintCycle | Core::MintScope(..) | Core::Signin) =>
+                && matches!(
+                    core,
+                    Core::MintCycle | Core::MintScope(..) | Core::Signin | Core::App
+                ) =>
         {
             refuse(OWN_APP)
         }
@@ -1401,11 +1495,15 @@ fn answer<B>(
             Answer::Work(Work::Mint(scope.clone(), p.deadline), line(0))
         }
         Route::Core(Version::Two, Core::MintScope(..)) => keyless(),
+        Route::Core(Version::Two, Core::App) if reach.minter.mints() => {
+            Answer::Work(Work::App(p.deadline), line(0))
+        }
+        Route::Core(Version::Two, Core::App) => keyless(),
         Route::Core(version, Core::Signin) => {
             Answer::Work(Work::Signin(*version, p.deadline), line(0))
         }
-        // The fetch route, and what the site says of the App: the entry
-        // reader brings them, and the App's answer its rows.
+        // The fetch route: the entry reader brings it, as it brings the
+        // open class and its rows.
         Route::Core(..) => refuse(NOT_SERVED),
     }
 }

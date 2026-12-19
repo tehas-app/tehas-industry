@@ -134,6 +134,21 @@ pub(crate) fn installation_path(repo: &str) -> Result<String, String> {
     split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}/installation"))
 }
 
+/// The path that answers with the App's own record: its slug and its
+/// name. It stands written in the clear, this file being the one place
+/// the path lives, so the companion check of the count table sees it.
+pub(crate) fn app_path() -> String {
+    "/app".to_owned()
+}
+
+/// The path that answers with the bot account of the App whose slug is
+/// `slug`. It is asked without any credential, as the plugin asks it:
+/// the login is the slug with `[bot]`, and the answer is a user whose
+/// type is `Bot` and whose id is the bot's own, which never changes.
+pub(crate) fn bot_path(slug: &str) -> String {
+    format!("/users/{slug}[bot]")
+}
+
 /// The installation's id in GitHub's answer. An id of zero is none: the
 /// listener refuses to mint on a nameless installation.
 pub(crate) fn installation_answer(body: &[u8]) -> Result<u64, String> {
@@ -151,7 +166,7 @@ pub(crate) fn access_tokens_path(installation: u64) -> String {
 }
 
 /// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
-fn epoch_of(t: &str) -> Option<u64> {
+pub(crate) fn epoch_of(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
         return None;

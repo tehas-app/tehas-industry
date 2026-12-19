@@ -5082,10 +5082,9 @@ pub fn install<R: Runner>(
     // The road's two calls, before the first write anywhere: the App's
     // facts, then one token as the proof. The create asks them here, as
     // every other read of the create is; the upgrade asked them before
-    // its bump and carries the answer to both pushes (#2667). Closed as
-    // it lands: until tehas-app/tehas-industry#3100 stands on both sides
-    // the gateway answers no App fact, so an upstream create stops at
-    // this question; nothing here promises the calls get answers.
+    // its bump and carries the answer to both pushes (#2667). The unit
+    // stands on both sides now: the gateway answers its own App fact, so
+    // the create and the upgrade read this question as answered.
     let asked = match bot_login {
         Some(asked) => asked.map(str::to_owned),
         // Two tellings, never both at once. Where the opener saw the row
