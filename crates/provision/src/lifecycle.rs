@@ -1453,17 +1453,18 @@ async fn move_at<R: Runner, B: Backend>(
                 &models,
                 &plugins,
                 // The machine is given its lines or its key, never both:
-                // the settings that name the pair owe the four lines, and
-                // the login the gateway's tokens act as was looked up as
-                // an App fact and the lookup is cut, so the four lines
-                // carry no fifth line beside them; the settings that name
-                // neither half owe the key before the update, for a
-                // factory plain again on a release that took the path.
-                // None in every other shape, where the machine keeps
-                // whatever it holds. The two can no longer be given
-                // together, and the settings answer says at most one is
-                // owed: a run that finds otherwise stops, it does not
-                // choose.
+                // the settings that name the pair owe the four lines, with
+                // the fifth login the road's gate answered before the
+                // bump; the settings that name neither half owe the key
+                // before the update, for a factory plain again on a
+                // release that took the path. None in every other shape,
+                // where the machine keeps whatever it holds. The two can
+                // no longer be given together, and the settings answer
+                // says at most one is owed: a run that finds otherwise
+                // stops, it does not choose. The millwright line beside
+                // them is the pre-bump Apps' answer, asked of the
+                // credential port with the other pre-bump checks: this
+                // push asks the site nothing of its own.
                 match (was.as_ref(), key.as_deref()) {
                     (Some(lines), None) => Some(create::MachineTake::FourLines {
                         // The fifth line the road's gate named before
