@@ -426,9 +426,9 @@ exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
 say make /var/lib/industry-workshop/gh
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/pull-gh [ask, within 25s]
-say make /var/lib/industry-workshop/pull-gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
+say make /var/lib/industry-workshop/pull-adapter
+exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
@@ -728,9 +728,9 @@ exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
 say make /var/lib/industry-workshop/gh
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/pull-gh [ask, within 25s]
-say make /var/lib/industry-workshop/pull-gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
+say make /var/lib/industry-workshop/pull-adapter
+exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
 exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]

@@ -187,7 +187,7 @@ pub(crate) struct Setup {
     rows: Option<PathBuf>,
     app: Option<app::App>,
     client: Option<signin::Client>,
-    /// What token asks are refused with when `[github]` stands without its key.
+    /// What token asks are refused with when `[adapter]` stands without its key.
     key_missing: Option<Failure>,
     /// The reach the listener fences the forwarded classes by: the entry's,
     /// which the entry reader brings when the Setup is made. The product
@@ -206,7 +206,7 @@ pub(crate) struct Setup {
 
 impl Setup {
     /// The adapter listener `settings` set up, with industry's App when
-    /// `[github]` names it and `secret`, industry's secrets, holds its key
+    /// `[adapter]` names it and `secret`, industry's secrets, holds its key
     /// ([`settings::GITHUB_APP_KEY`]), and the App's sign-in client when
     /// they hold its id and secret ([`client_of`]). Every industry has the
     /// listener: where the settings name `adapter_listen`, `adapter_name`
@@ -218,7 +218,7 @@ impl Setup {
     /// settings check has refused a half of the three, and a pin two
     /// factories share. A key that is there and is not an App's key is an
     /// error, and so is a client's id without its secret or a secret
-    /// without its id; with no key, or no `[github]`, nothing is minted,
+    /// without its id; with no key, or no `[adapter]`, nothing is minted,
     /// and with no client no sign-in is made.
     pub(crate) fn of(
         settings: &settings::Settings,
@@ -371,8 +371,8 @@ fn app_of(
 /// The App's sign-in client, its id and its secret, from `secret`,
 /// industry's secrets, beside the App's key and read the same way
 /// ([`settings::AppSecret::ClientId`], [`settings::AppSecret::ClientSecret`]),
-/// when `[github]` names the App:
-/// None without `[github]` or without either; an error, said by the
+/// when `[adapter]` names the App:
+/// None without `[adapter]` or without either; an error, said by the
 /// missing secret's new name and never a value, with one and not the other.
 fn client_of(
     github: Option<settings::Github>,
@@ -1094,7 +1094,7 @@ const NOT_SERVED: Failure = Failure::of(
     gate::NOT_SERVED,
     "not served: this route forwards nothing yet",
 );
-/// The cause when `[github]` names the App and its key is missing under both.
+/// The cause when `[adapter]` names the App and its key is missing under both.
 const MISSING_KEY: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
     "missing-key",

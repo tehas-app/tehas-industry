@@ -303,6 +303,19 @@ fn position(lines: &[String], contains: &str) -> usize {
         .unwrap_or_else(|| panic!("no line with {contains:?} in {lines:#?}"))
 }
 
+/// The settings pull's verb as the carry table carries it: the new
+/// spelling, the one this release's steps and units name. The laws of the
+/// pull read the verb from the table they prove, never from a copy of the
+/// words; the row's old verb is what a unit of an older release calls, and
+/// the carry answers it with this new one.
+fn pull_verb() -> &'static str {
+    settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "state")
+        .map(|(_, _, new)| *new)
+        .expect("the carry table carries the workshop pull's verb row")
+}
+
 #[test]
 fn steps_in_order() {
     let w = full_world();
@@ -338,11 +351,17 @@ fn steps_in_order() {
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
+    // The pull's own gh directory, named by the verb the carry table
+    // carries: the step makes the directory the units name.
+    let pull_dir = format!(
+        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/{}",
+        pull_verb()
+    );
     let order = [
         "launch workshop",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
-        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh",
+        pull_dir.as_str(),
         "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
         "install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys",
         "apt-get install",
@@ -1639,9 +1658,15 @@ fn the_unit_runs_serve_as_millwright() {
         pull.contains("git -C /var/lib/industry-workshop/settings pull --ff-only --quiet"),
         "{pull}"
     );
-    // Its own gh directory, never pi's: pi's token covers the factories only.
+    // Its own gh directory, never pi's: pi's token covers the factories
+    // only. The directory is named by the verb the carry table carries,
+    // the new spelling: a unit of an older release calls the old verb and
+    // the carry answers it with this one.
     assert!(
-        pull.contains("Environment=GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh\n"),
+        pull.contains(&format!(
+            "Environment=GH_CONFIG_DIR=/var/lib/industry-workshop/{}\n",
+            pull_verb()
+        )),
         "{pull}"
     );
     assert!(
