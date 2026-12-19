@@ -223,7 +223,11 @@ fn the_packer_stages_the_programs_of_the_list() {
     // list: the front its pin names, under libexec/front. It stands here
     // alone, and the list stays whole beside it.
     let (fronts, staged): (Vec<_>, Vec<_>) = staged.partition(|s| s.starts_with("libexec/front/"));
-    assert_eq!(fronts, ["libexec/front/tehas-front"], "the pack stages the front once");
+    assert_eq!(
+        fronts,
+        ["libexec/front/tehas-front"],
+        "the pack stages the front once"
+    );
     let staged = sorted(staged);
     let listed = sorted(
         industry_host::programs()
