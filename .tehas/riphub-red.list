@@ -98,16 +98,9 @@ crates/workshop serve::serves_a_factory_end_to_end
 # answers green and has left this list by name.
 
 # The file-issue writes onto the seam, unit I-P4 (tehas-app/tehas-industry
-# #2898): file_issue, 2 red. The refusal of a body holding a marker is cut
+# #2898): file_issue, 1 red. The refusal of a body holding a marker is cut
 # here and comes back with unit I-P4b.
 crates/millwright file_issue::a_body_or_title_with_a_marker_is_refused_before_any_request
-
-# The same unit: the gh-stub rig goes red because file-issue's passes now
-# run on the seam while the rig still feeds the binary a github-client
-# site, whose wire refuses a pass the seam started. It stands red until the
-# file-issue verb is driven over the seam's test host, as the served
-# millwright batch of tehas-app/tehas-industry#3019 brings it back.
-crates/millwright file_issue::a_gh_that_is_logged_out_or_a_github_that_fails_exits_1
 # The workshop sign-in cut, tehas-app/tehas-industry#2901 (unit I-P15a),
 # the cut ledger row "workshop sign-in": People and SignInClient leave with
 # the sign-in, the workshop's sites come from the seam, and sign-in comes
@@ -138,22 +131,6 @@ crates/workshop serve::the_boot_gives_the_door_the_new_key_when_both_are_read
 crates/workshop serve::the_boot_opens_the_door_with_the_new_key_alone
 crates/workshop serve::without_a_sign_in_pages_are_the_signin_page_and_data_is_401
 crates/workshop serve::without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts
-# The millwright reads onto the seam, tehas-app/tehas-industry#2897: the
-# laptop's gh login and the MW_GITHUB_API stand-in are cut with it, so the
-# verbs that reached the code host as the machine's own login now ask for
-# a rows file. These 11 red stand until the B lane units bring the skill's
-# verbs and their suites onto the seam's test host, I-P4 first.
-crates/millwright factory::chain_says_which_read_github_refused
-crates/millwright industry::a_stop_that_is_not_a_pass_work_is_not_a_park
-crates/millwright industry::a_sweep_through_the_adapter_says_why_it_read_nothing
-crates/millwright pulls::a_github_that_cannot_be_read_exits_2_and_says_so_once
-crates/millwright release::a_github_that_fails_exits_1_and_a_tag_2
-crates/millwright reserved::a_held_issue_is_reserved_and_says_who_held_it
-crates/millwright reserved::a_number_outside_the_list_asks_github_for_its_hold
-crates/millwright reserved::after_an_add_the_local_list_is_the_one_loaded
-crates/millwright reserved::another_issue_held_does_not_reserve_this_one
-crates/millwright reserved::why_names_where_a_reservation_comes_from
-
 # The last text readers of the rules' fixtures onto the ports, unit I-P5t
 # (tehas-app/tehas-industry#3023): the adapter's reader of marker words is
 # cut, and no port reads marker text yet. The two laws that ask what the

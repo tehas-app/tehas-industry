@@ -6,7 +6,7 @@
 use crate::unreached;
 
 use std::io::Write as _;
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 use millwright::Said;
@@ -14,8 +14,11 @@ use millwright::{
     Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, exit, factorys, keep, overlap, overlap_line,
     stale, stale_read, stuck_of,
 };
+use port_site::testing::Hosts;
 use serde_json::json;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+
+use crate::seam;
 use tehas_ports::{
     AccountKind, At, ChangeHappened, Check, CheckStatus, Conclusion, Happened, Mark, MarkName,
     Outcome, Overall, Passing, Pool, Sent, Site, Standing, State, Write,
@@ -546,14 +549,34 @@ fn titles_with_no_features_read_exits_3_and_writes_nothing() {
 
 #[test]
 fn a_github_that_cannot_be_read_exits_2_and_says_so_once() {
-    let o = run("unread-titles", &TITLES, &api(&["status"]));
+    // The factory's login is the first read of both verbs: the port's
+    // fake answers it unreachable, so neither reads anything.
+    let w = World::new().named("o/r");
+    let site: Arc<dyn Site> = seam::faulty(
+        &w,
+        &[(Op::Identity(IdentityOp::AccountByLogin), Fault::Unreachable)],
+    );
+    let hosts = Hosts::of(&[("o/r", site)]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
+        .args(TITLES)
+        .args(hosts.args())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(api(&["status"]).as_bytes());
+    let o = child.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(2), "{o:?}");
     assert!(o.stdout.is_empty());
-    let o = run(
-        "unread-stuck",
-        &["stuck", "--repo", "o/r", "--login", BOT],
-        "",
-    );
+    let o = Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
+        .args(["stuck", "--repo", "o/r", "--login", BOT])
+        .args(hosts.args())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(2), "{o:?}");
     assert!(o.stdout.is_empty());
     let err = String::from_utf8_lossy(&o.stderr);
