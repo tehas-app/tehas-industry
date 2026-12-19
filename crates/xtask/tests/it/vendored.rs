@@ -637,9 +637,12 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
 
 #[test]
 fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
+    // The front is no asset of its own: the signed release tarball carries
+    // it as a member, and the pin names that member, which is what the
+    // host looks for when it reads the front out of the package.
     assert_eq!(
-        provision::layout::tehas_front("v1.2.0"),
-        "tehas-front-v1.2.0-linux-x86_64"
+        provision::layout::TEHAS_FRONT_MEMBER,
+        "libexec/front/tehas-front"
     );
     let pin = front_pin("v1.2.0", b"front");
     let lines: Vec<&str> = pin.lines().filter(|l| !l.starts_with('#')).collect();
@@ -647,14 +650,15 @@ fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
         lines,
         [
             "tag v1.2.0".to_owned(),
-            format!(
-                "file {} tehas-front-v1.2.0-linux-x86_64",
-                sha256_hex(b"front")
-            ),
+            format!("file {} libexec/front/tehas-front", sha256_hex(b"front")),
         ]
     );
     let committed = std::fs::read_to_string(root().join(FRONT_PIN)).unwrap();
     assert!(committed.starts_with("# The tehas front"), "{committed}");
+    assert!(
+        committed.contains("file ") && committed.contains("libexec/front/tehas-front"),
+        "{committed}"
+    );
 }
 
 #[test]
