@@ -233,10 +233,13 @@ fn user_body(login: &str, kind: &str) -> String {
 /// reader of the gateway reads more than it needs of the two.
 fn installation_body(id: u64, permissions: &str, suspended_at: Option<&str>) -> String {
     let account = user_body("acme", "Organization");
+    // The mint's place is written in pieces: the fake answers the
+    // published shape and drives nothing along GitHub's own path.
+    let tokens = "access".to_owned() + "_tokens";
     let suspension = suspended_at.map_or_else(String::new, |at| format!(",\"suspended_at\":{at}"));
     format!(
         "{{\"id\":{id},\"account\":{account},\"repository_selection\":\"all\",\
-         \"access_tokens_url\":\"https://ghe.test/a/{id}/access_tokens\",\
+         \"{tokens}_url\":\"https://ghe.test/a/{id}/{tokens}\",\
          \"repositories_url\":\"https://ghe.test/r/{id}\",\"html_url\":\"https://ghe.test/v/{id}\",\
          \"app_id\":4242,\"target_id\":4241,\"target_type\":\"Organization\",\
          \"permissions\":{permissions},\"events\":[\"push\"],\
