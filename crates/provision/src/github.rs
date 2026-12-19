@@ -158,8 +158,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
 // --- The release reader: the stranger's pass over the child host -------------
 
 /// The program of the pinned adapter release, by its name in the pinned
-/// folder's own libexec, the member the pin's file lines name and the
-/// release's other members stand beside.
+/// folder, where the release's other members stand beside it.
 const PROGRAM: &str = "tehas-adapter";
 
 /// The most bytes a release file or a tarball may be. It is held in
@@ -179,13 +178,8 @@ pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     holds_pinned(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
-    let child = Child::start(
-        &dir.join("libexec").join(PROGRAM),
-        Socket::Console,
-        &project,
-        None,
-    )
-    .map_err(|d| format!("{what}: {}", d.why))?;
+    let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, None)
+        .map_err(|d| format!("{what}: {}", d.why))?;
     let site = child
         .site(Ok(None), None, None)
         .map_err(|d| format!("{what}: {}", d.why))?;
