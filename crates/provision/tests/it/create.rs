@@ -97,8 +97,7 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: RefCell<Option<Outcome>>,
-    /// The scripted answers of the labels pass on the factory's own
-    /// repository, and the log of what it asked there.
+    /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
 }
 
@@ -10525,9 +10524,8 @@ fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
 }
 
 /// Each of the road's two calls, refused, stops the create before a
-/// machine is asked and before a byte is pushed; with the road whole again
-/// the next run asks it anew and goes through, the standing row,
-/// certificate and unit simply taken as they are.
+/// machine is asked and before a byte is pushed; with the road whole the
+/// next run asks it anew and goes through the standing row whole.
 #[test]
 fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
     for refusal in [

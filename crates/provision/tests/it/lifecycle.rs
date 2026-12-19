@@ -86,8 +86,7 @@ struct Fake {
     /// The credential calls made, in their order: `app`, `mint`, one
     /// entry per call.
     cred_calls: Arc<Mutex<Vec<String>>>,
-    /// The scripted answers of the labels pass on the factory's own
-    /// repository, and the log of what it asked there.
+    /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
 }
 
