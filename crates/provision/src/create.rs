@@ -4972,10 +4972,16 @@ pub fn install<R: Runner>(
             crate::github::road_gate(runner, &f.repo).map_err(|e| {
                 match e.strip_prefix(port_site::sites::UNITS) {
                     Some(rest) => format!(
-                        "{rest} make the row and the units stand with sudo industry init --units-only, then run the command again"
+                        "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again."
                     ),
+                    // The vetted entry that marks no origin a credential
+                    // may ride is refused before the sockets were looked
+                    // at: it carries neither telling, for a new run
+                    // changes nothing there and nobody has seen the units
+                    // stand.
+                    None if e.contains("marks no origin a credential may ride") => e,
                     None => format!(
-                        "{e} The row, the certificate and the unit stand; the next run takes them as they are."
+                        "{e}. The row, the certificate and the unit stand; the next run takes them as they are."
                     ),
                 }
             })?,

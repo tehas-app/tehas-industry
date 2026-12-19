@@ -208,11 +208,15 @@ impl Sites {
     /// up to the bound the vendored child names for a start, and no
     /// longer. The sockets admit any process of the instance's login
     /// user, named by `TEHAS_ADAPTER_LOGIN_UID`: the peer rule is the
-    /// host's and is not widened here. Err, in plain words, fail-closed,
-    /// each of the three first prefixed [`UNITS`] so the caller can tell
-    /// a row and sockets that never stood from a refusal over them: no
-    /// row names the repository, the row's sockets did not come up
-    /// within the bound, or the entry says no.
+    /// host's and is not widened here. Err, in plain words, fail-closed.
+    /// The two refusals that mean the row or its sockets never stood
+    /// come first prefixed [`UNITS`], so the caller can tell them from a
+    /// refusal over standing units: no row names the repository, or the
+    /// row's sockets did not come up within the bound. The entry's own
+    /// refusal, that it marks no origin a credential may ride, is
+    /// refused before the sockets were looked at and carries no prefix:
+    /// a new run changes nothing there and nobody has seen the units
+    /// stand.
     pub fn credentials(
         &self,
         repo: &str,
@@ -230,8 +234,10 @@ impl Sites {
     /// connect, and asks `clock` for the seconds gone so far. The
     /// production opener sleeps between rounds; a law hands a clock that
     /// only moves, so a socket that comes late is met without a test
-    /// ever waiting. Err keeps [`UNITS`] on the three refusals that
-    /// mean the row or its sockets never stood.
+    /// ever waiting. Err keeps [`UNITS`] on the two refusals that mean
+    /// the row or its sockets never stood; the entry's own refusal, that
+    /// it marks no origin a credential may ride, comes before the
+    /// sockets were looked at and carries no prefix.
     pub(crate) fn credentials_within(
         &self,
         repo: &str,
@@ -1205,5 +1211,9 @@ mod tests {
         }
         let e = refusal(&sites, "acme/web", &no_lets);
         assert!(e.contains("marks no origin a credential may ride"), "{e}");
+        assert!(
+            !e.starts_with(super::UNITS),
+            "the entry refusal is no units' telling: {e}"
+        );
     }
 }

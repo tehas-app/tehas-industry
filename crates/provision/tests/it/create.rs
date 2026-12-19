@@ -10268,19 +10268,26 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
 /// opener line: where the opener answers that no row names the repository
 /// or its sockets never came up, the line names the command that makes
 /// them stand and never claims they stand; over any other refusal the
-/// three stand and the next run takes them, and no init command is spoken.
+/// three stand and the next run takes them, and no init command is
+/// spoken; and the entry that marks no origin a credential may ride is
+/// refused before the sockets were looked at and carries neither telling.
 #[test]
 fn the_two_tellings_of_a_road_refusal_never_both_appear() {
-    for (err, want, ban) in [
+    for (err, want, bans) in [
         (
             format!("{}no row names acme/web", port_site::sites::UNITS),
-            "make the row and the units stand with sudo industry init --units-only",
-            "The row, the certificate and the unit stand",
+            "Make the row and the units stand with sudo industry init --units-only",
+            &["The row, the certificate and the unit stand"][..],
         ),
         (
             "the sites of this host do not open".to_string(),
             "The row, the certificate and the unit stand; the next run takes them as they are.",
-            "units-only",
+            &["units-only"][..],
+        ),
+        (
+            "the pinned release: the vetted entry marks no origin a credential may ride: acme/web keeps its credential calls refused".to_string(),
+            "marks no origin a credential may ride",
+            &["The row, the certificate", "units-only", "units: "][..],
         ),
     ] {
         let d = Dirs::new();
@@ -10289,7 +10296,9 @@ fn the_two_tellings_of_a_road_refusal_never_both_appear() {
         *fake.cred_err.borrow_mut() = Some(err);
         let e = run_create(&fake, &d, &s).unwrap_err();
         assert!(e.contains(want), "the line says {want}: {e}");
-        assert!(!e.contains(ban), "never both at once: {e}");
+        for ban in bans {
+            assert!(!e.contains(ban), "never both at once: {e}");
+        }
         assert!(fake.pushed().is_empty(), "a road refusal pushes nothing");
     }
 }
