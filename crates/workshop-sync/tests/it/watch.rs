@@ -1416,20 +1416,32 @@ fn unavailable(why: Passing) -> Result<Minted, Outcome> {
     })
 }
 
+/// One held check of the passing laws: the want and scrub it brings, and
+/// the token held to the true end 10_000, asked at 6_400.
+macro_rules! held_pass {
+    ($sites:expr, $open:expr, $gh:expr, $token:expr, $now:expr) => {{
+        let want = workshop_sync::pull_want(SETTINGS).unwrap();
+        let held = ($token, At::new(10_000), 6_400);
+        github::pull_pass(
+            $sites,
+            $open,
+            $gh,
+            &Known::default(),
+            &want,
+            Some(held),
+            $now,
+        )
+    }};
+}
+
 /// A failure that passes keeps a good token on disk and says its line once.
 #[test]
 fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() {
     let (_d, gh, sites, open) = pull_seeded("good1", vec![unavailable(Passing::Unreachable)]);
-    let (want, scrub, held) = (
-        workshop_sync::pull_want(SETTINGS).unwrap(),
-        Known::default(),
-        ("good1", At::new(10_000), 6_400),
-    );
     let mut stood = github::Stood::default();
     let mut lines = Vec::new();
     for _ in 0..2 {
-        let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, Some(held), 9_500);
-        match pass {
+        match held_pass!(&sites, &open, &gh, "good1", 9_500) {
             github::PullPass::Passes(why) => lines.extend(stood.pass(Some(&why))),
             _ => panic!("a passing failure keeps the pair"),
         }
@@ -1438,7 +1450,7 @@ fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() 
     assert!(
         std::fs::read_to_string(gh.join("hosts.yml"))
             .unwrap()
-            .contains("good1"),
+            .contains("good1")
     );
 }
 
@@ -1446,13 +1458,8 @@ fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() 
 #[test]
 fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("end1", vec![unavailable(Passing::Unreachable)]);
-    let (want, scrub, held) = (
-        workshop_sync::pull_want(SETTINGS).unwrap(),
-        Known::default(),
-        ("end1", At::new(10_000), 6_400),
-    );
-    let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, Some(held), 10_000);
-    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("mint")),);
+    let pass = held_pass!(&sites, &open, &gh, "end1", 10_000);
+    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("mint")));
     assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
 }
 
@@ -1460,13 +1467,8 @@ fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
 #[test]
 fn a_forbidden_answer_with_life_left_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("forbid1", vec![Err(Outcome::Forbidden)]);
-    let (want, scrub, held) = (
-        workshop_sync::pull_want(SETTINGS).unwrap(),
-        Known::default(),
-        ("forbid1", At::new(10_000), 6_400),
-    );
-    let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, Some(held), 9_500);
-    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("Forbidden")),);
+    let pass = held_pass!(&sites, &open, &gh, "forbid1", 9_500);
+    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("Forbidden")));
     assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
 }
 
@@ -1478,14 +1480,9 @@ fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
         answered("new2", Scope::Files, SETTINGS, 20_000),
     ];
     let (_d, gh, sites, open) = pull_seeded("good2", answers);
-    let (want, scrub, held) = (
-        workshop_sync::pull_want(SETTINGS).unwrap(),
-        Known::default(),
-        ("good2", At::new(10_000), 6_400),
-    );
-    let first = github::pull_pass(&sites, &open, &gh, &scrub, &want, Some(held), 9_500);
+    let first = held_pass!(&sites, &open, &gh, "good2", 9_500);
     assert!(matches!(first, github::PullPass::Passes(..)));
-    let next = github::pull_pass(&sites, &open, &gh, &scrub, &want, Some(held), 9_501);
+    let next = held_pass!(&sites, &open, &gh, "good2", 9_501);
     assert!(matches!(next, github::PullPass::Holds(ref t, _) if t.as_str() == "new2"));
     assert!(
         std::fs::read_to_string(gh.join("hosts.yml"))
