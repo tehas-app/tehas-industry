@@ -20,7 +20,7 @@ use settings::view::LISTENER_NAME;
 
 /// The API host of the laws: one of the test certificate's names, and
 /// listed with the credential, so `adapter` reaches it.
-const API: &str = "supplier.test";
+pub(super) const API: &str = "supplier.test";
 /// A host listed with the credential that is not GitHub's API.
 const ELSEWHERE: &str = "other.supplier.test";
 /// What the fake's installation grants: what a mint may ask, and no more.
@@ -43,6 +43,10 @@ pub(super) const MINTED: &str = "minted-token-";
 /// The GitHub id the fake gives each repository of a mint's answer, the
 /// number GitHub puts in `repositories` beside `name` and `full_name`.
 const REPOSITORY_ID: u64 = 123_456_789;
+/// The slug of the fake's published App.
+pub(super) const SLUG: &str = "tehas-factory";
+/// The bot id of the fake's published App.
+pub(super) const BOT_ID: u64 = 9001;
 
 /// How the fake answers a mint.
 #[derive(Clone, Copy)]
@@ -80,10 +84,31 @@ pub(super) enum Goes {
     NoUser,
     /// A mint that answers after six seconds, to keep a place held.
     Slow,
+    /// The two look ups answer as the contract's one sample: the App's
+    /// own record with its slug and its bot id, and an installed,
+    /// unsuspended installation granting the sample's four permissions.
+    Sample,
+    /// The App's own look up answers this status instead.
+    AppStatus(u16),
+    /// The installation's look up answers this status instead.
+    InstallStatus(u16),
+    /// The App stands uninstalled: the installation's look up answers 404.
+    Missing,
+    /// The installation answers with this `suspension_status` word.
+    Suspension(&'static str),
+    /// Both answers hold one field no reader knows: it is taken, never
+    /// refused, and never reaches the answer.
+    UnknownField,
+    /// The installation grants one permission at a level no one knows.
+    UnknownLevel,
+    /// The App's own answer names no bot id.
+    NoBotId,
+    /// The App's own answer names no slug.
+    NoSlug,
 }
 
 /// The test App: the one test key testing keeps for the whole tree.
-fn app() -> App {
+pub(super) fn app() -> App {
     let pem = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testing/fixtures/test-app-key.pem"),
     )
@@ -93,7 +118,7 @@ fn app() -> App {
 
 /// Whether the fake saw the App's own JSON web token on `g`: GitHub's
 /// look up or mint, never a forwarded request.
-fn as_app(g: &Got) -> bool {
+pub(super) fn as_app(g: &Got) -> bool {
     g.header("authorization")
         .is_some_and(|a| a.starts_with(b"Bearer eyJ"))
 }
@@ -125,26 +150,104 @@ fn json_headers(id: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The App's own path as the fake names it, joined at run time.
+pub(super) fn app_target() -> String {
+    "/".to_owned() + "app"
+}
+
+/// The answer the App's own look up gives: the record of a published App,
+/// written as GitHub writes it, with the field `goes` adds or leaves out.
+fn app_record(goes: Goes) -> String {
+    let whole = format!("\"id\":4242,\"slug\":\"{SLUG}\",\"bot_id\":{BOT_ID}");
+    let body = match goes {
+        Goes::NoBotId => format!("\"id\":4242,\"slug\":\"{SLUG}\""),
+        Goes::NoSlug => format!("\"id\":4242,\"bot_id\":{BOT_ID}"),
+        Goes::UnknownField => format!("{whole},\"future\":\"pro\""),
+        _ => whole,
+    };
+    format!("{{{body}}}")
+}
+
+/// The installation of the row's repository as the contract's sample
+/// draws it: the four grants in their order, unsuspended unless `goes`
+/// says another word, with `metadata` at a level no reader knows when
+/// `goes` is [`Goes::UnknownLevel`].
+fn sample_installation(id: u64, goes: Goes) -> String {
+    let metadata = match goes {
+        Goes::UnknownLevel => "pro",
+        _ => "read",
+    };
+    let suspension = match goes {
+        Goes::Suspension(word) => word,
+        _ => "active",
+    };
+    let extra = match goes {
+        Goes::UnknownField => ",\"plan\":\"free\"",
+        _ => "",
+    };
+    format!(
+        "{{\"id\":{id},\"permissions\":{{\"contents\":\"write\",\"issues\":\"write\",\
+         \"metadata\":\"{metadata}\",\"pull_requests\":\"write\"}},\
+         \"suspension_status\":\"{suspension}\"{extra}}}"
+    )
+}
+
 /// The fake: GitHub's installation look up and mint as `goes` says, and
 /// the supplier's `200` for anything else.
 pub(super) fn github(goes: Goes) -> Script {
     let minted = Arc::new(AtomicUsize::new(0));
     Script::Route(Arc::new(move |got: &Got| {
         let now = Duration::ZERO;
+        if is_lookup(got) && got.target == app_target() {
+            if let Goes::AppStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                let mut headers = json_headers("APP:refused");
+                if s == 429 {
+                    headers.push(("retry-after", "30".into()));
+                }
+                return (s, headers, body, now);
+            }
+            let body = app_record(goes);
+            return (200, json_headers("APP:1"), body.into_bytes(), now);
+        }
         if is_lookup(got) {
+            if let Goes::InstallStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                let mut headers = json_headers("LOOKUP:refused");
+                if s == 429 {
+                    headers.push(("retry-after", "30".into()));
+                }
+                return (s, headers, body, now);
+            }
             let Some(id) = fake_installation(&got.target) else {
                 return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
             };
-            let granted: serde_json::Map<String, serde_json::Value> = GRANTED
-                .iter()
-                .map(|(n, l)| ((*n).to_owned(), json!(l)))
-                .collect();
-            let body = json!({"id": id, "permissions": granted});
+            if let Goes::Missing = goes {
+                return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
+            }
+            let sample = matches!(
+                goes,
+                Goes::Sample
+                    | Goes::UnknownField
+                    | Goes::UnknownLevel
+                    | Goes::Suspension(_)
+                    | Goes::NoBotId
+                    | Goes::NoSlug
+            );
+            let body = if sample {
+                sample_installation(id, goes)
+            } else {
+                let granted: serde_json::Map<String, serde_json::Value> = GRANTED
+                    .iter()
+                    .map(|(n, l)| ((*n).to_owned(), json!(l)))
+                    .collect();
+                json!({"id": id, "permissions": granted}).to_string()
+            };
             let mut headers = json_headers("LOOKUP:1");
             if let Goes::LookupGzip = goes {
                 headers.push(("content-encoding", "gzip".into()));
             }
-            return (200, headers, body.to_string().into_bytes(), now);
+            return (200, headers, body.into_bytes(), now);
         }
         if is_mint(got) {
             let id = if got.target.contains("/77/") { 77 } else { 88 };
@@ -331,7 +434,7 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
 /// (beta/web) and c is solo-web (solo/web, its own App), minting with
 /// `app` at the fake at `addr`, which answers as GitHub's API at [`API`]
 /// and as every supplier.
-async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
+pub(super) async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
     start_reaching(addr, app, None, GITHUB_WEB, Some(table())).await
 }
 
@@ -416,7 +519,7 @@ async fn start_reaching(
     }
 }
 
-async fn send_as(run: &Running, letter: &str, text: &str) -> String {
+pub(super) async fn send_as(run: &Running, letter: &str, text: &str) -> String {
     send(
         run.addr,
         client(&[&version::TLS13], Some(letter), ALPN_H1),
@@ -604,7 +707,7 @@ fn object_members(body: &str, open: usize) -> (Vec<(String, usize)>, usize) {
 /// written. Sorting the parsed keys cannot say this: serde_json's map
 /// would answer either way.
 #[track_caller]
-fn keys_written_in_order(body: &str, keys: &[&str]) {
+pub(super) fn keys_written_in_order(body: &str, keys: &[&str]) {
     let members = object_members(body, 0).0;
     let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
@@ -635,7 +738,7 @@ fn repository_keys_written_in_order(body: &str, keys: &[&str]) {
 /// The secrets no answer and no record may hold: the App key's body, a
 /// JSON web token, and (with `token_too`) a minted token.
 #[track_caller]
-fn holds_no_secret(what: &str, text: &str, token_too: bool) {
+pub(super) fn holds_no_secret(what: &str, text: &str, token_too: bool) {
     for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
         assert!(!text.contains(line), "{what} holds the App key");
     }
@@ -647,7 +750,7 @@ fn holds_no_secret(what: &str, text: &str, token_too: bool) {
 
 /// The App key went nowhere: not to the fake, not to any record.
 #[track_caller]
-fn key_went_nowhere(sup: &Fake, run: &Running) {
+pub(super) fn key_went_nowhere(sup: &Fake, run: &Running) {
     let (seen, written) = (seen_bytes(sup), written(run));
     for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
         assert!(!seen.contains(line), "the App key was sent");
@@ -843,6 +946,7 @@ async fn a_deadline_already_past_mints_nothing() {
         adapter_get(&acme_issues(), READ_LIST, past),
         cycle(SESSION_LIST, past),
         signin_by("application/json", GOOD_SIGNIN, past),
+        super::app_laws::app_ask("req-d", past),
     ] {
         let got = send_a(&run, &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -1002,6 +1106,7 @@ async fn a_factory_with_its_own_app_is_refused_by_name() {
         ),
         cycle(SESSION_LIST, FAR),
         signin("application/json", GOOD_SIGNIN),
+        super::app_laws::app_ask("req-o", FAR),
     ] {
         let got = send_as(&run, "c", &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -1056,6 +1161,7 @@ async fn an_unknown_pin_mints_nothing() {
     for text in [
         cycle(SESSION_LIST, FAR),
         adapter_get(&acme_issues(), READ_LIST, FAR),
+        super::app_laws::app_ask("req-u", FAR),
     ] {
         let got = send(addr, client(&[&version::TLS13], Some("c"), ALPN_H1), &text).await;
         refused_in_handshake(&got);
