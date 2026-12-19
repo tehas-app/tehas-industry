@@ -140,6 +140,72 @@ pub fn files(tag: &str, arch: &str) -> [String; 3] {
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
+/// The one top folder of the new package of a tag: `tehas-industry-<tag>`,
+/// the folder every member of a [`tarball`] of the new shape stands under.
+/// The name is fixed by the tag, whatever the tag's shape: a work folder
+/// is judged by what stands in it, not by what the rule says of the tag.
+pub fn top_folder(tag: &str) -> String {
+    format!("tehas-industry-{tag}")
+}
+
+/// Whether `tag` names the new package: at and past [`FIRST_NEW`], save
+/// the named pre-releases of the 2.3 line. A reader that must choose the
+/// shape of a download by the tag alone asks this; a reader of an already
+/// unpacked release asks [`judge_unpacked`] instead, which knows the shape
+/// by the folder. A string that is not a release tag is not new, as
+/// [`tarball`] holds such a string to the old name.
+pub fn release_is_new(tag: &str) -> bool {
+    is_new(tag).unwrap_or(false)
+}
+
+/// The shape of an unpacked release in a work folder: the flat top of the
+/// old package of 2.0 and 2.1, or the one top folder of the new one.
+#[derive(Debug)]
+pub enum Unpacked {
+    /// The programs stand at the top of the folder and its skills beside
+    /// them: the flat package of a tag before [`FIRST_NEW`], and the
+    /// folder a 2.1 host's hand leaves for its successor whatever the tag.
+    Flat,
+    /// Every member stands under `tehas-industry-<tag>`: the new package.
+    New,
+}
+
+/// The shape of the release unpacked in `new`, known by the folder alone
+/// and never by a guess: [`Unpacked::Flat`] when `new/industry` is a
+/// regular file and no folder named [`top_folder`] of `tag` stands in
+/// `new`, and [`Unpacked::New`] when `new/<top>/bin/industry` is a regular
+/// file and no regular file `industry` stands at the top of `new`. Every
+/// host read of an unpacked release asks this and reads what it answers.
+/// Both answers standing at once is refused, and so is neither: each
+/// refusal names the two places it weighed. A link is neither answer,
+/// both standing on `symlink_metadata`.
+pub fn judge_unpacked(new: &Path, tag: &str) -> Result<Unpacked, String> {
+    let top = top_folder(tag);
+    let file = |p: std::path::PathBuf| std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
+    let dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let flat = file(new.join("industry"));
+    let folder = dir(&new.join(&top));
+    let fresh = file(new.join(&top).join("bin").join("industry"));
+    if flat && folder {
+        return Err(format!(
+            "{} holds both a regular industry at its top and the folder {top}: the \
+             unpacked release stands in both shapes at once",
+            new.display()
+        ));
+    }
+    if fresh && !flat {
+        return Ok(Unpacked::New);
+    }
+    if flat && !folder {
+        return Ok(Unpacked::Flat);
+    }
+    Err(format!(
+        "{} holds neither a regular industry at its top nor {top}/bin/industry: the \
+         unpacked release answers no shape",
+        new.display()
+    ))
+}
+
 /// What every front of tehas's releases is called before its tag.
 pub const TEHAS_FRONT: &str = "tehas-front-";
 /// The factory's installer inside tehas's release tarball: the member path

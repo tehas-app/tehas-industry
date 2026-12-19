@@ -18,10 +18,10 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use release::{
-    ROOT, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, annex_files, annex_requires,
-    annex_tarball, arch, checked_tehas_tarball, download, files, is_key, latest, named_sum,
-    read_latest, sum_matches, tarball, tehas_front, tehas_member, tehas_tarball, url,
-    verify_industry, verify_signed,
+    ROOT, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files, annex_requires,
+    annex_tarball, arch, checked_tehas_tarball, download, files, is_key, judge_unpacked, latest,
+    named_sum, read_latest, release_is_new, sum_matches, tarball, tehas_front, tehas_member,
+    tehas_tarball, top_folder, url, verify_industry, verify_signed,
 };
 /// The signed fixture releases of [`release`], for the tests of this crate
 /// and of the crates that take the `fakes` feature: the other crates build

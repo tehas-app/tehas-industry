@@ -4843,3 +4843,46 @@ fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
         "an aarch64 package was refused although it holds no adapter files: {err}"
     );
 }
+
+/// The judge of an unpacked work folder knows the shape by the folder
+/// alone, never by the tag: the flat top is legal under a new tag, for
+/// that is what the hand of a 2.1 host leaves.
+#[test]
+fn the_judge_takes_the_flat_top_under_a_new_tag() {
+    let r = testing::TestDir::new("industry-judge-flat");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("industry"), "the program").unwrap();
+    assert!(matches!(
+        provision::layout::judge_unpacked(&new, "v9.9.9"),
+        Ok(provision::layout::Unpacked::Flat),
+    ));
+}
+
+/// Both shapes standing in one work folder are refused, and the refusal
+/// names the two places it weighed: the top `industry` and the top folder.
+#[test]
+fn the_judge_refuses_both_shapes_naming_both() {
+    let r = testing::TestDir::new("industry-judge-both");
+    let new = r.join("new");
+    let top = provision::layout::top_folder("v9.9.9");
+    std::fs::create_dir_all(new.join(&top).join("bin")).unwrap();
+    std::fs::write(new.join("industry"), "x").unwrap();
+    std::fs::write(new.join(&top).join("bin").join("industry"), "x").unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("both"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&top), "{e}");
+}
+
+/// A work folder that answers neither shape is refused too, by name.
+#[test]
+fn the_judge_refuses_neither_shape_naming_both() {
+    let r = testing::TestDir::new("industry-judge-neither");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&provision::layout::top_folder("v9.9.9")), "{e}");
+}
