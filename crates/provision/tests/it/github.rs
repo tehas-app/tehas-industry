@@ -374,7 +374,6 @@ fn a_row_that_cannot_be_read_ends_the_pass_with_its_name() {
 }
 
 // --- The reads of the asking: resolve, archive, download, eye, token ----------
-
 const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
 /// The world the reads are made against: a named repository, one release file.
@@ -388,8 +387,8 @@ fn release_world(private: bool) -> World {
     w
 }
 
-/// The four reads of a release, each armed to refuse calls of `wrong`'s eye:
-/// the eye the one read did not get, so a call riding it stops that read.
+/// The four reads of a release refuse calls of `wrong`'s eye, the eye the
+/// one read did not get, so a call riding it stops that read.
 fn eyes(site: FakeSite, wrong: Actor) -> Faulty<FakeSite> {
     let mut f = Faulty::new(site);
     for op in [
@@ -419,19 +418,7 @@ fn pull_file(site: &Arc<dyn Site>, dir: &Path) -> Result<(), String> {
     download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)
 }
 
-/// The one read of `acme/w`'s release at `v1.0.0`, all made as `by`: list,
-/// ref, one file, source. It gives back the commit the ref resolved to.
-fn read_at(site: &Arc<dyn Site>, by: Actor, dir: &Path) -> String {
-    release_files_as(site, by.clone(), "acme/w", "v1.0.0").unwrap();
-    let found = resolve_ref(site, by.clone(), "acme/w", "v1.0.0").unwrap();
-    let names = ["t.tgz".to_owned()];
-    download_release_as(site, by.clone(), "acme/w", "v1.0.0", &names, dir).unwrap();
-    archive_source(site, by, "acme/w", &found, &dir.join("src.tgz")).unwrap();
-    found
-}
-
-/// The eye that answered the asking decides the actor of every later call of
-/// that one read; a call riding the other eye would refuse the read here.
+/// One read, one eye: the eye that answered the asking rides every later call.
 #[test]
 fn the_eye_that_answered_decides_the_actor_of_every_later_call_of_that_one_read() {
     assert_eq!(files_actor(true), Actor::Anonymous);
@@ -451,7 +438,12 @@ fn the_eye_that_answered_decides_the_actor_of_every_later_call_of_that_one_read(
         let eye = files_actor(shown);
         let asked = world.sent_by(&wrong);
         let dir = TestDir::new("provision-eye-of-the-read");
-        assert_eq!(read_at(&site, eye.clone(), &dir), commit.as_str());
+        release_files_as(&site, eye.clone(), "acme/w", "v1.0.0").unwrap();
+        let found = resolve_ref(&site, eye.clone(), "acme/w", "v1.0.0").unwrap();
+        let names = ["t.tgz".to_owned()];
+        download_release_as(&site, eye.clone(), "acme/w", "v1.0.0", &names, &dir).unwrap();
+        archive_source(&site, eye.clone(), "acme/w", &found, &dir.join("src.tgz")).unwrap();
+        assert_eq!(found, commit.as_str());
         assert!(world.sent_by(&eye) > 0, "the read rode the answering eye");
         assert_eq!(world.sent_by(&wrong), asked, "no wrong-eye call");
     };
@@ -459,8 +451,7 @@ fn the_eye_that_answered_decides_the_actor_of_every_later_call_of_that_one_read(
     one_read(true);
 }
 
-/// A full commit is its own commit: the answer is the name it was given and
-/// the site is asked nothing, so nothing can move under it mid-read.
+/// A full commit is its own commit: the site is asked nothing at all.
 #[test]
 fn a_full_commit_is_its_own_commit_and_asks_the_site_nothing() {
     let world = World::new().named("acme/w");
@@ -470,8 +461,7 @@ fn a_full_commit_is_its_own_commit_and_asks_the_site_nothing() {
     assert_eq!(world.sent(), 0, "the site was asked nothing");
 }
 
-/// A tag is resolved once and the fetch follows the resolved commit, never
-/// the tag: a tag is no handle a fetch takes, and the site is asked twice.
+/// A tag is resolved once and every fetch follows the resolved commit.
 #[test]
 fn a_tag_is_resolved_once_and_the_archive_follows_the_resolved_commit_never_the_tag() {
     let world = World::new().named("acme/w");
@@ -491,8 +481,7 @@ fn a_tag_is_resolved_once_and_the_archive_follows_the_resolved_commit_never_the_
     assert_eq!(world.sent(), 2, "the tag once, the source once");
 }
 
-/// A body over the byte cap is stopped by name, on both legs, and nothing of
-/// it is kept under the name the body was fetched for.
+/// A body over the byte cap is stopped by name, on both legs, keeping nothing.
 #[test]
 fn a_body_over_the_byte_cap_is_stopped_by_name() {
     let world = release_world(false);
@@ -509,8 +498,7 @@ fn a_body_over_the_byte_cap_is_stopped_by_name() {
     assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
 }
 
-/// A leg that dies leaves no part file behind, on either leg, beside the
-/// name the body was fetched for.
+/// A leg that dies leaves no part file behind, on either leg.
 #[test]
 fn a_leg_that_dies_leaves_no_part_file_behind() {
     let world = release_world(false);
@@ -525,8 +513,7 @@ fn a_leg_that_dies_leaves_no_part_file_behind() {
     assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
 }
 
-/// The token of a files read lives in memory only: no command line is made
-/// for it, refusals say nothing of it, and files hold only release bytes.
+/// The files token lives in memory only: no line, log, error or file holds it.
 #[test]
 fn the_files_token_lives_in_memory_only_never_in_an_argument_a_log_an_error_or_a_file() {
     let world = World::new()
@@ -553,8 +540,7 @@ fn the_files_token_lives_in_memory_only_never_in_an_argument_a_log_an_error_or_a
     assert!(!e.contains(secret), "the refusal said the token");
 }
 
-/// A repository a stranger can read is never minted a token: the read answers
-/// on the stranger's eye and the world mints nothing and is asked nothing.
+/// A repository shown to a stranger is read with no minted token at all.
 #[test]
 fn a_repository_readable_by_a_stranger_is_never_minted_a_token() {
     let world = release_world(false);
