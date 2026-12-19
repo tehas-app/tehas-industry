@@ -392,6 +392,18 @@ pub trait Runner {
             "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
         ))
     }
+    /// The code host site the labels pass opens for `repo`
+    /// (`owner/name`): the row's socket of the adapter host of the
+    /// release the pin names, taken through port-site's rows and vetted
+    /// entry. The pass makes tehas's labels there and reads them back,
+    /// as industry's own App: the factory on the upstream's path is
+    /// given no App key and could not make them itself. A test gives its
+    /// scripted site. Err, fail-closed: no row stands for this program.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        Err(format!(
+            "{repo}: the adapter host of the release the pin names stands no row for this program yet"
+        ))
+    }
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
     /// The install, the upgrade and their plugin and upstream lines read
@@ -523,6 +535,14 @@ impl Runner for OnProject {
         System.run_last_error_within(program, args, env, bound)
     }
 
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        System.credentials(repo)
+    }
+
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        System.labels_site(repo)
+    }
+
     fn pause(&self, time: Duration) {
         System.pause(time);
     }
@@ -537,6 +557,31 @@ impl Runner for System {
 
     fn machine_host(&self) -> impl MachineHost + '_ {
         IncusMachines::new(Local)
+    }
+
+    /// The credential port of `repo`: port-site's road opener reads the
+    /// rows file, finds the folder by the row's id under its state
+    /// folder, and the vetted entry gates the ride. The port holds no
+    /// key: the host of the row signs the App's assertion from the
+    /// holder it stands with, and the peer rule of those sockets is the
+    /// host's own. Where the units never stood, no rows file and no
+    /// state folder among them, the refusal comes prefixed `units: `
+    /// from port-site, so the create names the command that makes them
+    /// stand instead of claiming they stand.
+    fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .map_err(|e| format!("{repo}: {e}"))?;
+        port_site::sites::Sites::open_credentials(repo, &adapter)
+    }
+
+    /// The site of `repo`s row, opened over the rows socket of the
+    /// adapter host: what the labels pass runs its pass on.
+    fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        port_site::sites::Sites::open()?.site(repo)
     }
 
     fn pause(&self, time: Duration) {
@@ -4912,10 +4957,38 @@ pub fn install<R: Runner>(
     // The road's two calls, before the first write anywhere: the App's
     // facts, then one token as the proof. The create asks them here, as
     // every other read of the create is; the upgrade asked them before
-    // its bump and carries the answer to both pushes (#2667).
+    // its bump and carries the answer to both pushes (#2667). Closed as
+    // it lands: until tehas-app/tehas-industry#3100 stands on both sides
+    // the gateway answers no App fact, so an upstream create stops at
+    // this question; nothing here promises the calls get answers.
     let asked = match bot_login {
         Some(asked) => asked.map(str::to_owned),
-        None if upstream.is_some() => Some(crate::github::road_gate(runner, &f.repo)?),
+        // Two tellings, never both at once. Where the opener saw the row
+        // and its sockets standing and the road still refused, the row,
+        // the certificate and the unit stand, written by the host's
+        // prepare before this command asked anything, and the next run
+        // takes them as they are. Where the opener answered that no row
+        // stands or its sockets never came up (its UNITS refusal), the
+        // create says the thing to do instead: this command writes
+        // nothing of the three, sudo industry init --units-only does.
+        None if upstream.is_some() => Some(
+            crate::github::road_gate(runner, &f.repo).map_err(|e| {
+                match e.strip_prefix(port_site::sites::UNITS) {
+                    Some(rest) => format!(
+                        "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again."
+                    ),
+                    // The vetted entry that marks no origin a credential
+                    // may ride is refused before the sockets were looked
+                    // at: it carries neither telling, for a new run
+                    // changes nothing there and nobody has seen the units
+                    // stand.
+                    None if e.contains("marks no origin a credential may ride") => e,
+                    None => format!(
+                        "{e}. The row, the certificate and the unit stand; the next run takes them as they are."
+                    ),
+                }
+            })?,
+        ),
         None => None,
     };
     // The fifth line goes with the four only when the kit's words open
@@ -5038,6 +5111,10 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
+    // The repository the settings loaded and checked with every other
+    // value, not a second, lenient read of the file: the repository the
+    // labels pass makes tehas's labels on.
+    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -5064,6 +5141,16 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            if !upgrade && client.on() {
+                // On the adapter upstream's path the factory is given no
+                // App key, so its cycles could not make the labels they
+                // read: industry's own agent makes them here, from a
+                // checkout, before the install pushes any file and runs
+                // `bootstrap.sh root`. From a release they are made
+                // after its installer and before `tehas setup`; both
+                // orders are before any cycle can run.
+                crate::github::prepare_labels(runner, &labels_repo)?;
+            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -5290,6 +5377,22 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
+            if !upgrade && client.on() {
+                // The same call as the checkout's arm, whose order it
+                // differs from in its place alone: here, from a release,
+                // after its installer and before `tehas setup` runs; from
+                // a checkout, before the install. Both are before any
+                // cycle can run. The client's files are on the machine
+                // since before the installer, so a failure here puts them
+                // back, as every later failure does.
+                match crate::github::prepare_labels(runner, &labels_repo) {
+                    Ok(()) => {}
+                    Err(e) if first => {
+                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    }
+                    Err(e) => return Err(after_root(e)),
+                }
+            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
