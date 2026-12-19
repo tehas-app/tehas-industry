@@ -1,13 +1,17 @@
 //! What Obeya asks the workshop to do on a person's behalf: who they are to
 //! a repository, file an issue, withdraw it, change it, add a point to it.
 //!
-//! Every call is made through tehas's ports on the factory's site as the
+//! A person's writes go through tehas's ports on the factory's site as the
 //! person (`Actor::Person`), with their own token, so GitHub shows the work
-//! as theirs (I4 slice 20b). Only what a person is to the repository, their
-//! standing, is read as the factory's App, which may read any collaborator's.
-//! The workshop keeps no ticket state yet, so the state is read from the
-//! ticket's marks, its comments and its history each time it matters. No
-//! token is put in a URL, a log line or a reply.
+//! as theirs (I4 slice 20b). The reads go as the factory's App, which may
+//! read any collaborator's: what a person is to the repository, their
+//! standing, the ticket as the board reads it, and a person's own filings.
+//! The host refuses those reads to a person's handle, so they never go the
+//! person's way; each runs only after `standing` has said, as the person,
+//! that they may read the repository. The workshop keeps no ticket state
+//! yet, so the state is read from the ticket's marks, its comments and its
+//! history each time it matters. No token is put in a URL, a log line or a
+//! reply.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -486,19 +490,20 @@ struct Seen {
     comments: Vec<(String, String)>,
 }
 
-/// Reads the ticket as the person, as the board reads it, and builds its
-/// state as 1.x did from the issue and its timeline: its marks, and the
-/// live hold of its comments against the newest `tehas:ready`.
-async fn seen(env: &Env<'_>, person: &Person, factory: &str, n: u64) -> Result<Seen, Reply> {
+/// Reads the ticket as the App, as the board reads it, once `standing`
+/// has said the person may read the repository: the host refuses the
+/// board, the what-is and the filings to a person's own handle, so these
+/// reads never go that way. Builds the state as 1.x did from the issue
+/// and its timeline: its marks, and the live hold of its comments against
+/// the newest `tehas:ready`.
+async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
     let site = site_of(env, factory)?;
-    let me = person_actor(person);
-    let item = match ticket_port::work_item_as(&site, me.clone(), callers::WORKSHOP_PERSON, n).await
-    {
+    let item = match ticket_port::work_item(&site, n).await {
         Ok(Some(item)) => item,
         Ok(None) | Err(Outcome::NotFound) => {
             let number = std::num::NonZeroU64::new(n).ok_or_else(|| fail(404, "no such issue"))?;
-            let what = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
-                h.tickets(&me)?.what_is(number)
+            let what = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
+                h.tickets(&READER)?.what_is(number)
             })
             .await;
             return Err(match what {
@@ -671,7 +676,7 @@ async fn may_walk_back(
     if !s.can_read {
         return Ok((false, false));
     }
-    let t = seen(env, person, factory, n).await?;
+    let t = seen(env, factory, n).await?;
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
@@ -746,7 +751,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Ok(Some(Filed::Pending { at })) => {
             // A press began and nothing was recorded: GitHub may have made
             // the issue. Look before filing again.
-            match found(env, person, factory, &s, title, &body, at).await {
+            match found(env, factory, &s, title, &body, at).await {
                 Ok(Some((number, url))) => {
                     let row = Filed::Issue {
                         number,
@@ -836,10 +841,11 @@ fn filed(number: u64, url: &str) -> Reply {
 
 /// The issue a press that never answered did make: the newest of the
 /// person's since `since` with this title and this first line, if GitHub
-/// lists one.
+/// lists one. The reading is the App's, once `standing` has said the
+/// person may read the repository: the host refuses a person's own
+/// filings to that person.
 async fn found(
     env: &Env<'_>,
-    person: &Person,
     factory: &str,
     s: &Standing,
     title: &str,
@@ -850,9 +856,8 @@ async fn found(
         return Ok(None);
     };
     let site = site_of(env, factory)?;
-    let me = person_actor(person);
-    let filed = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
-        h.tickets(&me)?.filed_by(
+    let filed = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
+        h.tickets(&READER)?.filed_by(
             &id,
             At::new(since - 60),
             Bound::new(FILED_MAX).unwrap_or(ALL_MAX),
@@ -886,7 +891,7 @@ async fn target(
     if !s.can_read {
         return Err(fail(403, &format!("you cannot read {repo}")));
     }
-    let t = seen(env, person, factory, n).await?;
+    let t = seen(env, factory, n).await?;
     Ok((factory.to_owned(), n, t, s))
 }
 

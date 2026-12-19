@@ -47,7 +47,9 @@ pub fn page_ask() -> BoardAsk {
 }
 
 /// Ticket `n` as the board reads it, as the App; None when there is no
-/// such ticket (a change's number is none).
+/// such ticket (a change's number is none). The board is refused to a
+/// person's own handle on the real host, so this road has no person's
+/// spelling: whoever asks, the read is the App's.
 ///
 /// A ticket the page's ask cannot read whole is read again with less, so
 /// it is never blank: more open changes closing it than [`CHANGES`] (a
@@ -56,22 +58,11 @@ pub fn page_ask() -> BoardAsk {
 /// whole reads its notes cut (`Depth::Cut`), with `more`. Its history and
 /// marks are read as asked either way, so its state and presses stand.
 pub async fn work_item(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
-    work_item_as(site, APP, callers::WORKSHOP_PAGE, n).await
-}
-
-/// [`work_item`], read as `by` under `caller`: Obeya's acts read a ticket
-/// as the person who presses (I4 slice 20b).
-pub async fn work_item_as(
-    site: &Arc<dyn Site>,
-    by: Actor,
-    caller: Caller,
-    n: u64,
-) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
-    let got = pass::blocking(site, caller, move |h| {
-        let mut board = h.board(&by)?;
+    let got = pass::blocking(site, callers::WORKSHOP_PAGE, move |h| {
+        let mut board = h.board(&APP)?;
         let mut ask = page_ask();
         let (mut no_changes, mut cut_notes) = (false, false);
         loop {

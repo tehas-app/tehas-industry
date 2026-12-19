@@ -72,19 +72,14 @@ impl App {
     /// `GET .../ticket/<n>/debug`: what the forge, industry's store and the
     /// factory API say happened to ticket `n`, oldest first. What could not
     /// be read is named in `unread`, never guessed.
-    pub(super) async fn obeya_debug(
-        &self,
-        f: &str,
-        n: &str,
-        person: &auth::Person,
-    ) -> Response<Out> {
+    pub(super) async fn obeya_debug(&self, f: &str, n: &str) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(auth) = self.auth.get() else {
+        if self.auth.get().is_none() {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
+        }
         let issue = match self.read_issue(t, setup, n, Age::Recent).await {
             Ok(Some(i)) => i,
             Ok(None) => return error(StatusCode::NOT_FOUND, NO_TICKET),
@@ -96,7 +91,6 @@ impl App {
         let Some(site) = self.tickets.get().and_then(|t| t.sites.get(f)).cloned() else {
             return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
         };
-        let key = self.hold_person(person);
         let consoles = self.consoles.get().and_then(|c| c.get(f)).cloned();
         let factory = async {
             let Some(c) = consoles else {
@@ -107,14 +101,10 @@ impl App {
             };
             tokio::join!(waited(c.session_lines(n)), waited(c.status()))
         };
-        let (timeline, (sessions, status)) = tokio::join!(timeline(&site, key, n), factory);
+        let (timeline, (sessions, status)) = tokio::join!(timeline(&site, n), factory);
         let timeline = match timeline {
             Ok(Some(t)) => t,
             Ok(None) | Err(Outcome::NotFound) => return error(StatusCode::NOT_FOUND, NO_TICKET),
-            Err(Outcome::SignedOut) => {
-                auth.end_login(&person.login);
-                return error(StatusCode::UNAUTHORIZED, "sign in first");
-            }
             Err(o) => {
                 eprintln!(
                     "industry-workshop: {f} #{n}: the timeline: {}",
@@ -326,13 +316,11 @@ async fn waited<T>(read: workshop_sync::ticket_chat::Fut<'_, T>) -> Result<T, St
 }
 
 /// Ticket `n`'s comments and the marks put on and taken off it, the
-/// newest [`TIMELINE`] of each, read as the person through the factory's
-/// site; None when there is no such ticket.
-async fn timeline(
-    site: &Arc<dyn Site>,
-    person: tehas_ports::PersonKey,
-    n: u64,
-) -> Result<Option<WorkItem>, Outcome> {
+/// newest [`TIMELINE`] of each, read as the App through the factory's
+/// site, once the reader's gate has said the person may see the debug
+/// output: the host refuses the board to a person's handle, so this read
+/// has no person's spelling. None when there is no such ticket.
+async fn timeline(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
@@ -342,7 +330,7 @@ async fn timeline(
         (HappenedKind::Unmarked, Window::Last(TIMELINE)),
     ];
     let got = pass::blocking(site, callers::WORKSHOP_REPORT, move |h| {
-        let mut board = h.board(&Actor::Person(person))?;
+        let mut board = h.board(&Actor::Ours(tehas_ports::Scope::Read))?;
         match board.work_item(&key, &ask) {
             // A comment too large to give whole: every comment cut to the
             // adapter's bound, and the answer says `capped`.
