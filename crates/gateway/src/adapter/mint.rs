@@ -242,14 +242,17 @@ const APP: Failure = Failure::of(
     "GitHub refused or failed the App's own look up",
 );
 /// GitHub sent the App's own token away: the question cannot be told.
+/// A `401` on one of the two signed asks alone says this. The bot's ask
+/// sends no credential, so it is never the sign-in kind.
 const SIGNIN: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     "signin",
     "GitHub sent the App's own token away",
 );
-/// GitHub spent the App's requests for a while; the refusal keeps the
-/// moment to come back, drawn from the answer's `x-ratelimit-reset` or
-/// `Retry-After`, an hour when it names neither.
+/// GitHub spent the App's requests for a while: a `429` always, a `403`
+/// when the remaining is zero or a `Retry-After` names a number. The
+/// refusal keeps the moment to come back, from the answer's
+/// `x-ratelimit-reset` or `Retry-After`, an hour when neither names one.
 const SPENT: Failure = Failure::of(
     StatusCode::TOO_MANY_REQUESTS,
     "spent",
@@ -300,28 +303,40 @@ fn refused(failure: Failure, id: Option<String>) -> Refused {
 }
 
 /// Whether this answer of the App question says GitHub's budget is
-/// spent: GitHub says it on `403` as well as on `429`, with
-/// `x-ratelimit-remaining` at zero. A `403` that names no rate at all is
-/// no spent budget: the token was sent away.
+/// spent. GitHub limits two ways. A `429` is spent whatever it names: it
+/// is the rate's own refusal. A `403` is spent when the budget reads
+/// spent, or when a `Retry-After` names a number: the second kind comes
+/// that way while `x-ratelimit-remaining` is not zero. A `403` that
+/// names neither is no spent budget: it says something else, a blocked
+/// address, a policy.
 fn spent_said(found: &forward::Own) -> bool {
-    (found.status == StatusCode::FORBIDDEN || found.status == StatusCode::TOO_MANY_REQUESTS)
-        && found.budget_spent
+    if found.status == StatusCode::TOO_MANY_REQUESTS {
+        return true;
+    }
+    found.status == StatusCode::FORBIDDEN && (found.budget_spent || found.retry_after.is_some())
 }
 
-/// The spent refusal, with the moment to come back: the epoch second of
-/// GitHub's `x-ratelimit-reset` when the answer named one, the seconds
-/// of its `Retry-After` beside that, and an hour when it named neither.
+/// The spent refusal, with the moment to come back. Where the budget
+/// reads spent: the epoch second of GitHub's `x-ratelimit-reset` when it
+/// named one, the seconds of its `Retry-After` beside that. Where it
+/// does not: the `Retry-After` alone, the reset then belonging to
+/// another budget. An hour when nothing names a time.
 fn refused_spent(id: Option<String>, found: &forward::Own) -> Refused {
     let now = epoch() as i64;
-    let seconds = found
-        .rate_reset
-        .map(|reset| reset.saturating_sub(now))
-        .or_else(|| {
-            found
-                .retry_after
-                .map(|after| i64::try_from(after).unwrap_or(SPENT_LEFT as i64))
-        })
-        .unwrap_or(SPENT_LEFT as i64);
+    let after = || {
+        found
+            .retry_after
+            .map(|after| i64::try_from(after).unwrap_or(SPENT_LEFT as i64))
+    };
+    let seconds = if found.budget_spent {
+        found
+            .rate_reset
+            .map(|reset| reset.saturating_sub(now))
+            .or_else(after)
+            .unwrap_or(SPENT_LEFT as i64)
+    } else {
+        after().unwrap_or(SPENT_LEFT as i64)
+    };
     let until = DateTime::from_timestamp(now.saturating_add(seconds), 0)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -793,9 +808,13 @@ impl Minter {
     /// suspension and its grants. The two the App signs go as the mint
     /// signs, the token signed by the holder once for the call; the bot
     /// account is asked without any credential, as the site's own route
-    /// answers it. The refusals stand apart as kinds: the token sent away
-    /// is `signin`, the rate spent is `spent` with its `until`, and what
-    /// cannot be told fails closed as `app`.
+    /// answers it. The refusals stand apart as kinds: a `401` on either
+    /// signed ask is the token sent away, `signin`; the rate spent is
+    /// `spent` with its `until`, a `429` always and a `403` when it
+    /// names a spent budget or a `Retry-After`; and what cannot be told
+    /// fails closed as `app`, a `403` that names neither among it and
+    /// every refusal of the unsigned bot ask with it, that ask carrying
+    /// no credential to be sent away.
     async fn app_ask(
         &self,
         supplier: &Supplier,
@@ -809,13 +828,10 @@ impl Minter {
         )
         .await?;
         let id = found.supplier_request_id.clone();
-        if found.status == StatusCode::UNAUTHORIZED {
-            return Err(refused(SIGNIN, id));
-        }
         if spent_said(&found) {
             return Err(refused_spent(id, &found));
         }
-        if found.status == StatusCode::FORBIDDEN {
+        if found.status == StatusCode::UNAUTHORIZED {
             return Err(refused(SIGNIN, id));
         }
         if !found.identity || !found.status.is_success() {
@@ -848,13 +864,10 @@ impl Minter {
         )
         .await?;
         let id = found.supplier_request_id.clone();
-        if found.status == StatusCode::UNAUTHORIZED {
-            return Err(refused(SIGNIN, id));
-        }
         if spent_said(&found) {
             return Err(refused_spent(id, &found));
         }
-        if found.status == StatusCode::FORBIDDEN {
+        if found.status == StatusCode::UNAUTHORIZED {
             return Err(refused(SIGNIN, id));
         }
         if found.status == StatusCode::NOT_FOUND {
@@ -937,9 +950,6 @@ impl Minter {
         let id = found.supplier_request_id.clone();
         if spent_said(&found) {
             return Err(refused_spent(id, &found));
-        }
-        if found.status == StatusCode::UNAUTHORIZED || found.status == StatusCode::FORBIDDEN {
-            return Err(refused(SIGNIN, id));
         }
         if !found.identity || !found.status.is_success() {
             return Err(refused(APP, id));
