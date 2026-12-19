@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::child::Child;
-use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
@@ -165,23 +165,79 @@ const PROGRAM: &str = "tehas-adapter";
 /// memory whole before it is written, so this is also what it may cost.
 const DOWNLOAD_MAX: u64 = 1 << 30;
 
+/// The tail of the pinned member that carries the route table, by the
+/// name the pin gives it once the release's shelf is taken off.
+const TABLE_TAIL: &str = "dist/routes.json";
+
+/// The pin the pinned folder is held to, so the laws can name a folder
+/// of their own without reaching into the module that reads the pin.
+pub use crate::adapter::Pin;
+
+/// The lender the stranger's open hands the child: it lends nothing,
+/// and it names the addresses of every origin host of the pinned
+/// adapter's own table. The host looks up no name of itself: the
+/// caller brings the addresses with each call, and every origin of the
+/// table goes with every call, since a hop may lead to a file host of
+/// the entry. The hosts are read from the pinned table, which stands
+/// in the folder whose members were just hashed, never from a list
+/// written by hand; a table that does not read is named here, before
+/// any child stands.
+pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
+    let member = pin
+        .files
+        .keys()
+        .find(|name| name.ends_with(TABLE_TAIL))
+        .ok_or("the pin names no route table")?;
+    let bytes = std::fs::read(dir.join(member))
+        .map_err(|e| format!("the pinned route table of {member}: {e}"))?;
+    let table: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("the pinned route table does not read: {e}"))?;
+    let rows = table
+        .get("origins")
+        .and_then(|o| o.as_array())
+        .ok_or("the pinned route table names no origins")?;
+    let mut hosts: Vec<String> = Vec::new();
+    for row in rows {
+        let host = row
+            .get("host")
+            .and_then(|h| h.as_str())
+            .ok_or(format!("a row of the pinned route table names no host"))?;
+        if !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_owned());
+        }
+    }
+    if hosts.is_empty() {
+        return Err("the pinned route table carries no origin host".to_owned());
+    }
+    // The lender of the direct path over no lender: nothing to lend, so
+    // every answer the child gives stays a stranger's, and the hosts
+    // above are what each call dials by.
+    Ok(tehas_adapter_api::direct::direct(hosts, None))
+}
+
 /// The site the release of `repo` is read through, as production makes
 /// it: the child host of the adapter release the pin names, started for
 /// that one repository, its peer handed over once. Fail-closed (AGENTS.md
 /// rule 2): the program folder must hold exactly the pinned members,
 /// each hashed where it will run, before any child starts; a folder that
 /// does not is named and no child stands. The child is started with no
-/// key to lend, so every read it answers is a stranger's.
+/// key to lend, so every read it answers is a stranger's, and it is
+/// opened with the lender that names the origins of the pinned table,
+/// which is read before the child stands: a table that does not read
+/// starts no child.
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
     let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
     holds_pinned(&dir, &pin)?;
+    // Read before the child stands: a table that does not read ends the
+    // open, named, with no child started.
+    let lender = stranger_lender(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
     let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, None)
         .map_err(|d| format!("{what}: {}", d.why))?;
     let site = child
-        .site(Ok(None), None, None)
+        .site(Ok(None), Some(lender), None)
         .map_err(|d| format!("{what}: {}", d.why))?;
     Ok(Arc::new(HeldChild {
         keep: Arc::new(Mutex::new(child)),
