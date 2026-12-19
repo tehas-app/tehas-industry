@@ -75,6 +75,9 @@ chrono.workspace = true
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
 millwright = { path = "../millwright" }
+# The serve laws boot the program over the seam's test host, whose rows
+# file and sockets the hidden `--adapter-rows` names.
+port-site = { path = "../port-site", features = ["testing"] }
 rusqlite.workspace = true
 serde.workspace = true
 # The prototype's oracle kit is checked against its hash list.
