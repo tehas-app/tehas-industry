@@ -196,13 +196,14 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
                 ..Filter::default()
             };
             let work = board.open_work(&ask, bound(LINE_MAX));
-            let changes = open_on_cut(
+            let (changes, code_reports) = open_on_cut(
                 board.as_mut(),
                 h,
                 changes_ask,
                 bound(LINE_MAX),
                 ("the open pull requests", "called free of overlap"),
             );
+            reports.extend(code_reports);
             reports.extend(board.take_reports());
             let work = work?;
             Ok((body, work, changes))

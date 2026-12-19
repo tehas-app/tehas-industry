@@ -473,16 +473,15 @@ pub async fn read(
             siblings: Some(bound(SIBLINGS_MAX)),
             activity: Some(last(EVENTS)),
         };
-        (
-            Ok(open_on_cut(
-                board.as_mut(),
-                h,
-                ask,
-                bound(LIST_MAX),
-                ("the open pull requests", "said stale"),
-            )),
-            board.take_reports(),
-        )
+        let (got, mut reports) = open_on_cut(
+            board.as_mut(),
+            h,
+            ask,
+            bound(LIST_MAX),
+            ("the open pull requests", "said stale"),
+        );
+        reports.extend(board.take_reports());
+        (Ok(got), reports)
     })
     .await
     .map_err(|o| site::failed("the open pull requests", &o))??;
