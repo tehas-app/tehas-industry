@@ -360,14 +360,146 @@ fn tehas_member_capped(
     entries_max: u64,
     bytes_max: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::io::Read;
+    use std::io::Read as _;
     let name = tehas_tarball(tag);
     let top = format!("tehas-{tag}");
     let member = format!("{top}/{inner}");
+    let mut found: Option<Vec<u8>> = None;
+    let mut on = |e: ReleaseEntry<'_>| {
+        if e.path != member {
+            return Ok(());
+        }
+        if e.dir {
+            return Err(EntryRefusal::Say(format!(
+                "{name}: {:?} is {}, not a regular file",
+                e.shown,
+                member_kind(b'5')
+            )));
+        }
+        let too_big = || format!("{name}: {inner} is more than the {max} bytes it may be");
+        if e.size > max {
+            return Err(EntryRefusal::Say(too_big()));
+        }
+        // The header names the bytes the entry holds, and the check
+        // above holds them to `max`, so this read fills the buffer or
+        // the stream ended inside the entry's data.
+        let mut bytes = vec![0u8; e.size as usize];
+        let mut got = 0;
+        while got < bytes.len() {
+            match e.bytes.read(&mut bytes[got..]) {
+                Ok(0) => return Err(EntryRefusal::Say(ends_inside(&name, e.shown))),
+                Ok(n) => got += n,
+                Err(err) => return Err(EntryRefusal::Unreadable(err)),
+            }
+        }
+        found = Some(bytes);
+        Ok(())
+    };
+    walk_entries(
+        gz,
+        &name,
+        Some(&top),
+        entries_max,
+        bytes_max,
+        None,
+        Some(&member),
+        &mut on,
+    )?;
+    found.ok_or_else(|| format!("{name} holds no {member}"))
+}
+
+/// An industry release's most entries and most decompressed bytes, and
+/// the most bytes one member may hold: a release packs far fewer of each,
+/// so a gzip bomb ends in a refusal and not in memory, even though the
+/// bytes carry a signature. A member over [`INDUSTRY_MEMBER_MAX`] is
+/// refused naming the member.
+pub const INDUSTRY_RELEASE_ENTRIES_MAX: u64 = 2000;
+pub const INDUSTRY_RELEASE_BYTES_MAX: u64 = 512 * 1024 * 1024;
+pub const INDUSTRY_MEMBER_MAX: u64 = 128 * 1024 * 1024;
+
+/// One entry of a release as the shared walk hands it to the caller, its
+/// bytes still on the stream: `path` is the entry's plain path, with the
+/// top folder inside it when the package has one, `shown` is its header
+/// name for refusals, `dir` says a directory (whose `size` is 0 and whose
+/// `bytes` yield nothing), and `bytes` yields the entry's data, at most
+/// `size` of them, the walk taking the rest when the caller leaves any.
+pub struct ReleaseEntry<'a> {
+    pub path: &'a str,
+    pub shown: &'a str,
+    pub dir: bool,
+    pub size: u64,
+    pub bytes: &'a mut dyn std::io::Read,
+}
+
+/// Why the caller refused the entry the walk handed it: its own sentence,
+/// or the io error the stream answered under its read, which the walk
+/// turns into the words it keeps for such streams.
+pub enum EntryRefusal {
+    Say(String),
+    Unreadable(std::io::Error),
+}
+
+/// The walk of industry's release tarball named `tarball`, its gzip bytes
+/// read from `gz`, every member handed to `on_entry` as it is read: the
+/// whole package is never in memory, and no member is held beyond the
+/// bytes the caller reads as it goes. `top` is [`top_folder`] of the tag
+/// when the package has one top folder; `None` is the flat shape, whose
+/// names are still plain and still held to the caps. The refusals are the
+/// ones [`tehas_member`] keeps, told of the tarball by name; a member
+/// over [`INDUSTRY_MEMBER_MAX`] is refused naming the member.
+pub fn walk_release<G, F>(
+    gz: G,
+    tarball: &str,
+    top: Option<&str>,
+    mut on_entry: F,
+) -> Result<(), String>
+where
+    G: std::io::Read,
+    F: FnMut(ReleaseEntry<'_>) -> Result<(), EntryRefusal>,
+{
+    walk_entries(
+        gz,
+        tarball,
+        top,
+        INDUSTRY_RELEASE_ENTRIES_MAX,
+        INDUSTRY_RELEASE_BYTES_MAX,
+        Some(INDUSTRY_MEMBER_MAX),
+        None,
+        &mut on_entry,
+    )
+}
+
+/// The one strict walk, shared by [`tehas_member`] and [`walk_release`]:
+/// never a second one. It reads every 512-byte block itself, in the raw
+/// tar format, under the rules [`tehas_member`]'s page names, and hands
+/// each entry to the caller as it is read. `top` is the one top folder
+/// every entry must stand under, `None` for the flat shape with no top
+/// (whose names are still plain and within the caps); `member`, when
+/// given, names the path the caller is bound to take whole: the walk
+/// holds no size check ahead of it that the caller does not make itself.
+/// `member_max`, when given, bounds every member and is refused naming
+/// the member. The reader under the walk refuses the stream once it has
+/// yielded `bytes_max` plus the framing the tar format adds around the
+/// bytes themselves, exactly as [`tehas_member`]'s page says.
+fn walk_entries<G, F>(
+    gz: G,
+    name: &str,
+    top: Option<&str>,
+    entries_max: u64,
+    bytes_max: u64,
+    member_max: Option<u64>,
+    member: Option<&str>,
+    on_entry: &mut F,
+) -> Result<(), String>
+where
+    G: std::io::Read,
+    F: FnMut(ReleaseEntry<'_>) -> Result<(), EntryRefusal>,
+{
+    use std::io::Read as _;
     let blown = std::rc::Rc::new(std::cell::Cell::new(false));
     let unreadable = |e: std::io::Error| {
         if blown.get() {
-            member_bomb(&name, bytes_max, entries_max)
+            member_bomb(name, bytes_max, entries_max)
         } else {
             format!("{name} does not read as a gzip tarball: {e}")
         }
@@ -379,7 +511,6 @@ fn tehas_member_capped(
         max: bytes_max.saturating_add(framing),
         blown: blown.clone(),
     };
-    let mut found: Option<Vec<u8>> = None;
     // Paths held already, files and directories alike, each without its
     // trailing slash: no two entries may share one, so every later lookup
     // reads the one file that was checked. The set is ordered so a path
@@ -402,7 +533,7 @@ fn tehas_member_capped(
         }
         entries += 1;
         if entries > entries_max || unpacked > bytes_max {
-            return Err(member_bomb(&name, bytes_max, entries_max));
+            return Err(member_bomb(name, bytes_max, entries_max));
         }
         // The name is the 100-byte name field of the header, ended at its
         // first NUL: the walk takes no name from anywhere else, and no
@@ -421,7 +552,7 @@ fn tehas_member_capped(
         // is refused too, the walk being the stricter reader. The
         // digits must also equal the sum of the block with the field
         // itself read as spaces.
-        let given = checksum_field(&block).ok_or_else(|| checksum_refusal(&name, &shown))?;
+        let given = checksum_field(&block).ok_or_else(|| checksum_refusal(name, &shown))?;
         if given != header_sum(&block) {
             return Err(unreadable(std::io::Error::other(
                 "a header's checksum does not hold",
@@ -456,7 +587,7 @@ fn tehas_member_capped(
             (136, 12, 11, "mtime"),
         ] {
             if header_number(&block[at..at + len], digits_max).is_none() {
-                return Err(numeric_refusal(&name, &shown, field));
+                return Err(numeric_refusal(name, &shown, field));
             }
         }
         // The type is refused on sight, before a byte of the entry's data
@@ -527,17 +658,30 @@ fn tehas_member_capped(
             ));
         }
         let plain = text.strip_suffix('/').unwrap_or(&text);
-        let under = plain == top || plain.strip_prefix(&format!("{top}/")).is_some();
+        // The rules of a plain path hold with a top or without one; the
+        // top folder, when the package has one, is the one place under
+        // which every entry stands.
+        let under = match top {
+            Some(top) => plain == top || plain.strip_prefix(&format!("{top}/")).is_some(),
+            None => true,
+        };
         if !under
             || !plain
                 .split('/')
                 .all(|c| !c.is_empty() && c != "." && c != "..")
         {
-            return Err(format!(
-                "{name}: {shown:?} is not a plain path under {top}/: every entry is \
-                 {top} or under it, with no empty part, no . part, no .. part and no \
-                 leading /"
-            ));
+            let outside = match top {
+                Some(top) => format!(
+                    "{name}: {shown:?} is not a plain path under {top}/: every entry is \
+                     {top} or under it, with no empty part, no . part, no .. part and no \
+                     leading /"
+                ),
+                None => format!(
+                    "{name}: {shown:?} is not a plain path: no entry holds an empty part, \
+                     a . part, a .. part or a leading /"
+                ),
+            };
+            return Err(outside);
         }
         if !seen.insert(plain.to_owned()) {
             return Err(format!(
@@ -575,67 +719,69 @@ fn tehas_member_capped(
             }
             files.insert(plain.to_owned());
         }
-        if plain == member {
-            if kind == b'5' {
+        let requested = member == Some(plain);
+        let size = entry_size(&block, name, &shown)?;
+        if !requested {
+            // POSIX stores no data for a directory, and GNU tar reads no
+            // data for one either: the bytes behind a directory header
+            // are its next entries. A walk that skipped them would never
+            // see what a host's tar unpacks there, so a directory that
+            // declares data is refused on its header, before a byte
+            // behind it is read.
+            if kind == b'5' && size != 0 {
                 return Err(format!(
-                    "{name}: {shown:?} is {}, not a regular file",
+                    "{name}: {shown:?} is {} holding {size} bytes: no data is stored \
+                     for a directory, and a host's tar reads those bytes as the next \
+                     entries",
                     member_kind(kind)
                 ));
             }
-            let size = entry_size(&block, &name, &shown)?;
-            let too_big = || format!("{name}: {inner} is more than the {max} bytes it may be");
-            if size > max {
-                return Err(too_big());
-            }
-            // The header names the bytes the entry holds, and the check
-            // above holds them to `max`, so this read fills the buffer or
-            // the stream ended inside the entry's data.
-            let mut bytes = vec![0u8; size as usize];
-            let mut got = 0;
-            while got < bytes.len() {
-                match stream.read(&mut bytes[got..]) {
-                    Ok(0) => return Err(ends_inside(&name, &shown)),
-                    Ok(n) => got += n,
-                    Err(e) => return Err(unreadable(e)),
+            if let Some(cap) = member_max {
+                if size > cap {
+                    return Err(format!(
+                        "{name}: {shown:?} is more than the {cap} bytes one member of a \
+                         release may hold"
+                    ));
                 }
             }
-            unpacked += size;
-            if !skip_padding(&mut stream, size).map_err(unreadable)? {
-                return Err(ends_inside(&name, &shown));
+            let left = bytes_max - unpacked;
+            if size > left {
+                return Err(member_bomb(name, bytes_max, entries_max));
             }
-            found = Some(bytes);
-            continue;
         }
-        // An entry elsewhere: its bytes are counted and dropped, only their
-        // total is held to the cap.
-        let size = entry_size(&block, &name, &shown)?;
-        // POSIX stores no data for a directory, and GNU tar reads no data
-        // for one either: the bytes behind a directory header are its next
-        // entries. A walk that skipped them would never see what a host's
-        // tar unpacks there, so a directory that declares data is refused
-        // on its header, before a byte behind it is read.
-        if kind == b'5' && size != 0 {
-            return Err(format!(
-                "{name}: {shown:?} is {} holding {size} bytes: no data is stored for \
-                 a directory, and a host's tar reads those bytes as the next entries",
-                member_kind(kind)
-            ));
+        // The entry is handed over as it is read: the caller takes its
+        // bytes through `entry` and the walk takes whatever the caller
+        // leaves, every byte through the counting reader under it. The
+        // header names the bytes the entry holds: fewer than that and
+        // the stream ended inside the entry's data, the state a host's
+        // tar calls an error rather than the end of an archive.
+        let mut entry = EntryRead {
+            stream: &mut stream,
+            left: size,
+        };
+        let handed = on_entry(ReleaseEntry {
+            path: plain,
+            shown: &shown,
+            dir: kind == b'5',
+            size,
+            bytes: &mut entry,
+        });
+        match handed {
+            Ok(()) => {}
+            Err(EntryRefusal::Say(s)) => return Err(s),
+            Err(EntryRefusal::Unreadable(e)) => return Err(unreadable(e)),
         }
-        let left = bytes_max - unpacked;
-        if size > left {
-            return Err(member_bomb(&name, bytes_max, entries_max));
+        while entry.left > 0 {
+            let mut sink = [0u8; 1024];
+            match entry.read(&mut sink) {
+                Ok(0) => return Err(ends_inside(name, &shown)),
+                Ok(_) => {}
+                Err(e) => return Err(unreadable(e)),
+            }
         }
-        // The header names the bytes the entry holds: fewer than that and
-        // the stream ended inside the entry's data, the state a host's tar
-        // calls an error rather than the end of an archive.
-        let read = std::io::copy(&mut (&mut stream).take(size), &mut std::io::sink())
-            .map_err(unreadable)?;
-        if read != size {
-            return Err(ends_inside(&name, &shown));
-        }
-        unpacked += read;
+        unpacked += size;
         if !skip_padding(&mut stream, size).map_err(unreadable)? {
-            return Err(ends_inside(&name, &shown));
+            return Err(ends_inside(name, &shown));
         }
     }
     // The decompressed stream is read to its end, through the same
@@ -658,9 +804,29 @@ fn tehas_member_capped(
     )
     .map_err(unreadable)?;
     if drained > 512 + TEHAS_MEMBER_PADDING_MAX {
-        return Err(trailing_too_long(&name));
+        return Err(trailing_too_long(name));
     }
-    found.ok_or_else(|| format!("{name} holds no {member}"))
+    Ok(())
+}
+
+/// The data of one entry as the walk hands it over: yields the entry's
+/// own bytes, no more, every one through the counting reader under the
+/// walk. The walk drains what the caller leaves.
+struct EntryRead<'a, G> {
+    stream: &'a mut Counting<G>,
+    left: u64,
+}
+
+impl<G: std::io::Read> std::io::Read for EntryRead<'_, G> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let want = buf.len().min(self.left as usize);
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.stream.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// One 512-byte block of the walk: a header, or the clean end of the
@@ -1529,5 +1695,71 @@ mod cap_laws {
             after < mid + 8 * 1024,
             "VmHWM: {before} kB before the read, {mid} kB after building, {after} kB after"
         );
+    }
+}
+
+/// The byte cap of the shared walk, run on both tops through
+/// [`walk_entries`] with small caps so it answers in seconds: the walk
+/// refuses the archive at the header of the entry whose data would take
+/// the total past the cap, before a byte of it is read.
+#[cfg(test)]
+mod industry_walk_laws {
+    use super::{EntryRefusal, ReleaseEntry, walk_entries};
+    use std::io::Write;
+
+    /// One 512-byte tar header written by hand, checksum holding.
+    fn header(path: &str, kind: u8, size: u64) -> [u8; 512] {
+        let mut block = [0u8; 512];
+        block[..path.len()].copy_from_slice(path.as_bytes());
+        block[100..107].copy_from_slice(b"000644\0");
+        block[108..116].copy_from_slice(b"0000000\0");
+        block[116..124].copy_from_slice(b"0000000\0");
+        block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        block[136..147].copy_from_slice(b"00000000000");
+        block[156] = kind;
+        block[257..262].copy_from_slice(b"ustar");
+        block[263..265].copy_from_slice(b"00");
+        block[148..156].fill(b' ');
+        let sum: u32 = block.iter().map(|b| *b as u32).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    }
+
+    #[test]
+    fn the_byte_cap_cuts_the_stream_over_the_total_over_both_tops() {
+        for top in [Some("tehas-industry-v9.9.9"), None] {
+            let at = |p: &str| match top {
+                Some(t) => format!("{t}/{p}"),
+                None => p.to_owned(),
+            };
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(&header(&at("bin/industry"), b'0', 10))
+                .unwrap();
+            enc.write_all(b"x---------").unwrap();
+            enc.write_all(&[0u8; 502]).unwrap();
+            // The next member declares more than the byte cap, under the
+            // member cap: the walk refuses at its header.
+            enc.write_all(&header(&at("bin/big"), b'0', 16 << 20))
+                .unwrap();
+            enc.write_all(&[0u8; 1024]).unwrap();
+            let gz = enc.finish().unwrap();
+            let mut on = |e: ReleaseEntry<'_>| {
+                let mut sink = Vec::new();
+                std::io::Read::read_to_end(e.bytes, &mut sink).map_err(EntryRefusal::Unreadable)?;
+                Ok(())
+            };
+            let e = walk_entries(
+                &gz[..],
+                "the release",
+                top,
+                16,
+                1 << 16,
+                Some(16 << 20),
+                None,
+                &mut on,
+            )
+            .unwrap_err();
+            assert!(e.contains("unpacks more than the 65536 bytes"), "{e}");
+        }
     }
 }
