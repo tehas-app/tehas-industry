@@ -209,9 +209,7 @@ const PROGRAM: &str = "tehas-adapter";
 /// stand the industry account: the child only needs to not be root.
 const NOBODY: &str = "nobody";
 
-/// The host's own account file: where both accounts the child may be
-/// handed are read from, and the file the refusal names when neither
-/// gives an answer.
+/// The host's own account file: both child accounts are read from it.
 const ACCOUNT_FILE: &str = "/etc/passwd";
 
 /// The most bytes a release file or a tarball may be. It is held in
