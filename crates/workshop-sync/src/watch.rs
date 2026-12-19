@@ -579,16 +579,19 @@ pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Syn
 /// workshop used to hold, kept so a refusal can name what it refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    /// pi's: the agent grant over `projects`, `home` first. The token is
-    /// for the home FIRST and for no project the row does not name; the
-    /// port mints it as `Scope::Agent` over the home's row.
+    /// pi's: the agent grant over `home` alone, one token for one
+    /// repository. The `projects` name what the tools of the factories
+    /// serve, not what this token reaches; the port mints it as
+    /// `Scope::Agent` over the home's row.
     Pi { home: String, projects: Vec<String> },
     /// The settings pull's: code read over `repo` alone (`Scope::Files`).
     Pull { repo: String },
 }
 
-/// Keeps pi's `gh` directory `dir` on a fresh agent token over the
-/// factories' repositories of the first one's owner, `home` first: each
+/// Keeps pi's `gh` directory `dir` on a fresh agent token over the home's
+/// repository ALONE, one token for one repository: with several factories
+/// the gh of pi reaches the repository of the first only, and the tools
+/// of the factories serve the others. Each
 /// check reads the home's row through `sites` and asks the credential
 /// port of that row the agent token [`Want::Pi`] names, through
 /// [`pi_pass`]. The port opens at the rows of the run, `rows`
@@ -598,8 +601,10 @@ pub enum Want {
 /// renewed at half its answered end, a failure that passes keeps pair
 /// and token, and everything else takes the pair away and says why pi
 /// stands, once while it stands ([`github::Stood`]). While the mint is
-/// refused forever, one plain line names the App right that is missing,
-/// in the want's own words ([`refused`]), and nothing is written.
+/// refused forever, one plain line says the refusal: only a Forbidden
+/// names the App right that is missing ([`refused`]), every other kind
+/// says itself, the Spent with its time, and the clause of reachability
+/// stands with the Unavailable alone; nothing is written by a refusal.
 /// `scrub` is told each token before the files go, and no token stands
 /// in any line.
 pub async fn keep_token(
@@ -755,9 +760,11 @@ pub use self::keeper_step as pull_keeper_step;
 /// end decides the next time, never a made time; a failure that passes
 /// ([`tehas_ports::Outcome::Unavailable`], [`tehas_ports::Outcome::Spent`],
 /// [`tehas_ports::Outcome::Unread`]) keeps pair and token while the held
-/// token's true end has not come. The mint's refusal says the want's own
-/// words, naming the App right that is missing ([`refused`]), and nothing
-/// stands written by it. A failed open while nothing has ever been written
+/// token's true end has not come. The mint's refusal says itself: only a
+/// Forbidden names the App right that is missing ([`refused`]), every
+/// other kind stands in the outcome's own words, the Spent with its time,
+/// and the clause of reachability goes with the Unavailable alone; nothing
+/// stands written by a refusal. A failed open while nothing has ever been written
 /// stands in words that name the port road that does not read and say pi
 /// holds no token; the loop asks again at its own pace. The token goes to
 /// `scrub` before the write, and stands in no line.
@@ -814,10 +821,9 @@ pub fn pi_pass(
     let minted = match port.mint(Scope::Agent) {
         Ok(minted) => minted,
         Err(o) => {
-            // The pi leg keeps its own refusal shape: a mint that is
-            // refused stands in the want's words, which name the App
-            // right that is missing; only while a live token is held does
-            // a failure that passes keep the pair instead.
+            // The pi leg keeps its own refusal shape: a refusal is said
+            // in the outcome's own words; only while a live token is held
+            // does a failure that passes keep the pair instead.
             let why = format!("the mint: {o:?}");
             if held_alive
                 && matches!(
@@ -829,20 +835,21 @@ pub fn pi_pass(
                     "{home}: pi stands on its held token: {why}"
                 ));
             }
-            // A refusal stands in the want's own words. While the host
-            // answers nothing the words carry its reachability clause too,
-            // so the keeper's `Stood` reads the refusal as the passing
-            // failure it is: said once while it stands, and the working
-            // again once when the mint answers.
-            let missing = refused(want);
-            if matches!(o, Outcome::Unavailable { .. }) {
-                let why = format!(
-                    "{missing}; the host answers nothing: {}",
+            // Each kind says itself, so no line sends a person to the
+            // settings of the App for nothing. Only a Forbidden names the
+            // App right that is missing, and only the Unavailable carries
+            // the host's reachability clause with its own words.
+            let line = if matches!(o, Outcome::Forbidden) {
+                refused(want)
+            } else if matches!(o, Outcome::Unavailable { .. }) {
+                format!(
+                    "{home}: pi holds no token: {why}; the host answers nothing: {}",
                     queue::UNREACHABLE
-                );
-                return stands(why);
-            }
-            return stands(missing);
+                )
+            } else {
+                format!("{home}: pi holds no token: {why}")
+            };
+            return stands(line);
         }
     };
     if minted.scope != Scope::Agent {
@@ -923,15 +930,15 @@ pub fn token_once(
     }
 }
 
-/// The refusal of `want` in its own words. Pi's leg keeps its refusal
-/// shape even with the mint back: while the mint is refused forever, the
-/// one line the keeper says names the App right that is missing, so a
-/// person reads from it alone what the App lacks and pi's gh holds.
+/// The refusal of `want` in its own words. Pi's leg is said by it alone
+/// when the mint answers Forbidden: the one line names the App right that
+/// is missing over the home, so a person reads from it alone what the App
+/// lacks and pi's gh holds. Every other kind is said by the outcome's own
+/// words in [`pi_pass`].
 pub(crate) fn refused(want: &Want) -> String {
     match want {
-        Want::Pi { home, projects } => format!(
-            "{home}: the App lacks the agent right: the watch mints no agent token over the factories' {} repositories; pi's gh holds none",
-            projects.len()
+        Want::Pi { home, .. } => format!(
+            "{home}: the App lacks the agent right over the home: the watch mints no agent token; pi's gh holds none"
         ),
         Want::Pull { repo } => {
             format!("{repo}: the watch mints no files token; the settings pull holds none")

@@ -1052,7 +1052,7 @@ use redact::REMOVED;
 use tehas_ports::{
     AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Passing, ProjectId,
     ProjectName, Refusal, Report, Reports, Scope, Secret, Sent, SetupCode, SignInCode, SignedIn,
-    Token, WebLink,
+    Token, Unread, WebLink,
 };
 use workshop_sync::{PullKeeper, pull_keeper_step};
 
@@ -1732,9 +1732,10 @@ async fn a_hard_mint_failure_takes_pis_pair_away_in_the_wants_words() {
     assert!(!keeper.dir.join("hosts.yml").exists() && !keeper.dir.join("config.yml").exists());
 }
 
-/// While the mint is refused forever the pi leg says its one plain line
-/// once, and writes nothing; when the mint answers, the working again is
-/// said once after.
+/// While the mint is unreachable forever the pi leg says the outcome's
+/// own line once, the clause of the silent host with it and no sentence
+/// of the App right, and writes nothing; when the mint answers, the
+/// working again is said once after.
 #[tokio::test]
 async fn the_pi_standing_refusal_is_said_once_and_the_working_again_once_after() {
     let d = dir();
@@ -1765,11 +1766,79 @@ async fn the_pi_standing_refusal_is_said_once_and_the_working_again_once_after()
         "the refusal once, the working again once: {lines:?}"
     );
     assert!(
-        lines[0].contains(PI_HOME) && lines[0].contains("agent right"),
-        "the refusal names the missing right: {}",
+        lines[0].contains(PI_HOME)
+            && lines[0].contains("the host answers nothing")
+            && !lines[0].contains("agent right"),
+        "the refusal says itself, not the right: {}",
         lines[0]
     );
     assert!(!lines[1].contains("pi-back"), "{lines:?}");
+}
+
+/// With nothing held each kind of refusal says itself, and only a
+/// Forbidden says the right: every line names the home and the kind's own
+/// word, the Spent names its time too, the Unavailable carries the clause
+/// of reachability, and no other line speaks the App right. A refusal
+/// writes nothing.
+#[tokio::test]
+async fn each_kind_of_refusal_says_itself_and_only_a_forbidden_says_the_right() {
+    let spent_at = 4_000_000_000i64;
+    let kinds = [
+        (Outcome::SignedOut, "SignedOut"),
+        (Outcome::NotFound, "NotFound"),
+        (Outcome::Unread(Unread::Inconsistent), "Inconsistent"),
+        (
+            Outcome::Spent {
+                pool: Pool::Calls,
+                until: At::new(spent_at),
+            },
+            "Spent",
+        ),
+        (
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            "Unavailable",
+        ),
+        (Outcome::Forbidden, "Forbidden"),
+    ];
+    for (o, word) in kinds {
+        let d = dir();
+        let gh = d.path().join("gh");
+        let (sites, open, _) = pull_rig(vec![Err(o)]);
+        let keeper = pi_keeper(gh.clone(), sites, open);
+        let mut stood = github::Stood::default();
+        let (held, line) = pull_keeper_step(&keeper, None, 1_000, &mut stood).await;
+        assert_eq!(held, None, "{word} holds nothing");
+        let line = line.expect("the refusal is said");
+        assert!(line.contains(PI_HOME), "{word} names the home: {line}");
+        if word == "Forbidden" {
+            assert!(line.contains("agent right"), "the right is named: {line}");
+        } else {
+            assert!(line.contains(word), "{word} says itself: {line}");
+            assert!(
+                !line.contains("agent right"),
+                "{word} speaks no right: {line}"
+            );
+        }
+        if word == "Spent" {
+            assert!(
+                line.contains(&spent_at.to_string()),
+                "the Spent names its time: {line}"
+            );
+        }
+        if word == "Unavailable" {
+            assert!(
+                line.contains("the host answers nothing") && line.contains(queue::UNREACHABLE),
+                "the clause of reachability stands: {line}"
+            );
+        }
+        assert!(
+            !gh.join("hosts.yml").exists() && !gh.join("config.yml").exists(),
+            "{word} writes nothing"
+        );
+    }
 }
 
 /// The standing before the first write says why: a start whose first

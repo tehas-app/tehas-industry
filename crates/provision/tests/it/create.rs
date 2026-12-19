@@ -276,6 +276,16 @@ fn whole_road() -> World {
         .install(ROAD_REPO, "9876543210")
 }
 
+/// The world of a road whose App holds every permission but stands
+/// installed on no project: the App arm answers that state as a state,
+/// and the facts still carry the account.
+fn uninstalled_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+}
+
 /// The credential port of a law that says the site is down or its budget
 /// spent: every call answers one outcome. The fake world holds neither.
 pub(crate) struct CredRefused {
@@ -10790,6 +10800,31 @@ fn the_own_app_arm_asks_industrys_app_through_the_port_and_writes_the_millwright
     assert!(
         env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
         "industry's app, answered by the port: {env}"
+    );
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned()],
+        "the millwright's ask, once, and nothing else"
+    );
+}
+
+/// The facts carry the account also in the not-installed state, and the
+/// millwright's read takes the account and no state word: a factory with
+/// an App of its own whose repository holds no installation of industry's
+/// App still creates, and the pushed instance.env names the answered
+/// login on the millwright's line. The run's credential asks stay the
+/// single app.
+#[test]
+fn a_factory_with_its_own_app_creates_though_industrys_app_is_not_installed() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.cred.borrow_mut() = Some(uninstalled_road());
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+        "the account is answered though no installation stands: {env}"
     );
     assert_eq!(
         fake.cred_asks(),
