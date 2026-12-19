@@ -100,7 +100,9 @@ pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
         Outcome::Unread(_) => "the site's answer could not be read whole",
         _ => "the site refused the call",
     };
-    format!("{what}: {why}; the machine stands as the run left it, and running the command again goes on with the labels")
+    format!(
+        "{what}: {why}; the machine stands as the run left it, and running the command again goes on with the labels"
+    )
 }
 
 /// The facts of the App the road acts as, through the runner's port; the

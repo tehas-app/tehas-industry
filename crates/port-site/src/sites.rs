@@ -246,9 +246,7 @@ impl Sites {
             .iter()
             .find(|row| row.repository.to_lowercase() == want)
             .ok_or_else(|| {
-                format!(
-                    "{UNITS}no row names {repo}: its adapter host answers no credential call"
-                )
+                format!("{UNITS}no row names {repo}: its adapter host answers no credential call")
             })?;
         if !adapter.origins.iter().any(|origin| origin.credential) {
             return Err(format!(

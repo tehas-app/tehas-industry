@@ -8075,7 +8075,8 @@ async fn a_direct_upgrade_asks_nothing_of_the_labels() {
 /// reader. The write is asked once, after the install and before the
 /// undrain.
 #[tokio::test]
-async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_and_before_the_undrain() {
+async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_and_before_the_undrain()
+ {
     let mut d = Dirs::new("v2.31.0");
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable("v2.30.0", "v2.31.0");
@@ -8111,12 +8112,24 @@ fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
         .collect();
     f.labels.hold(held);
     let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
-    assert!(e.contains("holds no") && e.contains("epic"), "the row is named: {e}");
+    assert!(
+        e.contains("holds no") && e.contains("epic"),
+        "the row is named: {e}"
+    );
     f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
     let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
     assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
-    assert!(e.contains("the App may not make the labels of this repository"), "{e}");
+    assert!(
+        e.contains("the App may not make the labels of this repository"),
+        "{e}"
+    );
     assert!(e.contains("the machine stands as the run left it"), "{e}");
-    assert!(e.contains("running the command again goes on with the labels"), "{e}");
-    assert!(!e.contains("nothing was touched"), "the road's clause is not this pass's: {e}");
+    assert!(
+        e.contains("running the command again goes on with the labels"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("nothing was touched"),
+        "the road's clause is not this pass's: {e}"
+    );
 }
