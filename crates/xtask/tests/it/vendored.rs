@@ -13,9 +13,9 @@ use xtask::{
     ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
     INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES,
     TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_pin, is_world_file, kit_pin_refused, on_branch, pin_refused,
-    pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
-    verify_front, verify_release, with_kit, without_kit,
+    from_release, from_source, front_pin, front_pin_from, is_world_file, kit_pin_refused,
+    on_branch, pin_refused, pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit,
+    take_commit, untar, verify_release, with_kit, without_kit,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -660,11 +660,32 @@ fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
 #[test]
 fn a_front_with_no_good_signature_is_refused() {
     let key = std::fs::read_to_string(root().join(VENDOR).join(KEY)).unwrap();
-    let err = verify_front(&key, b"front", "not a signature", "v1.2.0").unwrap_err();
-    assert!(
-        err.contains("tehas-front-v1.2.0-linux-x86_64's signature"),
-        "{err}"
-    );
+    let file = provision::layout::tehas_tarball("v1.2.0");
+    // Bytes that are no tarball at all: a tar read would have said
+    // something else, so the signature is what stopped this.
+    let err = front_pin_from(
+        &key,
+        b"front",
+        "not a signature",
+        &format!("{}  x", sha256_hex(b"front")),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
+    // A real tar holding the front under its name, with its own correct
+    // hash line: the same refusal stops it, and no pin comes back.
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert(provision::layout::tehas_front("v1.2.0"), b"front".to_vec());
+    let tar = source_of("tehas-v1.2.0", &files);
+    let err = front_pin_from(
+        &key,
+        &tar,
+        "not a signature",
+        &format!("{}  x", sha256_hex(&tar)),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
 }
 
 #[test]

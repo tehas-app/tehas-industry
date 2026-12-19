@@ -346,8 +346,23 @@ pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
         .map_err(|e| format!("{file}.minisig: {e}"))?;
     let sum = String::from_utf8(fetch(&format!("{base}.sha256"))?)
         .map_err(|e| format!("{file}.sha256: {e}"))?;
-    verify_release(key, &data, &sig, &sum, tag)?;
-    let mut members = untar(&data, |p| p == TEHAS_FRONT_MEMBER)?;
+    front_pin_from(key, &data, &sig, &sum, tag)
+}
+
+/// The pin of the front of `tag` from the bytes of its release: the tarball
+/// is verified against `key`, its published hash and its signature first,
+/// so a refused signature stops the front before a byte of it is read out
+/// of the tarball as [`TEHAS_FRONT_MEMBER`].
+pub fn front_pin_from(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    sha256_line: &str,
+    tag: &str,
+) -> Result<String, String> {
+    verify_release(key, data, signature, sha256_line, tag)?;
+    let file = tehas_tarball(tag);
+    let mut members = untar(data, |p| p == TEHAS_FRONT_MEMBER)?;
     let front = members
         .remove(TEHAS_FRONT_MEMBER)
         .ok_or_else(|| format!("{file} has no {TEHAS_FRONT_MEMBER}"))?;
