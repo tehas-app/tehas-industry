@@ -225,21 +225,35 @@ struct Walk<'a> {
 }
 
 /// The sign-in as the App holds it: the sessions. GitHub's side of a
-/// sign-in goes through the gateway's exchange ([`App::sign_in_via`]),
-/// and a signed-in person's presses through the factories' sites as them
-/// (I4 slice 20b, I-P15b).
+/// sign-in goes through the home row's credential host
+/// ([`App::sign_in_via`] and [`App::credential_via`]), and a signed-in
+/// person's presses through the factories' sites as them (I4 slice 20b,
+/// I-P15b).
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
 }
 
-/// The workshop's side of the sign-in: the gateway's root, which takes
-/// the code's exchange, and the client id the authorize link names. The
-/// workshop asks no secret of the sign-in itself and never holds one:
-/// the gateway holds the client secret and trades the code (I-P15b,
-/// #2926).
+/// The workshop's side of the sign-in: the client id the authorize link
+/// names. The workshop asks no secret of the sign-in itself and never
+/// holds one: the row's credential host trades the code (I-P15b, #2926).
 pub(crate) struct SignIn {
-    gateway: String,
     client_id: String,
+}
+
+/// The workshop's way to the credential port of a row: the port a
+/// finished sign-in's code is traded on. `signin/exchange` stands on the
+/// adapter listener alone, behind the client certificate and the rest of
+/// the adapter headers, and the credential port is the road that reaches
+/// it: [`port_site::sites::Sites::credentials`] over the home row's
+/// sockets. Every call is one connection and one instance, bound by the
+/// vendored caller's own deadline (I-P15b, #2926).
+pub trait CredentialOpener: Send + Sync {
+    /// Open the row's credential port. Err, in plain words, fail closed:
+    /// the row or its sockets never stood, or the vetted entry marks no
+    /// origin a credential may ride. Where the industry has no row yet
+    /// for the repository, this refusal is what the person hears, in the
+    /// one plain sentence.
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String>;
 }
 
 impl std::ops::Deref for SignedIn {
@@ -296,74 +310,19 @@ struct Tickets {
 }
 
 /// The one plain sentence both sign-in routes answer when no person came
-/// of the exchange: a v1 answer, a refused exchange and a body without
-/// the account all say this, in our words (I-P15b, #2926).
+/// of the trade: a refusal of the port, and an answer without the
+/// account or its id, all say this, in our words. The row's own refusals
+/// never reach the person as themselves (I-P15b, #2926).
 const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
 
-/// The callback as the exchange names it and as the browser's link names
-/// it: the link a browser is sent to is https, as the port's links are;
-/// a stand-in on plain http (a test's) keeps its host and path.
+/// The callback as the credential port names it and as the browser's link
+/// names it: the link a browser is sent to is https, as the port's links
+/// are; a stand-in on plain http (a test's) keeps its host and path.
 fn https_back(callback: &str) -> String {
     match callback.strip_prefix("http://") {
         Some(rest) => format!("https://{rest}"),
         None => callback.to_owned(),
     }
-}
-
-/// The gateway's `POST /v2/signin/exchange`: the code traded once, with
-/// the https callback it was exchanged on, under the root the relay
-/// already takes. The answer must carry the token, its true end and the
-/// account: a v1 answer, a refused exchange and a body without the
-/// account all answer the one plain sentence, in our words. Nothing of
-/// the answer is kept or said beyond the token's ride into the session.
-async fn exchange(
-    gateway: &str,
-    code: &str,
-    back: &str,
-) -> Result<(String, i64, String, String), String> {
-    let refused = || SIGN_IN_REFUSED.to_owned();
-    let root = gateway.trim_end_matches('/');
-    let body = json!({ "code": code, "back": back }).to_string();
-    let req = Request::post(format!("{root}/v2/signin/exchange"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .map_err(|_| refused())?;
-    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build(net::https());
-    let resp = client.request(req).await.map_err(|_| refused())?;
-    if !resp.status().is_success() {
-        return Err(refused());
-    }
-    let bytes = BodyExt::collect(resp.into_body())
-        .await
-        .map_err(|_| refused())?
-        .to_bytes();
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| refused())?;
-    let token = v["token"]
-        .as_str()
-        .filter(|t| !t.is_empty())
-        .ok_or_else(refused)?
-        .to_owned();
-    let until = chrono::DateTime::parse_from_rfc3339(
-        v["expires_at"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(refused)?,
-    )
-    .map_err(|_| refused())?
-    .timestamp();
-    // GitHub's id: a number above zero, its words the account's text.
-    let account = match &v["account"]["id"] {
-        Value::Number(n) if n.as_u64().is_some_and(|a| a > 0) => n.to_string(),
-        Value::String(s) if s.parse::<u64>().is_ok_and(|a| a > 0) => s.clone(),
-        _ => return Err(refused()),
-    };
-    let login = v["account"]["login"]
-        .as_str()
-        .filter(|l| !l.is_empty())
-        .ok_or_else(refused)?
-        .to_owned();
-    Ok((token, until, account, login))
 }
 
 /// How old an issue read may be for what it is read for.
@@ -469,9 +428,15 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<SignedIn>,
-    /// The gateway's root and the client id, once boot read them: what
+    /// The client id the sign-in's link names, once boot read it: what
     /// the sign-in starts and finishes with (I-P15b).
     sign_in: OnceLock<SignIn>,
+    /// The opener of the home row's credential port, once boot sets it:
+    /// where a finished sign-in's code is traded, on the row's sockets
+    /// alone (I-P15b, #2926). Without it no sign-in finishes: the road
+    /// that exists is the credential port, and a workshop without one
+    /// sends no code anywhere.
+    credential: OnceLock<Arc<dyn CredentialOpener>>,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
@@ -2310,6 +2275,7 @@ impl App {
             door: OnceLock::new(),
             auth: OnceLock::new(),
             sign_in: OnceLock::new(),
+            credential: OnceLock::new(),
             obeya: OnceLock::new(),
             annex_keys: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
@@ -2841,12 +2807,19 @@ impl App {
         annex_view::answer(views, annex, &annex_view::Ask::of(req), &ancestors)
     }
 
-    /// From now on a person signs in through the gateway: `gateway` is
-    /// its root, the same one the relay takes, and `client_id` the one
-    /// the authorize link names. The workshop asks no secret of the
-    /// sign-in itself and never holds one (I-P15b, #2926).
-    pub fn sign_in_via(&self, gateway: String, client_id: String) {
-        let _ = self.sign_in.set(SignIn { gateway, client_id });
+    /// From now on a person signs in with GitHub through the home row's
+    /// credential host: `client_id` is the one the authorize link names.
+    /// The workshop asks no secret of the sign-in itself and never holds
+    /// one (I-P15b, #2926).
+    pub fn sign_in_via(&self, client_id: String) {
+        let _ = self.sign_in.set(SignIn { client_id });
+    }
+
+    /// From now on a finished sign-in's code is traded on the credential
+    /// port `opener` opens: the home row's, over its sockets. Without
+    /// this the sign-in never finishes, fail closed (I-P15b, #2926).
+    pub fn credential_via(&self, opener: Arc<dyn CredentialOpener>) {
+        let _ = self.credential.set(opener);
     }
 
     /// GitHub's sign-in for someone on `here`, back to `back`: the state
@@ -2873,7 +2846,7 @@ impl App {
         auth.start(here, back, now(), move |state| {
             // The link a browser is sent to is https, as the port's
             // links are: a stand-in on plain http (a test's) trades its
-            // code over https, where the gateway takes it.
+            // code under the https spelling the port is given.
             let back = https_back(&auth::callback(&flow_site));
             tehas_ports::reach::pages::sign_in(&entry.reach, &client_id, &back, state)
                 .map_err(|why| format!("the sign-in cannot start here: {why}"))
@@ -2881,11 +2854,13 @@ impl App {
     }
 
     /// GitHub's answer on `here`: the state checked by the sign-in, then
-    /// the code traded once at the gateway's exchange for the person,
-    /// their session opened, and their token kept in the memory of this
-    /// process alone. Returns the session id and the path back. A v1
-    /// answer, a refused exchange and a body without the account all
-    /// answer the one plain sentence (I-P15b).
+    /// the code traded once on the home row's credential port for the
+    /// person, their session opened, and their token kept in the memory
+    /// of this process alone. Returns the session id and the path back.
+    /// A refusal of the port, and an answer without the account or its
+    /// id, all answer the one plain sentence; the opener's own refusals,
+    /// the row's and the entry's, keep plain words and name no unit
+    /// (I-P15b, #2926).
     async fn finish_sign_in(
         &self,
         auth: &Arc<Auth>,
@@ -2895,14 +2870,38 @@ impl App {
         cookie: Option<&str>,
     ) -> Result<(String, String), String> {
         let finished = auth.finish(here, code, state, cookie, now())?;
-        let Some(s) = self.sign_in.get() else {
+        let Some(opener) = self.credential.get().cloned() else {
             return Err(SIGN_IN_REFUSED.to_owned());
         };
         let back = https_back(&auth::callback(here));
-        let (token, ends, account, login) = exchange(&s.gateway, &finished.code, &back).await?;
+        // One connection, one instance of the port, the vendored caller's
+        // own deadline on the call: the trade waits on the row's host, not
+        // on this handler's task.
+        let traded = tokio::task::spawn_blocking(move || {
+            let mut port = opener.open().map_err(|why| {
+                eprintln!("industry-workshop: the sign-in's row: {why}");
+                SIGN_IN_REFUSED.to_owned()
+            })?;
+            let link = tehas_ports::WebLink::new(back).map_err(|_| SIGN_IN_REFUSED.to_owned())?;
+            port.signed_in(&tehas_ports::SignInCode::new(finished.code), &link)
+                .map_err(|_| SIGN_IN_REFUSED.to_owned())
+        })
+        .await
+        .map_err(|_| SIGN_IN_REFUSED.to_owned())??;
+        let login = traded.account.login.as_str().to_owned();
         if !queue::login::is_login(&login) {
             return Err("the sign-in's answer of who signed in has no login".to_owned());
         }
+        // The account the person carries, as the lender lends it, and the
+        // token with its true end: nothing of them is kept or said beyond
+        // the ride into the session.
+        let account = traded
+            .account
+            .id
+            .map(|id| id.as_str().to_owned())
+            .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
+        let token = traded.token.secret.expose().to_owned();
+        let ends = traded.token.until.secs();
         let person = auth::Person::signed_in(login, account, token, ends);
         let id = auth.open_session(person, now())?;
         Ok((id, finished.path))

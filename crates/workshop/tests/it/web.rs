@@ -2196,42 +2196,93 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
 
 // --- The sign-in itself (I-P15b) ----------------------------------------------
 
-/// The person's session token the gateway stub answers for the good code.
+/// The person's session token the credential port answers for the good
+/// code.
 const SIGNIN_TOKEN: &str = "gho_jules_signin_session";
 
-/// The gateway stub for the sign-in: it takes the code once, with an
-/// https `back`, and answers the person's token, its true end, and the
-/// account.
-fn gateway_stub() -> testing::fake_http::Fake {
-    testing::fake_http::start_with(|seen| {
-        if seen.method != "POST" || seen.path != "/v2/signin/exchange" {
-            return testing::fake_http::Answer::new(404, "{}");
-        }
-        let good = serde_json::from_str::<Value>(&seen.body).is_ok_and(|b| {
-            b["code"] == "good"
-                && b["back"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("https://"))
-        });
-        if !good {
-            return testing::fake_http::Answer::new(502, "{\"error\":\"refused\"}");
-        }
-        testing::fake_http::Answer::new(
-            200,
-            json!({
-                "token": SIGNIN_TOKEN,
-                "expires_at": "2999-01-01T00:00:00+00:00",
-                "account": {"id": 7, "login": "jules"},
-            })
-            .to_string(),
-        )
-        .with_header("content-type", "application/json")
-    })
+/// The fake of the credential port for the sign-in's tests: it takes a
+/// finished sign-in's code once, under the https back the port is given,
+/// and answers the person's account, its id, and their token with its
+/// true end. Never a web stub: nothing listens, no request rides, and a
+/// code it was not given is refused before anything is answered.
+#[derive(Clone, Default)]
+struct CredPort {
+    /// Each call the port took: the code, and the back it was traded
+    /// under.
+    asked: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
-/// `server` that signs in: the gateway stub stands at its root, and the
-/// sign-in names it and the client id.
-async fn signin_server() -> (Server, Arc<Auth>, testing::fake_http::Fake) {
+impl CredPort {
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl tehas_ports::Reports for CredPort {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        Vec::new()
+    }
+}
+
+impl tehas_ports::Credentials for CredPort {
+    fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn is_group(&mut self, _name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn mint(&mut self, _scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+        back: &tehas_ports::WebLink,
+    ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((code.as_str().to_owned(), back.as_str().to_owned()));
+        if code.as_str() != "good" {
+            // A code the port was never given: refused, as the host's
+            // `signin/exchange` refuses it.
+            return Err(tehas_ports::Outcome::Forbidden);
+        }
+        let mut account = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new("jules"),
+            tehas_ports::AccountKind::Person,
+        );
+        account.id = Some(tehas_ports::AccountId::new("7"));
+        Ok(tehas_ports::SignedIn::new(
+            account,
+            tehas_ports::Token::new(
+                tehas_ports::Secret::new(SIGNIN_TOKEN),
+                tehas_ports::At::new(4_000_000_000),
+            ),
+        ))
+    }
+    fn app_made(
+        &mut self,
+        _code: &tehas_ports::SetupCode,
+    ) -> tehas_ports::Got<tehas_ports::AppMade> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+}
+
+/// Opens that port again for each trade: one instance per call, as the
+/// row's console socket is one connection per call.
+struct CredOpener(CredPort);
+
+impl workshop::web::CredentialOpener for CredOpener {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// `server` that signs in: the credential port answers the codes, and the
+/// sign-in names the client id and that port.
+async fn signin_server() -> (Server, Arc<Auth>, CredPort) {
     let s = server().await;
     let auth = Arc::new(
         Auth::new(Sites {
@@ -2240,16 +2291,17 @@ async fn signin_server() -> (Server, Arc<Auth>, testing::fake_http::Fake) {
         .with_factories([FACTORY.to_owned()]),
     );
     s.app.sign_in_with(Arc::clone(&auth));
-    let gw = gateway_stub();
-    s.app.sign_in_via(gw.url.clone(), "client-id".into());
-    (s, auth, gw)
+    s.app.sign_in_via("client-id".into());
+    let cred = CredPort::default();
+    s.app.credential_via(Arc::new(CredOpener(cred.clone())));
+    (s, auth, cred)
 }
 
-/// The button's link, the code traded once, and the session opened: the
-/// sign-in through the gateway's exchange (I-P15b).
+/// The button's link, the code traded once on the row's credential port,
+/// and the session opened (I-P15b).
 #[tokio::test]
-async fn a_sign_in_trades_the_code_at_the_gateway_and_opens_the_session() {
-    let (s, auth, gw) = signin_server().await;
+async fn a_sign_in_trades_the_code_on_the_rows_credential_port_and_opens_the_session() {
+    let (s, auth, cred) = signin_server().await;
     // The button: the vetted entry's link, the client id named, the
     // callback an https link, and a nonce cookie for this browser alone.
     let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
@@ -2297,18 +2349,17 @@ async fn a_sign_in_trades_the_code_at_the_gateway_and_opens_the_session() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(set.contains("industry_session="), "{set}");
-    // The gateway saw one ask: the code, and an https back. It is the one
-    // place the code rides, and the token is its answer, never a question.
-    let asks = gw.seen();
-    assert_eq!(asks.len(), 1, "{asks:?}");
-    let body: Value = serde_json::from_str(&asks[0].body).unwrap();
-    assert_eq!(body["code"], "good");
+    // The port took one trade: the code, under the https spelling of the
+    // callback the port is given. The token is its answer, never a
+    // question: it appears in nothing handed to the port.
     assert_eq!(
-        body["back"],
-        format!("https://{LANDING}/auth/callback").as_str()
+        cred.asked(),
+        vec![(
+            "good".to_owned(),
+            format!("https://{LANDING}/auth/callback")
+        )]
     );
-    assert!(!asks[0].body.contains(SIGNIN_TOKEN));
-    // The session holds the person the gateway named, and their token.
+    // The session holds the person the port named, and their token.
     let id = set
         .split("industry_session=")
         .nth(1)
@@ -2327,14 +2378,17 @@ async fn a_sign_in_trades_the_code_at_the_gateway_and_opens_the_session() {
     assert_eq!(person.login, "jules");
     assert_eq!(person.account(), "7");
     assert_eq!(person.token(), SIGNIN_TOKEN);
-    assert!(!person.ended(seconds_now()), "the end is the gateway's");
+    assert!(
+        !person.ended(seconds_now()),
+        "the end is the port's: the token's true end, not the workshop's guess"
+    );
 }
 
-/// A refused exchange answers the plain sentence, in our words, and opens
-/// no session.
+/// A code the port refuses answers the plain sentence, in our words, and
+/// opens no session.
 #[tokio::test]
 async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
-    let (s, _auth, gw) = signin_server().await;
+    let (s, _auth, cred) = signin_server().await;
     let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
     assert_eq!(status, 303);
     let to = headers["location"].to_str().unwrap().to_owned();
@@ -2364,7 +2418,12 @@ async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
     assert_eq!(status, 400, "{body}");
     assert!(body.contains("The sign-in did not finish"), "{body}");
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
-    assert_eq!(gw.asked("/v2/signin/exchange"), 1);
+    // The port took the trade and refused it: one call, the code it was
+    // given, and no session opened of it.
+    assert_eq!(
+        cred.asked(),
+        vec![("bad".to_owned(), format!("https://{LANDING}/auth/callback"))]
+    );
 }
 
 // --- The shell's routes (#2098) ----------------------------------------------

@@ -456,9 +456,6 @@ struct Ready {
     archive: bool,
     scrub: redact::Known,
     sites: auth::Sites,
-    /// The gateway's root, `[gateway] url`: the sign-in's exchange goes
-    /// there, under the same root the relay takes (I-P15b).
-    gateway: String,
     /// The client id the sign-in's authorize link names. Not a secret;
     /// the secret of the pair is the gateway's to hold.
     client_id: String,
@@ -505,11 +502,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     }
     let Some(workshop) = settings.workshop.clone() else {
         return Err(vec!["industry.toml: no [workshop]".to_owned()]);
-    };
-    let Some(gateway) = settings.gateway.as_ref().map(|g| g.url.clone()) else {
-        return Err(vec![
-            "industry.toml: [workshop] needs a [gateway]".to_owned(),
-        ]);
     };
     let mut problems = Vec::new();
     // The App's reads are cut, so nothing mints with the ID; the setting
@@ -725,7 +717,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         sites,
-        gateway,
         client_id: client_id.unwrap_or_default(),
         obeya,
         annex_keys,
@@ -890,6 +881,9 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
     let kept_env = workshop_sessions::KeptEnv::read(|k| std::env::var(k).ok());
+    // The row the sign-in's code is traded on: the first factory's
+    // repository, the same row the App's bot id was read from.
+    let home = r.factories.first().map(|f| f.c.repo.clone());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -974,9 +968,10 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
-    // A person signs in through the gateway, which trades the code (I-P15b):
-    // the workshop asks no secret of the sign-in and holds none, and the
-    // token of a signed-in person lives in this process's memory alone.
+    // A person signs in, and the code the sign-in carries is traded on the
+    // credential host of the home row (I-P15b): the workshop asks no secret
+    // of the sign-in and holds none, and the token of a signed-in person
+    // lives in this process's memory alone.
     // The seam's sites lend persons from these sessions: a press asks its
     // host, the host asks the lender, and the lender answers with the
     // session's own token, for that pass alone.
@@ -987,7 +982,13 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     );
     sites.lend_people(web::people_lender(Arc::clone(&auth)));
     app.sign_in_with(auth);
-    app.sign_in_via(r.gateway, r.client_id);
+    app.sign_in_via(r.client_id);
+    // Where industry has no row yet, the opener's refusal answers the one
+    // plain sentence and nobody signs in (fail closed).
+    app.credential_via(Arc::new(HomeCredentials {
+        sites: sites.clone(),
+        repo: home,
+    }));
     app.senders_with(r.senders);
     // The annexes the list poll asks, and those whose view site is
     // served, for every annex of the registry, not only Obeya's (#2528):
@@ -1183,13 +1184,38 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
 }
 
 /// What the workshop reads from the sign-in folder: the App's key, and
-/// the client id the sign-in's link names. The client secret serves the
-/// gateway's exchange alone and is the gateway's to hold (I-P15b, #2926).
+/// the client id the sign-in's link names. The client secret served the
+/// gateway's exchange, a road that is gone; the sign-in's code is traded
+/// on a credential host and needs no secret here (I-P15b, #2926).
 /// `ready` takes this handed: read as root from the keys folder before
 /// the drop, or from the secrets folder as the user.
 struct SignIn {
     app_key: Result<String, String>,
     client_id: Result<String, String>,
+}
+
+/// Opens the credential port of the row industry calls home: the first
+/// factory's repository. Each open is one connection to that row's
+/// console socket, under the vetted entry; the workshop keeps nothing
+/// between two. A row that never stood is refused in plain words, and
+/// the sign-in answers its one plain sentence (fail closed).
+struct HomeCredentials {
+    sites: port_site::sites::Sites,
+    repo: Option<String>,
+}
+
+impl web::CredentialOpener for HomeCredentials {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let Some(repo) = &self.repo else {
+            return Err("no factory: the workshop has no home row to trade a code".to_owned());
+        };
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )?;
+        self.sites.credentials(repo, &adapter)
+    }
 }
 
 /// The reads, from `dir` as the settings' writes name them.

@@ -27,7 +27,6 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
-use testing::fake_http;
 use testing::fake_mcp;
 
 use crate::ports_fake;
@@ -46,9 +45,9 @@ const GITHUB_WEB: &str = "http://github.test";
 /// these laws is only that a name is said and scrubbed, never its shape.
 const TOKEN: &str = "ghs_faketoken";
 const LOGIN: &str = "signed-in-person";
-/// The session token the gateway stub answers for the good code. It rides
-/// once, on the press call to the adapter host, and is in no file, page,
-/// log, URL or error.
+/// The session token the row's credential host answers for the good
+/// code. It rides once, on the press call to the adapter host, and is in
+/// no file, page, log, URL or error.
 const PERSON_TOKEN: &str = "gho_signed_in_person_session";
 const USER_TOKEN: &str = ports_fake::USER_TOKEN;
 
@@ -101,40 +100,9 @@ struct Setup {
     /// which the boot opens on the hidden `--adapter-rows`. A law that
     /// must fail one read replaces the served site with `serve_site`.
     hosts: std::sync::Mutex<Option<Hosts>>,
-    /// The gateway the sign-in exchange goes to: `[gateway] url` in the
-    /// copied settings names it. It takes the code once and answers the
-    /// person's token, its true end, and their account.
-    gw: fake_http::Fake,
-}
-
-/// The gateway stub: `POST /v2/signin/exchange` with the good code and an
-/// https `back` answers the person's token with the true end and the
-/// account; anything else it refuses, as the gateway does.
-fn gateway_stub() -> fake_http::Fake {
-    fake_http::start_with(|seen| {
-        if seen.method != "POST" || seen.path != "/v2/signin/exchange" {
-            return fake_http::Answer::new(404, "{}");
-        }
-        let good = serde_json::from_str::<Value>(&seen.body).is_ok_and(|b| {
-            b["code"] == "good"
-                && b["back"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("https://"))
-        });
-        if !good {
-            return fake_http::Answer::new(502, "{\"error\":\"refused\"}");
-        }
-        fake_http::Answer::new(
-            200,
-            json!({
-                "token": PERSON_TOKEN,
-                "expires_at": "2999-01-01T00:00:00+00:00",
-                "account": {"id": 7, "login": LOGIN},
-            })
-            .to_string(),
-        )
-        .with_header("content-type", "application/json")
-    })
+    /// The row's adapter host answering the credential port: it records
+    /// the sign-in trades and answers the person these laws sign in as.
+    cred: Arc<CredHost>,
 }
 
 /// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
@@ -158,16 +126,6 @@ fn setup(mcp_url: &str) -> Setup {
     // no test host has: the copy carries one that reads beside it.
     testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     with_a_server(&repo.join("industry.toml"));
-    // The gateway the sign-in exchange goes to: the copy names the stub,
-    // so a law can watch what the workshop asked it and what it answered.
-    let gw = gateway_stub();
-    let toml = repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let text = text.replace(
-        "url = \"http://192.0.2.1:8480\"\n",
-        &format!("url = \"{}\"\n", gw.url),
-    );
-    std::fs::write(&toml, text).unwrap();
     let port = free_port();
     append(
         &repo.join("industry.toml"),
@@ -203,19 +161,24 @@ fn setup(mcp_url: &str) -> Setup {
     // The code host of the boot: one World for the factory's repository,
     // served on the test host's sockets, and an empty one for the Obeya
     // repository the debug report is filed in. The boot asks for both
-    // rows, fail closed.
+    // rows, fail closed. Each row's sockets answer the credential port
+    // too, so a finished sign-in's code can be traded there.
     let world = World::new().named(REPO);
     let report = World::new().named(workshop::report::REPO);
-    let hosts = Hosts::of(&[
-        (
-            REPO,
-            ports_fake::person_keep(&world, LOGIN, Arc::new(FakeSite::new(&world))),
-        ),
-        (
-            workshop::report::REPO,
-            ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
-        ),
-    ]);
+    let cred = Arc::new(CredHost::default());
+    let hosts = Hosts::with_credential(
+        &[
+            (
+                REPO,
+                ports_fake::person_keep(&world, LOGIN, Arc::new(FakeSite::new(&world))),
+            ),
+            (
+                workshop::report::REPO,
+                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+            ),
+        ],
+        cred.clone(),
+    );
     Setup {
         d,
         repo,
@@ -223,7 +186,7 @@ fn setup(mcp_url: &str) -> Setup {
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
-        gw,
+        cred,
     }
 }
 
@@ -307,13 +270,16 @@ impl Setup {
     /// read of the boot.
     fn serve_site(&self, site: Arc<dyn Site>) {
         let report = World::new().named(workshop::report::REPO);
-        *self.hosts.lock().unwrap() = Some(Hosts::of(&[
-            (REPO, site),
-            (
-                workshop::report::REPO,
-                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
-            ),
-        ]));
+        *self.hosts.lock().unwrap() = Some(Hosts::with_credential(
+            &[
+                (REPO, site),
+                (
+                    workshop::report::REPO,
+                    ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+                ),
+            ],
+            self.cred.clone(),
+        ));
     }
 
     fn command(&self, secrets: &Path) -> tokio::process::Command {
@@ -1142,16 +1108,19 @@ async fn a_token_is_never_in_the_state_or_the_output() {
         assert!(!text.contains(PERSON_TOKEN), "{}", f.display());
         assert!(!text.contains("client-secret"), "{}", f.display());
     }
-    // The gateway saw the code and the https back, and nothing else that
-    // could name the person's credential: the token is its answer, never
-    // a question.
-    let asked =
-        s.gw.seen()
-            .iter()
-            .filter(|seen| seen.path == "/v2/signin/exchange")
-            .map(|seen| seen.body.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+    // The row's credential host took the code and the https back, and
+    // nothing else that could name the person's credential: the token is
+    // its answer, never a question.
+    let asked = s
+        .cred
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(code, back)| format!("{code} {back}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(asked.contains("good"), "the trade: {asked}");
     assert!(!asked.contains(PERSON_TOKEN), "{asked}");
 }
 
@@ -1200,8 +1169,8 @@ async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
         "the person's token reached pi's environment"
     );
     // The sockets open in pi are none of the workshop's: the pass's
-    // adapter socket, the workshop's listener, and the gateway stub's
-    // answers all belong to the workshop's own file table.
+    // adapter socket, the workshop's listener, and the test host's
+    // sockets all belong to the workshop's own file table.
     fn sockets(pid: &str) -> std::collections::HashSet<String> {
         std::fs::read_dir(format!("/proc/{pid}/fd"))
             .unwrap()
@@ -1243,31 +1212,6 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-#[tokio::test]
-async fn without_the_gateway_is_78_before_pi_starts() {
-    // The sign-in's exchange goes to the gateway: a start that cannot name
-    // it sends no one anywhere, and stops (I-P15b).
-    let s = setup("http://127.0.0.1:9/mcp");
-    s.fakes();
-    let secrets = s.secrets();
-    let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
-    let at = toml.find("[gateway]").unwrap();
-    let end = toml[at..]
-        .find("\n\n")
-        .map(|n| at + n)
-        .unwrap_or(toml.len());
-    std::fs::write(
-        s.repo.join("industry.toml"),
-        format!("{}{}", &toml[..at], &toml[end..]),
-    )
-    .unwrap();
-    let out = s.command(&secrets).output().await.unwrap();
-    assert_eq!(out.status.code(), Some(78));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("[workshop] needs a [gateway]"), "{err}");
-    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
-}
-
 /// The location the sign-in button sends a person to, on a workshop with
 /// the sign-in's client secret files gone.
 async fn signin_location() -> (String, String) {
@@ -1292,19 +1236,21 @@ async fn signin_location() -> (String, String) {
 
 #[tokio::test]
 async fn sign_in_needs_the_client_id_and_no_secret() {
-    // The workshop trades its code at the gateway's exchange alone: it
-    // needs the client id for the link, and holds no secret of its own
-    // for the sign-in (I-P15b, #2926). The client secret files are gone,
-    // and the sign-in still goes through.
+    // The workshop needs the client id for the link, and holds no secret
+    // of its own for the sign-in: the code is traded on the row's
+    // credential host, which asks none of the workshop (I-P15b, #2926).
+    // The client secret files are gone, and the sign-in still goes
+    // through.
     let (to, err) = signin_location().await;
     assert!(to.contains("client_id=client-id"), "{to}");
     assert!(!err.contains("CLIENT_SECRET"), "{err}");
 }
 
 /// The row's adapter host answering the credential port: it records the
-/// code and the back it was asked with, and answers the person these laws
-/// sign in as, with their token and its end. No web exchange stands
-/// anywhere on this road (I-P15b).
+/// code and the back it was asked with, answers the good code with the
+/// person these laws sign in as and their token with its end, and refuses
+/// any other code, as the host refuses one it never took. No web exchange
+/// stands anywhere on this road (I-P15b).
 #[derive(Default)]
 struct CredHost {
     /// Each `signed_in` ask: the code and the back, in the clear words of
@@ -1325,10 +1271,16 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
         use tehas_adapter_api::credential::{Method, end_signed_in};
         match method {
             Method::SignedIn => {
-                self.asked.lock().unwrap().push((
-                    args.code.as_ref().map_or("", |c| c.expose()).to_owned(),
-                    args.back.clone().unwrap_or_default(),
-                ));
+                let code = args.code.as_ref().map_or("", |c| c.expose()).to_owned();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((code.clone(), args.back.clone().unwrap_or_default()));
+                if code != "good" {
+                    // A code this host never took: refused, as the real
+                    // host refuses it before anything is answered.
+                    return Err(tehas_ports::Outcome::Forbidden);
+                }
                 let mut account = tehas_ports::Account::new(
                     tehas_ports::Realm::CodeHost,
                     tehas_ports::Login::new(LOGIN),
@@ -1350,50 +1302,23 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
     }
 }
 
-/// The boot whose home row answers the credential port, and whose
-/// `[gateway]` root names no web exchange at all: a closed port. The
-/// sign-in can only go through the row's host (I-P15b).
-fn setup_cred(mcp_url: &str) -> (Setup, Arc<CredHost>) {
-    let cred = Arc::new(CredHost::default());
-    let s = setup(mcp_url);
-    s.world.clone().ticket(9, |t| t.title("nine").author(LOGIN));
-    let report = World::new().named(workshop::report::REPO);
-    *s.hosts.lock().unwrap() = Some(Hosts::with_credential(
-        &[
-            (
-                REPO,
-                ports_fake::person_keep(&s.world, LOGIN, Arc::new(FakeSite::new(&s.world))),
-            ),
-            (
-                workshop::report::REPO,
-                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
-            ),
-        ],
-        cred.clone(),
-    ));
-    // The `[gateway]` root names a port nobody listens on: the sign-in's
-    // code must not be asked of any web exchange.
-    let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
-    let text = toml.replace(
-        &format!("url = \"{}\"\n", s.gw.url),
-        &format!("url = \"http://127.0.0.1:{}\"\n", free_port()),
-    );
-    std::fs::write(s.repo.join("industry.toml"), text).unwrap();
-    (s, cred)
-}
-
 #[tokio::test]
 async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
     // `signin/exchange` stands on the adapter listener alone: the workshop
     // opens the credential port of the home's row and trades the code
     // there, once, with the https back; the session opens with the
-    // account and the token the row's host answered (I-P15b, #2926).
+    // account and the token the row's host answered (I-P15b, #2926). No
+    // web exchange stands anywhere on this road.
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let (s, cred) = setup_cred(&mcp.url);
+    let s = setup(&mcp.url);
+    s.world.clone().ticket(9, |t| t.title("nine").author(LOGIN));
     s.fakes();
     let secrets = s.secrets();
     let served = s.serve(&secrets).await;
     s.up().await;
+    // `up` signed in once already; clear what the host saw, so what it
+    // sees now is this trade alone.
+    s.cred.asked.lock().unwrap().clear();
     let (status, cookie) = s.sign_in("good").await;
     assert_eq!(
         status, 303,
@@ -1402,7 +1327,7 @@ async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
     let cookie = cookie.expect("the session cookie");
     // The row's host saw the trade, once: the code and the https back.
     // Nothing of the answer rode the question.
-    let asked = cred.asked.lock().unwrap().clone();
+    let asked = s.cred.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(asked[0].0, "good", "the code, once, in the clear");
     assert_eq!(asked[0].1, "https://chat.tehas/auth/callback", "the back");
