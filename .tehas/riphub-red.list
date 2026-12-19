@@ -80,10 +80,14 @@ crates/workshop ticket_page::without_standing_the_shell_refuses_as_the_chat_site
 # The same cut: xtask, 1 red, held open by tehas-app/tehas-industry#2926.
 crates/xtask openapi::the_documented_faults_answer_in_the_code
 
-# The mint cut, tehas-app/tehas-industry#2896: serve, 1 red.
+# The mint cut, tehas-app/tehas-industry#2896: serve, 1 red. It falls now
+# on the sign-in, cured by tehas-app/tehas-industry#2926, and waits beyond
+# it on the mint, tehas-app/tehas-industry#2904.
 crates/workshop serve::serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes
 
-# Carried with the person's credential cut, tehas-app/tehas-industry#2890: serve, 1 red.
+# Carried with the person's credential cut, tehas-app/tehas-industry#2890:
+# serve, 1 red. It falls now on the sign-in and the credential behind it,
+# both cured by tehas-app/tehas-industry#2926.
 crates/workshop serve::serves_a_factory_end_to_end
 
 # The release reads cut, tehas-app/tehas-industry#2888. The release reads,
@@ -115,8 +119,11 @@ crates/millwright file_issue::a_gh_that_is_logged_out_or_a_github_that_fails_exi
 # serve boots got their rows file from the test host with the hidden
 # `--adapter-rows` (I-P16, tehas-app/tehas-industry#2921), and the
 # achievements pair stands again; these stand red until the sign-in comes
-# back with unit I-P15b, the boot refusing every person whose sign-in no
-# host can trade.
+# back with unit I-P15b (tehas-app/tehas-industry#2926), the boot refusing
+# every person whose sign-in no host can trade. The boot of the last row
+# also misses its sign-in secret's name there, the reading of a setting
+# the cut took out, so that row answers when the boot asks for its secrets
+# again with the same unit.
 crates/workshop serve::a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states
 crates/workshop serve::a_sign_in_with_a_bad_state_or_code_opens_no_session
 crates/workshop serve::a_state_is_used_once_and_only_by_the_browser_that_started_it
