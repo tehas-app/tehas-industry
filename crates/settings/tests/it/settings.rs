@@ -7634,6 +7634,59 @@ fn the_five_secret_pairs_stand_in_one_place() {
     }
 }
 
+/// The contract's block of the names that leave in 2.3 and the tables of
+/// the code cannot part: every old name the carry and the secret pairs hold
+/// stands in the block with its backticks, and every backticked name of the
+/// block is an old name of the tables, a new name they give, or the ending
+/// the secrets' new names share. The block also says the rule that holds for
+/// every other name.
+#[test]
+fn the_contract_and_the_carry_tables_cannot_part() {
+    let page = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/contract.md"
+    ))
+    .expect("the contract stands in the repository");
+    let block = page
+        .split_once("**What 2.2 renames.**")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
+        .expect("the contract holds the block of the names that leave in 2.3");
+    let olds: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, old, _)| *old)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+        .chain(settings::GONE.iter().map(|(_, old)| *old))
+        .collect();
+    for old in &olds {
+        assert!(
+            block.contains(&format!("`{old}`")),
+            "the block does not name `{old}`"
+        );
+    }
+    let news: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, _, new)| *new)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
+        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
+        .collect();
+    let mut rest = block;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find('`') else { break };
+        let name = &after[..b];
+        assert!(
+            olds.contains(&name) || news.contains(&name),
+            "the block names `{name}`, which no table of the code holds"
+        );
+        rest = &after[b + 1..];
+    }
+    assert!(
+        block.contains("within 2.x a name is only added"),
+        "the block keeps the rule for every other name"
+    );
+}
+
 /// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
 /// both spellings, the new name winning when both are set. A value of spaces
 /// only is unset, as the load has always read it.

@@ -180,6 +180,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     "--relay {relay:?} is not an http URL of a loopback address and port"
                 ));
             }
+            for line in gone_flag_notices(&flags) {
+                eprintln!("industry-workshop: {line}");
+            }
             Ok(Command::Serve(Serve {
                 repo: need("--repo")?,
                 state: need("--state")?,
@@ -1259,6 +1262,17 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
 /// that, and a sign-in file still lying in `--secrets` means the move is
 /// half-done.
 /// Pure: the uid it is handed stands for the process's own.
+/// The notices a start says for the flags that go without a new name: one
+/// line per flag the start named, the carry table's own words. The flags
+/// still act this release; the line says which release stops reading them.
+fn gone_flag_notices(flags: &BTreeMap<&str, &str>) -> Vec<String> {
+    settings::GONE
+        .iter()
+        .filter(|(kind, name)| *kind == "flag" && flags.contains_key(*name))
+        .filter_map(|(kind, name)| settings::gone_notice(kind, name))
+        .collect()
+}
+
 fn serve_refusal(uid: u32, still_in_secrets: &[&'static str]) -> Vec<String> {
     let mut problems = Vec::new();
     if uid != 0 {
@@ -1298,7 +1312,31 @@ async fn stop_signal() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::serve_refusal;
+    use super::{gone_flag_notices, serve_refusal};
+    use std::collections::BTreeMap;
+
+    /// A start that names a flag that goes says that flag with the carry
+    /// table's line: the flag, the release that reads it, the one that
+    /// stops, and that it goes without a new name. A start that names
+    /// neither says nothing, and a start that names both says two lines.
+    #[test]
+    fn a_start_that_names_the_gone_flags_says_each_once() {
+        let mut flags = BTreeMap::new();
+        assert!(gone_flag_notices(&flags).is_empty(), "no flag, no line");
+        flags.insert("--github-api", "https://api.github.com");
+        let lines = gone_flag_notices(&flags);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line.contains("--github-api"), "{line}");
+        assert!(line.contains(settings::carry::DEPRECATED_IN), "{line}");
+        assert!(line.contains(settings::carry::REMOVED_IN), "{line}");
+        assert!(
+            line.contains("without a new one"),
+            "{line}: the flag goes, it is not renamed"
+        );
+        flags.insert("--github-web", "https://github.com");
+        assert_eq!(gone_flag_notices(&flags).len(), 2, "one line per flag");
+    }
 
     const THREE: [&str; 3] = [
         "INDUSTRY_GITHUB_APP_KEY",

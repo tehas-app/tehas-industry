@@ -90,12 +90,19 @@ for them.
   host but the owner's runs: tehas-obeya is a private repository). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
-- The settings file's table `[github]`, industry's own and a factory's, and
-  the settings pull's state word `pull-gh` are read in 2.2 with the notice
-  that names the new one each became, and are not read from 2.3: the carry
-  table of the settings holds the two pairs, and each notice's words are
-  the table's own. For every other public name the rule above holds: within
-  2.x a name is only added.
+- **What 2.2 renames.** The rule above is lifted once, for the names that
+  spoke of GitHub and now speak of the adapter. 2.2 reads each old name, with
+  a notice that names the new one, and 2.3 reads it no more:
+  - the table `[github]` in the settings of industry and of a factory, now `[adapter]`
+  - the secrets `INDUSTRY_GITHUB_APP_ID`, `INDUSTRY_GITHUB_APP_KEY`,
+    `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_GITHUB_CLIENT_ID` and
+    `INDUSTRY_GITHUB_CLIENT_SECRET`, now `INDUSTRY_ADAPTER_` with the same ending
+  - the state word `pull-gh` of the settings pull, the folder of the pull's
+    gh that its unit names, now `pull-adapter`
+  - the flags `--github-api` and `--github-web` of the workshop, which go
+    without a new name
+
+  For every other public name the rule holds: within 2.x a name is only added.
 
 ## Amendment of 2026-12-07: the upgrade path to the rc set (the owner, 2026-12-07)
 
