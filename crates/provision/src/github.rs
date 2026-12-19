@@ -209,6 +209,11 @@ const PROGRAM: &str = "tehas-adapter";
 /// stand the industry account: the child only needs to not be root.
 const NOBODY: &str = "nobody";
 
+/// The host's own account file: where both accounts the child may be
+/// handed are read from, and the file the refusal names when neither
+/// gives an answer.
+const ACCOUNT_FILE: &str = "/etc/passwd";
+
 /// The most bytes a release file or a tarball may be. It is held in
 /// memory whole before it is written, so this is also what it may cost.
 const DOWNLOAD_MAX: u64 = 1 << 30;
@@ -348,7 +353,7 @@ pub(crate) fn child_account_from(
         return Ok(Some(who));
     }
     Err(format!(
-        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account to start the adapter child as: provision the `{}` account, or run the command as it",
+        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account in `{ACCOUNT_FILE}` to start the adapter child as: provision the `{}` account, or run the command as it",
         crate::layout::USER,
         crate::layout::USER
     ))
@@ -462,7 +467,7 @@ fn child_site(
     // a root caller with no account to hand ends here, by one clear
     // line, with nothing made. The account file is read at this one
     // caller, and only where the answer can change the choice.
-    let passwd = || std::fs::read_to_string("/etc/passwd").ok();
+    let passwd = || std::fs::read_to_string(ACCOUNT_FILE).ok();
     let as_user = child_account_from(
         std::fs::read_to_string("/proc/self/status")
             .ok()
@@ -1153,7 +1158,8 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        Lent, account_from, child_account_from, files_actor, files_site_with, shown_to_stranger,
+        ACCOUNT_FILE, Lent, NOBODY, account_from, child_account_from, files_actor, files_site_with,
+        shown_to_stranger,
     };
     use std::sync::Arc;
     use tehas_adapter_api::site::Lender;
@@ -1282,6 +1288,29 @@ mod tests {
                 "groupless",
             ),
             None
+        );
+    }
+
+    /// A line whose account stands with the group of root is no account
+    /// to hand out either: a root caller whose host plants both accounts
+    /// in root's group is left with neither, and the one clear line that
+    /// answers it names the account file the two are read from, so the
+    /// person mends the file the refusal points at. The refusal must
+    /// come from both halves holding: were the group of root let
+    /// through, the caller would hand the child an account instead.
+    #[test]
+    fn the_refusal_of_root_group_accounts_names_the_account_file() {
+        let passwd = "industry:x:998:0:the industry account in root's group:/srv/industry:/usr/sbin/nologin\n\
+                      nobody:x:65534:0:nobody in root's group:/nonexistent:/usr/sbin/nologin\n";
+        let e = child_account_from(
+            Some(0),
+            || account_from(passwd, crate::layout::USER),
+            || account_from(passwd, NOBODY),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains(crate::layout::USER) && e.contains(NOBODY) && e.contains(ACCOUNT_FILE),
+            "{e}"
         );
     }
 
