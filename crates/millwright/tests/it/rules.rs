@@ -184,7 +184,7 @@ fn a_millwright_marker_of_another_issue_and_the_older_change_word() {
     assert_eq!(item::decision_of(&ask, 8), None);
     let start = "older\n<!-- tehas:millwright issue=7 action=change -->";
     item::marked(start, &[millwright_mark(MillwrightAction::Change)]);
-    assert_eq!(item::decision_of(&start, 7), Some(Action::Retry));
+    assert_eq!(item::decision_of(start, 7), Some(Action::Retry));
 }
 
 #[test]
