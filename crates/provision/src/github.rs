@@ -393,7 +393,7 @@ fn files_site_with(
     let what = format!("the files of {repo}");
     let site = stranger().map_err(|e| format!("{what}: {e}"))?;
     match shown(&site) {
-        Ok(true) => Ok(site),
+        Ok(true) => return Ok(site),
         Ok(false) => {}
         Err(e) => return Err(format!("{what}: {e}")),
     }
@@ -1022,7 +1022,11 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{account_from, child_account_from};
+    use super::{Lent, account_from, child_account_from, files_site_with};
+    use std::sync::Arc;
+    use tehas_adapter_api::site::Lender;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{At, Scope, Secret, Site, Token};
 
     /// The line of the name is the one whose first field is the whole
     /// name: its third and fourth fields give the uid and the gid.
@@ -1133,6 +1137,231 @@ mod tests {
             asked.get(),
             0,
             "a non-root caller asks nothing of the accounts"
+        );
+    }
+
+    /// The gid 0 of root's group is no account to hand out either: the
+    /// child must not stand as root's group, not only as root.
+    #[test]
+    fn an_account_at_gid_zero_is_no_account_either() {
+        assert_eq!(
+            account_from(
+                "groupless:x:100:0:an account with root as its group:/srv:/usr/sbin/nologin\n",
+                "groupless",
+            ),
+            None
+        );
+    }
+
+    /// The one App token of the lent read, as the laws mint it: a
+    /// credential of its own shape, ending at a time of the law.
+    fn a_lent_token() -> Token {
+        Token::new(Secret::new("ghu_lent_for_files_only"), At::new(9_000))
+    }
+
+    /// The lender of the lent read lends its one token, under the
+    /// `files` scope alone, and the token never prints itself: the
+    /// answer of a call says the shape, never the credential.
+    #[test]
+    fn the_lent_read_lends_one_token_under_the_files_scope_alone() {
+        let l = Lent {
+            token: a_lent_token(),
+        };
+        let gave = l.lend().expect("the lent read lends its token");
+        assert_eq!(gave.until, At::new(9_000));
+        assert_eq!(l.scope(), Some(Scope::Files), "the files scope alone");
+        let said = format!("{gave:?}");
+        assert!(!said.contains("ghu_lent_for_files_only"), "{said}");
+        let again = l.lend().expect("the one token lends again as itself");
+        assert_eq!(again.secret.expose(), "ghu_lent_for_files_only");
+    }
+
+    /// The two sites the asking laws drive: a repository a stranger is
+    /// shown, and the same repository hidden from a stranger.
+    fn asked_sites() -> (Arc<dyn Site>, Arc<dyn Site>) {
+        (
+            Arc::new(FakeSite::new(&World::new().named("acme/w"))),
+            Arc::new(FakeSite::new(&World::new().named("acme/w").private())),
+        )
+    }
+
+    /// A repository shown to a stranger answers from the stranger's
+    /// child: the stranger opens, the asking is made once, and nothing
+    /// is minted and no second child stands.
+    #[test]
+    fn the_shown_repository_answers_from_the_stranger_and_mints_no_token() {
+        let (shown_site, _) = asked_sites();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let asked_in = asked.clone();
+        let got = files_site_with(
+            "acme/w",
+            || {
+                asked_in.borrow_mut().push("stranger");
+                Ok(shown_site.clone())
+            },
+            |_| {
+                asked_in.borrow_mut().push("shown");
+                Ok(true)
+            },
+            || {
+                asked_in.borrow_mut().push("mint");
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("a shown repository never asks for the lent child"),
+        )
+        .expect("the stranger's site answers");
+        assert!(
+            Arc::ptr_eq(&got, &shown_site),
+            "the stranger's child answers"
+        );
+        assert_eq!(
+            *asked.borrow(),
+            ["stranger", "shown"],
+            "the asking is first and the minting never comes"
+        );
+    }
+
+    /// A repository hidden from a stranger mints one token of the files
+    /// after the stranger's view, and only then stands the lent child,
+    /// with that very token in hand.
+    #[test]
+    fn the_hidden_repository_is_read_by_a_child_that_holds_the_minted_token() {
+        let (_, hidden_site) = asked_sites();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let asked_in = asked.clone();
+        let lent_saw = std::cell::RefCell::new(None);
+        let lent_saw_in = lent_saw.clone();
+        let lent_site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new().named("acme/w")));
+        let lent_site_in = lent_site.clone();
+        let got = files_site_with(
+            "acme/w",
+            || {
+                asked_in.borrow_mut().push("stranger");
+                Ok(hidden_site.clone())
+            },
+            |_| {
+                asked_in.borrow_mut().push("shown");
+                Ok(false)
+            },
+            || {
+                asked_in.borrow_mut().push("mint");
+                Ok(a_lent_token())
+            },
+            |token| {
+                asked_in.borrow_mut().push("lent");
+                *lent_saw_in.borrow_mut() = Some(token.secret.expose().to_owned());
+                Ok(lent_site_in.clone())
+            },
+        )
+        .expect("the lent child answers for a hidden repository");
+        assert!(Arc::ptr_eq(&got, &lent_site), "the lent child answers");
+        assert_eq!(
+            *asked.borrow(),
+            ["stranger", "shown", "mint", "lent"],
+            "stranger first, and the token stands in hand before the lent child"
+        );
+        assert_eq!(
+            lent_saw.borrow().as_deref(),
+            Some("ghu_lent_for_files_only"),
+            "the one minted token rides the lent open"
+        );
+    }
+
+    /// A refusal of the asking ends the open before any minting, under
+    /// the repository's name and with the stranger's own words.
+    #[test]
+    fn a_refusal_of_the_asking_ends_the_open_before_any_minting() {
+        let (shown_site, _) = asked_sites();
+        let minted = std::cell::Cell::new(false);
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Err("GitHub hides it".to_owned()),
+            || {
+                minted.set(true);
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("a refused asking stands no lent child"),
+        ) {
+            Ok(_) => panic!("a refusal of the asking is a refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("GitHub hides it"),
+            "{e}"
+        );
+        assert!(!minted.get(), "a refusal of the asking mints nothing");
+    }
+
+    /// A stranger's child that cannot be opened ends the asking before
+    /// it: the asking, the minting and the lending are never reached.
+    #[test]
+    fn a_stranger_that_cannot_be_opened_ends_the_asking_before_it() {
+        let reached = std::cell::Cell::new(0);
+        let reached_in = &reached;
+        let e = match files_site_with(
+            "acme/w",
+            || Err("the pinned folder does not stand".to_owned()),
+            |_| {
+                reached_in.set(reached_in.get() + 1);
+                Ok(true)
+            },
+            || {
+                reached_in.set(reached_in.get() + 1);
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("nothing lends when no stranger opened"),
+        ) {
+            Ok(_) => panic!("no stranger, no read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("pinned folder"),
+            "{e}"
+        );
+        assert_eq!(reached.get(), 0, "the asking is never reached");
+    }
+
+    /// A minting that is refused ends the open with its own reason:
+    /// no lent child stands without a token in hand.
+    #[test]
+    fn a_refused_mint_leaves_no_child_to_stand() {
+        let (shown_site, _) = asked_sites();
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Ok(false),
+            || Err("the gateway answers nothing".to_owned()),
+            |_| unreachable!("a refused mint lends nothing"),
+        ) {
+            Ok(_) => panic!("no token, no lent read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("gateway answers nothing"),
+            "{e}"
+        );
+    }
+
+    /// A lent open that is refused says its own reason under the
+    /// repository's name: the stranger's child already ended, and
+    /// nothing stands in its place.
+    #[test]
+    fn a_refused_lent_open_says_its_own_reason() {
+        let (shown_site, _) = asked_sites();
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Ok(false),
+            || Ok(a_lent_token()),
+            |_| Err("the child died at the start".to_owned()),
+        ) {
+            Ok(_) => panic!("a dead lent child is a refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("died at the start"),
+            "{e}"
         );
     }
 }
