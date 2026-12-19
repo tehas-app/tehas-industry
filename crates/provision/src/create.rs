@@ -392,6 +392,16 @@ pub trait Runner {
             "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
         ))
     }
+    /// The site tehas's release of `repo` is read through, as a stranger:
+    /// production starts the child host of the pinned adapter release for
+    /// that one repository and hands over its peer, with no key to lend
+    /// (AGENTS.md rule 5: no token, and the release repository is public).
+    /// A test gives tehas's fake site over a `World` in its place, so no
+    /// law starts a child. Err, fail-closed: no child stands without the
+    /// pinned program hashed where it will run.
+    fn release_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        crate::github::stranger_site(&crate::layout::Layout::system(), repo)
+    }
     /// The feature words the push is held to: the vendored kit's
     /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
     /// The install, the upgrade and their plugin and upstream lines read
@@ -1489,6 +1499,13 @@ pub fn release_files(tag: &str) -> [String; 3] {
         format!("{tarball}.minisig"),
     ]
 }
+
+/// The most bytes [`fetch_release`] takes for the installer member of a
+/// checked tarball. The installer is one shell script: tehas packs far
+/// under this. A release holding a bigger member is refused, so a packed
+/// bomb ends in a refusal at the member rather than in memory or on a
+/// machine.
+const INSTALLER_MAX: u64 = 1 << 20;
 
 mod release {
     use super::*;
@@ -5165,18 +5182,24 @@ pub fn install<R: Runner>(
             } else {
                 None
             };
-            // The create carried its own copy of the release; the reader
-            // that fetched it is cut, so a create refuses where it did.
-            // An upgrade carries the folder its own run made, if any.
+            // The create's own copy of the release, fetched and checked
+            // here over the bytes as they were downloaded: its sum, its
+            // signature and the installer taken out of it. The installer
+            // and the root step work from the same file; no second read
+            // of another one. The release is read as a stranger through
+            // the child host of the adapter release the pin names: the
+            // release repository is public, and no credential travels
+            // with the read. An upgrade carries the folder its own run
+            // made before the bump, and downloads nothing here
+            // (tehas-app/tehas-industry#2664).
             let work_dir = work.0.join(RELEASE_FOLDER);
             let dir: &Path = if upgrade {
                 checked.unwrap_or(&work_dir)
             } else {
-                return Err(format!(
-                    "the release {} of {release_repo} is not on this host, and the reader \
-                     that fetches a release is not served yet",
-                    f.tag
-                ));
+                std::fs::create_dir(&work_dir)
+                    .map_err(|e| format!("{}: {e}", work_dir.display()))?;
+                fetch_release(runner, release_repo, &f.tag, &work_dir, say)?;
+                &work_dir
             };
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -5475,7 +5498,6 @@ fn is_plain_path(v: &str) -> bool {
 /// The keys a shipped build trusts for a tehas release: the vendored key
 /// the binary carries, [`RELEASE_KEY`], and nothing else. A constant so
 /// the law under it holds at compile time, in every build that ships.
-#[cfg_attr(feature = "fakes", allow(dead_code))]
 const SHIPPED_TEHAS_KEYS: &[&str] = &[RELEASE_KEY];
 
 /// Whether two texts hold the same bytes, written for the law under it:
@@ -5513,6 +5535,165 @@ const _: () = {
         "the key a shipped build trusts is the vendored one"
     );
 };
+
+/// The keys [`fetch_release`] trusts for a tehas release, in the order it
+/// tries them. The compile time law above holds [`SHIPPED_TEHAS_KEYS`] to
+/// exactly [`RELEASE_KEY`], and this body returns that constant mapped
+/// and nothing else, one expression with no list to grow.
+#[cfg(not(feature = "fakes"))]
+fn trusted_tehas_keys() -> Vec<String> {
+    SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect()
+}
+
+/// The same constant under the `fakes` feature, with the seeded fixture
+/// key of the tests pushed after it, so a test can build a release
+/// without tehas's private key. This body exists only under the feature.
+#[cfg(feature = "fakes")]
+fn trusted_tehas_keys() -> Vec<String> {
+    let mut keys: Vec<String> = SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect();
+    keys.push(crate::layout::tehas_fixture_key());
+    keys
+}
+
+/// Download the release and check it in process, stopping when the release
+/// lacks one of the three tarball files, when its SHA-256 is not the one its
+/// `.sha256` names, when its signature does not hold against a key from
+/// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
+/// release of that shape cannot make a factory this way. It runs before
+/// any machine is touched: on a create, so nothing is pushed; on an
+/// upgrade, before the bump and the drain, so a refusal leaves
+/// `factory.toml` as it was and the factory undrained
+/// (tehas-app/tehas-industry#2664). No key file is read and none is written: the
+/// check is given the vendored text directly, and never a key from the
+/// download. Under the `fakes` feature the seeded fixture key of the tests
+/// holds beside the vendored one, so a test can build a release without
+/// tehas's private key; a shipped binary builds without the feature and only
+/// the vendored key holds. The create calls it before any machine is
+/// touched; the upgrade calls it before its bump and drain, and its
+/// install works from those bytes (tehas-app/tehas-industry#2664). The
+/// installer root later runs is the member
+/// `host/release/install` of the checked tarball, written beside the
+/// downloaded files: never a loose file from the download. The release is
+/// read as a stranger through the child host of the adapter release the pin
+/// names, on the one site the runner opens for the repository: no token
+/// travels, no row is opened, no gateway is asked and the App's key is
+/// never read. Where the stranger is refused because the repository is
+/// private, the run ends with the one line its kind names; and a fetch
+/// that does not finish leaves no staging folder where the next create
+/// will look.
+pub(crate) fn fetch_release<R: Runner>(
+    runner: &R,
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let what = format!("download tehas {tag} from {repo}");
+    say(&what);
+    // One child for the whole fetch: the runner opens the pinned adapter
+    // host for this repository and hands its peer over once. The laws
+    // stand in for the child at this same seam, handing a scripted site.
+    let site = runner.release_site(repo)?;
+    let read = read_release(&site, repo, tag, dir, say);
+    if read.is_err() {
+        // A fetch that did not finish leaves nothing half standing: the
+        // staging folder goes whole, so a second create beside a dead
+        // first one meets no half where it looks.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    read
+}
+
+/// The fetch and the checks, in this order, none weaker: the stranger's
+/// view of the repository, the three names of the release, the downloads
+/// with their byte bounds and staging, the checksum against the named
+/// sum, the signature with the compiled-in key, and the installer out of
+/// the checked tarball. [`fetch_release`] holds the site across the
+/// whole and removes the staging folder when this ends in Err.
+fn read_release(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let what = format!("download tehas {tag} from {repo}");
+    // The release repository is public: a stranger is shown what it
+    // carries. A repository a stranger is not shown is private, and the
+    // run ends here with the one line its kind names, nothing made.
+    if !crate::github::shown_to_stranger(site, repo)? {
+        return Err(format!(
+            "the release repository {repo} is private: private release repositories \
+             come back with the next head"
+        ));
+    }
+    let carried = crate::github::release_files(site, repo, tag)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let wanted = release_files(tag);
+    let missing: Vec<&str> = wanted
+        .iter()
+        .filter(|f| !carried.contains(f))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "the release {tag} of {repo} lacks {}; industry installs from a release tarball with its sum and signature",
+            missing.join(", ")
+        ));
+    }
+    crate::github::download_release(site, repo, tag, &wanted, dir)
+        .map_err(|e| format!("{what}: {e}"))?;
+    // The key is industry's own: the vendored text the binary carries,
+    // given to the check directly. It is never read back from a file and
+    // never a key from the download. Under `fakes` the seeded fixture key
+    // of the tests holds beside it, so a test can build a release without
+    // tehas's private key.
+    say(&format!("check the tarball of tehas {tag}"));
+    // The keys the fetch trusts, tried in turn: the vendored key the binary
+    // carries is first and alone in a shipped build; under `fakes` the
+    // seeded fixture key of the tests holds beside it, so a test can build
+    // a release without tehas's private key. It is never a key from the
+    // download, and none is read back from a file. When every key refuses,
+    // the last refusal is what a person sees, so a trusted-comment refusal
+    // of a fixture-signed tarball reads as the key that matches the bytes
+    // would.
+    let mut tarball = None;
+    let mut refusal = String::new();
+    for key in trusted_tehas_keys() {
+        match crate::layout::checked_tehas_tarball(dir, &key, tag) {
+            Ok(bytes) => {
+                tarball = Some(bytes);
+                break;
+            }
+            Err(e) => refusal = e,
+        }
+    }
+    let tarball = match tarball {
+        Some(tarball) => tarball,
+        None => return Err(format!("check tehas {tag} from {repo}: {refusal}")),
+    };
+    let installer = crate::layout::tehas_member(
+        &tarball[..],
+        tag,
+        crate::layout::TEHAS_INSTALLER,
+        INSTALLER_MAX,
+    )
+    .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    // 0644 is enough: root runs it as `sh install`, never through its own
+    // name, and the push keeps the file off every path the factory's user
+    // can write.
+    let install = dir.join("install");
+    std::fs::write(&install, &installer).map_err(|e| format!("{}: {e}", install.display()))?;
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("{}: {e}", install.display()))?;
+    Ok(())
+}
 
 /// A directory of this run's own, removed when dropped: the copy of
 /// `instance.env` an upgrade pushes before `tehas update` is written here.

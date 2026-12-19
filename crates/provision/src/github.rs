@@ -2,15 +2,33 @@
 //! the token `gh` is signed in with here, read by nothing else; and the
 //! two credential calls of the road, `app` and `mint`, on the vendored
 //! port whose answerer on a host is the adapter host of the release the
-//! pin names. The command site, the App and the reach of the direct
-//! reads are cut with the built-in client and return as a child host
-//! (I-P17b).
+//! pin names.
+//!
+//! A tehas release is read as a stranger through the child host
+//! (I-P17b): the pinned adapter program of the industry-host's own folder
+//! is started for the repository, and the release is read over its peer
+//! with no credential. No token travels, no row is opened, no gateway is
+//! asked and the App's key is never read: the child has no key to lend,
+//! so every answer it gives is a stranger's. The release repository is
+//! public; a repository a stranger is not shown is private, and the run
+//! that meets one ends with the line its kind names, with nothing made.
 
-use std::time::Duration;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tehas_ports::{AppFacts, Minted, Outcome, Scope};
+use tehas_adapter_api::child::Child;
+use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::sockets::Socket;
+use tehas_ports::{
+    Actor, AppFacts, At, Blueprints, BlueprintWrites, Board, Caller, CodeHost, CodeHostWrites,
+    Facts, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Release, RepoName, Realm,
+    Scope, Site, TagName, TicketWrites, Tickets, Unread,
+};
 
 use crate::create::Runner;
+use crate::layout::Layout;
 
 /// The user agent GitHub requires.
 pub const AGENT: &str = "industry";
@@ -89,7 +107,11 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
 
 /// A token of the App for `repo` alone, under `scope` alone. The answer
 /// carries the project's own id; provision records it nowhere.
-pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
+pub fn mint_of<R: Runner + ?Sized>(
+    r: &R,
+    repo: &str,
+    scope: Scope,
+) -> Result<Minted, String> {
     let mut port = r.credentials(repo)?;
     port.mint(scope)
         .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
@@ -112,8 +134,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     let need = ROAD_GRANTS
         .iter()
         .map(|(perm, level)| format!("{perm} ({level})"))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
     let lacked: Vec<String> = ROAD_GRANTS
         .iter()
         .filter(|(need, level)| {
@@ -135,4 +156,472 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     // answer: where it cannot be minted the App may not act here.
     mint_of(r, repo, ROAD_SCOPE)?;
     Ok(login.to_owned())
+}
+
+// --- The release reader: the stranger's pass over the child host -------------
+
+/// The program of the pinned adapter release, by its name in the pinned
+/// folder, where the release's other members stand beside it.
+const PROGRAM: &str = "tehas-adapter";
+
+/// The most bytes a release file or a tarball may be. It is held in
+/// memory whole before it is written, so this is also what it may cost.
+const DOWNLOAD_MAX: u64 = 1 << 30;
+
+/// The site the release of `repo` is read through, as production makes
+/// it: the child host of the adapter release the pin names, started for
+/// that one repository, its peer handed over once. Fail-closed (AGENTS.md
+/// rule 2): the program folder must hold exactly the pinned members,
+/// each hashed where it will run, before any child starts; a folder that
+/// does not is named and no child stands. The child is started with no
+/// key to lend, so every read it answers is a stranger's.
+pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
+    let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
+    let dir = l
+        .root
+        .join("usr/local/lib/industry/adapter")
+        .join(&pin.tag);
+    holds_pinned(&dir, &pin)?;
+    let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
+    let what = format!("the adapter child of {}", pin.tag);
+    let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, None)
+        .map_err(|d| format!("{what}: {}", d.why))?;
+    let site = child
+        .site(Ok(None), None, None)
+        .map_err(|d| format!("{what}: {}", d.why))?;
+    Ok(Arc::new(HeldChild {
+        keep: Arc::new(Mutex::new(child)),
+        site,
+    }))
+}
+
+/// The site of a started child with the child held beside it: the last
+/// holder of `keep` ends the child, and every view of this site holds a
+/// holder of its own, so a child answers for as long as any pass reads
+/// through it. A child hands its peer once; this is the one peer.
+struct HeldChild {
+    /// The child, parked behind a lock and never asked for again: its
+    /// drop ends the child, and the shared count keeps it alive for
+    /// every view of the site.
+    keep: Arc<Mutex<Child>>,
+    site: AdapterSite,
+}
+
+impl Site for HeldChild {
+    fn realms(&self) -> &[Realm] {
+        self.site.realms()
+    }
+
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.site.tickets(by, caller)
+    }
+
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.site.ticket_writes(by, caller)
+    }
+
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.site.blueprints(by, caller)
+    }
+
+    fn blueprint_writes(
+        &self,
+        by: &Actor,
+        caller: Caller,
+    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, caller)
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.site.code_host(by, caller)
+    }
+
+    fn code_host_writes(
+        &self,
+        by: &Actor,
+        caller: Caller,
+    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, caller)
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.site.identity(by, caller)
+    }
+
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.site.board(by, caller)
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        self.site.meter()
+    }
+
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.site.mark_name(mark)
+    }
+
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bounded {
+            keep: Arc::clone(&self.keep),
+            view: self.site.until(until),
+        })
+    }
+}
+
+/// A view of the child's site with a deadline, as [`Site::until`] makes
+/// it. It holds a holder of the child of its own, so the child answers
+/// every view of itself for as long as any is read.
+struct Bounded {
+    /// A holder of the child, parked and never asked for: its presence
+    /// alone keeps the child standing while this view reads through it.
+    keep: Arc<Mutex<Child>>,
+    view: Arc<dyn Site>,
+}
+
+impl Site for Bounded {
+    fn realms(&self) -> &[Realm] {
+        self.view.realms()
+    }
+
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.view.tickets(by, caller)
+    }
+
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.view.ticket_writes(by, caller)
+    }
+
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.view.blueprints(by, caller)
+    }
+
+    fn blueprint_writes(
+        &self,
+        by: &Actor,
+        caller: Caller,
+    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.view.blueprint_writes(by, caller)
+    }
+
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.view.code_host(by, caller)
+    }
+
+    fn code_host_writes(
+        &self,
+        by: &Actor,
+        caller: Caller,
+    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.view.code_host_writes(by, caller)
+    }
+
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.view.identity(by, caller)
+    }
+
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.view.board(by, caller)
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        self.view.meter()
+    }
+
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.view.mark_name(mark)
+    }
+
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bounded {
+            keep: Arc::clone(&self.keep),
+            view: self.view.until(until),
+        })
+    }
+}
+
+/// The view's end for a pass made now: [`PASS`] seconds after this
+/// machine's clock. A clock that cannot say names a bound already passed:
+/// the pass then answers nothing, which is the side to fail on.
+fn deadline() -> At {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    At::new(now + PASS.as_secs() as i64)
+}
+
+/// One pass of the reader over the child's site, `run` given its
+/// handles: the outcome it fails with said after `what`, in our words.
+/// The handles are made from the site's view that stops at [`deadline`],
+/// so the whole pass carries its own bound.
+fn pass<T>(
+    site: &Arc<dyn Site>,
+    what: &str,
+    run: impl FnOnce(&port_site::pass::Handles) -> Got<T> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let bounded = Arc::clone(site);
+    port_site::pass::on_own_runtime(
+        move || Ok(Arc::clone(&bounded).until(deadline())),
+        port_site::callers::HOST,
+        run,
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    .map_err(|o| format!("{what}: {}", o.line()))
+}
+
+fn tag_of(tag: &str) -> Result<TagName, String> {
+    TagName::new(tag).map_err(|_| format!("{tag:?} is not a tag"))
+}
+
+/// Whether the child's site shows `repo` to a stranger: `CodeHost::facts`
+/// as `Actor::Anonymous`, with no credential, so it sees no more than a
+/// stranger does. Any answer but a public repository counts as private.
+pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, String> {
+    let what = format!("the release repository {repo}");
+    pass(site, &what, |h| h.code_host(&Actor::Anonymous)?.facts())
+        .map(|got| got.is_ok_and(|f| f.public))
+}
+
+/// `repo`'s published release at `tag`. A draft is no release here: the
+/// release is found among the releases, drafts among them for a reader
+/// who may see them, where 1.x's read by its tag never gave one. A
+/// release still being made is not one to install.
+fn published(code: &mut dyn CodeHost, tag: &TagName) -> Got<Release> {
+    let release = code.release(tag)?;
+    if release.draft {
+        return Err(Outcome::NotFound);
+    }
+    Ok(release)
+}
+
+/// The names of the files `repo`'s release at `tag` carries, read as a
+/// stranger. None when there is no published release at `tag`, for a
+/// caller that words that its own way.
+pub fn release_files_if_any(
+    site: &Arc<dyn Site>,
+    repo: &str,
+    tag: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let what = format!("the release {tag} of {repo}");
+    let name = tag_of(tag)?;
+    pass(site, &what, move |h| {
+        match published(h.code_host(&Actor::Anonymous)?.as_mut(), &name) {
+            Ok(release) => Ok(Some(
+                release
+                    .files
+                    .iter()
+                    .map(|f| f.name.as_str().to_owned())
+                    .collect(),
+            )),
+            Err(Outcome::NotFound) => Ok(None),
+            Err(o) => Err(o),
+        }
+    })
+}
+
+/// The names of the files `repo`'s release at `tag` carries, read as a
+/// stranger.
+pub fn release_files(site: &Arc<dyn Site>, repo: &str, tag: &str) -> Result<Vec<String>, String> {
+    release_files_if_any(site, repo, tag)?.ok_or_else(|| format!("{repo} has no release {tag}"))
+}
+
+/// What went wrong on this machine's own disk during a pass, said in
+/// place of the port's outcome: a disk that is full or a folder that
+/// cannot be written is no answer of GitHub's.
+type Disk = Arc<Mutex<Option<String>>>;
+
+/// A file being written: the first error of the disk kept in `disk`, and
+/// the bytes it took counted.
+struct Local {
+    file: std::fs::File,
+    part: PathBuf,
+    disk: Disk,
+    wrote: u64,
+}
+
+impl Local {
+    fn fail(&self, e: &std::io::Error) {
+        let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        disk.get_or_insert_with(|| format!("{}: {e}", self.part.display()));
+    }
+}
+
+impl Write for Local {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf).inspect_err(|e| self.fail(e))?;
+        self.wrote += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush().inspect_err(|e| self.fail(e))
+    }
+}
+
+/// The file at `path`, written by `write` to `<path>.part` and renamed to
+/// `path` once whole, so a download cut short never leaves a file that
+/// looks finished: the bytes written. A failure of the disk is kept in
+/// `disk`.
+fn into_file(path: &Path, disk: &Disk, write: impl FnOnce(&mut dyn Write) -> Got<()>) -> Got<u64> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let file = match std::fs::File::create(&part) {
+        Ok(f) => f,
+        Err(e) => {
+            let mut d = disk.lock().unwrap_or_else(PoisonError::into_inner);
+            d.get_or_insert_with(|| format!("{}: {e}", part.display()));
+            return Err(Outcome::Unread(Unread::Malformed));
+        }
+    };
+    let mut local = Local {
+        file,
+        part: part.clone(),
+        disk: Arc::clone(disk),
+        wrote: 0,
+    };
+    let wrote = write(&mut local)
+        .and_then(|()| {
+            local
+                .file
+                .sync_all()
+                .inspect_err(|e| local.fail(e))
+                .map_err(|_| Outcome::Unread(Unread::Malformed))
+        })
+        .and_then(|()| {
+            std::fs::rename(&part, path)
+                .inspect_err(|e| local.fail(e))
+                .map_err(|_| Outcome::Unread(Unread::Malformed))
+        });
+    let bytes = local.wrote;
+    drop(local);
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    wrote.map(|()| bytes)
+}
+
+/// `pass` for a pass that writes files: a failure of this machine's disk
+/// is said as itself, never as the port's outcome it ended the pass with.
+fn pass_to_disk<T>(
+    site: &Arc<dyn Site>,
+    what: &str,
+    run: impl FnOnce(&port_site::pass::Handles, &Disk) -> Got<T> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    let disk = Disk::default();
+    let seen = Arc::clone(&disk);
+    let answer = pass(site, what, move |h| run(h, &seen));
+    let disk = disk.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match (answer, disk) {
+        (Err(_), Some(e)) => Err(format!("{what}: {e}")),
+        (answer, _) => answer,
+    }
+}
+
+/// The files `names` of `repo`'s release at `tag`, each into `dir` under
+/// its own name, read as a stranger in one pass. `dir` is made when it is
+/// not there. A draft is no release: not found. A name that is no file
+/// name stops it before any read, and one the release does not carry
+/// before any download. The read carries no credential: the repository is
+/// public, and a stranger's read is the only eye the release has.
+pub fn download_release(
+    site: &Arc<dyn Site>,
+    repo: &str,
+    tag: &str,
+    names: &[String],
+    dir: &Path,
+) -> Result<(), String> {
+    let what = format!("the release {tag} of {repo}");
+    let name = tag_of(tag)?;
+    let mut files = Vec::with_capacity(names.len());
+    for n in names {
+        // The name becomes a file in `dir`, so it may not leave it.
+        if n.is_empty() || n.contains('/') || n == "." || n == ".." {
+            return Err(format!("{n:?} is not a file name"));
+        }
+        let file = FileName::new(n.as_str()).map_err(|_| format!("{n:?} is not a file name"))?;
+        files.push((file, dir.join(n)));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let missing = pass_to_disk(site, &what, move |h, disk| {
+        let mut code = h.code_host(&Actor::Anonymous)?;
+        let carried = published(code.as_mut(), &name)?.files;
+        if let Some((file, _)) = files
+            .iter()
+            .find(|(f, _)| !carried.iter().any(|c| c.name == *f))
+        {
+            return Ok(Some(file.as_str().to_owned()));
+        }
+        for (file, path) in files {
+            into_file(&path, disk, |f| code.download(&name, &file, DOWNLOAD_MAX, f))?;
+        }
+        Ok(None)
+    })?;
+    match missing {
+        Some(file) => Err(format!("the release {tag} has no {file}")),
+        None => Ok(()),
+    }
+}
+
+/// Whether the folder at `dir` holds exactly the pinned members of
+/// `pin`, each a plain file with the hash its pin names, and nothing
+/// else beside them: the check the industry-host's own folder is held to,
+/// made here before any child starts. Err names what refused.
+fn holds_pinned(dir: &Path, pin: &crate::adapter::Pin) -> Result<(), String> {
+    if std::fs::read_dir(dir).is_err() {
+        return Err(format!(
+            "{}: the adapter program of the pinned release does not stand here",
+            dir.display()
+        ));
+    }
+    for (member, hash) in &pin.files {
+        let at = dir.join(member);
+        let meta = std::fs::symlink_metadata(&at)
+            .map_err(|_| format!("{}: no pinned member", dir.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{}: not a plain file", at.display()));
+        }
+        let bytes = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        if sha256_hex(&bytes) != *hash {
+            return Err(format!("{}: its hash is not the pin's", at.display()));
+        }
+    }
+    // Nothing else may stand in the folder: walk it and let no link or
+    // stranger through.
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(top) = stack.pop() {
+        let entries = std::fs::read_dir(&top).map_err(|e| format!("{}: {e}", top.display()))?;
+        for e in entries.flatten() {
+            let meta = std::fs::symlink_metadata(e.path())
+                .map_err(|e| format!("{}: {e}", top.display()))?;
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else if !meta.is_file() {
+                return Err(format!("{}: no link of any kind", e.path().display()));
+            } else {
+                let rel = e.path().strip_prefix(dir).map_err(|_| {
+                    format!("{}: outside the pinned folder", e.path().display())
+                })?;
+                if !pin.files.contains_key(rel.display().to_string().as_str()) {
+                    return Err(format!("{}: no pinned member", e.path().display()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

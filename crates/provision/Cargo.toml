@@ -42,6 +42,9 @@ libc.workspace = true
 # The check of a release file's signature, industry's and Obeya's.
 minisign-verify.workspace = true
 net = { path = "../net" }
+# The pass over a site and the caller names the meter counts passes
+# under: the release reader runs its passes through it.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
 # Only with `fakes`: the seeded key of the signed fixture releases.
@@ -55,6 +58,9 @@ sha2.workspace = true
 # the tar crate's own builder. The walk reads the raw tar format itself
 # and needs no parser.
 tar = { workspace = true, optional = true }
+# The caller's starter of the child host a release is read through, and
+# the sockets it binds (I-P17b).
+tehas-adapter-api.workspace = true
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true
