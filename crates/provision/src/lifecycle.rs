@@ -784,6 +784,53 @@ struct PreBump {
     apps: create::FactoryApp,
     /// The tokens the pushes read.
     tokens: String,
+    /// The answer of the road's three calls, asked with the other
+    /// pre-bump checks: the login the gateway's minted tokens act as, the
+    /// fifth line, when one of the two pushes is to write it. The pushes
+    /// and the install's gate take it as read and ask nothing after the
+    /// bump.
+    bot_login: Option<String>,
+}
+
+/// The word `tehas api` would name when the release on the machine
+/// carries the factory's record of its project's id
+/// (tehas-app/tehas-factory#5226).
+const RECORD_WORD: &str = "project-pin";
+
+/// The one question of the factory's own record of the project's id, and
+/// the one line it can cost a command (tehas-app/tehas-factory#5226). The
+/// id is the factory's to keep: provision writes it nowhere and in no
+/// secret of its layer, and only asks, once, of the release on the
+/// machine. A release with no record's word, and a question the machine
+/// cannot answer, are the same nothing: say nothing and go on. A record
+/// that holds the id costs no word either; one that is there and empty
+/// ends the command with the line this gives back, naming what to run.
+pub fn project_record<R: Runner>(
+    runner: &R,
+    m: &create::Machine<'_>,
+    ids: create::Ids,
+    name: &str,
+    repo: &str,
+) -> Option<String> {
+    let home = m.home();
+    let asked = |what: &str, args: &str| {
+        let script = crate::incus::factory::tehas_script(&home, args);
+        create::ask_as_user(runner, m, ids, &home, what, &["bash", "-c", &script]).ok()
+    };
+    let words = asked("read the factory's words", "api --json")?;
+    if !String::from_utf8_lossy(&words).contains(RECORD_WORD) {
+        return None;
+    }
+    let answer = asked("ask the factory for its record", "project-pin --json")?;
+    let text = String::from_utf8_lossy(&answer);
+    if text.contains("\"recorded\": true") || text.contains("\"recorded\":true") {
+        return None;
+    }
+    Some(format!(
+        "{name}: the factory's own record holds no id for {repo}: the factory keeps that id, \
+         and industry records it nowhere; run `industry factory create {name}` again to take \
+         the factory's setup"
+    ))
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
@@ -990,13 +1037,43 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        let words = runner.kit_words();
+        // The three credential calls of the gateway road, with the other
+        // pre-bump checks and before every write. A refusal at any of the
+        // three stops the upgrade here, before the bump, the drain and
+        // every push, so the factory is left running and undrained.
+        // Either push being on the path asks: the one before the update
+        // reads the release the machine runs, the install's the tag the
+        // file now names.
+        let on_path = |release: &str| {
+            create::upstream_push(settings, f, &words, release)
+                .map_err(Stop::Settings)
+                .map(|pair| pair.is_some())
+        };
+        let mut on_road = on_path(tag.unwrap_or(&f.tag))?;
+        if let Some(running) = running.as_ref().and_then(|r| r.as_deref()) {
+            on_road |= on_path(running)?;
+        }
+        let mut bot_login = None;
+        if on_road {
+            let repo_env = f.dir.join("instance.env");
+            let env_text = std::fs::read_to_string(&repo_env)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", repo_env.display())))?;
+            let login = crate::github::road_gate(
+                runner,
+                &f.repo,
+                &settings::instance_in_env(&env_text).labellers,
+            )
+            .map_err(Stop::Failed)?;
+            bot_login = words.contains(&crate::github::LOGIN_WORD).then_some(login);
+        }
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
         // words open the adapter upstream.
         // The reader that fetched this step's release before the bump
         // is cut, so a run whose root step is due refuses here.
-        let (work, dir) = if runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
-            || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+        let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
+            || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
         {
@@ -1013,6 +1090,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             dir,
             apps,
             tokens: all,
+            bot_login,
         })
     } else {
         None
@@ -1381,7 +1459,12 @@ async fn move_at<R: Runner, B: Backend>(
                 // owed: a run that finds otherwise stops, it does not
                 // choose.
                 match (was.as_ref(), key.as_deref()) {
-                    (Some(lines), None) => Some(create::MachineTake::FourLines { lines }),
+                    (Some(lines), None) => Some(create::MachineTake::FourLines {
+                        // The fifth line the road's gate named before
+                        // the bump: this push writes no login of its own.
+                        lines,
+                        bot_login: pre.as_ref().and_then(|p| p.bot_login.as_deref()),
+                    }),
                     (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
                     (None, None) => None,
                     (Some(_), Some(_)) => {
@@ -1414,6 +1497,18 @@ async fn move_at<R: Runner, B: Backend>(
         .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
         updated = true;
+        // After the update of its own upgrade, and once, the factory is
+        // asked whether its record holds the project's id. The id is the
+        // factory's to keep: provision writes it nowhere and in no secret
+        // of its layer, and only asks. A release that carries no record
+        // to ask says nothing and goes on; a record that is there and
+        // empty ends the command with the line naming what to run
+        // (tehas-app/tehas-factory#5226). The create asks after its
+        // setup instead (create).
+        if let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo) {
+            say(&line);
+            return Err(format!("{line}{stays}"));
+        }
     }
     if !no_drain {
         install(
@@ -1435,6 +1530,10 @@ async fn move_at<R: Runner, B: Backend>(
             // step, and its install arm runs no root step.
             updated,
             industry_version,
+            // As the gate answered before the bump: `Some(None)` when it
+            // found no push owed the line. A checkout upgrade carries no
+            // pre-bump read at all, and its install asks the road itself.
+            pre.map(|p| p.bot_login.as_deref()),
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
             // release of its own (tehas-app/tehas-industry#2664).
