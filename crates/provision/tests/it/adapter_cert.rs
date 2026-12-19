@@ -1,6 +1,8 @@
 //! The listener certificate's name and the rows document's shape. The
 //! one-liner carries the name beside the common name, an address takes the
-//! IP shape, a nameless certificate the industry made is made again from
+//! IP shape, a made certificate answers its own name and no other whether
+//! the name is a host name or an address, a nameless certificate the
+//! industry made is made again from
 //! the same key so every pin held of it stays good, the operator's is
 //! refused untouched, and the rows file says the credential host's two
 //! fields no more. Where the product runs openssl through the runner, the
@@ -52,26 +54,29 @@ fn the_listener_one_liner_carries_the_name() {
 }
 
 /// A listener name that is an address takes the IP shape in the
-/// alternative name, not the DNS one.
+/// alternative name, not the DNS one — and the question runs: the made
+/// certificate answers its own address, and no other.
 #[test]
 fn an_address_takes_the_ip_shape_in_the_name() {
-    let made = cert_make(
-        "c.pem",
-        "c.key",
-        "192.0.2.5",
-        "0640",
-        None,
-        Some("192.0.2.5"),
+    let r = testing::TestDir::new("adapter-cert-ip-shape");
+    let dir = r.path().join("etc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key) = (dir.join("c.pem"), dir.join("c.key"));
+    let (cp, kp) = (cert.display().to_string(), key.display().to_string());
+    let line = cert_make(&cp, &kp, "192.0.2.5", "0640", None, Some("192.0.2.5"));
+    assert!(
+        line.contains("subjectAltName=IP:192.0.2.5"),
+        "the address took no IP shape: {line}"
+    );
+    assert!(!line.contains("DNS:192.0.2.5"), "{line}");
+    assert!(ask_ok(&line), "the address pair did not make");
+    assert!(
+        ask_ok(&cert_names(&cp, "192.0.2.5")),
+        "the made certificate did not answer its own address"
     );
     assert!(
-        made.contains("subjectAltName=IP:192.0.2.5"),
-        "the address took no IP shape: {made}"
-    );
-    assert!(!made.contains("DNS:192.0.2.5"), "{made}");
-    let asked = cert_names("c.pem", "192.0.2.5").replace('\\', "");
-    assert!(
-        asked.contains("IP:192.0.2.5"),
-        "the name question took no IP shape"
+        !ask_ok(&cert_names(&cp, "192.0.2.6")),
+        "the certificate answered another address"
     );
 }
 
@@ -181,6 +186,105 @@ fn a_certificate_with_the_name_and_its_days_stands_untouched() {
         "the certificate moved"
     );
     assert_eq!(std::fs::read(&key).unwrap(), key_bytes, "the key moved");
+}
+
+/// The listener certificate the product made for `name` answers its own
+/// name when the product asks it from its own folder, and the standing
+/// check lets it stand: nothing is made again and no made byte moves.
+fn answers_its_own_name(slug: &str, name: &str) {
+    let r = testing::TestDir::new(slug);
+    let dir = r.path().join("etc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key) = (dir.join("listener.pem"), dir.join("listener.key"));
+    let (cp, kp) = (cert.display().to_string(), key.display().to_string());
+    assert!(
+        ask_ok(&cert_make(&cp, &kp, name, "0640", None, Some(name))),
+        "the named pair did not make"
+    );
+    let made = std::fs::read(&cert).unwrap();
+    assert!(
+        ask_ok(&cert_names(&cp, name)),
+        "the made certificate did not answer its own name {name}"
+    );
+    // The listener's shape as the product stands it, the group left out:
+    // a test host has no industry user to widen the key for.
+    let spec = CertSpec {
+        base: "listener",
+        cn: name,
+        key_mode: "0640",
+        group: None,
+        name: Some(name),
+    };
+    let again = ensure_cert(&System, &dir, &spec, &mut |_| {}).unwrap();
+    assert!(
+        !again,
+        "the certificate answering its own name was made again"
+    );
+    assert_eq!(std::fs::read(&cert).unwrap(), made, "a made byte moved");
+}
+
+/// A listener certificate answers the host name it was made for.
+#[test]
+fn a_listener_certificate_answers_its_own_host_name() {
+    answers_its_own_name("adapter-cert-answer-host", CN);
+}
+
+/// A listener whose name is an IPv4 address answers that address: the
+/// openssl of this host prints `IPAddress:` in the extension line, so the
+/// question asks `-checkip` and believes its words.
+#[test]
+fn a_listener_certificate_answers_its_own_ipv4_address() {
+    answers_its_own_name("adapter-cert-answer-v4", "192.0.2.7");
+}
+
+/// The same for an IPv6 address, which openssl prints expanded while the
+/// rows name it short.
+#[test]
+fn a_listener_certificate_answers_its_own_ipv6_address() {
+    answers_its_own_name("adapter-cert-answer-v6", "2001:db8::1");
+}
+
+/// A certificate answers its own name alone: one made for
+/// evil-adapter.industry.internal does not answer this listener's name,
+/// and one made for another address does not answer 192.0.2.7.
+#[test]
+fn a_certificate_refuses_a_name_that_is_not_its_own() {
+    let r = testing::TestDir::new("adapter-cert-refuses");
+    let dir = r.path().join("etc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key) = (dir.join("evil.pem"), dir.join("evil.key"));
+    let evil = "evil-adapter.industry.internal";
+    assert!(
+        ask_ok(&cert_make(
+            &cert.display().to_string(),
+            &key.display().to_string(),
+            evil,
+            "0640",
+            None,
+            Some(evil)
+        )),
+        "the evil pair did not make"
+    );
+    assert!(
+        !ask_ok(&cert_names(&cert.display().to_string(), CN)),
+        "a certificate for another host answered this one"
+    );
+    let (cert, key) = (dir.join("other.pem"), dir.join("other.key"));
+    assert!(
+        ask_ok(&cert_make(
+            &cert.display().to_string(),
+            &key.display().to_string(),
+            "198.51.100.7",
+            "0640",
+            None,
+            Some("198.51.100.7")
+        )),
+        "the other pair did not make"
+    );
+    assert!(
+        !ask_ok(&cert_names(&cert.display().to_string(), "192.0.2.7")),
+        "a certificate for another address answered this one"
+    );
 }
 
 /// The rows document writes the credential host's two fields no more, and

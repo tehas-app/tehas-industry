@@ -131,14 +131,27 @@ pub fn cert_probe(cert: &str, key: &str, name: Option<&str>) -> String {
 }
 
 /// The question whether the certificate names `name` among its subject
-/// alternative names, as the client's name check reads them: `DNS:` for a
-/// name, `IP:` for an address, each whole. It only asks the certificate:
-/// the operator's file is never touched.
+/// alternative names: an address asked of `x509 -checkip`, whose words
+/// answer, and a host name by a grep of the printed alternative names,
+/// which refuses the common name a certificate may hold alone. It only
+/// asks the certificate: the operator's file is never touched.
 pub fn cert_names(cert: &str, name: &str) -> String {
-    let san = san_of(name).replace('.', "\\.");
-    format!(
-        "openssl x509 -in {cert} -noout -ext subjectAltName 2>/dev/null | tr -d ' \\n' | grep -qE '{san}(,|$)'"
-    )
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        // The openssl of this host prints the address as `IPAddress:` in
+        // the extension line and expands IPv6, so the grep is never true
+        // for an address. `-checkip` reads the alternative name alone and
+        // the words answer: a match says `does match`, a miss `does NOT
+        // match`, a missing file nothing. The exit code is not the test.
+        format!("openssl x509 -in {cert} -noout -checkip {name} 2>/dev/null | grep -q 'does match'")
+    } else {
+        // No `-checkhost`: it answers from the common name when no
+        // alternative name stands, and refusing that fallback is the very
+        // case the name law must catch.
+        let san = san_of(name).replace('.', "\\.");
+        format!(
+            "openssl x509 -in {cert} -noout -ext subjectAltName 2>/dev/null | tr -d ' \\n' | grep -qE '{san}(,|$)'"
+        )
+    }
 }
 
 /// The listener's name as a certificate's alternative name: `IP:` for an

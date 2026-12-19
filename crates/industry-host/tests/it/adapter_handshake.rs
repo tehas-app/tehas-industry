@@ -7,7 +7,7 @@
 //! the rows' pins alone.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -560,5 +560,83 @@ fn a_dial_by_the_units_pins_reaches_the_listener_the_file_vouches_for() {
     assert!(
         result.is_err(),
         "a certificate no row carries was taken by the listener"
+    );
+}
+
+/// Every file under `dir`, by path: the bytes a sync must leave equal.
+fn bytes_under(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p.clone());
+            }
+            if let Ok(bytes) = std::fs::read(&p) {
+                out.insert(p, bytes);
+            }
+        }
+    }
+    out
+}
+
+/// A listener whose name is the address 192.0.2.7, on the product's own
+/// runner: the made listener certificate answers the address by the
+/// product's name question, and a second sync with nothing changed has no
+/// action at all: no row is restarted, the gateway is not turned, and every
+/// made byte stands.
+#[test]
+fn an_address_named_listener_is_made_once_and_the_second_sync_is_still() {
+    let d = testing::TestDir::new("adapter-handshake-address");
+    let at = d.path().join("settings");
+    copy(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &at,
+    );
+    let mut s = settings::load(&at).expect("the example loads");
+    s.gateway
+        .as_mut()
+        .expect("the example names a gateway")
+        .adapter_name = Some("192.0.2.7".to_owned());
+    let l = Layout::under(&d);
+    let prod = Prod::default();
+    let named = settings::view::Named {
+        settings: "acme/settings",
+        backlog: None,
+        components: &[],
+    };
+    let first = industry_host::adapter::sync(&prod, &l, &s, &named, None, &mut |_| {}).unwrap();
+    assert!(first.failures.is_empty(), "{:?}", first.failures);
+    let cp = industry_host::adapter::etc(&l)
+        .join("listener.pem")
+        .display()
+        .to_string();
+    let asked = provision::cert_names(&cp, "192.0.2.7");
+    let out = <System as Runner>::ask(&System, "sh", &["-c".to_owned(), asked]).unwrap();
+    assert!(
+        out.ok(),
+        "the made listener certificate did not answer the address it is named by"
+    );
+    let stood = bytes_under(&l.root);
+    let mut said = Vec::new();
+    let second = industry_host::adapter::sync(&prod, &l, &s, &named, None, &mut |w| {
+        said.push(w.to_owned())
+    })
+    .unwrap();
+    assert!(second.failures.is_empty(), "{:?}", second.failures);
+    assert!(
+        !said.iter().any(|w| w.contains("making a certificate")),
+        "the second sync made a certificate again: {said:?}"
+    );
+    assert!(
+        second.actions.is_empty(),
+        "the second sync planned an action: {:?}",
+        second.actions
+    );
+    assert_eq!(
+        bytes_under(&l.root),
+        stood,
+        "a second sync moved a made byte"
     );
 }
