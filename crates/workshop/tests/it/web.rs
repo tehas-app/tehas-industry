@@ -1279,7 +1279,7 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 /// `server` with the sign-in and Obeya's access, and jules's landing
 /// cookie.
-async fn signed_server() -> (Server, Arc<Auth>, String) {
+async fn signed_server() -> (Server, Arc<Auth>, String, Person) {
     let s = server().await;
     let auth = Arc::new(
         Auth::new(Sites {
@@ -1296,21 +1296,20 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let id = auth
-        .session_for(Person::new("jules".into(), "gho_secret".into()), now)
-        .unwrap();
-    (s, auth, format!("industry_session={id}"))
+    let jules = Person::new("jules".into(), "gho_secret".into());
+    let id = auth.session_for(jules.clone(), now).unwrap();
+    (s, auth, format!("industry_session={id}"), jules)
 }
 
-/// A GitHub sign-in is not served here (I-P15a): the landing site answers
-/// its sign-in with 503, in our words, and sends no one to GitHub. The
-/// sign-in's own laws leave with the feature and come back with it.
+/// A workshop that was never told its gateway and client id signs no one
+/// in: the landing site answers its sign-in with 503, in our words, and
+/// sends no one to GitHub (I-P15b).
 #[tokio::test]
 async fn with_no_sign_in_site_a_sign_in_answers_503() {
-    let (s, _auth, _) = signed_server().await;
+    let (s, _auth, _, _) = signed_server().await;
     let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
     assert_eq!(status, 503, "{body}");
-    assert!(body.contains("does not serve the sign-in"), "{body}");
+    assert!(body.contains("no one signs in here"), "{body}");
     assert!(headers.get("location").is_none());
 }
 
@@ -1347,7 +1346,7 @@ async fn raw(
 
 #[tokio::test]
 async fn the_frame_page_is_not_framable() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     let path = frame_path(OBEYA, &challenge(VERIFIER));
     let (status, headers, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
     assert_eq!(status, 200);
@@ -1371,7 +1370,7 @@ async fn the_frame_page_is_not_framable() {
 
 #[tokio::test]
 async fn the_frame_page_is_only_on_the_landing_site() {
-    let (s, _, _) = signed_server().await;
+    let (s, _, _, _) = signed_server().await;
     let path = frame_path(OBEYA, &challenge(VERIFIER));
     let resp = s.send("GET", &path, CHAT, None, None).await;
     assert_ne!(resp.status(), 200);
@@ -1542,7 +1541,7 @@ fn pressed_view() -> workshop_sync::milestones::View {
 
 #[tokio::test]
 async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
@@ -1554,7 +1553,7 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Read,
         )
-        .person(workshop::web::person_key("jules").as_str(), "jules");
+        .person(jules.key(), "jules");
     s.app.set_known(workshop_sync::Known {
         factories: [FACTORY.to_string()].into(),
         repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
@@ -1628,7 +1627,7 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
 /// view answers the signed-in person alone.
 #[tokio::test]
 async fn signed_out_no_page_names_a_factory() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
@@ -1696,12 +1695,14 @@ async fn a_labels_factory_has_no_milestones_view() {
 /// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; jules
 /// signed in. The sites over `inner`, the World's site or a faulty one.
 fn milestones_world(
+    jules: &Person,
     inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
 ) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
     use tehas_ports::{AccountKind, Standing, TicketKey};
+    // jules is known to the World by the key of their own session.
     let world = tehas_ports::fake::World::new()
         .with_account("jules", AccountKind::Person, Standing::Write)
-        .person(workshop::web::person_key("jules").as_str(), "jules");
+        .person(jules.key(), "jules");
     world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
     let head = world.head("main").unwrap();
     world.clone().tag("v0.9.1", &head);
@@ -1749,8 +1750,10 @@ async fn milestones_press(s: &Server, cookie: &str, press: Value) -> (u16, Strin
 /// next release, each a target set as jules.
 #[tokio::test]
 async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
-    let (s, _auth, cookie) = signed_server().await;
-    let (world, sites) = milestones_world(|w| Arc::new(tehas_ports::fake::FakeSite::new(w)) as _);
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
+        Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
+    });
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1786,8 +1789,8 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
 #[tokio::test]
 async fn a_signed_out_milestones_press_ends_the_session() {
     use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
-    let (s, _auth, cookie) = signed_server().await;
-    let (world, sites) = milestones_world(|w| {
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(
             Faulty::new(tehas_ports::fake::FakeSite::new(w))
                 .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
@@ -2123,7 +2126,7 @@ async fn the_messages_door_answers_413_over_the_body_cap() {
 
 #[tokio::test]
 async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     for path in [
         "/api/acme-web/messages/..%2F..%2Fannex%2Fa",
         "/annex/obeya/../api/acme-web/messages",
@@ -2162,7 +2165,7 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 
 #[tokio::test]
 async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     let (status, _, page) = raw(
@@ -2191,9 +2194,178 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
 
-// The sign-in's own tests left with the feature (I-P15a): the link, the
-// code's trade and the held token come back with the credential host, and
-// their laws come back with them.
+// --- The sign-in itself (I-P15b) ----------------------------------------------
+
+/// The person's session token the gateway stub answers for the good code.
+const SIGNIN_TOKEN: &str = "gho_jules_signin_session";
+
+/// The gateway stub for the sign-in: it takes the code once, with an
+/// https `back`, and answers the person's token, its true end, and the
+/// account.
+fn gateway_stub() -> testing::fake_http::Fake {
+    testing::fake_http::start_with(|seen| {
+        if seen.method != "POST" || seen.path != "/v2/signin/exchange" {
+            return testing::fake_http::Answer::new(404, "{}");
+        }
+        let good = serde_json::from_str::<Value>(&seen.body).is_ok_and(|b| {
+            b["code"] == "good"
+                && b["back"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("https://"))
+        });
+        if !good {
+            return testing::fake_http::Answer::new(502, "{\"error\":\"refused\"}");
+        }
+        testing::fake_http::Answer::new(
+            200,
+            json!({
+                "token": SIGNIN_TOKEN,
+                "expires_at": "2999-01-01T00:00:00+00:00",
+                "account": {"id": 7, "login": "jules"},
+            })
+            .to_string(),
+        )
+        .with_header("content-type", "application/json")
+    })
+}
+
+/// `server` that signs in: the gateway stub stands at its root, and the
+/// sign-in names it and the client id.
+async fn signin_server() -> (Server, Arc<Auth>, testing::fake_http::Fake) {
+    let s = server().await;
+    let auth = Arc::new(
+        Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })
+        .with_factories([FACTORY.to_owned()]),
+    );
+    s.app.sign_in_with(Arc::clone(&auth));
+    let gw = gateway_stub();
+    s.app.sign_in_via(gw.url.clone(), "client-id".into());
+    (s, auth, gw)
+}
+
+/// The button's link, the code traded once, and the session opened: the
+/// sign-in through the gateway's exchange (I-P15b).
+#[tokio::test]
+async fn a_sign_in_trades_the_code_at_the_gateway_and_opens_the_session() {
+    let (s, auth, gw) = signin_server().await;
+    // The button: the vetted entry's link, the client id named, the
+    // callback an https link, and a nonce cookie for this browser alone.
+    let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    assert!(
+        to.starts_with("https://github.com/login/oauth/authorize?"),
+        "{to}"
+    );
+    assert!(to.contains("client_id=client-id"), "{to}");
+    assert!(
+        to.contains("redirect_uri=https%3A%2F%2Findustry.example.org%2Fauth%2Fcallback"),
+        "{to}"
+    );
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    let nonce = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(nonce.starts_with("industry_signin="), "{nonce}");
+    // The answer, once, from the browser that began the flow.
+    let (status, headers, _) = raw(
+        &s,
+        "GET",
+        &format!("/auth/callback?code=good&state={state}"),
+        &[("cookie", nonce.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 303);
+    let set = headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(set.contains("industry_session="), "{set}");
+    // The gateway saw one ask: the code, and an https back. It is the one
+    // place the code rides, and the token is its answer, never a question.
+    let asks = gw.seen();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let body: Value = serde_json::from_str(&asks[0].body).unwrap();
+    assert_eq!(body["code"], "good");
+    assert_eq!(
+        body["back"],
+        format!("https://{LANDING}/auth/callback").as_str()
+    );
+    assert!(!asks[0].body.contains(SIGNIN_TOKEN));
+    // The session holds the person the gateway named, and their token.
+    let id = set
+        .split("industry_session=")
+        .nth(1)
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let person = auth
+        .person_at(
+            LANDING,
+            Some(&format!("industry_session={id}")),
+            seconds_now(),
+        )
+        .expect("the session holds its person");
+    assert_eq!(person.login, "jules");
+    assert_eq!(person.account(), "7");
+    assert_eq!(person.token(), SIGNIN_TOKEN);
+    assert!(!person.ended(seconds_now()), "the end is the gateway's");
+}
+
+/// A refused exchange answers the plain sentence, in our words, and opens
+/// no session.
+#[tokio::test]
+async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
+    let (s, _auth, gw) = signin_server().await;
+    let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    let nonce = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (status, headers, body) = raw(
+        &s,
+        "GET",
+        &format!("/auth/callback?code=bad&state={state}"),
+        &[("cookie", nonce.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("The sign-in did not finish"), "{body}");
+    assert!(headers.get("set-cookie").is_none(), "{headers:?}");
+    assert_eq!(gw.asked("/v2/signin/exchange"), 1);
+}
 
 // --- The shell's routes (#2098) ----------------------------------------------
 
@@ -2262,7 +2434,7 @@ async fn the_landing_site_serves_the_shells_pages() {
 /// of the shell's. The bar names the person and offers no Sign in.
 #[tokio::test]
 async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
     assert_eq!(
         (status, location.as_str()),

@@ -27,6 +27,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
+use testing::fake_http;
 use testing::fake_mcp;
 
 use crate::ports_fake;
@@ -45,6 +46,10 @@ const GITHUB_WEB: &str = "http://github.test";
 /// these laws is only that a name is said and scrubbed, never its shape.
 const TOKEN: &str = "ghs_faketoken";
 const LOGIN: &str = "signed-in-person";
+/// The session token the gateway stub answers for the good code. It rides
+/// once, on the press call to the adapter host, and is in no file, page,
+/// log, URL or error.
+const PERSON_TOKEN: &str = "gho_signed_in_person_session";
 const USER_TOKEN: &str = ports_fake::USER_TOKEN;
 
 fn dir() -> TestDir {
@@ -96,6 +101,40 @@ struct Setup {
     /// which the boot opens on the hidden `--adapter-rows`. A law that
     /// must fail one read replaces the served site with `serve_site`.
     hosts: std::sync::Mutex<Option<Hosts>>,
+    /// The gateway the sign-in exchange goes to: `[gateway] url` in the
+    /// copied settings names it. It takes the code once and answers the
+    /// person's token, its true end, and their account.
+    gw: fake_http::Fake,
+}
+
+/// The gateway stub: `POST /v2/signin/exchange` with the good code and an
+/// https `back` answers the person's token with the true end and the
+/// account; anything else it refuses, as the gateway does.
+fn gateway_stub() -> fake_http::Fake {
+    fake_http::start_with(|seen| {
+        if seen.method != "POST" || seen.path != "/v2/signin/exchange" {
+            return fake_http::Answer::new(404, "{}");
+        }
+        let good = serde_json::from_str::<Value>(&seen.body).is_ok_and(|b| {
+            b["code"] == "good"
+                && b["back"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("https://"))
+        });
+        if !good {
+            return fake_http::Answer::new(502, "{\"error\":\"refused\"}");
+        }
+        fake_http::Answer::new(
+            200,
+            json!({
+                "token": PERSON_TOKEN,
+                "expires_at": "2999-01-01T00:00:00+00:00",
+                "account": {"id": 7, "login": LOGIN},
+            })
+            .to_string(),
+        )
+        .with_header("content-type", "application/json")
+    })
 }
 
 /// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
@@ -119,6 +158,16 @@ fn setup(mcp_url: &str) -> Setup {
     // no test host has: the copy carries one that reads beside it.
     testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     with_a_server(&repo.join("industry.toml"));
+    // The gateway the sign-in exchange goes to: the copy names the stub,
+    // so a law can watch what the workshop asked it and what it answered.
+    let gw = gateway_stub();
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace(
+        "url = \"http://192.0.2.1:8480\"\n",
+        &format!("url = \"{}\"\n", gw.url),
+    );
+    std::fs::write(&toml, text).unwrap();
     let port = free_port();
     append(
         &repo.join("industry.toml"),
@@ -158,8 +207,14 @@ fn setup(mcp_url: &str) -> Setup {
     let world = World::new().named(REPO);
     let report = World::new().named(workshop::report::REPO);
     let hosts = Hosts::of(&[
-        (REPO, Arc::new(FakeSite::new(&world))),
-        (workshop::report::REPO, Arc::new(FakeSite::new(&report))),
+        (
+            REPO,
+            ports_fake::person_keep(&world, LOGIN, Arc::new(FakeSite::new(&world))),
+        ),
+        (
+            workshop::report::REPO,
+            ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+        ),
     ]);
     Setup {
         d,
@@ -168,6 +223,7 @@ fn setup(mcp_url: &str) -> Setup {
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
+        gw,
     }
 }
 
@@ -253,7 +309,10 @@ impl Setup {
         let report = World::new().named(workshop::report::REPO);
         *self.hosts.lock().unwrap() = Some(Hosts::of(&[
             (REPO, site),
-            (workshop::report::REPO, Arc::new(FakeSite::new(&report))),
+            (
+                workshop::report::REPO,
+                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+            ),
         ]));
     }
 
@@ -396,7 +455,7 @@ impl Setup {
         let to = headers["location"].to_str().unwrap().to_owned();
         assert!(
             to.contains(&format!(
-                "redirect_uri=http%3A%2F%2F{host}%2Fauth%2Fcallback"
+                "redirect_uri=https%3A%2F%2F{host}%2Fauth%2Fcallback"
             )),
             "{to}"
         );
@@ -784,12 +843,13 @@ async fn serves_a_factory_end_to_end() {
     // pi was told where the server is, and its gh has the App's token.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
-    // Its own login is the App's, as GitHub says who the App is.
+    // Its own login is the App's, as the site says who the App is: the
+    // word the App's own account answers `Identity::me` with (I-P15b).
     let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
-    assert_eq!(login.trim(), "acme-industry[bot]");
+    assert_eq!(login.trim(), tehas_ports::fake::FACTORY);
     // The factory's bot is the same app.
     let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
-    assert_eq!(factory.trim(), "acme-industry[bot]");
+    assert_eq!(factory.trim(), tehas_ports::fake::FACTORY);
     let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(TOKEN));
 }
@@ -927,6 +987,11 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
 async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
+    // The read gate (#2943) opens a known factory's page to anyone once
+    // GitHub's word says its repository is public. This law is about the
+    // sign-in's own answers, so the repository carries GitHub's word of a
+    // private one: the gate's answer stands as it did before the rule.
+    s.world.clone().private();
     s.fakes();
     let secrets = s.secrets();
     let _served = s.serve(&secrets).await;
@@ -1053,7 +1118,6 @@ async fn a_token_is_never_in_the_state_or_the_output() {
     let served = s.serve(&secrets).await;
     s.up().await;
     let _ = s.ask("GET", "/api/factories", None).await;
-    drop(served);
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -1064,14 +1128,98 @@ async fn a_token_is_never_in_the_state_or_the_output() {
             }
         }
     }
+    // The person's token is held in memory alone (I-P15b): neither it nor
+    // the App's words reach a file under the state folder, or serve's own
+    // output.
+    let said = served.stop().await;
+    assert!(!said.contains(PERSON_TOKEN), "{said}");
     let mut files = Vec::new();
     walk(&s.d.path().join("state"), &mut files);
     for f in files {
         let bytes = std::fs::read(&f).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains(USER_TOKEN), "{}", f.display());
+        assert!(!text.contains(PERSON_TOKEN), "{}", f.display());
         assert!(!text.contains("client-secret"), "{}", f.display());
     }
+    // The gateway saw the code and the https back, and nothing else that
+    // could name the person's credential: the token is its answer, never
+    // a question.
+    let asked =
+        s.gw.seen()
+            .iter()
+            .filter(|seen| seen.path == "/v2/signin/exchange")
+            .map(|seen| seen.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    assert!(!asked.contains(PERSON_TOKEN), "{asked}");
+}
+
+#[tokio::test]
+async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
+    // The environment the agent's shell (pi) inherits is the boot's own,
+    // scrubbed and never carrying the session token; and its open files
+    // are only the ones the boot opened for it: the person's token rides
+    // once, on the pass call to the adapter host, whose sockets belong to
+    // the workshop alone and are never handed down (I-P15b).
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    // A read as the person, so the lender has lent the token to the
+    // adapter host and the pass has opened its socket once.
+    let cookie = s.cookie.lock().unwrap().clone().unwrap();
+    let _ = s
+        .request(
+            "GET",
+            "industry.tehas",
+            "/f/acme-web/t/9",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    let pid = s.d.path().join("log/pid-1");
+    let mut child_pid = String::new();
+    for _ in 0..200 {
+        if let Ok(p) = std::fs::read_to_string(&pid) {
+            child_pid = p.trim().to_owned();
+            if !child_pid.is_empty() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!child_pid.is_empty(), "pi did not start");
+    let environ = std::fs::read(format!("/proc/{child_pid}/environ")).unwrap();
+    assert!(
+        !environ
+            .windows(PERSON_TOKEN.len())
+            .any(|w| w == PERSON_TOKEN.as_bytes()),
+        "the person's token reached pi's environment"
+    );
+    // The sockets open in pi are none of the workshop's: the pass's
+    // adapter socket, the workshop's listener, and the gateway stub's
+    // answers all belong to the workshop's own file table.
+    fn sockets(pid: &str) -> std::collections::HashSet<String> {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let target = std::fs::read_link(e.path()).ok()?;
+                let target = target.to_string_lossy().into_owned();
+                target.starts_with("socket:").then_some(target)
+            })
+            .collect()
+    }
+    let mine = sockets(&served.child.id().expect("the workshop's pid").to_string());
+    let theirs = sockets(&child_pid);
+    let shared: Vec<_> = mine.intersection(&theirs).collect();
+    assert!(
+        shared.is_empty(),
+        "pi holds the workshop's sockets: {shared:?}"
+    );
 }
 
 #[tokio::test]
@@ -1079,7 +1227,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_SECRET")).unwrap();
+    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_ID")).unwrap();
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
@@ -1089,22 +1237,48 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_GITHUB_CLIENT_SECRET"), "{err}");
+    // The refusal names the spelling 2.3 keeps reading.
+    assert!(err.contains("INDUSTRY_ADAPTER_CLIENT_ID"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// The location the sign-in button sends a person to, on a workshop whose
-/// sign-in secrets are the files `names` name.
-async fn signin_location(names: [&str; 2]) -> (String, String) {
+#[tokio::test]
+async fn without_the_gateway_is_78_before_pi_starts() {
+    // The sign-in's exchange goes to the gateway: a start that cannot name
+    // it sends no one anywhere, and stops (I-P15b).
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    for (new, old) in [
-        ("INDUSTRY_GITHUB_CLIENT_ID", names[0]),
-        ("INDUSTRY_GITHUB_CLIENT_SECRET", names[1]),
+    let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
+    let at = toml.find("[gateway]").unwrap();
+    let end = toml[at..]
+        .find("\n\n")
+        .map(|n| at + n)
+        .unwrap_or(toml.len());
+    std::fs::write(
+        s.repo.join("industry.toml"),
+        format!("{}{}", &toml[..at], &toml[end..]),
+    )
+    .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("[workshop] needs a [gateway]"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The location the sign-in button sends a person to, on a workshop with
+/// the sign-in's client secret files gone.
+async fn signin_location() -> (String, String) {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
     ] {
-        std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
+        let _ = std::fs::remove_file(secrets.join(name));
     }
     let served = s.serve(&secrets).await;
     s.up().await;
@@ -1117,12 +1291,14 @@ async fn signin_location(names: [&str; 2]) -> (String, String) {
 }
 
 #[tokio::test]
-async fn sign_in_uses_client_secrets() {
-    // The sign-in's secrets are the industry's, under their own names.
-    let (to, err) =
-        signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
+async fn sign_in_needs_the_client_id_and_no_secret() {
+    // The workshop trades its code at the gateway's exchange alone: it
+    // needs the client id for the link, and holds no secret of its own
+    // for the sign-in (I-P15b, #2926). The client secret files are gone,
+    // and the sign-in still goes through.
+    let (to, err) = signin_location().await;
     assert!(to.contains("client_id=client-id"), "{to}");
-    assert!(!err.contains("CLIENT"), "{err}");
+    assert!(!err.contains("CLIENT_SECRET"), "{err}");
 }
 
 #[tokio::test]

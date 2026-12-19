@@ -18,6 +18,8 @@ use tehas_ports::{
 /// its handles from, and the call's own arguments.
 type WritesHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn TicketWrites + Send>> + Send + Sync>;
+type TicketsHook =
+    Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn Tickets + Send>> + Send + Sync>;
 type CodeHostHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn CodeHost + Send>> + Send + Sync>;
 type CodeHostWritesHook =
@@ -37,6 +39,7 @@ type WorkHook =
 /// None, and the method is the inner site's.
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
+    pub(crate) tickets: Option<TicketsHook>,
     pub(crate) ticket_writes: Option<WritesHook>,
     pub(crate) code_host: Option<CodeHostHook>,
     pub(crate) code_host_writes: Option<CodeHostWritesHook>,
@@ -84,7 +87,10 @@ impl Site for PassSite {
         self.inner.realms()
     }
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, caller)
+        match &self.hooks.tickets {
+            Some(h) => h(self.inner(), by, caller),
+            None => self.inner.tickets(by, caller),
+        }
     }
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
         match &self.hooks.ticket_writes {
