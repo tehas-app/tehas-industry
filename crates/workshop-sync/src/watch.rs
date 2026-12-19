@@ -591,10 +591,10 @@ pub enum Want {
 /// factories' repositories of the first one's owner, `home` first: each
 /// check reads the home's row through `sites` and asks the credential
 /// port of that row the agent token [`Want::Pi`] names, through
-/// [`pi_pass`]. The port opens at the rows of the run, `rows` ([`github::
-/// keeper_port`], None being the shipped road), so the keeper asks the
-/// same host as every other site of the boot. The rules are the pull
-/// keeper's: the held token is
+/// [`pi_pass`]. The port opens at the rows of the run, `rows`
+/// ([github::keeper_port], None being the shipped road), so the keeper
+/// asks the same host as every other site of the boot. The rules are
+/// the pull keeper's: the held token is
 /// renewed at half its answered end, a failure that passes keeps pair
 /// and token, and everything else takes the pair away and says why pi
 /// stands, once while it stands ([`github::Stood`]). While the mint is
