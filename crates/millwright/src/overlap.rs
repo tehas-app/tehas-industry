@@ -15,6 +15,7 @@ use tehas_ports::{
     State,
 };
 
+use crate::pulls::open_on_cut;
 use crate::site::{self, OPERATOR, Said};
 
 /// The most running and readied issues together, and the most open pull
@@ -167,12 +168,20 @@ fn bound(n: u32) -> Bound {
 /// requests with their files and what they close
 /// (`Board::open_changes`). An issue that is not there is an error, as is
 /// a line too long to read whole, an item of it that does not read, or a
-/// pull request past [`FILES_MAX`] files.
+/// pull request past [`FILES_MAX`] files. A cut of a busy project goes on
+/// in smaller asks ([`open_on_cut`]) or answers a counting line.
 pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line, String> {
     let no = BlueprintNo::new(issue).ok_or_else(|| format!("#{issue} is no issue number"))?;
     let running = Mark::State(State::Running);
     let ready = Mark::Act(Act::Approve);
     let (r, y) = (running.clone(), ready.clone());
+    let changes_ask = ChangeAsk {
+        filter: ChangeFilter::default(),
+        files: Some(bound(FILES_MAX)),
+        closing: false,
+        siblings: None,
+        activity: None,
+    };
     let (body, work, changes) = site::pass(site, said, move |h| {
         let mut reports = Vec::new();
         let got = (|| {
@@ -187,24 +196,22 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
                 ..Filter::default()
             };
             let work = board.open_work(&ask, bound(LINE_MAX));
-            let changes = work.and_then(|w| {
-                let ask = ChangeAsk {
-                    filter: ChangeFilter::default(),
-                    files: Some(bound(FILES_MAX)),
-                    closing: false,
-                    siblings: None,
-                    activity: None,
-                };
-                board.open_changes(&ask, bound(LINE_MAX)).map(|c| (w, c))
-            });
+            let changes = open_on_cut(
+                board.as_mut(),
+                h,
+                changes_ask,
+                bound(LINE_MAX),
+                ("the open pull requests", "called free of overlap"),
+            );
             reports.extend(board.take_reports());
-            let (work, changes) = changes?;
+            let work = work?;
             Ok((body, work, changes))
         })();
         (got, reports)
     })
     .await
     .map_err(|o| site::failed(&format!("#{issue}"), &o))?;
+    let changes = changes?;
     let (mut running_list, mut ready_list) = (Vec::new(), Vec::new());
     for (key, item) in work.items.into_items() {
         let item = item.map_err(|o| site::failed(&format!("issue {key:?}"), &o))?;
@@ -229,7 +236,6 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
         }
     }
     let pulls = changes
-        .into_items()
         .into_iter()
         .map(|c| Change {
             number: c.change.no.get(),
