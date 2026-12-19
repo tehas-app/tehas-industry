@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use queue::milestone::Version;
 use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
@@ -847,21 +848,78 @@ impl App {
         )
     }
 
-    /// Writes each milestone of `writes` as the person. Each write is a
-    /// press as the person, whose credential is not served yet: refused
-    /// fail closed, so nothing is written and the board keeps standing as
-    /// the last sync read it.
+    /// Writes each milestone of `writes` as the person, and keeps them in
+    /// the sync's copy and as their choice, so the board shows them before
+    /// the next sync reads them back.
     async fn write_releases(
         &self,
-        _f: &str,
-        _p: &Plans,
-        _writes: &[Write],
-        _person: &auth::Person,
+        f: &str,
+        p: &Plans,
+        writes: &[Write],
+        person: &auth::Person,
     ) -> Result<(), Box<Response<Out>>> {
-        Err(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ticket_port::PERSON_NOT_SERVED,
-        ))
+        let auth = self
+            .auth
+            .get()
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
+        let sites = self
+            .milestone_sites(f)
+            .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES))?;
+        let key = self.hold_person(person);
+        let mut done: Vec<(u64, Version, u64)> = Vec::new();
+        let mut failed = None;
+        let mut signed_out = false;
+        for w in writes {
+            let Some(m) = p.r.milestone(w.to) else {
+                failed = Some(format!("The release of #{} is not open.", w.issue));
+                break;
+            };
+            let placed =
+                workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
+            if let Err(r) = placed {
+                let why = match r {
+                    Refused::SignedOut(why) => {
+                        auth.end_login(&person.login);
+                        signed_out = true;
+                        why
+                    }
+                    Refused::Conflict(why) | Refused::Failed(why) => why,
+                };
+                eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
+                failed = Some(format!("#{} could not be moved: {why}", w.issue));
+                break;
+            }
+            done.push((w.issue, w.to, m.number));
+        }
+        if let Some(tab) = self.board.tabs.get(f)
+            && let Some(view) = lock(&tab.synced).view.as_mut()
+        {
+            for (issue, to, _) in &done {
+                view.releases.insert(*issue, *to);
+            }
+        }
+        let kept = self.store.update_releases(f, |r| {
+            for (issue, _, number) in &done {
+                r.chosen.insert(*issue, *number);
+            }
+            Ok(())
+        });
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: releases chosen: {e}");
+        }
+        match failed {
+            Some(why) => {
+                // What was written stays written: every page reads it again.
+                if !done.is_empty() {
+                    let _ = self.board.changes.send(Change::Queue(f.to_owned()));
+                }
+                if signed_out {
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+                }
+                Err(refuse(StatusCode::BAD_GATEWAY, &why))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Keeps the work order in the order a plan's board shows: `order`
