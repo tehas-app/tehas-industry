@@ -76,6 +76,9 @@ impl Checkout {
         )
         .unwrap();
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        let env = secrets.join("a.env");
+        std::fs::write(&env, key_line()).unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Checkout {
             root,
             repo,
@@ -125,6 +128,17 @@ impl Checkout {
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
     }
+}
+
+/// The App key as the boot secret holds it: the provision fixture, in the
+/// base64 an env line takes.
+fn key_line() -> String {
+    use base64::Engine;
+    let pem = include_str!("../../../provision/fixtures/test-app-key.pem");
+    format!(
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
+        base64::engine::general_purpose::STANDARD.encode(pem)
+    )
 }
 
 /// The sha256 of the client certificate's subject public key, as the
