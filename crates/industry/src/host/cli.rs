@@ -303,9 +303,9 @@ fn init(args: &[String]) -> Option<ExitCode> {
                     return code(78);
                 }
             };
-            init::run(&r, &l, Some(a), &mut Never, &mut say)
+            init::run(&r, &l, Some(&crate::tag()), Some(a), &mut Never, &mut say)
         }
-        None => init::run(&r, &l, None, &mut Terminal, &mut say),
+        None => init::run(&r, &l, Some(&crate::tag()), None, &mut Terminal, &mut say),
     };
     match done {
         Ok(Outcome::Done) => {
@@ -347,7 +347,7 @@ fn skills_waiting(l: &Layout) {
 /// The units from this program and the current settings, for `upgrade` and
 /// after every pull.
 fn units(l: &Layout) -> ExitCode {
-    match init::units_only(&System, l, &mut say) {
+    match init::units_only(&System, l, Some(&crate::tag()), &mut say) {
         Ok(_) => ExitCode::SUCCESS,
         Err(Stop::Settings(e)) => {
             e.lines().for_each(say);

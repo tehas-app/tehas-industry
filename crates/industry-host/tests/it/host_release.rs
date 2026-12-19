@@ -584,6 +584,7 @@ mod adapter_hosts {
                 components: &[],
             },
             None,
+            None,
             &mut |_| {},
         )
         .unwrap();
@@ -660,7 +661,7 @@ mod adapter_hosts {
         h.answer("id tehas-ad-", 1, "");
         h.answer("sh -c test -f", 1, "");
         h.answer("systemctl is-enabled", 1, "");
-        industry_host::init::units_only(&h, &l, &mut |_| {}).unwrap();
+        industry_host::init::units_only(&h, &l, None, &mut |_| {}).unwrap();
         assert_eq!(
             h.count("systemctl daemon-reload"),
             1,
@@ -697,6 +698,7 @@ mod adapter_hosts {
                 backlog: None,
                 components: &[],
             },
+            None,
             None,
             &mut |_| {},
         )
@@ -816,6 +818,7 @@ mod adapter_hosts {
                 backlog: None,
                 components: &[],
             },
+            None,
             None,
             &mut |_| {},
         )
@@ -971,7 +974,8 @@ mod adapter_hosts {
         l: &Layout,
         s: &settings::Settings,
     ) -> industry_host::adapter::Sync {
-        industry_host::adapter::sync(h, l, s, &named("acme/settings"), None, &mut |_| {}).unwrap()
+        industry_host::adapter::sync(h, l, s, &named("acme/settings"), None, None, &mut |_| {})
+            .unwrap()
     }
 
     /// The pins a row's unit dials by, as its unit file says them.

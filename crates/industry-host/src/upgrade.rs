@@ -676,19 +676,35 @@ struct Members {
     base: std::path::PathBuf,
     programs: std::path::PathBuf,
     skills: std::path::PathBuf,
+    /// The adapter folder a new-shape package carries beside its `bin`,
+    /// `None` where the release carries its adapter files as the one flat
+    /// tar instead.
+    adapter: Option<std::path::PathBuf>,
 }
 
 fn members_of(new: &Path, tag: &str) -> Result<Members, String> {
     let base = members_base(new, tag)?;
-    let programs = match provision::layout::judge_unpacked(new, tag)? {
-        provision::layout::Unpacked::Flat => base.clone(),
-        provision::layout::Unpacked::New => base.join("bin"),
+    let (programs, adapter) = match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => (base.clone(), None),
+        provision::layout::Unpacked::New => (base.join("bin"), Some(base.join("adapter"))),
     };
     Ok(Members {
         skills: base.join("skills"),
         programs,
+        adapter,
         base,
     })
+}
+
+/// The installer folder a new-shape release's adapter folder stands at:
+/// the folder in the package, its place beside the adapter's other
+/// folders, and whether a folder stood there before this run. Made
+/// through a folder beside its place renamed in, so a put that fails
+/// halfway leaves the folder that stood untouched.
+struct Installer {
+    package: std::path::PathBuf,
+    installed: std::path::PathBuf,
+    stood: bool,
 }
 
 /// The program unpacked in `new`, by the judge's answer: `new/industry`
@@ -825,6 +841,23 @@ fn finish<R: HostRunner>(
     // The judge says where this release's members stand; everything below
     // reads the unpacked release from there.
     let at = members_of(&new, tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    // The adapter folder a new-shape package carries stands as the
+    // installer folder of its own tag, made beside its place and renamed
+    // in before the units step: the new release's own init reads the
+    // adapter files from there when no flat tar answers from the programs
+    // folder. A rollback takes away a folder this run made and puts back
+    // the one that stood; after a good settle the folder goes again,
+    // unless it is the folder of the pin. The old release's pinned folders
+    // stay: this run writes none of them directly.
+    let installer = at.adapter.as_ref().map(|package| {
+        let installed = crate::adapter::program_dir(l, tag);
+        let stood = installed.exists();
+        Installer {
+            package: package.clone(),
+            installed,
+            stood,
+        }
+    });
     // Armed until the swap begins: a refusal before it takes back what the placing added.
     let mut take = TakesBack::default();
     let fetched = if s.skills.is_empty() {
@@ -842,10 +875,18 @@ fn finish<R: HostRunner>(
         if !crate::adapter::folder_holds(&dir, &pin) {
             // Only a folder this run made where none stood goes back.
             let stood = dir.exists();
+            // The new shape hands the folder the package carries beside
+            // its programs; the flat shape, the one tar at its top.
+            let folder = at
+                .adapter
+                .as_ref()
+                .filter(|d| d.is_dir())
+                .map(|d| d.as_path());
             let tar = at.base.join(crate::adapter::ADAPTER_FILES);
-            let src = tar.is_file().then_some(tar.as_path());
-            let made = crate::adapter::place_program(l, &pin, src, say)
-                .map_err(|e| format!("{e}; nothing was changed"))?;
+            let src = folder.or_else(|| tar.is_file().then_some(tar.as_path()));
+            let made =
+                crate::adapter::place_program(l, &pin, src, Some(&format!("v{current}")), say)
+                    .map_err(|e| format!("{e}; nothing was changed"))?;
             take.made_dir = (!stood && made).then_some(dir);
         }
         // Each repository is read by the asking, its own site opened
@@ -887,7 +928,7 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, mut put) = swap(l, &at, tag, &kept, &added);
+    let (keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -903,7 +944,7 @@ fn finish<R: HostRunner>(
     take.done();
     if let Err(e) = run_steps(r, &put, say) {
         // Halfway is worse than either release: the old ones go back.
-        restore(r, l, &kept, &added, say)?;
+        restore(r, l, &kept, &added, installer.as_ref(), say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
     let mut enabled = Vec::new();
@@ -919,6 +960,24 @@ fn finish<R: HostRunner>(
                     path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
                 ],
             );
+            // And the installer folder this run stood for its own init:
+            // the check passed on it, the pin's folder answers for itself
+            // now, and ours is no folder of the pin. The folder of the pin
+            // itself stays, and the copy the swap kept of one that stood
+            // goes with it.
+            if let Some(i) = installer.as_ref() {
+                let not_the_pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)
+                    .map_or(true, |p| p.tag != tag);
+                if not_the_pin {
+                    let _ = r.ask("rm", &["-rf".to_owned(), path(&i.installed)]);
+                    if i.stood {
+                        let _ = r.ask(
+                            "rm",
+                            &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
+                        );
+                    }
+                }
+            }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
@@ -945,7 +1004,7 @@ fn finish<R: HostRunner>(
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
-            restore(r, l, &kept, &added, say)
+            restore(r, l, &kept, &added, installer.as_ref(), say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             // What the new release turned on goes off again: the old program
             // may not have what those units run.
@@ -1003,6 +1062,7 @@ fn swap(
     tag: &str,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
@@ -1063,6 +1123,35 @@ fn swap(
             vec!["-a".into(), path(&at.skills), path(&skills)],
         ),
     ]);
+    // The release's adapter folder, whole, at the installer place of its
+    // own tag: made beside that place and renamed in, so a failure here
+    // leaves the folder that stood untouched.
+    if let Some(i) = installer {
+        let fresh = format!("{}.new", i.installed.display());
+        let back = format!("{}.prev", i.installed.display());
+        put.push(Step::new(
+            "clear the adapter folder left from before",
+            "rm",
+            vec!["-rf".into(), fresh.clone()],
+        ));
+        put.push(Step::new(
+            &format!("make {tag}'s adapter folder beside its place"),
+            "cp",
+            vec!["-a".into(), path(&i.package), fresh.clone()],
+        ));
+        if i.stood {
+            put.push(Step::new(
+                "keep the adapter folder that stood",
+                "mv",
+                vec![path(&i.installed), back],
+            ));
+        }
+        put.push(Step::new(
+            &format!("put {tag}'s adapter folder in place"),
+            "mv",
+            vec![fresh, path(&i.installed)],
+        ));
+    }
     (keep, put)
 }
 
@@ -1073,6 +1162,7 @@ fn restore<R: Runner>(
     l: &Layout,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let bin = l.bin();
@@ -1111,6 +1201,26 @@ fn restore<R: Runner>(
             "cp",
             vec!["-a".into(), path(&prev(&skills)), path(&skills)],
         ));
+    }
+    // Nothing of ours stands where the failed release put its installer
+    // folder: the folder this run made goes, and the one that stood comes
+    // back.
+    if let Some(i) = installer {
+        back.push(Step::new(
+            "take away the adapter folder of the failed release",
+            "rm",
+            vec!["-rf".into(), path(&i.installed)],
+        ));
+        if i.stood {
+            back.push(Step::new(
+                "put the old adapter folder back",
+                "mv",
+                vec![
+                    format!("{}.prev", i.installed.display()),
+                    path(&i.installed),
+                ],
+            ));
+        }
     }
     run_steps(r, &back, say)
 }

@@ -2539,7 +2539,7 @@ fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing(
     std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
     std::fs::write(&tar, adapter_tar(&bodies)).unwrap();
     let mut said = Vec::new();
-    let made = industry_host::adapter::place_program(&l, &pin, Some(&tar), &mut |s: &str| {
+    let made = industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |s: &str| {
         said.push(s.to_owned())
     })
     .unwrap();
@@ -2556,7 +2556,7 @@ fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing(
     );
     // Asked again, the folder is left as it stands: nothing was made.
     assert!(
-        !industry_host::adapter::place_program(&l, &pin, Some(&tar), &mut |_| {}).unwrap(),
+        !industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |_| {}).unwrap(),
         "a standing folder was made over"
     );
     // The refusal laid on the asking: the run is refused and no pinned
@@ -3262,4 +3262,311 @@ fn the_hand_over_reads_a_flat_work_folder_whole() {
         h.calls.borrow()
     );
     assert!(h.ran(&format!("cp -a {new}/skills {skills}")));
+}
+
+/// The pin of a law: the member names of the pin this program carries,
+/// each hashed to `body`, under a tag of the law. The real pin names the
+/// real release's bytes, so a law that stands a folder through the
+/// placing's checks builds its own, the way the front's laws do.
+/// One member of a pin stood under `dir` with its bytes, the folders it
+/// needs made: the state the installer folder of an installed release is
+/// in.
+fn write_member(dir: &Path, name: &str, body: &[u8]) {
+    let at = dir.join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, body).unwrap();
+}
+
+fn law_pin(body: &[u8]) -> industry_host::adapter::Pin {
+    let mut text = "tag v9.9.9\n".to_owned();
+    for name in member_names() {
+        text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    industry_host::adapter::parse_pin(&text).unwrap()
+}
+
+/// A release that carries no flat tar answers the placing from the
+/// installer folder of the running release's own tag: the pinned folder
+/// is read there, whole and against the pin, and stood through the
+/// placing's own checks. That is the road a new release's init rides to
+/// find the adapter files of its pin, so the law also shows the new
+/// pin's program folder standing on disk once that read has run. The
+/// pin compiled in names the real release's bytes, so the init itself
+/// cannot run over made bytes here: the road is driven at the placing's
+/// own seam and the full init is marked for the real-run list.
+#[test]
+fn the_placing_reads_the_installer_folder_of_the_running_release_when_no_tar_answers() {
+    let d = testing::TestDir::new("industry-upgrade-installer");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let own = "v8.8.8";
+    let installer = industry_host::adapter::program_dir(&l, own);
+    for name in pin.files.keys() {
+        write_member(&installer, name, b"the member");
+    }
+    assert!(!l.bin().join(industry_host::adapter::ADAPTER_FILES).exists());
+    let mut said = Vec::new();
+    let made = industry_host::adapter::place_program(&l, &pin, None, Some(own), &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    assert!(made, "the folder was not made anew");
+    assert!(
+        !said.iter().any(|s| s.contains("no adapter files here yet")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.contains("the pinned adapter program, hashed where it runs")),
+        "{said:?}"
+    );
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(dir.is_dir(), "the new pin's program folder does not stand");
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the standing folder does not answer the pin"
+    );
+}
+
+/// A folder that stands where the installer folder of the running tag is
+/// asked for, and does not answer the pin, is refused naming it: the
+/// person hears which folder to look at, and no pinned folder is left
+/// half-made.
+#[test]
+fn an_installer_folder_that_does_not_answer_the_pin_is_refused_naming_it() {
+    let d = testing::TestDir::new("industry-upgrade-installer-refused");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let own = "v8.8.8";
+    let installer = industry_host::adapter::program_dir(&l, own);
+    let mut first = true;
+    for name in pin.files.keys() {
+        let body: &[u8] = if first {
+            b"wrong for the pin"
+        } else {
+            b"the member"
+        };
+        write_member(&installer, name, body);
+        first = false;
+    }
+    let e =
+        industry_host::adapter::place_program(&l, &pin, None, Some(own), &mut |_| {}).unwrap_err();
+    assert!(e.contains(&installer.display().to_string()), "{e}");
+    assert!(e.contains("its hash is not the pin's"), "{e}");
+    assert!(
+        !industry_host::adapter::program_dir(&l, &pin.tag).exists(),
+        "a refusal left a pinned folder"
+    );
+}
+
+/// With no flat tar beside the programs and no installer folder of the
+/// running tag, the old words stay: the run is not refused, the host is
+/// told to install the release with its own script or with bootstrap,
+/// and nothing is claimed about a folder that is not there.
+#[test]
+fn no_installer_folder_and_no_tar_keeps_the_old_words() {
+    let d = testing::TestDir::new("industry-upgrade-installer-absent");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    for own in [Some("v8.8.8"), None] {
+        let mut said = Vec::new();
+        let made = industry_host::adapter::place_program(&l, &pin, None, own, &mut |s| {
+            said.push(s.to_owned())
+        })
+        .unwrap();
+        assert!(!made, "a folder was claimed from nothing");
+        assert!(
+            said.iter().any(|s| {
+                s.contains("no adapter files here yet")
+                    && s.contains(
+                        &l.bin()
+                            .join(industry_host::adapter::ADAPTER_FILES)
+                            .display()
+                            .to_string(),
+                    )
+            }),
+            "{said:?}"
+        );
+    }
+}
+
+/// The installer folder and the pinned folder are one folder when the
+/// running tag is the pin's: the placing reads it whole into memory
+/// before its put takes that same folder away, so the swap cannot empty
+/// the read out from under itself. A folder that already answers the pin
+/// is left; a folder that answers except for what it holds beside the
+/// members is put again, exactly the pinned files after.
+#[test]
+fn a_tag_of_the_same_word_reads_the_folder_whole_before_the_put() {
+    let d = testing::TestDir::new("industry-upgrade-installer-same");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    for name in pin.files.keys() {
+        write_member(&dir, name, b"the member");
+    }
+    // It answers the pin: the fast answer leaves it, nothing is made.
+    assert!(
+        !industry_host::adapter::place_program(&l, &pin, None, Some("v9.9.9"), &mut |_| {})
+            .unwrap(),
+        "a folder that answers the pin was made over"
+    );
+    // Something stands beside the members: the folder no longer answers,
+    // and the read still finishes whole before the put renames over it.
+    std::fs::write(dir.join("left-over"), b"a file beside the members").unwrap();
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v9.9.9"), &mut |_| {}).unwrap();
+    assert!(made, "the folder was not put again");
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the put left no folder answering the pin"
+    );
+    assert!(
+        !dir.join("left-over").exists(),
+        "what stood beside came through"
+    );
+}
+
+/// The swap of a new-shape release puts the package's adapter folder
+/// whole at the installer place of its tag: made through a folder beside
+/// that place and renamed in, after the programs and before the check
+/// runs the units. Nothing stood, so no folder was kept aside; and the
+/// new shape never invents a flat adapter tar beside the programs.
+#[test]
+fn the_new_shape_puts_its_adapter_folder_whole_beside_its_place_and_renames_it_in() {
+    let (_r, l, h) = host();
+    let mut said = Vec::new();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    let at = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .display()
+        .to_string();
+    let package = work(&l)
+        .join("new/tehas-industry-v9.0.0/adapter")
+        .display()
+        .to_string();
+    let calls = h.calls.borrow().clone();
+    let pos = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let clear = pos(&format!("rm -rf {at}.new"));
+    let make = pos(&format!("cp -a {package} {at}.new"));
+    let put = pos(&format!("mv {at}.new {at}"));
+    assert!(clear < make && make < put, "{calls:#?}");
+    let (bin, _, progs) = paths(&l);
+    assert!(
+        pos(&format!("install -m 0755 {progs}/industry {bin}/industry")) < clear,
+        "the adapter folder must land with the programs, before the check"
+    );
+    let units = format!("{bin}/industry init --units-only");
+    assert!(
+        put < calls.iter().position(|c| c == &units).unwrap(),
+        "the folder was not in place when the check ran"
+    );
+    assert!(
+        !calls.iter().any(|c| c == &format!("mv {at} {at}.prev")),
+        "a folder that never stood was kept aside"
+    );
+    assert!(
+        !calls.iter().any(|c| {
+            (c.starts_with("cp ") || c.starts_with("install "))
+                && c.contains(industry_host::adapter::ADAPTER_FILES)
+        }),
+        "the new shape invented a flat adapter tar: {calls:#?}"
+    );
+    assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:?}");
+}
+
+/// A check that fails takes the installer folder of the failed release
+/// away and puts back the folder that stood before the swap: the record
+/// of the run shows the keep, the taking and the putting back, in that
+/// order, after the units step that failed.
+#[test]
+fn a_failed_check_takes_the_failed_adapter_folder_away_and_puts_the_old_one_back() {
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let at = installed.display().to_string();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let mut said = Vec::new();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap_err();
+    assert!(e.contains("is back in place"), "{e}");
+    assert!(
+        said.iter()
+            .any(|s| s == "v9.0.0 failed its check; putting v1.2.3 back"),
+        "{said:?}"
+    );
+    let calls = h.calls.borrow().clone();
+    let keep = format!("mv {at} {at}.prev");
+    let take = format!("rm -rf {at}");
+    let back = format!("mv {at}.prev {at}");
+    let first = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let last = |line: &str| {
+        calls
+            .iter()
+            .rposition(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let (bin, _, _) = paths(&l);
+    let units = format!("{bin}/industry init --units-only");
+    assert!(first(&keep) < first(&units), "{calls:#?}");
+    assert!(first(&units) < last(&take), "{calls:#?}");
+    assert!(last(&take) < last(&back), "{calls:#?}");
+}
+
+/// After a good settle the installer folder this release's package went
+/// in at is taken away again: the pin's folder answers for itself now,
+/// and a folder of the pin, and any pinned folder of the old release,
+/// is never the one this run wrote or takes. A folder that stood before
+/// goes with the copy the swap kept of it.
+#[test]
+fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let at = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .display()
+        .to_string();
+    assert!(
+        calls.iter().any(|c| c == &format!("rm -rf {at}")),
+        "the folder this run made stayed: {calls:#?}"
+    );
+    let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    let pin_dir = industry_host::adapter::program_dir(&l, &carried.tag)
+        .display()
+        .to_string();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("rm") && c.contains(&pin_dir)),
+        "a run took a pinned folder: {calls:#?}"
+    );
+    // A folder that stood before the swap: the check passed on it, so it
+    // and the kept copy of it both go after the settle.
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let at = installed.display().to_string();
+    let calls = h.calls.borrow().clone();
+    assert!(
+        calls.iter().any(|c| c == &format!("rm -rf {at}"))
+            && calls.iter().any(|c| c == &format!("rm -rf {at}.prev")),
+        "the folder that stood or its kept copy stayed: {calls:#?}"
+    );
 }

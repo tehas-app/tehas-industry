@@ -166,10 +166,16 @@ pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
 /// the old release put in the programs folder. True when the folder was
 /// made anew. A folder that already holds exactly the pinned files is left;
 /// with no good folder and no source the run says what to do instead.
+/// The tag of the release the running program is, when its caller knows
+/// it: the installer folder of that tag holds this shape's adapter files
+/// beside the programs, and is the source read when no tar answers from
+/// the programs folder. A folder that stands and does not answer the pin
+/// is refused naming it; a folder that is not there leaves the old words.
 pub fn place_program(
     l: &Layout,
     pin: &Pin,
     src: Option<&Path>,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let dir = program_dir(l, &pin.tag);
@@ -192,14 +198,37 @@ pub fn place_program(
             match std::fs::read(&tar) {
                 Ok(bytes) => untar_plain(&bytes)?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // The release's own paths put the tar here: a host
-                    // whose init runs before them says so and lets each row
-                    // answer for itself, the check naming those that do not.
-                    say(&format!(
-                        "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
-                        tar.display()
-                    ));
-                    return Ok(false);
+                    // A release whose package carries no flat tar leaves
+                    // its adapter files in the installer folder of its own
+                    // tag: read them there, whole and against the pin,
+                    // before saying there are no adapter files here yet.
+                    // Read before the swap below, which ends at that same
+                    // folder when the running tag is the pin's.
+                    let installer = own_tag.map(|t| program_dir(l, t));
+                    let stands = installer
+                        .as_deref()
+                        .map(std::fs::symlink_metadata)
+                        .is_some_and(|m| m.is_ok_and(|m| m.is_dir()));
+                    if stands {
+                        // A folder that stands and does not answer the pin
+                        // is refused naming it: a person hears which folder
+                        // to look at.
+                        let folder = installer.unwrap();
+                        let members = read_members(&folder, pin)?;
+                        check_members(&members, pin)
+                            .map_err(|e| format!("{}: {e}", folder.display()))?;
+                        members
+                    } else {
+                        // The release's own paths put the tar here: a host
+                        // whose init runs before them says so and lets each
+                        // row answer for itself, the check naming those
+                        // that do not.
+                        say(&format!(
+                            "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
+                            tar.display()
+                        ));
+                        return Ok(false);
+                    }
                 }
                 Err(e) => return Err(format!("{}: {e}", tar.display())),
             }
@@ -459,12 +488,13 @@ pub fn sync<R: Runner>(
     s: &Settings,
     named: &Named,
     src: Option<&Path>,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<Sync, String> {
     let mut out = Sync::default();
     let pin = parse_pin(ADAPTER_PIN)?;
     // The program's folder first: every unit names it.
-    let placed = place_program(l, &pin, src, say)?;
+    let placed = place_program(l, &pin, src, own_tag, say)?;
     out.changed |= placed;
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
     let (name, port, address) = listener_of(s);
