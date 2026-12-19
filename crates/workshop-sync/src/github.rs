@@ -1658,9 +1658,8 @@ pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
 pub enum PullPass {
     /// The pair stands on `token`, whose true end the mint's answer gave.
     Holds(String, At),
-    /// A failure that passes, while the held token's true end has not
-    /// come: the pair and the held token stay, the line is said once, and
-    /// the next check asks again.
+    /// A failure that passes while the held token lives: pair and token
+    /// stay, the line is said once, the next check asks again.
     Passes(String),
     /// The pull stands without a token, in these words. The written pair
     /// went with this pass, so no old token lies about.
@@ -1700,14 +1699,11 @@ impl Stood {
 /// credential port must answer a files token over that repository alone.
 /// A held token with at least half of its answered life left is kept and
 /// asks nothing; when it renews, the new answer's end decides the next
-/// time, never a time made up here. While the held token's TRUE end has
-/// not come, a failure that passes (an open that fails, [`Outcome::
-/// Unavailable`], [`Outcome::Spent`], [`Outcome::Unread`]) keeps the pair
-/// and the token and asks again next check; every other failure is an
-/// answer and takes the pair away at once, as does every failure once the
-/// true end is reached: what is not named passing goes. A pass that holds
-/// no token takes the pair away and says why the pull stands, and the
-/// token goes to `scrub` before the files.
+/// time, never a time made up here. While the held token's true end has
+/// not come, a failure that passes (a failed open, [`Outcome::Unavailable`],
+/// [`Outcome::Spent`], [`Outcome::Unread`]) keeps pair and token and asks
+/// again next check; what is not named passing, and every failure past the
+/// true end, takes the pair away. The token goes to `scrub` before a write.
 pub fn pull_pass(
     sites: &SiteOf,
     open: &PortOf,
