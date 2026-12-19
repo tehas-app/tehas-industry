@@ -13,14 +13,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites, Tickets,
-    Token,
+    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Credentials,
+    Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site,
+    TicketWrites, Tickets, Token,
 };
 
+use crate::entry::Adapter;
 use crate::rows::{ROWS, Rows};
 
 /// The tehas state folder: a row's sockets stand in `<root>/<id>/sock`.
@@ -180,6 +182,62 @@ impl Sites {
             })),
             None => Err(format!("no row names {repo}")),
         }
+    }
+
+    /// The credential opener (the ruling of the real adapter host's
+    /// wiring): the credential port of `repo` over the sockets of its
+    /// row. The folder comes from the row alone — it is found by the
+    /// row's id under the state folder, and `TEHAS_ADAPTER_SOCK_DIR` is
+    /// the vendored child's test door, read by no caller of this crate.
+    /// The vetted `adapter` gates the opening: an entry that marks no
+    /// origin as one a credential may ride keeps the fail-closed
+    /// refusal. The port holds no key: the answerer is `None`, so the
+    /// host answers the App's assertion from the holder it stands with
+    /// itself, and no program of the caller opens the App key. Each
+    /// call is one connection and one instance of the port, with
+    /// nothing kept between two (the vendored `AdapterCredentials`'s
+    /// own rule), every call bound by the vendored caller's twenty
+    /// seconds and the first waiting for a just-started host up to the
+    /// bound the vendored child names. The sockets admit any process of
+    /// the instance's login user, named by `TEHAS_ADAPTER_LOGIN_UID`:
+    /// the peer rule is the host's and is not widened here. Err, in
+    /// plain words, fail-closed: no row names the repository, the row's
+    /// sockets are not there, or the entry says no.
+    pub fn credentials(
+        &self,
+        repo: &str,
+        adapter: &Adapter,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let want = repo.trim().to_lowercase();
+        let rows = self.inner.rows()?;
+        let row = rows
+            .rows
+            .iter()
+            .find(|row| row.repository.to_lowercase() == want)
+            .ok_or_else(|| format!("no row names {repo}: its adapter host answers no credential call"))?;
+        if !adapter.origins.iter().any(|origin| origin.credential) {
+            return Err(format!(
+                "{}: the vetted entry marks no origin a credential may ride: {repo} keeps its credential calls refused",
+                adapter.name
+            ));
+        }
+        let dir = self.inner.sock_dir(&row.id);
+        if !dir.is_dir() {
+            return Err(format!(
+                "the sockets of row {} are not there under {}: its adapter host is not standing",
+                row.id,
+                dir.display()
+            ));
+        }
+        let lender: Arc<dyn Lender> = Arc::new(Resolved {
+            listener: self.inner.listener(),
+        });
+        Ok(Box::new(AdapterCredentials::new(
+            &dir,
+            Socket::Console,
+            lender,
+            None,
+        )))
     }
 
     /// The repositories the rows name, in the file's order.
@@ -787,6 +845,267 @@ mod tests {
                 sent: Sent::No,
             }),
             "a free slot connects, and the socket of the folder is not there"
+        );
+    }
+
+    // --- The credential opener, over the sockets of a row ---------------
+
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use tehas_adapter_api::credential::{Args, CredentialHost, Method, end_app, end_mint};
+    use tehas_adapter_api::frame::Item;
+    use tehas_adapter_api::lend::{Desk, RENEW};
+    use tehas_adapter_api::serve::answer_credentials;
+    use tehas_adapter_api::sockets;
+    use tehas_adapter_api::sockets::Socket;
+    use tehas_adapter_api::words::Keys;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Account, AccountId, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm,
+        Refusal, Secret, Token, Unread,
+    };
+
+    use crate::entry::{self, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD};
+
+    /// The App login the test host's own holder answers the assertion
+    /// as: the law reads it back in the facts and nowhere else.
+    const HOLDER_LOGIN: &str = "acme-industry[bot]";
+
+    /// The adapter host's answer to the credential port, of these laws:
+    /// it records every method it is asked and whether the caller's own
+    /// holder answered the assertion question, and it answers the
+    /// assertion from its own holder alone, which is what the ruling of
+    /// that host says: that host holds no key of the caller's.
+    struct CredHost {
+        seen: Mutex<Vec<String>>,
+        from_caller: Mutex<Vec<bool>>,
+    }
+
+    impl CredentialHost for CredHost {
+        fn credential(
+            &self,
+            _socket: Socket,
+            method: Method,
+            args: &Args,
+            _for_project: Option<&str>,
+            _at: Option<At>,
+            desk: &Desk,
+        ) -> Result<Item, Outcome> {
+            self.seen.lock().unwrap().push(method.word().to_string());
+            match method {
+                Method::App => {
+                    // The assertion is asked of the caller's holder as
+                    // the contract allows; this caller brings none, and
+                    // the answer comes from the host's own holder.
+                    let mut keys = desk.clone();
+                    let asked = keys.app(Instant::now() + Duration::from_secs(5)).is_some();
+                    self.from_caller.lock().unwrap().push(asked);
+                    let mut account =
+                        Account::new(Realm::CodeHost, Login::new(HOLDER_LOGIN), AccountKind::Bot);
+                    account.id = Some(AccountId::new("88"));
+                    let mut facts = AppFacts::new(
+                        account,
+                        vec![
+                            ("contents".to_string(), "write".to_string()),
+                            ("issues".to_string(), "write".to_string()),
+                            ("pull_requests".to_string(), "write".to_string()),
+                        ],
+                        Vec::new(),
+                    );
+                    facts.here = true;
+                    Ok(end_app(&facts))
+                }
+                Method::Mint => end_mint(&Minted::new(
+                    Token::new(Secret::new("answered-token"), At::new(4_000_000_000)),
+                    args.scope.unwrap_or(Scope::Read),
+                    ProjectName::new("acme/web"),
+                    ProjectId::new("7"),
+                ))
+                .ok_or(Outcome::Unread(Unread::Malformed)),
+                Method::IsGroup => Ok(Item::Bool(args.name.as_deref() == Some("tehas-labelers"))),
+                _ => Err(Outcome::Refused(Refusal::Unsupported)),
+            }
+        }
+    }
+
+    /// The shipped vetted entry, which marks the api origin as one a
+    /// credential may ride.
+    fn shipped() -> entry::Adapter {
+        entry::adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped entry is the adapter")
+    }
+
+    /// The row's sockets bound in `folder` under `id`, the console's
+    /// answered from a fake site and `cred` for `calls` connections:
+    /// the caller works inside `ask`, and the answer loop returns only
+    /// when every connection ended, so its end witnesses that each call
+    /// closed its own. True: every connection closed with its call.
+    fn answered(cred: &CredHost, folder: &Folder, id: &str, calls: usize, ask: impl FnOnce(&Sites)) -> bool {
+        let sock = folder.dir.join(id).join("sock");
+        std::fs::create_dir_all(&sock).expect("the row's folder");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+            .expect("the row's folder is closed");
+        let listener = sockets::bind(&sock)
+            .expect("the sockets bind")
+            .into_bound()
+            .into_iter()
+            .find(|(bound, _)| *bound == Socket::Console)
+            .map(|(_, listener)| listener)
+            .expect("the console's listener");
+        let world = World::new();
+        let site = FakeSite::new(&world);
+        let sites = folder.sites();
+        std::thread::scope(|s| {
+            let host = s.spawn(|| {
+                for _ in 0..calls {
+                    let (stream, _) = listener.accept().expect("a connection");
+                    let desk = Desk::new(RENEW);
+                    answer_credentials(stream, Socket::Console, &site, &desk, None, Some(cred));
+                }
+            });
+            ask(&sites);
+            host.join().is_ok()
+        })
+    }
+
+    /// The facts of the App come from the host behind the row's socket,
+    /// answered by the host's own holder: the caller opened no key, and
+    /// none was asked of it.
+    #[test]
+    fn the_app_answers_from_the_hosts_own_holder_over_the_rows_sockets() {
+        let cred = CredHost {
+            seen: Mutex::new(Vec::new()),
+            from_caller: Mutex::new(Vec::new()),
+        };
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
+            let mut port = sites
+                .credentials("acme/web", &shipped())
+                .expect("the row opens its credential port");
+            let facts = port.app().expect("the host answers the App");
+            assert_eq!(facts.account.login.as_str(), HOLDER_LOGIN, "the host's holder");
+            assert!(facts.here, "installed on the project");
+            assert!(
+                facts.grants.contains(&("contents".to_string(), "write".to_string())),
+                "{:?}",
+                facts.grants
+            );
+        });
+        assert!(closed, "the connection closed with the call");
+        assert_eq!(*cred.seen.lock().unwrap(), vec!["app".to_string()]);
+        assert_eq!(
+            *cred.from_caller.lock().unwrap(),
+            vec![false],
+            "the caller holds no key and answered no assertion"
+        );
+    }
+
+    /// A mint over the row's sockets brings the answered token, its
+    /// scope and its project back whole.
+    #[test]
+    fn a_mint_over_the_rows_sockets_brings_the_answered_token() {
+        let cred = CredHost {
+            seen: Mutex::new(Vec::new()),
+            from_caller: Mutex::new(Vec::new()),
+        };
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
+            let mut port = sites
+                .credentials("acme/web", &shipped())
+                .expect("the row opens its credential port");
+            let minted = port.mint(Scope::Read).expect("the host answers the mint");
+            assert_eq!(minted.token.secret.expose(), "answered-token");
+            assert_eq!(minted.scope, Scope::Read);
+            assert_eq!(minted.project.as_str(), "acme/web");
+            assert_eq!(minted.id.as_str(), "7");
+        });
+        assert!(closed, "the connection closed with the call");
+        assert_eq!(*cred.seen.lock().unwrap(), vec!["mint".to_string()]);
+    }
+
+    /// One connection per call, with nothing kept between two: two calls
+    /// on one port are two connections, and the answer loop ends only
+    /// when both closed.
+    #[test]
+    fn every_credential_call_is_a_connection_of_its_own() {
+        let cred = CredHost {
+            seen: Mutex::new(Vec::new()),
+            from_caller: Mutex::new(Vec::new()),
+        };
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, "1234abcd", 2, |sites| {
+            let mut port = sites
+                .credentials("acme/web", &shipped())
+                .expect("the row opens its credential port");
+            port.app().expect("the first call");
+            port.app().expect("the second call, on a connection of its own");
+        });
+        assert!(closed, "both connections closed with their calls");
+        assert_eq!(
+            *cred.seen.lock().unwrap(),
+            vec!["app".to_string(), "app".to_string()]
+        );
+    }
+
+    /// The folder comes from the row, never the environment: with the
+    /// child's test door unset, the row's own id finds the sockets of
+    /// the host, and the call is answered there.
+    #[test]
+    fn the_folder_comes_from_the_row_never_the_environment() {
+        // The variable is the vendored child's door: no program here
+        // sets it, and the opener reads it nowhere.
+        assert!(
+            std::env::var_os("TEHAS_ADAPTER_SOCK_DIR").is_none(),
+            "the child's test door stands unset"
+        );
+        let cred = CredHost {
+            seen: Mutex::new(Vec::new()),
+            from_caller: Mutex::new(Vec::new()),
+        };
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let closed = answered(&cred, &folder, "1234abcd", 1, |sites| {
+            let mut port = sites
+                .credentials("acme/web", &shipped())
+                .expect("the row names the folder, not the variable");
+            port.app().expect("the call is answered at the row's folder");
+        });
+        assert!(closed, "the connection closed with the call");
+        assert_eq!(*cred.seen.lock().unwrap(), vec!["app".to_string()]);
+    }
+
+    /// The refusal words of one opener question: what `sites` answers
+    /// for `repo` under `adapter`, which must be a refusal.
+    fn refusal(sites: &Sites, repo: &str, adapter: &entry::Adapter) -> String {
+        match sites.credentials(repo, adapter) {
+            Ok(_) => panic!("{repo} must be refused"),
+            Err(e) => e,
+        }
+    }
+
+    /// Each fail-closed line of its own: no row names the repository,
+    /// the row's sockets are not there, and an entry that marks no
+    /// origin a credential may ride keeps the refusal. Nothing of these
+    /// reaches a socket.
+    #[test]
+    fn the_opener_refuses_without_row_folder_or_lets_in_its_own_words() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        let e = refusal(&sites, "acme/api", &shipped());
+        assert!(e.contains("no row names acme/api"), "{e}");
+        let e = refusal(&sites, "acme/web", &shipped());
+        assert!(e.contains("are not there"), "{e}");
+        assert!(e.contains("1234abcd"), "{e}");
+        let mut no_lets = shipped();
+        for origin in &mut no_lets.origins {
+            origin.credential = false;
+        }
+        let e = refusal(&sites, "acme/web", &no_lets);
+        assert!(
+            e.contains("marks no origin a credential may ride"),
+            "{e}"
         );
     }
 }
