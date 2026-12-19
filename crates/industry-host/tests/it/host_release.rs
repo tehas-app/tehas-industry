@@ -213,12 +213,18 @@ fn the_upgrade_puts_in_place_the_programs_the_release_gives_a_host() {
 #[test]
 fn the_packer_stages_the_programs_of_the_list() {
     let script = repo_file("scripts/pack-release.sh");
-    let staged = sorted(script.lines().filter_map(|l| {
+    let staged = script.lines().filter_map(|l| {
         let l = l.trim();
         l.starts_with("install -m 0755 ")
             .then(|| l.rsplit_once("\"$stage/")?.1.strip_suffix('"'))
             .flatten()
-    }));
+    });
+    // The pack carries one member of its own beside the programs of the
+    // list: the front its pin names, under libexec/front. It stands here
+    // alone, and the list stays whole beside it.
+    let (fronts, staged): (Vec<_>, Vec<_>) = staged.partition(|s| s.starts_with("libexec/front/"));
+    assert_eq!(fronts, ["libexec/front/tehas-front"], "the pack stages the front once");
+    let staged = sorted(staged);
     let listed = sorted(
         industry_host::programs()
             .unwrap()

@@ -237,7 +237,7 @@ fn fetch(
             &site,
             settings::RELEASE_REPO_DEFAULT,
             &pin.tag,
-            &[tar.clone()],
+            std::slice::from_ref(&tar),
             &part,
         )
         .map_err(|e| format!("{what}: {e}"))?;
