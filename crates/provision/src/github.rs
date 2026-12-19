@@ -246,24 +246,24 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
     Ok(tehas_adapter_api::direct::direct(hosts, None))
 }
 
-/// The uid and gid of the account `name`, asked of the host's own `id`
-/// as the incus lines ask their uid question. No answer is no account:
-/// the name is never taken on faith.
-fn account(name: &str) -> Option<(u32, u32)> {
-    let answer = std::process::Command::new("id")
-        .arg(name)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())?;
-    let number_after = |marker: &str| {
-        answer
-            .split_whitespace()
-            .find_map(|word| word.strip_prefix(marker))
-            .and_then(|digits| digits.split('(').next())
-            .and_then(|digits| digits.parse().ok())
-    };
-    Some((number_after("uid=")?, number_after("gid=")?))
+/// The uid and gid of the account `name`, from the text of the host's
+/// own account file: the line whose first field is the whole name, its
+/// third and fourth fields, both numbers. No answer is no account: the
+/// name is never taken on faith, and a uid of 0 is no account to hand
+/// out. Both accounts asked of here, the industry account and `nobody`,
+/// are local ones, so the file holds the whole answer and no program
+/// runs for it. The caller reads the text; the choice is pure.
+fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
+    let line = passwd
+        .lines()
+        .find(|line| line.split(':').next() == Some(name))?;
+    let fields: Vec<&str> = line.split(':').collect();
+    let uid = fields.get(2)?.parse().ok()?;
+    if uid == 0 {
+        return None;
+    }
+    let gid = fields.get(3)?.parse().ok()?;
+    Some((uid, gid))
 }
 
 /// The account to start the adapter child as, chosen before it stands.
@@ -317,14 +317,16 @@ pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     let what = format!("the adapter child of {}", pin.tag);
     // The account is chosen before the child stands, not after it dies:
     // a root caller with no account to hand ends here, by one clear
-    // line, with nothing made.
+    // line, with nothing made. The account file is read at this one
+    // caller, and only where the answer can change the choice.
+    let passwd = || std::fs::read_to_string("/etc/passwd").ok();
     let as_user = child_account_from(
         std::fs::read_to_string("/proc/self/status")
             .ok()
             .as_deref()
             .and_then(crate::layout::effective_uid),
-        || account(crate::layout::USER),
-        || account(NOBODY),
+        || passwd().and_then(|text| account_from(&text, crate::layout::USER)),
+        || passwd().and_then(|text| account_from(&text, NOBODY)),
     )?;
     let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, as_user)
         .map_err(|d| format!("{what}: {}", d.why))?;
@@ -914,7 +916,43 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::child_account_from;
+    use super::{account_from, child_account_from};
+
+    /// The line of the name is the one whose first field is the whole
+    /// name: its third and fourth fields give the uid and the gid.
+    #[test]
+    fn the_line_of_the_name_gives_its_uid_and_gid() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\n\
+                      industry:x:998:997:the industry account:/srv/industry:/usr/sbin/nologin\n";
+        assert_eq!(account_from(passwd, "industry"), Some((998, 997)));
+    }
+
+    /// A name that is only the beginning of another account's name is
+    /// no account: the first field must be the whole name, never a
+    /// longer one that starts with it.
+    #[test]
+    fn a_name_that_is_only_the_beginning_of_another_is_no_account() {
+        let passwd = "industryman:x:990:990::/:/usr/sbin/nologin\n";
+        assert_eq!(account_from(passwd, "industry"), None);
+    }
+
+    /// A broken line for the name is no account: the third or fourth
+    /// field missing, or one of them no number.
+    #[test]
+    fn a_broken_line_of_the_name_is_no_account() {
+        assert_eq!(account_from("industry:x:998\n", "industry"), None);
+        assert_eq!(account_from("industry:x:nine:997::/:/\n", "industry"), None);
+    }
+
+    /// uid 0 is no account to hand out: the child refuses to run as
+    /// root, so the file's answer for uid 0 is refused here too.
+    #[test]
+    fn an_account_at_uid_zero_is_refused() {
+        assert_eq!(
+            account_from("root:x:0:0:root:/root:/bin/sh\n", "root"),
+            None
+        );
+    }
 
     /// A root caller hands the child the industry account, and asks
     /// nothing of nobody while that account stands.

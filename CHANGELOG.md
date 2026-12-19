@@ -4,6 +4,33 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-alpha.11 (2026-12-19)
+
+The eleventh alpha of the 2.2 line, on the factory files of tehas v2.2.0-alpha.14. Much of the way back to creating and upgrading a factory is in, but not yet all of it, see below. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- `industry factory create` and `industry factory upgrade` read the release of the factory again, as a reader with no account: no token and no key goes with it. The size, the checksum and the signature are checked before anything is unpacked, and a download that fails leaves nothing behind. The download itself does not go through yet, see below (tehas-app/tehas-industry#2905)
+- An upgrade fetches the new release before it changes the settings or stops the factory. A release that cannot be had leaves the factory running as it was (tehas-app/tehas-industry#2905)
+- A factory that reads GitHub through the industry is checked first: is the App installed on the project, and may it do what the factory needs. The answer comes before anything is made, and a refusal names what is missing (tehas-app/tehas-industry#2904)
+- tehas's labels are made again in the project of such a factory, at its creation and at each upgrade (tehas-app/tehas-industry#2904)
+- When a busy project cuts the list of open changes short, the factory's list, the check for stale changes and the check for overlapping ones ask again for less, and say so when that is cut too. A short list is never taken for the whole one, and a change counts as closing an issue only when GitHub says so, not because its branch has the number in its name (tehas-app/tehas-industry#3097)
+- The flags `--github-api` and `--github-web` of the workshop are read with a notice and go in 2.3 without a new name. `docs/contract.md` lists every name that 2.2 renames, with the release that stops reading the old one (tehas-app/tehas-industry#2908)
+- The files of the factory are those of tehas v2.2.0-alpha.14 (tehas-app/tehas-industry#2903)
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `sudo industry upgrade --version v2.2.0-alpha.11`, since `latest` never points at a pre-release. Factories of 2.1 and of older 2.2 alphas go on behind this industry as they did.
+- Nothing has to be renamed before 2.3.
+
+### Known in this alpha
+
+- Creating a factory from a release and upgrading one still stop. The adapter host of tehas v2.2.0-alpha.14 does not send the download of a release for a reader with no account (tehas-app/tehas-factory#5588), and the gateway does not answer the question about the App yet (tehas-app/tehas-industry#3100). Both stop before anything is made.
+- Nobody can sign in to the workshop, and nothing can be pressed or filed as a person (tehas-app/tehas-factory#5591).
+- A host that has no factory gets no `tehas` command (tehas-app/tehas-industry#3101).
+- The review loop reads no open pull requests, and the checks for stale and for overlapping ones stop: `industry status` and the log say that the code host refused the read. It needs the plugin of a later factory release (tehas-app/tehas-plugin-github#145).
+- The workshop does not know the touches of the industry's own App by its login. It tells them from others only after a sync has read the account.
+
 ## v2.2.0-alpha.10 (2026-12-19)
 
 The tenth alpha of the 2.2 line. A factory that runs tehas v2.2.0-alpha.13 can read GitHub behind an industry: the gateway lets its calls through, makes its tokens and passes its board reads. For test hosts only: interfaces may still change between alphas.
