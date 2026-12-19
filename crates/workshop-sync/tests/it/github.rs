@@ -509,6 +509,117 @@ fn a_counted_comment_marker_wins_over_the_body() {
 }
 
 #[test]
+fn newest_marker_edited_by_another_account_holds() {
+    // The dispatcher takes the newest marker by an allowed account and holds
+    // the issue when someone other than its author edited it.
+    let i = blocked_with(
+        "",
+        json!([
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+             "markers": [{"blocked": [2]}]},
+            {"author": {"login": "acme-owner"}, "editor": {"login": "acme-millwright"},
+             "body": "Moved.", "markers": [{"blocked": [10]}]},
+        ]),
+    );
+    // Of the four reasons, this is Edited: an older marker does not stand in.
+    assert_eq!(
+        state(&i, &none(), &set(&[2, 10]), &markers()),
+        State::Unnamed(Unnamed::Edited)
+    );
+    // Edited by its own author, it reads.
+    let mut j = i.clone();
+    j["comments"]["nodes"][1]["editor"] = json!({"login": "acme-owner"});
+    assert_eq!(
+        state(&j, &none(), &set(&[2, 10]), &markers()),
+        State::Waits(vec![10])
+    );
+}
+
+#[test]
+fn a_marker_holds_whatever_the_case_of_its_authors_login() {
+    // GitHub's logins ignore case and GraphQL names an App by its slug, so a
+    // marker from `Acme-Millwright` is the settings' `acme-millwright[bot]`,
+    // and an edit by the author in another case is still the author's.
+    let i = blocked_with(
+        "",
+        json!([
+            {"author": {"login": "Acme-Millwright"},
+             "editor": {"login": "acme-millwright"}, "body": "Hold.",
+             "markers": [{"blocked": [5]}]},
+        ]),
+    );
+    assert_eq!(
+        state(&i, &none(), &set(&[5]), &markers()),
+        State::Waits(vec![5])
+    );
+}
+
+#[test]
+fn a_marker_only_in_the_body_says_so() {
+    // Today's commonest case: the marker went into the body, which tehas
+    // does not read, so it held the issue on nothing anyone could see.
+    // Any marker the body carries counts, even one that would not read:
+    // either way it has to move into a comment.
+    let mut i = blocked_with("Waits on the cart.", json!([]));
+    i["markers"] = json!([{"blocked": [5]}]);
+    assert_eq!(
+        state(&i, &none(), &set(&[5, 6]), &markers()),
+        State::Unnamed(Unnamed::InBody)
+    );
+    let mut i = blocked_with("", json!([]));
+    i["markers"] = json!([{"blocked": [5, 6]}]);
+    assert_eq!(
+        state(&i, &none(), &set(&[5, 6]), &markers()),
+        State::Unnamed(Unnamed::InBody)
+    );
+    let mut i = blocked_with("", json!([]));
+    i["markers"] = json!([{"unreadable": "blocked"}]);
+    assert_eq!(
+        state(&i, &none(), &set(&[5, 6]), &markers()),
+        State::Unnamed(Unnamed::InBody)
+    );
+    // A stranger's comment marker does not count either: still the body.
+    let mut j = blocked_with(
+        "Waits on the cart.",
+        json!([{"author": {"login": "stranger"}, "editor": null, "body": "No say.",
+                "markers": [{"blocked": [5]}]}]),
+    );
+    j["markers"] = json!([{"blocked": [5]}]);
+    assert_eq!(
+        state(&j, &none(), &set(&[5, 6]), &markers()),
+        State::Unnamed(Unnamed::InBody)
+    );
+    // No marker at all: NoMarker, whose words name the wrapped form.
+    let k = blocked_with("Use the blocked marker when you wait.", json!([]));
+    assert_eq!(
+        state(&k, &none(), &set(&[5, 6]), &markers()),
+        State::Unnamed(Unnamed::NoMarker)
+    );
+}
+
+#[test]
+fn a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text() {
+    // The newest comment carries a bare marker and a wrapped one that does
+    // not read: the reading is the plugin's law, what the dispatcher does
+    // with the result is here. The comment does not read, and no older
+    // marker stands in: of the four reasons, this is Unreadable.
+    let i = blocked_with(
+        "",
+        json!([
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+             "markers": [{"blocked": [2]}]},
+            {"author": {"login": "acme-owner"}, "editor": null,
+             "body": "tehas blocked by seven, and a broken wrap.",
+             "markers": [{"bare": [7]}, {"unreadable": "blocked"}]},
+        ]),
+    );
+    assert_eq!(
+        state(&i, &none(), &set(&[2, 7]), &markers()),
+        State::Unreadable
+    );
+}
+
+#[test]
 fn several_open_blockers_are_still_a_list() {
     let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "Held.",
         "markers": [{"blocked": [5, 6, 8]}]}]);

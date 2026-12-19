@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use millwright::check::{self, Decision, Precedent};
 use millwright::facts::{self, Factory, Facts, Read, Skip};
-use millwright::marker::Action;
+use millwright::marker::{self, Action};
 use millwright::{markers, question_of, render};
 use tehas_ports::{
     BlueprintNo, Marker, MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker, Sha256,
@@ -160,6 +160,29 @@ fn decision(action: Action) -> Decision {
 }
 
 // --- Markers -----------------------------------------------------------------
+
+#[test]
+fn a_park_of_another_issue_is_none_of_this_one() {
+    // A park marker carries its issue as a value: the rules' reader finds
+    // it on its own issue and says nothing on another.
+    let p = park(7, SIG_A, true);
+    item::marked(&p, &[park_marker(7, SIG_A, true)]);
+    assert_eq!(marker::park_sig(&item::given(&p), 7).as_deref(), Some(SIG_A));
+    assert_eq!(marker::park_sig(&item::given(&p), 8), None);
+}
+
+#[test]
+fn a_millwright_marker_of_another_issue_and_the_older_change_word() {
+    // The decision is millwright's on its own issue and on no other; the
+    // older word `change` was a start, and this is where it counts as one.
+    let ask = format!("note\n{}", item::line(7, Action::Ask));
+    item::marked(&ask, &[millwright_mark(MillwrightAction::Ask)]);
+    assert_eq!(item::decision_of(&ask, 7), Some(Action::Ask));
+    assert_eq!(item::decision_of(&ask, 8), None);
+    let start = "older\n<!-- tehas:millwright issue=7 action=change -->";
+    item::marked(start, &[millwright_mark(MillwrightAction::Change)]);
+    assert_eq!(item::decision_of(&start, 7), Some(Action::Retry));
+}
 
 #[test]
 fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
