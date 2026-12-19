@@ -29,6 +29,7 @@ mod release;
 mod reserved;
 mod rules;
 mod run;
+mod seam;
 mod skill_core;
 mod stale;
 mod tickets;
