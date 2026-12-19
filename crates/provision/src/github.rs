@@ -201,7 +201,7 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
         let host = row
             .get("host")
             .and_then(|h| h.as_str())
-            .ok_or(format!("a row of the pinned route table names no host"))?;
+            .ok_or_else(|| "a row of the pinned route table names no host".to_string())?;
         if !hosts.iter().any(|h| h == host) {
             hosts.push(host.to_owned());
         }
