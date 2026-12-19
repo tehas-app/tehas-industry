@@ -96,12 +96,15 @@ pub(super) enum Goes {
     /// The App's own look up answers this status with the rate headers
     /// the bits name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
     /// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at
-    /// zero.
+    /// zero, bit 8 `x-ratelimit-remaining` at forty.
     AppSpent(u16, u8),
     /// The installation's look up answers as [`Goes::AppSpent`] does.
     InstallSpent(u16, u8),
     /// The bot's user ask answers as [`Goes::AppSpent`] does.
     BotSpent(u16, u8),
+    /// The bot's user ask answers this status with no rate headers, as
+    /// [`Goes::AppStatus`] does.
+    BotStatus(u16),
     /// The App stands uninstalled: the installation's look up answers 404.
     Missing,
     /// The installation's `suspended_at` is this date-time, and the
@@ -281,7 +284,8 @@ fn sample_installation(id: u64, goes: Goes) -> String {
 
 /// A refused answer of `status` with the rate headers the bits of `h`
 /// name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
-/// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at zero.
+/// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at
+/// zero, bit 8 `x-ratelimit-remaining` at forty.
 fn spent_answer(
     status: u16,
     h: u8,
@@ -300,6 +304,9 @@ fn spent_answer(
     }
     if h & 4 != 0 {
         headers.push(("x-ratelimit-remaining", "0".into()));
+    }
+    if h & 8 != 0 {
+        headers.push(("x-ratelimit-remaining", "40".into()));
     }
     let body = json!({"message": "refused"}).to_string().into_bytes();
     (status, headers, body, now)
@@ -460,6 +467,10 @@ pub(super) fn github(goes: Goes) -> Script {
         if got.method == "GET" && got.target == bot_target() {
             if let Goes::BotSpent(s, h) = goes {
                 return spent_answer(s, h, "BOT:refused", now);
+            }
+            if let Goes::BotStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                return (s, json_headers("BOT:refused"), body, now);
             }
             if got.header("authorization").is_some() {
                 // The bot account is asked without any credential: one

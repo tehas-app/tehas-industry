@@ -193,15 +193,15 @@ async fn a_suspended_installation_answers_not_installed_and_records_its_cause() 
 
 /// The sign-in refusal stands its kind end to end: the header word, the
 /// status, and the record line naming GitHub's answer of the last ask.
+/// The sign-in is the `401` of the two signed asks alone: it tells a
+/// person that GitHub will not take the App's key. A `403` says
+/// something else, and a `403` the spent rule catches is spent before
+/// any of this.
 #[tokio::test]
 async fn the_signin_refusal_stands_its_kind_end_to_end() {
     for (goes, id, asks) in [
         (Goes::AppStatus(401), "APP:refused", 1),
         (Goes::InstallStatus(401), "LOOKUP:refused", 3),
-        // A `403` that names no rate at all is no spent budget: the
-        // token was sent away, and the refusal stays the sign-in one.
-        (Goes::AppStatus(403), "APP:refused", 1),
-        (Goes::InstallStatus(403), "LOOKUP:refused", 3),
     ] {
         let (sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 502, "{got}");
@@ -216,12 +216,41 @@ async fn the_signin_refusal_stands_its_kind_end_to_end() {
     }
 }
 
+/// A bare `403` says something other than the key turned away: a blocked
+/// address, a policy. It ends as the `app` refusal on each of the three
+/// asks, and so does a `401` on the bot's ask, which sends no credential
+/// at all and can never be told the token was sent away.
+#[tokio::test]
+async fn a_bare_403_ends_as_the_app_refusal_and_a_401_of_the_bot_ask_too() {
+    for (goes, id, asks) in [
+        (Goes::AppStatus(403), "APP:refused", 1),
+        (Goes::InstallStatus(403), "LOOKUP:refused", 3),
+        (Goes::BotStatus(403), "BOT:refused", 2),
+        (Goes::BotStatus(401), "BOT:refused", 2),
+    ] {
+        let (sup, run, got) = asked(goes).await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("app"));
+        assert_eq!(sup.got.lock().unwrap().len(), asks, "asked no further");
+        let (seen, _) = lines(&run.records, 1).await.remove(0);
+        assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 502));
+        assert_eq!(seen.request_id.as_deref(), Some("req-a"));
+        assert_eq!(seen.supplier_request_id.as_deref(), Some(id));
+        assert_eq!(seen.cause, None);
+        holds_no_secret("the refusal", body_of(&got), true);
+    }
+}
+
 /// The spent refusal keeps its kind and its `until`: one body, one key,
-/// on `403` as on `429`. A remaining budget of zero with a reset names
-/// the reset's moment, with a `Retry-After` the seconds it holds, and
-/// with neither the hour. The bits name the headers the fake sends: 1
-/// the reset ten minutes ahead, 2 the `Retry-After` of thirty seconds,
-/// 4 the remaining of zero.
+/// on `403` as on `429`. A `429` is spent whatever it names. A `403` is
+/// spent when the remaining is zero or a `Retry-After` names a number:
+/// the second kind of limit comes that way while the remaining is not
+/// zero. Where the remaining is zero a reset names the moment, the
+/// `Retry-After` beside it, and with neither the hour; where it is not
+/// zero the `Retry-After` stands alone, the reset then belonging to
+/// another budget. The bits name the headers the fake sends: 1 the reset
+/// ten minutes ahead, 2 the `Retry-After` of thirty seconds, 4 the
+/// remaining of zero, 8 the remaining of forty.
 #[tokio::test]
 async fn the_spent_refusal_keeps_its_until() {
     for (goes, id, left) in [
@@ -231,6 +260,13 @@ async fn the_spent_refusal_keeps_its_until() {
         (Goes::InstallSpent(429, 6), "LOOKUP:refused", 20..=45),
         (Goes::AppSpent(429, 4), "APP:refused", 3595..=3605),
         (Goes::InstallSpent(403, 6), "LOOKUP:refused", 20..=45),
+        // The second kind: a `403` with a `Retry-After` while the
+        // remaining is not zero is spent, on the `Retry-After`' seconds.
+        (Goes::AppSpent(403, 10), "APP:refused", 20..=45),
+        (Goes::InstallSpent(403, 10), "LOOKUP:refused", 20..=45),
+        // A bare `429` with no rate headers at all is spent, the hour.
+        (Goes::AppSpent(429, 0), "APP:refused", 3595..=3605),
+        (Goes::InstallSpent(429, 0), "LOOKUP:refused", 3595..=3605),
     ] {
         let (_sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 429, "{got}");
@@ -506,6 +542,8 @@ async fn a_spent_bot_ask_is_spent_with_its_until() {
         (Goes::BotSpent(403, 5), 590..=610),
         (Goes::BotSpent(429, 6), 20..=45),
         (Goes::BotSpent(403, 4), 3595..=3605),
+        (Goes::BotSpent(403, 10), 20..=45),
+        (Goes::BotSpent(429, 0), 3595..=3605),
     ] {
         let (_sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 429, "{got}");
