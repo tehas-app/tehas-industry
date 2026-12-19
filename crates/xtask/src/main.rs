@@ -14,7 +14,8 @@
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
 //! `cargo xtask tehas front <tag>` pins the front of that tehas release,
-//! checked with the vendored release key, in `vendor/tehas-front.pin`.
+//! read out of its signed release tarball, checked with the vendored
+//! release key, in `vendor/tehas-front.pin`.
 //! `cargo xtask tehas adapter <tag>` pins the adapter host of that tehas
 //! release the same way, in `vendor/tehas-adapter.pin`; every check refuses
 //! a pin whose shapes line is not the hash of the vendored world files, so

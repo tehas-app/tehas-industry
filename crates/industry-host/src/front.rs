@@ -159,6 +159,46 @@ pub fn install(l: &Layout, pin: &Pin, arch: &str) -> Result<Option<String>, Stri
     )))
 }
 
+/// What `check` says of `<bin>/tehas`: nothing when the link stands at the
+/// front of the pin, and one line naming what to mend when it is missing,
+/// is someone else's, or stands at a file that is not the front of the pin.
+pub fn refused(l: &Layout, pin: &Pin) -> Option<String> {
+    let link = l.bin().join(PROGRAM);
+    let shown = link.display();
+    match std::fs::symlink_metadata(&link) {
+        Err(_) => Some(format!(
+            "{shown} is missing: the front of tehas {} is not in place (industry init)",
+            pin.tag
+        )),
+        Ok(m) if m.file_type().is_symlink() => {
+            let text = match std::fs::read_link(&link) {
+                Ok(text) => text,
+                Err(e) => return Some(format!("{shown}: {e}")),
+            };
+            if !is_ours(&text) {
+                return Some(format!("{shown} is a link to {}, not industry's", text.display()));
+            }
+            if text != link_text(&pin.tag) {
+                return Some(format!(
+                    "{shown} is not the front of tehas {} (industry upgrade)",
+                    pin.tag
+                ));
+            }
+            let good = std::fs::read(dir(l).join(layout::tehas_front(&pin.tag)))
+                .ok()
+                .filter(|bytes| sha256_hex(bytes) == pin.sha256)
+                .is_some();
+            (!good).then(|| {
+                format!(
+                    "{shown} does not read as the front of tehas {} (industry upgrade)",
+                    pin.tag
+                )
+            })
+        }
+        Ok(_) => Some(format!("{shown} is a tehas of its own, not industry's")),
+    }
+}
+
 /// Read the front member out of the signed release tarball of the pin's
 /// tag, check it against the pin's hash, and make it the placed file,
 /// mode 755. A member that does not match is refused and nothing stands.

@@ -20,6 +20,7 @@ pub mod upgrade;
 
 mod bootstrap;
 mod check;
+mod front;
 mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
@@ -34,6 +35,7 @@ pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
+pub use front::{Pin, dir, install, parse, pinned};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
