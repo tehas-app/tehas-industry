@@ -900,7 +900,10 @@ async fn one_pass_asks_the_board_open_work_once_at_ten_and_two_hundred() {
         let site: Arc<dyn Site> = faulty.clone();
         let report = sync_over(site, &BTreeSet::new()).await.unwrap();
         let asked = faulty.calls(Op::Board(tehas_ports::fake::BoardOp::OpenWork));
-        assert_eq!(asked, 1, "the board open work asks of a pass over {n} tickets");
+        assert_eq!(
+            asked, 1,
+            "the board open work asks of a pass over {n} tickets"
+        );
         assert_eq!(report.ranked.len(), n as usize, "{n} rank");
         assert!(report.labelled.is_empty(), "nothing to mark");
     }
