@@ -705,13 +705,18 @@ impl Runner for Fake {
     /// The seam the release read opens in production by starting the
     /// pinned adapter child: a law stands in for the child here, handing
     /// the fake world's site instead, its release answers or its refusal.
-    /// Nothing of the fetch can tell the two apart.
-    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+    /// These laws' worlds are shown to a stranger, so the site stands
+    /// for the stranger's eye. Nothing of the fetch can tell the two
+    /// apart.
+    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
         let site = FakeSite::new(&self.code.world);
-        Ok(match *self.code.fault.borrow() {
-            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
-            None => Arc::new(site),
-        })
+        Ok((
+            match *self.code.fault.borrow() {
+                Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+                None => Arc::new(site),
+            },
+            true,
+        ))
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -2381,9 +2386,9 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     assert_eq!(
         read_as_stranger(&fake),
-        release_files("v2.0.0").len() as u64 + 3,
-        "every file once, and its release and repository each once, read as a \
-         stranger with no credential"
+        release_files("v2.0.0").len() as u64 + 2,
+        "every file once, and the release twice: once for the names it carries, once \
+         inside the download that takes them, all read as a stranger with no credential"
     );
     assert_eq!(
         fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
@@ -2400,7 +2405,11 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
         "the installer runs it"
     );
-    let check = calls.iter().rev().nth(1).unwrap();
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps, and its line
+    // the last two of what the run said.
+    let check = calls.iter().rev().nth(2).unwrap();
     assert!(check.ends_with("as tehas: ./install.sh --check"), "{check}");
     assert_eq!(said[said.len() - 2], "install.sh --check");
 }
@@ -2599,11 +2608,14 @@ fn the_create_runs_the_installer_whatever_the_current_link_claims() {
         calls.iter().any(|c| c.contains("/bin/tehas setup ")),
         "and setup, which changes nothing that is right"
     );
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps.
     assert!(
         calls
             .iter()
             .rev()
-            .nth(1)
+            .nth(2)
             .unwrap()
             .ends_with("./install.sh --check")
     );
@@ -3479,13 +3491,52 @@ fn a_factory_without_a_good_key_touches_nothing() {
     d.layer("acme-web.env", "TEHAS_MODEL_KEY_MAIN=m\n");
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
+    assert!(e.contains("INDUSTRY_ADAPTER_APP_KEY"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 
     d.with_key(&b64("not a key"));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+/// A create that dies after the key was staged leaves no key behind on
+/// this host: neither the staging file nor a half written one, and a
+/// second create goes through. The scratch the key is staged in is the
+/// run's own and dies with it, Ok or Err: the create dies here at the
+/// installer's own check, its last step, with the key long staged.
+#[test]
+fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits("./install.sh --check", 1, "");
+    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
+    assert!(
+        fake.pushed()
+            .keys()
+            .any(|k| k.ends_with("github-app.pem.setup")),
+        "the key stood staged and pushed before the death"
+    );
+    let scratch = std::env::temp_dir();
+    // Only this process's scratches: the name carries the process ID, and
+    // a create running beside this one keeps its own key staged by right.
+    let mine = format!("industry-create-acme-web-{}-", std::process::id());
+    for entry in std::fs::read_dir(&scratch).expect("the temp dir reads") {
+        let path = entry.expect("one entry").path();
+        let name = path
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        if name.starts_with(&mine) {
+            assert!(
+                !path.join("github-app.pem").exists(),
+                "{name}: a staged key outlived the create"
+            );
+        }
+    }
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the second create goes through");
 }
 
 #[test]
@@ -3779,7 +3830,11 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
         .unwrap();
     let check = at("./install.sh --check");
     assert!(tokens < check && check < at(ENABLE) && at(ENABLE) < at(RESTART));
-    assert_eq!(at(RESTART), calls.len() - 1);
+    // The one record question of the create (tehas-app/tehas-factory#5226)
+    // goes after the switch: the restart holds the last place among the
+    // run's own steps, and the question the last place of all.
+    assert_eq!(at(RESTART), calls.len() - 2);
+    assert!(calls[calls.len() - 1].contains(SCRIPT_API), "{calls:#?}");
 }
 
 #[test]
@@ -10108,8 +10163,8 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
     // With the upstream's word closed the factory is not on the road at
     // all, whatever the login's word says: nothing of the road is asked,
-    // and the factory keeps the key path, which returns with the key
-    // reader (I-P17b).
+    // and the factory keeps the key path, the reader back (I-P17b). The
+    // block stays the four lines, the key's path asks nothing of the road.
     let mut closed = closed_words();
     closed.push(ADAPTER_UPSTREAM_LOGIN);
     let fake = fresh_machine();
@@ -10119,13 +10174,13 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     f.tag = PAST_THE_KIT.to_owned();
     d.client().give(f);
     *fake.words.borrow_mut() = Some(closed);
-    let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("the App's key is not read in the alpha"), "{e}");
+    run_create(&fake, &d, &s).expect("off the road the key path runs the create whole");
     assert!(
         fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
         "off the road nothing is minted"
     );
-    assert!(fake.pushed().is_empty(), "and nothing is pushed");
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
 }
 
 /// The repository's own file holds no login line: the fifth line is

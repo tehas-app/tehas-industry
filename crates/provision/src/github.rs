@@ -349,7 +349,7 @@ pub(crate) fn child_account_from(
 /// starts no child. The child refuses uid 0, so a caller that is root
 /// hands it an account of its own, per [`child_account_from`].
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
-    child_site(l, repo, |dir, pin| stranger_lender(dir, pin))
+    child_site(l, repo, stranger_lender)
 }
 
 /// [`stranger_site`] over the child host of the lent read: the one App
@@ -717,6 +717,18 @@ pub fn release_files_if_any_as(
 /// stranger.
 pub fn release_files(site: &Arc<dyn Site>, repo: &str, tag: &str) -> Result<Vec<String>, String> {
     release_files_if_any(site, repo, tag)?.ok_or_else(|| format!("{repo} has no release {tag}"))
+}
+
+/// [`release_files`] read as `by`: the eye the asking answered, and no
+/// other ([`files_actor`]).
+pub fn release_files_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+) -> Result<Vec<String>, String> {
+    release_files_if_any_as(site, by, repo, tag)?
+        .ok_or_else(|| format!("{repo} has no release {tag}"))
 }
 
 /// What went wrong on this machine's own disk during a pass, said in
