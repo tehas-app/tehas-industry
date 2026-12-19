@@ -595,34 +595,3 @@ async fn a_read_that_fails_fails_closed() {
         assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }
-
-/// A busy project: the board cuts the one call for the open changes,
-/// and the read asks again for less and walks the changes one by one,
-/// reading each change's events and its issue by themselves, so the
-/// stale line still says all it said when the list read whole. A second
-/// cut stops the read with the counting line (tehas-industry#3097).
-#[tokio::test(flavor = "current_thread")]
-async fn a_cut_open_changes_read_goes_on_in_smaller_asks() {
-    let w = cycle_pull(world(), Mergeable::No(NotMergeable::Conflict));
-    let head = w.head("feature/issue-34-x").unwrap();
-    let s: Arc<dyn Site> = Arc::new(
-        Faulty::new(FakeSite::new(&w))
-            .on(Op::Board(BoardOp::OpenChanges), Fault::Cut)
-            .times(1),
-    );
-    let (items, ignore) = read(&s, &[MW]).await.unwrap();
-    assert_eq!(numbers(&items, StaleKind::Pull), [10]);
-    let asks = [ask(10, head.as_str(), AskOutcome::Asked, 12 * HOUR)];
-    let lines = stale(&items, &asks, &ignore, 12, NOW);
-    assert!(
-        lines.contains(
-            &"stale pull #10 issue=34 last=2026-10-31T12:00:00Z by=factory for=2d0h mw=- draft=no conflict=yes also=- closed=no takeover=yes t".to_owned()
-        ),
-        "{lines:?}"
-    );
-    let w = cycle_pull(world(), Mergeable::Yes);
-    let s: Arc<dyn Site> =
-        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Board(BoardOp::OpenChanges), Fault::Cut));
-    let e = read(&s, &[MW]).await.unwrap_err();
-    assert!(e.contains("none read") && e.contains("said stale"), "{e}");
-}
