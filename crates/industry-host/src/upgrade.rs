@@ -434,7 +434,7 @@ pub fn run<R: HostRunner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let program = unpacked_program(l, &new)?;
+    let program = unpacked_program(l, &new, &tag)?;
     let checked = r.ask(&program, &check_settings);
     match checked {
         Ok(o) if o.ok() => {}
@@ -517,7 +517,7 @@ fn hand_over<R: Runner>(
         "{tag} reads the settings and this release does not: {tag}'s own program finishes \
          the upgrade"
     ));
-    let program = unpacked_program(l, new)?;
+    let program = unpacked_program(l, new, tag)?;
     let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
     if let Some(p) = r.project() {
         args.extend(strs(&["--project", p]));
@@ -590,14 +590,39 @@ pub(crate) fn under_way(l: &Layout) -> bool {
 /// loads of the settings use too.
 pub use provision::layout::root_only;
 
+/// The base folder of an unpacked release's members in `new`, by the
+/// judge's answer: `new` itself for the flat top, `new/<top>` for a new
+/// folder. Every host read of an unpacked release asks the judge and
+/// reads from here.
+fn members_base(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
+    Ok(match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => new.to_owned(),
+        provision::layout::Unpacked::New => new.join(provision::layout::top_folder(tag)),
+    })
+}
+
+/// The program unpacked in `new`, by the judge's answer: `new/industry`
+/// for the flat top, `new/<top>/bin/industry` for a new folder.
+fn unpacked_at(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
+    Ok(match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => new.join("industry"),
+        provision::layout::Unpacked::New => new
+            .join(provision::layout::top_folder(tag))
+            .join("bin")
+            .join("industry"),
+    })
+}
+
 /// The path of the program unpacked in `new`, once it is shown that only
 /// root can change it, right before root runs it
-/// ([`provision::layout::roots_alone`]). A user who could rename or write
+/// ([`provision::layout::roots_alone`]). The judge says where the program
+/// stands, so the flat roads of a 2.1 hand and the new roads ride the
+/// same code. A user who could rename or write
 /// the program or a folder above it could put another program at that
 /// path between the signature check and the run. The owner's half of the
 /// rule needs root to be shown false, so the tests show the rest.
-fn unpacked_program(l: &Layout, new: &Path) -> Result<String, String> {
-    let program = new.join("industry");
+fn unpacked_program(l: &Layout, new: &Path, tag: &str) -> Result<String, String> {
+    let program = unpacked_at(new, tag)?;
     provision::layout::roots_alone(l, &program).map_err(|(at, why)| {
         format!(
             "{} {why}: root runs no program another user could change or move; \
@@ -635,7 +660,12 @@ pub fn carry_on<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let new = work_folder(l).join("new");
-    if !unpacked_here(exe, &new.join("industry")) {
+    // The judge admits the running program at either place: the flat
+    // `new/industry` a 2.1 host's hand leaves, and the `new/<top>/bin`
+    // program of a new-shape run. Both shapes at once, and neither, are
+    // refused by name before anything is read.
+    let program = unpacked_at(&new, tag)?;
+    if !unpacked_here(exe, &program) {
         return Err(format!(
             "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
              nothing was changed",

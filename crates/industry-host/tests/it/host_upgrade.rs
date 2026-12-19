@@ -2906,3 +2906,74 @@ fn a_program_another_user_could_change_is_not_run() {
     std::os::unix::fs::symlink(&elsewhere, &new).unwrap();
     refused(&l, &h, &new, "is a link");
 }
+
+/// The judge admits the hand-over's program by the folder, not by a
+/// guess: the new-shape program stands at `new/<top>/bin/industry` and
+/// the entry admits it there, so a new-shape run rides the same entry as
+/// the flat hand of a 2.1 host.
+#[test]
+fn the_hand_over_entry_admits_the_program_under_the_top_folder() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let _ = std::fs::remove_file(new.join("industry"));
+    let exe = new
+        .join("tehas-industry-v9.0.0")
+        .join("bin")
+        .join("industry");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "the new release's program").unwrap();
+    carry_on(&h, &l, &exe, "v9.0.0", "v1.2.3", &mut quiet())
+        .unwrap_or_else(|e| panic!("the entry refused the program under the top: {e}"));
+}
+
+/// A work folder where both shapes stand at once is refused by name
+/// before the entry reads anything.
+#[test]
+fn the_hand_over_refuses_a_work_folder_holding_both_shapes_by_name() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let both = new
+        .join("tehas-industry-v9.0.0")
+        .join("bin")
+        .join("industry");
+    std::fs::create_dir_all(both.parent().unwrap()).unwrap();
+    std::fs::write(&both, "x").unwrap();
+    let e = carry_on(
+        &h,
+        &l,
+        &new.join("industry"),
+        "v9.0.0",
+        "v1.2.3",
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(e.contains("both"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains("tehas-industry-v9.0.0"), "{e}");
+    assert!(
+        e.ends_with("nothing was changed") || !e.contains("run by an upgrade"),
+        "{e}"
+    );
+}
+
+/// A work folder that answers neither shape is refused by name, naming
+/// the two places the judge weighed.
+#[test]
+fn the_hand_over_refuses_a_work_folder_holding_neither_shape_by_name() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let _ = std::fs::remove_file(new.join("industry"));
+    let e = carry_on(
+        &h,
+        &l,
+        &new.join("industry"),
+        "v9.0.0",
+        "v1.2.3",
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    assert!(e.contains("tehas-industry-v9.0.0/bin/industry"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(!e.contains("run by an upgrade alone"), "{e}");
+}
