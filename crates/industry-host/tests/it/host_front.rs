@@ -257,14 +257,57 @@ fn the_check_says_a_missing_front() {
     let d = testing::TestDir::new("industry-front-check-missing");
     let l = Layout::under(d.path());
     let p = pin("v1.2.0", BODY);
-    let said = refused(&l, &p).unwrap();
+    let said = refused(&l, &p, "x86_64").unwrap();
     assert!(said.contains("is missing"), "{said}");
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("tehas"), "theirs").unwrap();
-    assert!(refused(&l, &p).unwrap().contains("a tehas of its own"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("a tehas of its own")
+    );
     std::fs::remove_file(l.bin().join("tehas")).unwrap();
     std::os::unix::fs::symlink("/opt/tehas/bin/tehas", l.bin().join("tehas")).unwrap();
-    assert!(refused(&l, &p).unwrap().contains("not industry's"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("not industry's")
+    );
+}
+
+/// The check asks for the program only where the installation puts one
+/// (tehas-app/tehas-industry#3106): on an arch the release has no front
+/// for, the absent link is no refusal, and a healthy aarch64 host hears
+/// nothing. A link that is there and is someone else's is still refused
+/// there; on x86_64 the absent link still is refused.
+#[test]
+fn the_check_asks_for_the_front_only_where_the_install_puts_one() {
+    let d = testing::TestDir::new("industry-front-check-arch");
+    let l = Layout::under(d.path());
+    let p = pin("v1.2.0", BODY);
+    assert_eq!(
+        refused(&l, &p, "aarch64"),
+        None,
+        "a host the release has no front for is not told its check fails"
+    );
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("tehas"), "theirs").unwrap();
+    assert!(
+        refused(&l, &p, "aarch64")
+            .unwrap()
+            .contains("a tehas of its own")
+    );
+    std::fs::remove_file(l.bin().join("tehas")).unwrap();
+    std::os::unix::fs::symlink("/opt/tehas/bin/tehas", l.bin().join("tehas")).unwrap();
+    assert!(
+        refused(&l, &p, "aarch64")
+            .unwrap()
+            .contains("not industry's")
+    );
+    std::fs::remove_file(l.bin().join("tehas")).unwrap();
+    // The same host on an arch whose release has a front: the absent link
+    // is a refusal, as it was.
+    assert!(refused(&l, &p, "x86_64").unwrap().contains("is missing"));
 }
 
 /// And what it says of a link that stands at another front, or at a file
@@ -278,12 +321,20 @@ fn the_check_says_a_front_that_is_not_the_pinned_one() {
         Ok(release_site("v1.2.0", BODY.as_bytes()))
     })
     .unwrap();
-    assert_eq!(refused(&l, &p), None, "a standing front says nothing");
+    assert_eq!(
+        refused(&l, &p, "x86_64"),
+        None,
+        "a standing front says nothing"
+    );
     assert!(
-        refused(&l, &pin("v1.3.0", BODY))
+        refused(&l, &pin("v1.3.0", BODY), "x86_64")
             .unwrap()
             .contains("is not the front of tehas v1.3.0")
     );
     std::fs::write(dir(&l).join("tehas-front-v1.2.0-linux-x86_64"), "tampered").unwrap();
-    assert!(refused(&l, &p).unwrap().contains("does not read as"));
+    assert!(
+        refused(&l, &p, "x86_64")
+            .unwrap()
+            .contains("does not read as")
+    );
 }

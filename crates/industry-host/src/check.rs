@@ -459,7 +459,7 @@ fn check<R: HostRunner>(
     }
     match front::pinned() {
         Ok(pin) => {
-            if let Some(m) = front::refused(l, &pin) {
+            if let Some(m) = front::refused(l, &pin, std::env::consts::ARCH) {
                 say(&m);
             }
         }

@@ -175,13 +175,19 @@ pub fn install_from(
     )))
 }
 
-/// What `check` says of `<bin>/tehas`: nothing when the link stands at the
-/// front of the pin, and one line naming what to mend when it is missing,
-/// is someone else's, or stands at a file that is not the front of the pin.
-pub fn refused(l: &Layout, pin: &Pin) -> Option<String> {
+/// What `check` says of `<bin>/tehas`, for a host of `arch`: nothing when
+/// the link stands at the front of the pin, and one line naming what to
+/// mend when it is missing on an arch whose release has a front, is
+/// someone else's, or stands at a file that is not the front of the pin.
+/// On an arch the release has no front for the installation puts no
+/// program in place, so its absence is health and nothing is refused
+/// (tehas-app/tehas-industry#3106); a link that is there and is someone
+/// else's is refused on every arch.
+pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
     let link = l.bin().join(PROGRAM);
     let shown = link.display();
     match std::fs::symlink_metadata(&link) {
+        Err(_) if arch != "x86_64" => None,
         Err(_) => Some(format!(
             "{shown} is missing: the front of tehas {} is not in place (industry init)",
             pin.tag
