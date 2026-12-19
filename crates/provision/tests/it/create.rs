@@ -102,6 +102,9 @@ struct Fake {
     cred_err: RefCell<Option<String>>,
     /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
+    /// The credential calls the road was asked, in their order: the
+    /// laws that demand the App's facts pin the ask here.
+    cred_asks: Arc<Mutex<Vec<String>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -251,6 +254,7 @@ impl Default for Fake {
             cred_refusal: RefCell::default(),
             cred_err: RefCell::default(),
             labels: common::Labels::default(),
+            cred_asks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -303,6 +307,46 @@ impl Credentials for CredRefused {
 
     fn app_made(&mut self, _code: &SetupCode) -> Got<AppMade> {
         Err(self.o.clone())
+    }
+}
+
+/// The fake world's credential port, logging the road calls it answers,
+/// in their order, into the law's shared log.
+struct CredLogged {
+    inner: FakeSite,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reports for CredLogged {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl Credentials for CredLogged {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.log.lock().unwrap().push("app".to_owned());
+        self.inner.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.log.lock().unwrap().push("is_group".to_owned());
+        self.inner.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.log.lock().unwrap().push("mint".to_owned());
+        self.inner.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.log.lock().unwrap().push("signed_in".to_owned());
+        self.inner.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.log.lock().unwrap().push("app_made".to_owned());
+        self.inner.app_made(code)
     }
 }
 
@@ -668,6 +712,11 @@ impl Fake {
         }))
     }
 
+    /// The credential calls the road was asked, in their order.
+    fn cred_asks(&self) -> Vec<String> {
+        self.cred_asks.lock().unwrap().clone()
+    }
+
     /// Every command line on the host and every call of the port, in the
     /// order asked.
     fn calls(&self) -> Vec<String> {
@@ -733,7 +782,10 @@ impl Runner for Fake {
             .borrow()
             .clone()
             .ok_or_else(|| "this law gives no credential world".to_owned())?;
-        Ok(Box::new(FakeSite::new(&world)))
+        Ok(Box::new(CredLogged {
+            inner: FakeSite::new(&world),
+            log: self.cred_asks.clone(),
+        }))
     }
 
     /// The site of the labels pass: the factory's own repository, which
@@ -3511,30 +3563,25 @@ fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
     let fake = fresh_release_machine();
     fake.exits("./install.sh --check", 1, "");
     run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
+    let staged = fake
+        .pushed()
+        .keys()
+        .find(|k| k.ends_with("github-app.pem.setup"))
+        .expect("the key stood staged and pushed before the death")
+        .clone();
+    // The scratch of this run alone, read out of the recorded push: the
+    // factory's name and the run's own counter stand in it, and no other
+    // create beside this one, in this process or any other, can trip it.
+    let scratch = staged
+        .strip_prefix("acme-web")
+        .and_then(|s| s.strip_suffix("/github-app.pem.setup"))
+        .expect("the staged push rides the scratch of its own run");
     assert!(
-        fake.pushed()
-            .keys()
-            .any(|k| k.ends_with("github-app.pem.setup")),
-        "the key stood staged and pushed before the death"
+        !std::path::Path::new(scratch)
+            .join("github-app.pem")
+            .exists(),
+        "{scratch}: a staged key outlived the create"
     );
-    let scratch = std::env::temp_dir();
-    // Only this process's scratches: the name carries the process ID, and
-    // a create running beside this one keeps its own key staged by right.
-    let mine = format!("industry-create-acme-web-{}-", std::process::id());
-    for entry in std::fs::read_dir(&scratch).expect("the temp dir reads") {
-        let path = entry.expect("one entry").path();
-        let name = path
-            .file_name()
-            .expect("a name")
-            .to_string_lossy()
-            .into_owned();
-        if name.starts_with(&mine) {
-            assert!(
-                !path.join("github-app.pem").exists(),
-                "{name}: a staged key outlived the create"
-            );
-        }
-    }
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).expect("the second create goes through");
 }
@@ -6823,27 +6870,32 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
     }
 }
 
-/// The vendored kit's own words open the upstream, so a create held to
-/// no list of its own writes the four lines beside [`named_listener`],
-/// after the app's line and before the size's, pushes the factory's
-/// client certificate and key as root's to root's place for them, and
-/// setup is given no key and no app. The login's line is written by no
-/// path while the login is read by no caller.
+/// The vendored kit's own words open the upstream and the login, so a
+/// create held to no list of its own writes all five lines beside
+/// [`named_listener`], after the app's line and before the size's, asks
+/// the login of industry's App, pushes the factory's client certificate
+/// and key as root's to root's place for them, and setup is given no key
+/// and no app.
 #[test]
-fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_the_client_files() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let d = Dirs::new();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
     assert_eq!(
         env.lines()
             .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
             .count(),
         4,
         "{env}"
+    );
+    assert!(
+        fake.cred_asks().contains(&"app".to_owned()),
+        "the login of industry's App was asked: {:?}",
+        fake.cred_asks()
     );
     let calls = fake.calls();
     assert_eq!(

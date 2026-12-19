@@ -4101,6 +4101,23 @@ fn upstream_block() -> String {
     )
 }
 
+/// The block the push writes when the login's word stands open too: the
+/// five lines, the login of the App after the certificate's pair, and
+/// the size's line after them.
+fn login_block() -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
+        "11".repeat(32),
+        "22".repeat(32)
+    )
+}
+
 /// An upgrade from `from` to `to` with the word open beside a named
 /// listener: the instance.env it pushed before and after `tehas update`,
 /// and every call.
@@ -4659,20 +4676,20 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
     }
 }
 
-/// The vendored kit's own words open the upstream, so an upgrade held to
-/// no list of its own writes the four lines in both pushes between two
-/// releases that take it, pushes the client's certificate and key after
-/// `tehas update`, runs the root step from the checked release with the
-/// four options, and gives setup no App key. The login's line is written
-/// by no path while the login is read by no caller.
+/// The vendored kit's own words open the upstream and the login, so an
+/// upgrade held to no list of its own writes all five lines in both
+/// pushes between two releases that take it (the login's line only after
+/// its ask answers, a law of its own), pushes the client's certificate
+/// and key after `tehas update`, runs the root step from the checked
+/// release with the four options, and gives setup no App key.
 #[tokio::test]
-async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs()
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_five_lines_and_the_root_step_runs()
 {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {
-        assert!(env.ends_with(&upstream_block()), "{env}");
+        assert!(env.ends_with(&login_block()), "{env}");
         assert_eq!(
             env.lines()
                 .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
@@ -4747,6 +4764,21 @@ fn kit_block(pin_hex: &str) -> String {
          TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
          TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+    )
+}
+
+/// [`kit_block`] with the login's word open too, as the vendored kit's
+/// own words hold it at the pin: the five lines, the login the fake
+/// answers for the ask, under the comment that names it.
+fn kit_login_block(pin_hex: &str) -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
     )
 }
@@ -4867,10 +4899,10 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
 
 /// The same upgrade with the client files present: it proceeds, drains,
 /// updates and undrains, and the push after `tehas update` writes the
-/// four lines of the kit's own words (the push before it carries none, as
+/// five lines of the kit's own words (the push before it carries none, as
 /// the release the factory ran before the move does not take them).
 #[tokio::test]
-async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update()
+async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_lines_after_the_update()
  {
     let (d, _pin) = tagged_onto_the_path(true);
     // the release on the path is the vendored kit's tag, so the law keeps
@@ -4906,7 +4938,7 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_l
     )
     .unwrap();
     let pins = pins.trim();
-    assert!(envs[1].ends_with(&kit_block(pins)), "{}", envs[1]);
+    assert!(envs[1].ends_with(&kit_login_block(pins)), "{}", envs[1]);
     assert_eq!(
         envs[1]
             .lines()

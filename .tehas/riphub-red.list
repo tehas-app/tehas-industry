@@ -100,17 +100,12 @@ crates/workshop serve::without_an_archive_the_history_is_never_asked_for_and_sai
 # Carried with the person's credential cut, tehas-app/tehas-industry#2890: serve, 1 red.
 crates/workshop serve::serves_a_factory_end_to_end
 
-# The release reads cut, tehas-app/tehas-industry#2888: the provision create
-# suite, 77 red, until the served reader unit I-P17b brings the release reads,
-# the skills and the annex files back through a child host. The release reads
-# themselves are served: what stands red here waits on the sibling units,
-# the App key reader and the client pair. The key reader and the fetch's
-# asking site returned with tehas-app/tehas-industry#2905, and the rows that
-# waited on them answer green; what stands here now waits on the client pair.
-crates/provision create::with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files
-# The same cut: the lifecycle suite, 24 red, cured by the same units.
-crates/provision lifecycle::an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update
-crates/provision lifecycle::with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs
+# The release reads cut, tehas-app/tehas-industry#2888. The release reads,
+# the skills and the annex files came back with tehas-app/tehas-industry#2905:
+# the key reader and the fetch's asking site stand again, and the kit words
+# laws stand in their v2.1.0 five-line form, so every provision row that
+# waited on the sibling units, the App key reader and the client pair,
+# answers green and has left this list by name.
 # The same cut: the service containers' obeya suite, 58 red, cured by the
 # same unit.
 crates/service-containers obeya::a_clone_that_pins_another_tag_after_the_pull_is_named
