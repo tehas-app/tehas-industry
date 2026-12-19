@@ -61,7 +61,7 @@ const USAGE: &str =
           --gate     the SSH host of industry's gate (gate)
           --relay    the relay's URL on this machine, for the assistant in
                      the ticket chats; without it the chats answer nothing
-          --github-api  GitHub's API root (https://api.github.com), for a
+          --github-api  GitHub's API root, for a
                      stand-in in tests; the App's reads are not made yet
                      (I-P26a), so it stands in for nothing until they are
           --github-web  GitHub's sign-in root (https://github.com), for a
