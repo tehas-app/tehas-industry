@@ -24,7 +24,13 @@ use provision::{
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
-use tehas_ports::fake::World;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{
+    AccountKind, AppFacts, AppMade, Credentials, Got, Login, Minted, Outcome, Reports, Scope,
+    SetupCode, SignInCode, SignedIn, Standing, WebLink,
+};
+
+use crate::create::CredRefused;
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -67,6 +73,19 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: Mutex<bool>,
+    /// The recorded answers of the credential port's fake world: the
+    /// group the labeler `alice` of the factory's file names, the App of
+    /// the road and its installation on `acme/a`. The everyday run holds
+    /// the whole road: the road's calls answer from rows, and no program
+    /// of provision opens the App key. A law that wants a refusal takes
+    /// the world back and changes a row.
+    cred: Mutex<Option<World>>,
+    /// The outcome every credential call answers when a law says the
+    /// site is down or its budget spent; `None` takes the world.
+    cred_refusal: Mutex<Option<Outcome>>,
+    /// The credential calls made, in their order: `is_group`, `app`,
+    /// `mint`, one entry per call.
+    cred_calls: Arc<Mutex<Vec<String>>>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site.
@@ -93,8 +112,30 @@ impl Default for Fake {
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
             mark_check: Mutex::new(false),
+            // The everyday run answers the road's calls from the whole
+            // road's rows: the labeler `alice` of the factory's file
+            // names a group, the App of the road holds every permission
+            // the road needs, installed on the factory's project.
+            cred: Mutex::new(Some(whole_road())),
+            cred_refusal: Mutex::new(None),
+            cred_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
+}
+
+/// The App of the road the lifecycle laws answer with, in the shape a
+/// mint answers, and its project.
+const ROAD_LOGIN: &str = "acme-industry[bot]";
+const ROAD_REPO: &str = "acme/a";
+
+/// The world of a whole road for the factory `a` of these laws.
+fn whole_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .organisation("alice")
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+        .install(ROAD_REPO, "9876543210")
 }
 
 impl Fake {
@@ -222,6 +263,65 @@ impl Runner for Fake {
             .unwrap()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
+    }
+
+    /// The credential port of the road: the fake world's rows, or the
+    /// one outcome of a law that says the site is down or its budget
+    /// spent. The calls are logged, in their order, for the laws.
+    fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
+        if let Some(o) = self.cred_refusal.lock().unwrap().clone() {
+            return Ok(Box::new(CredRefused { o }));
+        }
+        let world = self
+            .cred
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "this law gives no credential world".to_owned())?;
+        Ok(Box::new(CredRecorded {
+            inner: FakeSite::new(&world),
+            log: Arc::clone(&self.cred_calls),
+        }))
+    }
+}
+
+/// The fake world's site, logging the credential calls it answers, in
+/// their order.
+struct CredRecorded {
+    inner: FakeSite,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reports for CredRecorded {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl Credentials for CredRecorded {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.log.lock().unwrap().push("app".to_owned());
+        self.inner.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.log.lock().unwrap().push("is_group".to_owned());
+        self.inner.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.log.lock().unwrap().push("mint".to_owned());
+        self.inner.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.log.lock().unwrap().push("signed_in".to_owned());
+        self.inner.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.log.lock().unwrap().push("app_made".to_owned());
+        self.inner.app_made(code)
     }
 }
 
@@ -7614,4 +7714,125 @@ async fn an_upgrade_leaves_a_manager_without_a_main_pid_alone() {
             u.calls
         );
     }
+}
+
+// --- The road's gate before the bump: the three calls (I-P18b) -----------
+
+/// The kit words with the login's word open beside the upstream's.
+fn login_open() -> Vec<&'static str> {
+    let mut words = upstream_open();
+    words.push(ADAPTER_UPSTREAM_LOGIN);
+    words
+}
+
+/// The upgrade of a factory on the gateway road asks the road's three
+/// calls with its other pre-bump checks: a refusal at any of them ends
+/// the command as its own failure, exit 1, with `factory.toml` as it
+/// was, nothing pushed, no drain asked and the factory running.
+async fn gate_stops_the_upgrade(e_want: &str, o: Option<Outcome>, world: Option<World>) {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    if let Some(w) = world {
+        *f.cred.lock().unwrap() = Some(w);
+    }
+    if let Some(o) = o {
+        *f.cred_refusal.lock().unwrap() = Some(o);
+    }
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(
+        code, 1,
+        "the road's refusal is the command's, never 78: {e}"
+    );
+    assert!(e.contains(e_want), "{e}");
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml is left byte for byte as it was"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("now says")),
+        "the refusal comes before the bump, so no bump is said: {said:?}"
+    );
+    assert_eq!(
+        machine(&f, "a"),
+        Ok(Machine::Running),
+        "the factory is left running and undrained"
+    );
+}
+
+/// The first of the three: a labeler who is a person is refused by name,
+/// and the App's calls never follow.
+#[tokio::test]
+async fn a_person_labeler_stops_the_upgrade_before_the_bump_and_the_drain() {
+    gate_stops_the_upgrade(
+        "the labeler alice names a person, not a group",
+        None,
+        Some(
+            World::new()
+                .named(ROAD_REPO)
+                .with_account("alice", AccountKind::Person, Standing::Read)
+                .with_app(ROAD_LOGIN, &provision::github::ROAD_GRANTS)
+                .install(ROAD_REPO, "9876543210"),
+        ),
+    )
+    .await;
+}
+
+/// A site that is down takes the command's failure, exit 1, and never
+/// the settings' 78.
+#[tokio::test]
+async fn a_site_that_is_down_stops_the_upgrade_with_the_failure_not_the_settings() {
+    gate_stops_the_upgrade(
+        "site is down or does not answer in time",
+        Some(Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        }),
+        None,
+    )
+    .await;
+}
+
+/// The three calls are asked before the bump, in their order: the
+/// group's first, for it asks no credential; the App's facts next; the
+/// mint of the proof last. A gate that passes is met by the cut release
+/// reader after it, which says the reader, not the road.
+#[tokio::test]
+async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(login_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "the whole gate passes into the cut reader: {e}");
+    assert!(
+        e.contains("the reader that fetches a release is not served yet"),
+        "the release reader is next, cured with its unit: {e}"
+    );
+    assert_eq!(
+        *f.cred_calls.lock().unwrap(),
+        ["is_group", "app", "mint"],
+        "the three calls, in their order, once each"
+    );
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {calls:#?}"
+    );
 }
