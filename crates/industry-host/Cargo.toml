@@ -26,6 +26,9 @@ settings = { path = "../settings" }
 sha2.workspace = true
 # The one HTML escape, for the GitHub setup's page.
 site = { path = "../site" }
+# The code host's site the front's fetch leg reads the release through,
+# as provision carries it for the same reading.
+tehas-ports.workspace = true
 toml.workspace = true
 # The parts' view lists' shape, said once in wire: the host reads the
 # workshop's file as these typed entries for `industry status`.
@@ -34,9 +37,11 @@ wire = { path = "../wire" }
 [dev-dependencies]
 # The machine port's fake world.
 provision = { path = "../provision", features = ["fakes"] }
-# tehas's fake site over a World, the code host the tests read from.
-tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+# The front's laws make a release tarball the fake site can serve, with
+# the front member inside it, as the pack writes one.
+flate2.workspace = true
+tar.workspace = true
 
 [lints]
 workspace = true

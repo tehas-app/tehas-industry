@@ -17,7 +17,7 @@
 # release never mix the shapes; the pack writes both, for every tag, and
 # says nothing about which one a tag has.
 #
-#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS
+#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]
 #   scripts/pack-release.sh --check TOP OLD NEW [PIN]
 #
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
@@ -32,6 +32,12 @@
 # adapter tar to the old package and the same members as the new package's
 # adapter folder. "-" leaves both out, which is how a build without a
 # factory tarball says so.
+# FRONT is the factory's release tarball the front's pin names: the member
+# libexec/front/tehas-front of it is compared with vendor/tehas-front.pin
+# here, and stands in the new package under libexec/front, so the release
+# carries the front its pin names (tehas-app/tehas-industry#3101). The
+# host compares the member with the pin again before the link stands. "-"
+# leaves it out, as TEHAS does the adapter files.
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
@@ -124,7 +130,7 @@ checked_pair() { # <top> <old> <new> [pin]
   tar -tzf "$old" | grep -vxFf "$drop" | LC_ALL=C sort >"$od_keep" || true
   tar -tzf "$new" |
     sed -e "\#^$top/*\$#d" -e "s#^$top/##" -e '\#^bin/*$#d' -e 's#^bin/##' |
-    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^$' | LC_ALL=C sort >"$nd_keep" || true
+    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^libexec(/.*)?$|^$' | LC_ALL=C sort >"$nd_keep" || true
   if ! cmp -s "$od_keep" "$nd_keep"; then
     refuse "$old and $new do not hold the same members: $(diff "$od_keep" "$nd_keep" | tr '\n' ' ')"
     return 1
@@ -141,7 +147,8 @@ checked_pair() { # <top> <old> <new> [pin]
     top="$top" awk '
       { p = $6; sub("^" ENVIRON["top"] "/?", "", p); sub("^bin/", "", p)
         if (p == "" || p == "bin" || p == "VERSION" || p == "COMMIT" ||
-            p == "LICENSE" || p == "adapter" || p ~ /^adapter\//) next
+            p == "LICENSE" || p == "adapter" || p ~ /^adapter\// ||
+            p == "libexec" || p ~ /^libexec\//) next
         print $1, $3, p }' |
     LC_ALL=C sort >"$tv_n"
   if ! cmp -s "$tv_o" "$tv_n"; then
@@ -248,8 +255,8 @@ if [ "${1:-}" = "--check" ]; then
   exit 64
 fi
 
-[ $# -eq 10 ] || {
-  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS" >&2
+[ $# -eq 10 ] || [ $# -eq 11 ] || {
+  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]" >&2
   exit 64
 }
 tag=$1 dist=$2 arch=$3
@@ -356,6 +363,38 @@ if [ "${10}" != "-" ]; then
     -cf "$stage/industry-adapter-files" -C "$tarroot" $order
   pin=$root/vendor/tehas-adapter.pin
 fi
+# The front of the pinned tehas release (tehas-app/tehas-industry#3101):
+# the member of the factory's tarball the front's pin names, compared with
+# the pin here, and carried in the new package so the release holds the
+# front its pin names. The host compares the member with the pin again
+# before the link stands.
+if [ "${11:-}" != "" ] && [ "${11}" != "-" ]; then
+  fpin=$root/vendor/tehas-front.pin
+  ftag=$(sed -n 's/^tag //p' "$fpin")
+  [ -n "$ftag" ] || { echo "$fpin names no tag" >&2; exit 1; }
+  fhash=$(sed -n "s#^file \([0-9a-f]*\) libexec/front/tehas-front\$#\1#p" "$fpin")
+  [ -n "$fhash" ] || { echo "$fpin names no file line for libexec/front/tehas-front" >&2; exit 1; }
+  ftar=tehas-$ftag-linux-x86_64.tar.gz
+  [ "$(basename "${11}")" = "$ftar" ] || {
+    echo "$(basename "${11}") is not the pinned front tarball $ftar" >&2; exit 1;
+  }
+  funpack=$(mktemp -d)
+  cleanup+=("$funpack")
+  tar -xzf "${11}" -C "$funpack"
+  ftop=$(ls -A "$funpack")
+  [ -n "$ftop" ] && [ "$(printf '%s\n' "$ftop" | wc -l)" -eq 1 ] &&
+    [ -d "$funpack/$ftop" ] ||
+    { echo "$ftar: its package holds no one top folder" >&2; exit 1; }
+  [ -f "$funpack/$ftop/libexec/front/tehas-front" ] || {
+    echo "$ftar: no libexec/front/tehas-front inside it" >&2; exit 1;
+  }
+  got=$(sha256sum "$funpack/$ftop/libexec/front/tehas-front" | cut -d' ' -f1)
+  [ "$got" = "$fhash" ] || {
+    echo "$ftar: libexec/front/tehas-front is $got, the pin says $fhash" >&2; exit 1;
+  }
+  mkdir -p "$stage/libexec/front"
+  install -m 0755 "$funpack/$ftop/libexec/front/tehas-front" "$stage/libexec/front/tehas-front"
+fi
 # Which skills these are, so a shift can say so.
 git -C "$root" rev-parse HEAD >"$stage/skills/COMMIT"
 mkdir -p "$dist"
@@ -388,6 +427,7 @@ for p in $programs; do
 done
 cp -R "$stage/skills" "$newstage/$top/skills"
 [ -d "$stage/adapter" ] && cp -R "$stage/adapter" "$newstage/$top/adapter"
+[ -d "$stage/libexec" ] && cp -R "$stage/libexec" "$newstage/$top/libexec"
 tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
   -czf "$dist/$new_name" -C "$newstage" "$top"
 

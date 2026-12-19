@@ -18,6 +18,7 @@ use provision::{
 };
 
 use super::HostRunner;
+use super::front;
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
@@ -455,6 +456,14 @@ fn check<R: HostRunner>(
     let caddy = argv_owners::systemd_argv("is-active", &["--quiet"], "caddy");
     if names.is_some() && !ok(r, caddy[0], &v(&caddy[1..])) {
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
+    }
+    match front::pinned() {
+        Ok(pin) => {
+            if let Some(m) = front::refused(l, &pin) {
+                say(&m);
+            }
+        }
+        Err(e) => say(&e),
     }
     developers(r, l, s, names.is_some(), say);
     adapter_hosts(r, l, s, &mut failed, say);
