@@ -18,7 +18,7 @@ use tehas_adapter_api::http::grant::{
 use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
-use tehas_adapter_api::http::{Begin, Gate, SINK_CALL_CAP};
+use tehas_adapter_api::http::{Begin, Gate, SIGNED_QUERY, SINK_CALL_CAP};
 use tehas_ports::{At, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
@@ -791,6 +791,88 @@ fn a_segment_value_outside_its_rules_is_refused() {
     extra.args.push((s("page"), s("2")));
     assert_eq!(refused(g.request(extra)), Rule::Path);
     assert!(g.wire().seen.is_empty());
+}
+
+/// The archive row of these laws: a download of the store's origin with
+/// the instance's own words in its path, the tag the component gives, of
+/// no credential (the shape of the published archive rows).
+fn archive_route() -> Route {
+    Route {
+        origin: s("objects"),
+        method: s("GET"),
+        path: s("/{owner}/{name}/archive/{tag}"),
+        vars: vec![
+            (s("owner"), Var::Instance(s("acme"))),
+            (s("name"), Var::Instance(s("widgets"))),
+            (s("tag"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+/// The instance's words in a download row are the host's alone (10.3,
+/// 10.4, tehas-app/tehas-factory#5557): an argument standing another
+/// project's owner and name, or even one word of the right owner's own
+/// name, is refused at the fill, before the first byte of the call. The
+/// wire stays empty and no key is asked. The row of no such argument
+/// goes out filled with the instance's own words.
+#[test]
+fn a_download_of_another_project_is_refused_before_anything_goes_out() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::None, vec![archive_route()], 0),
+        soon(),
+        None,
+    )
+    .expect("the download call begins");
+    let bare = || {
+        let mut r = get("/{owner}/{name}/archive/{tag}", &[("tag", "v1")]);
+        r.origin = s("objects");
+        r
+    };
+    let mut other = bare();
+    other.args.push((s("owner"), s("stranger")));
+    other.args.push((s("name"), s("gadget")));
+    assert_eq!(
+        refused(g.request(other)),
+        Rule::Path,
+        "another project's owner and name never begin a download"
+    );
+    let mut right_owner = bare();
+    right_owner.args.push((s("owner"), s("acme")));
+    assert_eq!(
+        refused(g.request(right_owner)),
+        Rule::Path,
+        "even the right owner's word is the host's to give"
+    );
+    let mut right_name = bare();
+    right_name.args.push((s("name"), s("widgets")));
+    assert_eq!(
+        refused(g.request(right_name)),
+        Rule::Path,
+        "even the right name's word is the host's to give"
+    );
+    assert!(g.wire().seen.is_empty(), "no request went out");
+    assert_eq!(g.keys_asked(), 0, "no key was asked");
+    // The row itself is real: with the instance's words standing unfilled,
+    // the very same download goes out on the store's host.
+    let mut have = Vec::new();
+    g.request_sink(bare(), 1 << 20, &mut have)
+        .expect("the row of the instance's own words goes out");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "one request went out");
+    assert_eq!(
+        seen[0].url, "https://objects.example.net/acme/widgets/archive/v1",
+        "the instance's own words fill the row"
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "a row of no credential carries none"
+    );
 }
 
 #[test]
@@ -5147,4 +5229,1382 @@ fn an_answer_that_proves_nothing_leaves_the_whole_call_unread() {
             "an answer that proved nothing is read as one the host cannot read whole, never as empty"
         );
     }
+}
+
+// The store's signed download address (tehas-app/tehas-factory#5526):
+// a redirect from a release download answers with an address whose
+// query carries a signature and some fifteen more values, of names the
+// table lists none of. The laws hold the one case a hop may carry
+// keys its route does not list, and the holds of that hop.
+
+/// The store's path, as measured on a public release.
+const STORE_PATH: &str = "/github-production-release-asset/123456/7890";
+
+/// The store's answer as measured, with made up values: the signature
+/// beside the session words, of names no route lists.
+const SIGNED_PAIRS: [(&str, &str); 4] = [
+    ("sp", "1734516000"),
+    ("sig", "a1b2c3d4e5f60718293a4b5c6d7e8f90"),
+    ("se", "1734519600"),
+    ("jwt", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
+];
+
+/// The store's whole address on its origin, with these query pairs.
+fn signed_location(pairs: &[(&str, &str)]) -> String {
+    let q: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("https://objects.example.net{STORE_PATH}?{}", q.join("&"))
+}
+
+/// The store's answer address with these query pairs, at a path written
+/// as the server wrote it: the dash plain, or the dash percent-written.
+fn signed_at(path: &str, pairs: &[(&str, &str)]) -> String {
+    let q: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("https://objects.example.net{path}?{}", q.join("&"))
+}
+
+/// The store's download route: a read of the asset path, no key listed,
+/// as the published table holds it.
+fn store_route(origin: &str, query: Vec<(String, Type)>) -> Route {
+    Route {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/github-production-release-asset/{no}/{id}"),
+        vars: vec![
+            (s("no"), Var::Adapter(Type::BigId)),
+            (s("id"), Var::Adapter(Type::BigId)),
+        ],
+        query,
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+/// The download call of these laws, as the table has it: of the
+/// factory credential, the asset read of the api beside the store
+/// route of no key listed.
+fn downloads() -> Call {
+    call(
+        Credential::Factory,
+        vec![asset_route("api"), store_route("objects", vec![])],
+        0,
+    )
+}
+
+/// The store download as the component asks it, with a query of its own.
+fn store_get(query: Vec<(String, String)>) -> Outbound {
+    let mut r = get(
+        "/github-production-release-asset/{no}/{id}",
+        &[("no", "123456"), ("id", "7890")],
+    );
+    r.origin = s("objects");
+    r.query = query;
+    r
+}
+
+/// A sink call after the store: the asset read goes out, the store
+/// answer comes at the location, and the file follows.
+fn sink_follow(g: &mut Gate<FakeWire, FakeKeys>, location: &str) -> Result<Answer, Error> {
+    g.wire_mut().script.push_back(redirect_to(location));
+    g.wire_mut().script.push_back(Ok(ok(b"file")));
+    let mut have = Vec::new();
+    g.request_sink(asset("api"), 1 << 20, &mut have)
+}
+
+/// A row of the store's place, of the given credential word.
+fn p_row(path: &str, credential: tehas_ports::Class) -> tehas_ports::Exact {
+    let var = || tehas_ports::Var {
+        ty: s("number"),
+        source: tehas_ports::Source::Adapter,
+        after: None,
+    };
+    let mut vars = std::collections::BTreeMap::new();
+    vars.insert(s("no"), var());
+    vars.insert(s("id"), var());
+    tehas_ports::Exact {
+        origin: s("objects"),
+        method: s("GET"),
+        path: s(path),
+        vars,
+        keys: std::collections::BTreeMap::new(),
+        body: None,
+        credential,
+        search: None,
+        methods: vec![s("releases.download")],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The grant of these laws with one row standing at the store's place.
+fn place_gate(row: tehas_ports::Exact) -> Gate<FakeWire, FakeKeys> {
+    let mut reach = reach();
+    reach.exact.push(row);
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vec![
+                Origin::new(
+                    "api",
+                    "https://api.example.com",
+                    true,
+                    &["GET", "HEAD", "POST", "PATCH"],
+                    Body::Bounded(4096),
+                )
+                .expect("the origin is exact"),
+                Origin::new(
+                    "uploads",
+                    "https://uploads.example.com",
+                    true,
+                    &["GET"],
+                    Body::None,
+                )
+                .expect("the origin is exact"),
+                Origin::new(
+                    "objects",
+                    "https://objects.example.net",
+                    false,
+                    &["GET"],
+                    Body::None,
+                )
+                .expect("the origin is exact"),
+            ],
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+    )
+}
+
+#[test]
+fn the_measured_signed_download_address_is_followed_to_its_end() {
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let location = signed_location(&SIGNED_PAIRS);
+    let a = sink_follow(&mut g, &location).expect("the store's answer is followed to its end");
+    assert_eq!(a.status, 200, "the file answer came whole");
+    assert_eq!(a.body, b"file");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 2, "the read and the store hop went out");
+    assert_eq!(seen[0].url, "https://api.example.com/assets/9");
+    assert_eq!(seen[1].url, location, "the query rode whole to its end");
+    assert!(
+        seen[1].url.contains("sp=") && seen[1].url.contains("jwt="),
+        "all four keys"
+    );
+    assert_eq!(
+        seen[0].credential.as_deref(),
+        Some(FACTORY),
+        "the download begins with the factory token"
+    );
+    assert!(
+        seen[1].credential.is_none(),
+        "the hop to the store carries none of it: {:?}",
+        seen[1].credential
+    );
+    assert_eq!(g.keys_asked(), 1, "no key is asked for the hop");
+    assert!(seen.iter().all(|s| s.method == "GET" && s.body.is_none()));
+    assert_eq!(g.records().len(), 2, "one record a hop");
+}
+
+#[test]
+fn a_first_request_of_the_stores_signed_query_is_refused_by_the_query_rule() {
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let pairs: Vec<(String, String)> = SIGNED_PAIRS.iter().map(|(k, v)| (s(k), s(v))).collect();
+    assert_eq!(refused(g.request(store_get(pairs))), Rule::Query);
+    assert!(g.wire().seen.is_empty(), "nothing left for a written query");
+}
+
+#[test]
+fn a_hop_on_to_an_origin_with_a_credential_takes_no_unlisted_query() {
+    let routes = vec![
+        asset_route("api"),
+        store_route("objects", vec![]),
+        store_route("uploads", vec![]),
+    ];
+    // The store's signed address, answered from the credentialed
+    // uploads origin: the keys are refused.
+    let to = signed_location(&SIGNED_PAIRS).replace("objects.example.net", "uploads.example.com");
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes.clone(), 0), soon(), None)
+        .unwrap();
+    assert_eq!(after_send(sink_follow(&mut g, &to)), Rule::Redirect);
+    assert_eq!(g.wire().seen.len(), 1, "the hop never left");
+    // The very same address of the origin of no credential is followed.
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
+    let a = sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the store hop goes");
+    assert_eq!(a.status, 200);
+}
+
+#[test]
+fn a_hop_to_the_store_without_a_route_of_the_call_is_refused() {
+    // The store is followed only when the method of the call lists its
+    // route: the hit is of the call's routes alone, and the plugin's
+    // table brings the store path to the download method
+    // (tehas-app/tehas-plugin-github#278).
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![asset_route("api")], 0),
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
+        Rule::Redirect,
+        "no route of the call names the store's path"
+    );
+    assert_eq!(g.wire().seen.len(), 1, "only the read went out");
+}
+
+#[test]
+fn a_hop_that_is_no_sink_takes_no_unlisted_query() {
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let location = signed_location(&SIGNED_PAIRS);
+    g.wire_mut().script.push_back(redirect_to(&location));
+    g.wire_mut().script.push_back(Ok(ok(b"file")));
+    assert_eq!(
+        after_send(g.request(asset("api"))),
+        Rule::Redirect,
+        "a call that is no sink follows no signed address"
+    );
+    assert_eq!(g.wire().seen.len(), 1, "only the read went out");
+    assert_eq!(
+        g.records()[0].status,
+        Some(302),
+        "the record says it went out"
+    );
+}
+
+#[test]
+fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
+    // The words whose rows the validator lets stand at this place: the
+    // reach itself refuses a row of `app` or `taken` that holds an
+    // adapter variable (H15), so those two words stand under the
+    // reach's own law a_h15_row_of_taken_credential_is_in_credentials_methods_alone.
+    for word in [tehas_ports::Class::Factory, tehas_ports::Class::Person] {
+        let mut g = place_gate(p_row("/github-production-release-asset/{no}/{id}", word));
+        g.begin(downloads(), soon(), None).unwrap();
+        assert_eq!(
+            after_send(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
+            Rule::Redirect,
+            "a row of the {word:?} word at the place refuses the unlisted keys"
+        );
+        assert_eq!(g.wire().seen.len(), 1);
+    }
+    // A row of none at the place, and a row of another word beside the
+    // place, leave the hop carried.
+    for row in [
+        p_row(
+            "/github-production-release-asset/{no}/{id}",
+            tehas_ports::Class::None,
+        ),
+        p_row(
+            "/github-production-release-asset/{no}/other",
+            tehas_ports::Class::Person,
+        ),
+    ] {
+        let mut g = place_gate(row);
+        g.begin(downloads(), soon(), None).unwrap();
+        let a = sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the hop is carried");
+        assert_eq!(a.status, 200);
+    }
+}
+
+/// The attachment read of the call: the published table's download row
+/// path, at the store's origin, of no key listed.
+fn attachment_route(origin: &str) -> Route {
+    Route {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/user-attachments/assets/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::BigId))],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+/// The download call of the attachment law: the asset read of the api
+/// beside the attachment read of the store origin, of no key listed.
+fn attachment_downloads() -> Call {
+    call(
+        Credential::Factory,
+        vec![asset_route("api"), attachment_route("objects")],
+        0,
+    )
+}
+
+#[test]
+fn a_signed_hop_to_the_attachment_row_is_refused_whichever_way_the_dash_is_written() {
+    // The carry fence compares the arriving path decoded, as the fill
+    // rules read the very same hop: the row of a credential word at the
+    // attachment place refuses the carried keys whether the server wrote
+    // the dash plain or percent-written, and only the percent-written
+    // answer tells the two readings apart (tehas-app/tehas-factory#5526).
+    for written in ["/user%2Dattachments/assets/7", "/user-attachments/assets/7"] {
+        let mut g = place_gate(p_row(
+            "/user-attachments/assets/{id}",
+            tehas_ports::Class::Person,
+        ));
+        g.begin(attachment_downloads(), soon(), None).unwrap();
+        assert_eq!(
+            after_send(sink_follow(&mut g, &signed_at(written, &SIGNED_PAIRS))),
+            Rule::Redirect,
+            "the row at the place refuses the hop written {written}"
+        );
+        assert_eq!(g.wire().seen.len(), 1, "only the read went out: {written}");
+    }
+    // With the row of none at the place the percent-written hop is
+    // carried: the refusal above is the row's, not a rule of the path.
+    let mut g = place_gate(p_row(
+        "/user-attachments/assets/{id}",
+        tehas_ports::Class::None,
+    ));
+    g.begin(attachment_downloads(), soon(), None).unwrap();
+    let a = sink_follow(
+        &mut g,
+        &signed_at("/user%2Dattachments/assets/7", &SIGNED_PAIRS),
+    )
+    .expect("with no row of a word the written dash is carried whole");
+    assert_eq!(a.status, 200, "the file came whole past the written dash");
+    assert_eq!(g.wire().seen.len(), 2, "the read and the carried hop");
+}
+
+#[test]
+fn a_signed_query_within_the_cap_is_carried() {
+    let mut pairs: Vec<(&str, String)> =
+        vec![("sp", s("1")), ("sig", "x".repeat(7000)), ("se", s("2"))];
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let a = sink_follow(&mut g, &signed_location(&borrowed)).expect("the cap holds the hop");
+    assert_eq!(a.status, 200);
+    pairs[1].1 = "x".repeat(8300);
+    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&borrowed))),
+        Rule::Redirect,
+        "past the cap of the hop the address is refused"
+    );
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn a_signed_query_past_the_cap_is_refused() {
+    let wide: Vec<(&str, String)> = vec![("sig", "y".repeat(3000)); 4];
+    let borrowed: Vec<(&str, &str)> = wide.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert!(
+        signed_location(&borrowed).len()
+            > SIGNED_QUERY + "https://objects.example.net".len() + STORE_PATH.len() + 1,
+        "the pairs pass the cap once encoded"
+    );
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&borrowed))),
+        Rule::Redirect
+    );
+    assert_eq!(g.wire().seen.len(), 1, "the hop never left");
+}
+
+#[test]
+fn a_hop_with_a_key_that_stands_twice_is_refused() {
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let pairs = [("sp", "1"), ("sp", "2"), ("sig", "abc")];
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&pairs))),
+        Rule::Redirect,
+        "a key twice is no key once"
+    );
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn a_hop_with_a_value_holding_a_control_character_is_refused() {
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let pairs = [("sp", "1"), ("sig", "a%01b")];
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&pairs))),
+        Rule::Redirect,
+        "a control character of a value stays refused"
+    );
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn a_listed_key_of_the_wrong_type_is_still_refused_on_a_hop() {
+    let routes = vec![
+        asset_route("api"),
+        store_route("objects", vec![(s("page"), Type::Number)]),
+    ];
+    // The signed keys ride, but the one key the route lists keeps its
+    // type: of the wrong one it is refused, of its own it passes.
+    let wrong = [("page", "abc"), ("sp", "1"), ("sig", "abc")];
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes.clone(), 0), soon(), None)
+        .unwrap();
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&wrong))),
+        Rule::Redirect,
+        "a listed key of the wrong type is refused as ever"
+    );
+    let right = [("page", "7"), ("sp", "1"), ("sig", "abc")];
+    let mut g = gate();
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
+    let a =
+        sink_follow(&mut g, &signed_location(&right)).expect("the listed key of its type rides");
+    assert_eq!(a.status, 200);
+}
+
+#[test]
+fn a_credentials_call_in_flight_takes_no_unlisted_query() {
+    // A credentials call is led by its rows: a place that holds no row
+    // naming the call's method sends nothing, and the gate holds the
+    // first request unsent. The signed address never gets its turn to
+    // be followed: the call is refused before the send, and no byte,
+    // no token and no query leaves.
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    g.arm_credential(cred_values());
+    assert_eq!(
+        refused(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
+        Rule::Route,
+        "a credentials call of a place that holds no row of its method is refused before the send"
+    );
+    assert!(
+        g.wire().seen.is_empty(),
+        "nothing left the host: no token and no query"
+    );
+    assert_eq!(g.keys_asked(), 0, "no token was even asked");
+}
+
+#[test]
+fn no_record_and_no_error_shows_a_signed_value() {
+    let text: Vec<String> = SIGNED_PAIRS.iter().map(|(_, v)| s(v)).collect();
+    // The followed hop: its records hold the keys' home and nothing of
+    // the values.
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the hop goes");
+    let book = format!("{:?}", g.records());
+    for value in &text {
+        assert!(!book.contains(value), "a record shows the value {value}");
+    }
+    assert!(
+        g.records().iter().all(|r| !r.path.contains('?')),
+        "a record holds the path without its query"
+    );
+    // A refused hop: its error names the rule and never a value.
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    let pairs = [("sp", "1"), ("sp", "2"), ("sig", "deadbeef0123456789")];
+    let err = sink_follow(&mut g, &signed_location(&pairs)).expect_err("the hop is refused");
+    let shown = format!("{err:?}");
+    assert!(
+        !shown.contains("deadbeef0123456789"),
+        "the error says the rule, not the value: {shown}"
+    );
+    let book = format!("{:?}", g.records());
+    assert!(
+        !book.contains("deadbeef0123456789"),
+        "no record of it stands"
+    );
+}
+
+#[test]
+fn a_hop_on_from_the_store_proves_the_same_holds_again() {
+    let on =
+        "https://objects.example.net/github-production-release-asset/222/333?sig=secondone&sp=2";
+    // The store's answer redirects on to a second address: its query
+    // meets the very same holds, and a good one rides to the end.
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to(&signed_location(&SIGNED_PAIRS)),
+        redirect_to(on),
+        Ok(ok(b"file")),
+    ]);
+    let mut have = Vec::new();
+    let a = g
+        .request_sink(asset("api"), 1 << 20, &mut have)
+        .expect("the second hop is followed too");
+    assert_eq!(a.status, 200);
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 3, "the read, the store and the second address");
+    assert!(
+        seen[2].url.contains("sig=secondone"),
+        "the second query rode"
+    );
+    // Past the cap on the second hop alone: refused there, the proof
+    // that the holds are of every hop alike.
+    let fat = format!("{on}&se={}", "z".repeat(8300));
+    let mut g = gate();
+    g.begin(downloads(), soon(), None).unwrap();
+    g.wire_mut().script.extend([
+        redirect_to(&signed_location(&SIGNED_PAIRS)),
+        redirect_to(&fat),
+        Ok(ok(b"file")),
+    ]);
+    let mut have = Vec::new();
+    assert_eq!(
+        after_send(g.request_sink(asset("api"), 1 << 20, &mut have)),
+        Rule::Redirect,
+        "the second hop proves the cap again"
+    );
+    assert_eq!(g.wire().seen.len(), 2, "the second address never left");
+}
+
+/// Condition four of the credential plan (tehas-app/tehas-factory#5533):
+/// the bytes a credential call carries — the setup code, the tokens its
+/// rows took, the holder's client words and its assertion — cross no
+/// line the gate leaves behind. The made conversion and the sign-in
+/// walk here run on the shipped rows, as the entry laws below run
+/// them; then every record word, every byte the adapter is told of the
+/// sending and every answer header is read for them. That half of the
+/// wall stands green before any further cure, and is named so: the made
+/// row is recorded by its template alone, and a row that takes a secret
+/// is told to the adapter by its shown members alone — the token the
+/// exchange took never enters the answer the component sees.
+#[test]
+fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
+    const CLIENT_ID: &str = "cli-9f8e7d";
+    const CLIENT_SECRET: &str = "cl13nt-s3cr3t";
+    const KEY_BODY: &str = "bWFrZXNoaWZ0";
+    // The made conversion on its shipped row, the code riding its path.
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app_made",
+            vec![entry_route(
+                "api",
+                "POST",
+                "/app-manifests/{code}/conversions",
+                None,
+            )],
+        ),
+        soon(),
+    )
+    .expect("the made conversion begins");
+    let mut values = cred_values();
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: CLIENT_ID.to_string(),
+        secret: Secret::new(CLIENT_SECRET),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"id\":500,\"slug\":\"tehas-new\",\"pem\":\"-----BEGIN RSA PRIVATE KEY-----\\n{KEY_BODY}\\n-----END RSA PRIVATE KEY-----\\n\",\"client_id\":\"{CLIENT_ID}\",\"client_secret\":\"{CLIENT_SECRET}\"}}"
+        )
+        .as_bytes(),
+    )));
+    let mut ask = get("/app-manifests/{code}/conversions", &[]);
+    ask.method = s("POST");
+    let made = g.request(ask).expect("the made row leaves");
+    g.end();
+    // The exchange on its shipped row, and the read that goes under the
+    // token it took.
+    let mut e = entry_gate(None);
+    e.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("api", "GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in begins");
+    let mut person_values = cred_values();
+    person_values.back = Some("https://tehas.app/callback".to_string());
+    person_values.client = Some(tehas_ports::reach::edge::Client {
+        id: CLIENT_ID.to_string(),
+        secret: Secret::new(CLIENT_SECRET),
+    });
+    e.arm_credential(person_values);
+    e.wire_mut().script.push_back(Ok(ok(format!(
+        "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_in\":3600,\"token_type\":\"bearer\"}}"
+    )
+    .as_bytes())));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    let took = e.request(exchange).expect("the exchange leaves");
+    e.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":77,"login":"tehas-person","type":"User"}"#)));
+    let person = e
+        .request(get("/user", &[]))
+        .expect("the person read leaves");
+    e.end();
+    // The witness: the bytes no line may carry.
+    let secrets = [
+        CODE,
+        EXCHANGE_TOKEN,
+        APP_ASSERTION,
+        CLIENT_ID,
+        CLIENT_SECRET,
+        KEY_BODY,
+    ];
+    let told = |a: &Answer| -> String {
+        let body = String::from_utf8_lossy(&a.body).into_owned();
+        let heads = a
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!("{} {heads} {body}", a.status)
+    };
+    let lines: Vec<String> = g
+        .records()
+        .iter()
+        .chain(e.records())
+        .map(|r| {
+            format!(
+                "{} {} {} {} {:?}",
+                r.call, r.origin, r.method, r.path, r.decision
+            )
+        })
+        .chain([told(&made), told(&took), told(&person)])
+        .collect();
+    // The lines are there to read: a law of nothing is no law.
+    assert!(
+        lines.len() >= 5,
+        "the two walks left records and answers: {lines:?}"
+    );
+    for line in &lines {
+        for secret in secrets {
+            assert!(
+                !line.contains(secret),
+                "a credential byte stands in a line the gate leaves: {line}"
+            );
+        }
+    }
+}
+
+/// The five credential calls' entry rows, as the vetted entry gives
+/// them: the App read, the mint's read of the grant and write of the
+/// token, the exchange and the person read, the group question, and the
+/// made conversion. The rows are read from the vetted entry that
+/// stands beside the checkout, the one the vetting tool wrote from the
+/// pinned release: entry and release move or fall together, and no
+/// made-up row stands anywhere (tehas-app/tehas-factory#5533). Each
+/// law walks one call through the entry's own opening
+/// ([`Gate::begin_entry`]) to the wire, where the request that leaves
+/// is held to the row. The laws are therefore red in the branch until
+/// the pin moves to the release whose rows these are, and green from
+/// that move on.
+fn entry_reach() -> tehas_ports::Reach {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/plugins-default");
+    let bytes = std::fs::read(&here).expect("the vetted entry stands beside the crate");
+    let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the entry reads");
+    serde_json::from_value(all["entries"][0]["entry"]["reach"].clone())
+        .expect("the entry's reach reads as the ports' reach")
+}
+
+/// The gate of the entry's opening laws: the grant carries the api
+/// origin and the web origin the shipped exchange row names, and the
+/// holder's assertion stands where a law signs.
+fn entry_gate(app: Option<&str>) -> Gate<FakeWire, CredKeys> {
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vec![
+                Origin::new(
+                    "api",
+                    "https://api.example.com",
+                    true,
+                    &["GET", "POST"],
+                    Body::Bounded(4096),
+                )
+                .expect("the api origin is exact"),
+                Origin::new(
+                    "web",
+                    "https://github.example.com",
+                    false,
+                    &["POST"],
+                    Body::Bounded(4096),
+                )
+                .expect("the web origin is exact"),
+            ],
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            entry_reach(),
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        CredKeys {
+            app: app.map(|a| token(a, 3600)),
+            app_asks: 0,
+        },
+    )
+}
+
+/// One route of the entry's plan as the host makes it: the origin, the
+/// verb and the bounds of the row, with the variables, the query and
+/// the persisted document empty, for the host fills the row and the
+/// gate holds it by the row itself (tehas-app/tehas-factory#5533).
+fn entry_route(origin: &str, method: &str, path: &str, body: Option<u32>) -> Route {
+    let write = matches!(method, "POST" | "PATCH" | "PUT" | "DELETE");
+    Route {
+        origin: s(origin),
+        method: s(method),
+        path: s(path),
+        vars: vec![],
+        query: vec![],
+        body,
+        write,
+        idempotent: !write,
+        persisted: None,
+    }
+}
+
+/// The App call through the entry's opening: the one row the entry
+/// carries leaves as that row, over the holder's assertion and nothing
+/// else, with no variable of the component's in its place; the answer
+/// proves the figure and the slug the row takes, as the published App
+/// row words them (tehas-app/tehas-factory#5533).
+#[test]
+fn the_app_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app",
+            vec![entry_route("api", "GET", "/app", None)],
+        ),
+        soon(),
+    )
+    .expect("the App read of the entry begins");
+    g.arm_credential(cred_values());
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":99,"slug":"tehas-factory"}"#)));
+    g.request(get("/app", &[])).expect("the App read leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "the call of one row sends one request");
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].url, "https://api.example.com/app");
+    assert_eq!(
+        seen[0].credential.as_deref(),
+        Some(APP_ASSERTION),
+        "the App row goes over the holder's assertion"
+    );
+    g.end();
+}
+
+/// The group question through the entry's opening: it asks no
+/// credential, so its request leaves with none, and the account it
+/// asks about stands in the place the row named, filled whole. The
+/// published row names its variable with the group word, and the
+/// argument arm of the fill holds the words it knows alone
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_group_question_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.is_group",
+            vec![entry_route("api", "GET", "/users/{group}", None)],
+        ),
+        soon(),
+    )
+    .expect("the group question of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("octo-cat".to_string());
+    g.arm_credential(values);
+    g.request(get("/users/{group}", &[]))
+        .expect("the group question leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].url, "https://api.example.com/users/octo-cat",
+        "the account fills the place the row named"
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "the group question asks no credential and carries none"
+    );
+    g.end();
+}
+
+/// The mint through the entry's opening: the read of the grant leaves
+/// first over the holder's assertion, the write of the token follows
+/// with the figure that read took, in the very place the row named,
+/// its body naming the repositories of the instance as the shipped row
+/// binds them. The answers carry every word the rows take, as GitHub
+/// answers the mint: the figure and its permissions, then the token
+/// under the word the row shows, its end, the selection the request
+/// names and the one repository with its name and figure. A row proves
+/// each word it takes or the call is unread (tehas-app/tehas-factory#5533).
+#[test]
+fn the_mint_entry_call_sends_the_requests_of_its_rows() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.mint",
+            vec![
+                entry_route("api", "GET", "/repos/{owner}/{name}/installation", None),
+                entry_route(
+                    "api",
+                    "POST",
+                    "/app/installations/{grant}/access_tokens",
+                    Some(4096),
+                ),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the mint of the entry begins");
+    g.arm_credential(cred_values_under(Some(tehas_ports::Scope::Files)));
+    g.wire_mut().script.push_back(Ok(ok(
+        br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#,
+    )));
+    g.request(get("/repos/{owner}/{name}/installation", &[]))
+        .expect("the read of the grant leaves");
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":9}}],\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
+            expires_in_an_hour()
+        )
+        .as_bytes(),
+    )));
+    let mut ask = get("/app/installations/{grant}/access_tokens", &[]);
+    ask.method = s("POST");
+    g.request(ask).expect("the write of the token leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 2, "the mint sends its read and then its write");
+    assert_eq!(
+        seen[0].url, "https://api.example.com/repos/acme/widgets/installation",
+        "the instance's words fill the grant's place whole"
+    );
+    assert_eq!(seen[0].credential.as_deref(), Some(APP_ASSERTION));
+    assert_eq!(
+        seen[1].url, "https://api.example.com/app/installations/7/access_tokens",
+        "the figure the read took stands where the write's row named it"
+    );
+    assert_eq!(seen[1].credential.as_deref(), Some(APP_ASSERTION));
+    let body = String::from_utf8_lossy(seen[1].body.as_deref().unwrap_or_default()).into_owned();
+    assert!(
+        body.contains("widgets") && body.contains("repositories"),
+        "the body names the instance's repository by the row's own template: {body}"
+    );
+    g.end();
+}
+
+/// The sign-in through the entry's opening: the exchange leaves with
+/// no credential, from the origin the row names, the code the call
+/// gave and the holder's client riding the body the row binds; the
+/// person read follows under the token that exchange took, the token of
+/// the answer and never one the component named. The rows prove their
+/// words as GitHub answers them, the end of the token among them
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_sign_in_entry_call_sends_the_requests_of_its_rows() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("api", "GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in of the entry begins");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(format!(
+        "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_in\":3600,\"token_type\":\"bearer\"}}"
+    )
+    .as_bytes())));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    g.request(exchange).expect("the exchange leaves");
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":77,"login":"tehas-person","type":"User"}"#)));
+    g.request(get("/user", &[]))
+        .expect("the person read leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(
+        seen.len(),
+        2,
+        "the exchange and then the read of the person"
+    );
+    assert_eq!(
+        seen[0].url, "https://github.example.com/login/oauth/access_token",
+        "the exchange leaves from the origin its row names"
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "the exchange asks no credential: it is the one that buys it"
+    );
+    let body = String::from_utf8_lossy(seen[0].body.as_deref().unwrap_or_default()).into_owned();
+    assert!(
+        body.contains(CODE) && body.contains("callback"),
+        "the code and the caller's own back ride the body the row binds: {body}"
+    );
+    assert_eq!(seen[1].url, "https://api.example.com/user");
+    assert_eq!(
+        seen[1].credential.as_deref(),
+        Some(EXCHANGE_TOKEN),
+        "the person read goes under the token the exchange took"
+    );
+    g.end();
+}
+
+/// A 200 of the exchange that answers its error word and no token: the
+/// sign-in is refused at the site, and the call ends as a refusal —
+/// the caller reads it Forbidden, never empty — and no person read
+/// goes under a token nothing took (tehas-app/tehas-factory#5533).
+#[test]
+fn an_exchange_that_answers_an_error_with_no_token_ends_forbidden() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("api", "GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in of the entry begins");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(
+        br#"{"error":"bad_verification_code","error_description":"The code passed was incorrect"}"#,
+    )));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    assert!(
+        matches!(
+            g.request(exchange),
+            Err(Error::RefusedAfterSend(Rule::Body))
+        ),
+        "the row refuses the error answer whole"
+    );
+    assert!(
+        g.credential_refused(),
+        "a 200 exchange of an error word and no token is refused at the site, and its caller reads Forbidden"
+    );
+    assert!(
+        g.credential_unread(),
+        "the call stays fail-closed: unread first, never empty"
+    );
+    assert!(
+        g.request(get("/user", &[])).is_err(),
+        "a row that goes under a token nothing took cannot go"
+    );
+    g.end();
+}
+
+/// The made conversion through the entry's opening: it asks no
+/// credential, the setup code rides the place the row named, and the
+/// request that leaves holds no other byte the call was armed with.
+/// The answer proves the key and the client words the row takes, and
+/// the row shows nothing of them to the component
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_app_made_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app_made",
+            vec![entry_route(
+                "api",
+                "POST",
+                "/app-manifests/{code}/conversions",
+                None,
+            )],
+        ),
+        soon(),
+    )
+    .expect("the made conversion of the entry begins");
+    let mut values = cred_values();
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(
+        br#"{"id":500,"slug":"tehas-new","pem":"-----BEGIN RSA PRIVATE KEY-----\nbWFrZXNoaWZ0\n-----END RSA PRIVATE KEY-----\n","client_id":"cli-9f8e7d","client_secret":"cl13nt-s3cr3t"}"#,
+    )));
+    let mut ask = get("/app-manifests/{code}/conversions", &[]);
+    ask.method = s("POST");
+    g.request(ask).expect("the made conversion leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "POST");
+    assert!(
+        seen[0]
+            .url
+            .starts_with("https://api.example.com/app-manifests/")
+            && seen[0].url.ends_with("/conversions")
+            && seen[0].url.contains(CODE),
+        "the code rides the place the row named: {}",
+        seen[0].url
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "the conversion asks no credential"
+    );
+    let line = format!("{} {}", seen[0].url, seen[0].method);
+    assert!(
+        !line.contains("cl13nt-s3cr3t") && !line.contains("cli-9f8e7d"),
+        "the holder's client words stand in no leaving request: {line}"
+    );
+    g.end();
+}
+
+/// A row of the credential call leaves once: the mark stands as the
+/// request leaves, not when the answer is read, and a second ask of the
+/// same row, a read as well as a write, meets the refusal before the
+/// first byte of the second request. A hostile plugin that asks the
+/// token row in a loop sends one token, never a hundred
+/// (tehas-app/tehas-factory#5533).
+fn a_second_ask_leaves_no_request(
+    mut g: Gate<FakeWire, CredKeys>,
+    method: &str,
+    routes: Vec<Route>,
+    values: tehas_ports::reach::edge::Values,
+    asks: Vec<(Outbound, Vec<u8>)>,
+    again: Outbound,
+) {
+    g.begin_entry(cred_call_under(method, routes), soon())
+        .expect("the call of the entry begins");
+    g.arm_credential(values);
+    for (ask, body) in asks {
+        g.wire_mut().script.push_back(Ok(ok(&body)));
+        g.request(ask).expect("the row of the call leaves");
+    }
+    let before = g.wire().seen.len();
+    assert!(
+        matches!(g.request(again), Err(Error::Refused(Rule::Route))),
+        "the second ask of a row of the call is refused before it leaves"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        before,
+        "the wire stands with the requests of the call, never one of the second ask"
+    );
+    g.end();
+}
+
+/// The App read asked twice: the row of the call leaves once.
+#[test]
+fn a_second_ask_of_the_app_row_leaves_no_request() {
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.app",
+        vec![entry_route("api", "GET", "/app", None)],
+        cred_values(),
+        vec![(
+            get("/app", &[]),
+            br#"{"id":99,"slug":"tehas-factory"}"#.to_vec(),
+        )],
+        get("/app", &[]),
+    );
+}
+
+/// The mint: the read of the grant and the write of the token leave,
+/// and the loop that asks the token row again sends no second token.
+#[test]
+fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
+    let mut write = get("/app/installations/{grant}/access_tokens", &[]);
+    write.method = s("POST");
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.mint",
+        vec![
+            entry_route("api", "GET", "/repos/{owner}/{name}/installation", None),
+            entry_route(
+                "api",
+                "POST",
+                "/app/installations/{grant}/access_tokens",
+                Some(4096),
+            ),
+        ],
+        cred_values_under(Some(tehas_ports::Scope::Files)),
+        vec![
+            (
+                get("/repos/{owner}/{name}/installation", &[]),
+                br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#.to_vec(),
+            ),
+            (
+                write.clone(),
+                format!(
+                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":9}}],\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
+                    expires_in_an_hour()
+                )
+                .into_bytes(),
+            ),
+        ],
+        write,
+    );
+}
+
+/// The row that has left meets the code host redirect the same stand
+/// as the second ask of the plugin: the walk follows the Location to
+/// the row of the call, finds the row already gone, and refuses the hop
+/// before its first byte: the row stands seen once upon the wire
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn a_redirect_onto_the_row_that_has_left_is_refused() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app",
+            vec![entry_route("api", "GET", "/app", None)],
+        ),
+        soon(),
+    )
+    .expect("the App read of the entry begins");
+    g.arm_credential(cred_values());
+    g.wire_mut().script.push_back(Ok(answer(
+        302,
+        &[("Location", "https://api.example.com/app")],
+        b"",
+    )));
+    let went = g.request(get("/app", &[]));
+    assert!(
+        matches!(went, Err(Error::RefusedAfterSend(Rule::Route))),
+        "the redirect back onto the row that already left is refused: {went:?}"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the row of the call is seen once: the refused hop never left"
+    );
+    g.end();
+}
+
+/// The bots row of the App call may not carry the assertion back. The
+/// App row goes first and asks the assertion once, so the call keeps
+/// it; the bots row asks no credential and rides none, yet the words
+/// of the call alone, the kept assertion among them, must be read
+/// against its answer: an answer echoing the kept assertion leaves the
+/// whole call unread, and the plugin is never shown the word. The keys
+/// of this law claim no secret of their own, so no reading beside the
+/// words of the call could refuse the echo (tehas-app/tehas-factory#5533).
+#[test]
+fn the_bots_row_of_the_app_call_may_not_echo_the_assertion() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app",
+            vec![
+                entry_route("api", "GET", "/app", None),
+                entry_route("api", "GET", "/users/{bot}", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the App call of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("acme-ci-bot".to_string());
+    g.arm_credential(values);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":99,"slug":"tehas-factory"}"#)));
+    g.request(get("/app", &[]))
+        .expect("the App row leaves under the kept assertion");
+    g.wire_mut().script.push_back(Ok(ok(format!(
+        r#"{{"id":100,"login":"acme-ci-bot","note":"{APP_ASSERTION}"}}"#
+    )
+    .as_bytes())));
+    let shown = g.request(get("/users/{bot}", &[]));
+    assert!(
+        matches!(shown, Err(Error::RefusedAfterSend(Rule::Secret))),
+        "an answer echoing the kept assertion is refused after the send: {shown:?}"
+    );
+    assert!(
+        g.credential_unread(),
+        "the whole call reads unread, never as an answer half shown"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        2,
+        "the two rows left and the echoing answer never reached the plugin"
+    );
+    g.end();
+}
+
+/// The group question asked twice: its one row goes out once.
+#[test]
+fn a_second_ask_of_the_group_row_leaves_no_request() {
+    let mut values = cred_values();
+    values.name = Some("octo-cat".to_string());
+    a_second_ask_leaves_no_request(
+        entry_gate(None),
+        "credentials.is_group",
+        vec![entry_route("api", "GET", "/users/{group}", None)],
+        values,
+        vec![(
+            get("/users/{group}", &[]),
+            br#"{"login":"octo-cat","type":"Organization"}"#.to_vec(),
+        )],
+        get("/users/{group}", &[]),
+    );
+}
+
+/// The sign-in: exchange and person read leave, and the loop that asks
+/// the exchange again buys no second token with a second posting of the
+/// code and the client secret.
+#[test]
+fn a_second_ask_of_the_exchange_row_leaves_no_request() {
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.signed_in",
+        vec![
+            entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+            entry_route("api", "GET", "/user", None),
+        ],
+        values,
+        vec![
+            (
+                exchange.clone(),
+                format!(
+                    "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_in\":3600,\"token_type\":\"bearer\"}}"
+                )
+                .into_bytes(),
+            ),
+            (
+                get("/user", &[]),
+                br#"{"id":77,"login":"tehas-person","type":"User"}"#.to_vec(),
+            ),
+        ],
+        exchange,
+    );
+}
+
+/// The made conversion asked twice: one conversion, one request, and
+/// the setup code rides the wire once.
+#[test]
+fn a_second_ask_of_the_made_row_leaves_no_request() {
+    let mut ask = get("/app-manifests/{code}/conversions", &[]);
+    ask.method = s("POST");
+    let mut values = cred_values();
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    a_second_ask_leaves_no_request(
+        entry_gate(None),
+        "credentials.app_made",
+        vec![entry_route(
+            "api",
+            "POST",
+            "/app-manifests/{code}/conversions",
+            None,
+        )],
+        values,
+        vec![(
+            ask.clone(),
+            br#"{"id":500,"slug":"tehas-new","pem":"-----BEGIN RSA PRIVATE KEY-----\nbWFrZXNoaWZ0\n-----END RSA PRIVATE KEY-----\n","client_id":"cli-9f8e7d","client_secret":"cl13nt-s3cr3t"}"#.to_vec(),
+        )],
+        ask,
+    );
+}
+
+/// Once a request of the call has left, no end of it says that nothing
+/// was sent: the exchange left with its miss and took no token, and the
+/// person read that cannot go under a token nothing took says so under
+/// a maybe, the one request that left standing on the wire
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn a_request_after_one_has_left_never_says_nothing_was_sent() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("api", "GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in of the entry begins");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(answer(
+        404,
+        &[("Content-Type", "application/json")],
+        b"{}",
+    )));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    g.request(exchange)
+        .expect("the exchange leaves with its miss, taking no token");
+    assert_eq!(g.wire().seen.len(), 1, "the miss is the one request so far");
+    assert_eq!(
+        g.request(get("/user", &[])),
+        Err(Error::Unavailable(WSent::Maybe)),
+        "a call whose request left never ends saying nothing was sent"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the person read that rides no token never went out"
+    );
+    g.end();
 }

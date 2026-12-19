@@ -126,6 +126,17 @@ pub enum Method {
 }
 
 impl Method {
+    /// The five calls, in the order the port's wit names them: the
+    /// words the entry's rows carry them under, prefixed `credentials.`,
+    /// are the words that tell a credential row from every other.
+    pub const ALL: [Method; 5] = [
+        Method::App,
+        Method::IsGroup,
+        Method::Mint,
+        Method::SignedIn,
+        Method::AppMade,
+    ];
+
     /// The method a call frame names, or nothing for a word that names
     /// none of the five.
     pub fn parse(word: &str) -> Option<Method> {
@@ -509,6 +520,9 @@ pub mod row {
     pub const PROJECT_ID: &str = "project-id";
     /// The account's login, of the App and of the person alike.
     pub const LOGIN: &str = "login";
+    /// The account's login as the rows of the entry keep it, the word
+    /// the account read takes.
+    pub const ACCOUNT_LOGIN: &str = "account-login";
     /// The account's stable id, where the row keeps one.
     pub const ACCOUNT_ID: &str = "account-id";
     /// The account's kind, in the host's own words.
@@ -529,16 +543,37 @@ pub mod row {
     pub const CLIENT_ID: &str = "client-id";
     /// The exchange client's secret.
     pub const CLIENT_SECRET: &str = "client-secret";
+    /// A token's life as a count of seconds, where the row keeps one in
+    /// place of a calendar end.
+    pub const LASTS: &str = "lasts";
+    /// The installation's own figure: the installation row's proof of
+    /// the install. Where it stands taken, the App stands installed on
+    /// the repository of the call.
+    pub const GRANT: &str = "grant";
 
     /// The end of a taken token: a row proves `until` as the calendar
     /// text of the answer, and records it so; a row that kept a count
-    /// of seconds stands as it is. None where the row kept no end the
-    /// host can read.
+    /// of seconds stands as it is; and where the row took no calendar
+    /// end but kept a count of seconds at `lasts`, the end is now plus
+    /// that count, the count held to its own bounds of none, zero and
+    /// a year by the row's proof (tehas-app/tehas-factory#5533). None
+    /// where the row kept no end the host can read.
     pub fn until(row: &Taken) -> Option<At> {
         if let Some(secs) = row.number(UNTIL) {
             return i64::try_from(secs).ok().map(At::new);
         }
-        tehas_ports::events::rfc3339::read(row.text(UNTIL)?)
+        if let Some(text) = row.text(UNTIL) {
+            return tehas_ports::events::rfc3339::read(text);
+        }
+        let lasts = row.number(LASTS)?;
+        if lasts == 0 || lasts > 365 * 86_400 {
+            return None;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        i64::try_from(now.checked_add(lasts)?).ok().map(At::new)
     }
 }
 
