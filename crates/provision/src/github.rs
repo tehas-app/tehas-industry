@@ -360,26 +360,14 @@ pub fn lent_site(l: &Layout, repo: &str, token: Token) -> Result<Arc<dyn Site>, 
 }
 
 /// The site a file of `repo` is read through, as production makes it:
-/// the reader asks first. Where a stranger is shown the repository the
-/// stranger's child answers and no token is minted; where it is hidden,
-/// one token of the App of `files` is minted for that repository alone
-/// and the child of the lent read stands.
-pub fn files_site<R: Runner + ?Sized>(
-    r: &R,
-    l: &Layout,
-    repo: &str,
-) -> Result<Arc<dyn Site>, String> {
-    files_site_eyes(r, l, repo).map(|(site, _)| site)
-}
-
-/// [`files_site`], answering too which eye served: true when the
-/// stranger was shown the repository (and nothing was minted), false
-/// when the repository was hidden, one files token was minted for it
-/// alone, and the child of the lent read stands. That answer alone
-/// decides the actor of every later call made on the site, per
-/// [`files_actor`]: the lent child is asked only with the eye that
-/// holds the token, and a refusal of it is never followed by a try as
-/// a stranger.
+/// the reader asks first, and the answer names which eye served. Where
+/// a stranger is shown the repository the stranger's child answers and
+/// no token is minted; where it is hidden, one token of the App of
+/// `files` is minted for that repository alone and the child of the
+/// lent read stands. The answer alone decides the actor of every later
+/// call made on the site, per [`files_actor`]: the lent child is asked
+/// only with the eye that holds the token, and a refusal of it is never
+/// followed by a try as a stranger.
 pub fn files_site_eyes<R: Runner + ?Sized>(
     r: &R,
     l: &Layout,
@@ -407,7 +395,7 @@ pub fn files_actor(shown: bool) -> Actor {
     }
 }
 
-/// [`files_site`] over seams, so the laws drive the asking without a
+/// [`files_site_eyes`] over seams, so the laws drive the asking without a
 /// child: the stranger's open, the asking of it, the minting of the one
 /// token and the lent open. A shown repository mints nothing; a hidden
 /// one opens a child only after a token stands in hand; a refusal of the
