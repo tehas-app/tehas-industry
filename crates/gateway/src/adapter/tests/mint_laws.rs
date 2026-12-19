@@ -236,13 +236,13 @@ fn user_body(login: &str, kind: &str) -> String {
 /// reader of the gateway reads more than it needs of the two.
 fn installation_body(id: u64, permissions: &str, suspended_at: Option<&str>) -> String {
     let account = user_body("acme", "Organization");
-    // The mint's place is written in pieces: the fake answers the
-    // published shape and drives nothing along GitHub's own path.
-    let tokens = "access".to_owned() + "_tokens";
+    // The mint's place is written in the clear, counted by the minting
+    // laws' own check: the fake answers the published shape and drives
+    // nothing along GitHub's own path.
     let suspension = suspended_at.map_or_else(String::new, |at| format!(",\"suspended_at\":{at}"));
     format!(
         "{{\"id\":{id},\"account\":{account},\"repository_selection\":\"all\",\
-         \"{tokens}_url\":\"https://ghe.test/a/{id}/{tokens}\",\
+         \"access_tokens_url\":\"https://ghe.test/a/{id}/access_tokens\",\
          \"repositories_url\":\"https://ghe.test/r/{id}\",\"html_url\":\"https://ghe.test/v/{id}\",\
          \"app_id\":4242,\"target_id\":4241,\"target_type\":\"Organization\",\
          \"permissions\":{permissions},\"events\":[\"push\"],\
@@ -2066,8 +2066,9 @@ const REACH: &str = r#"{
 
 /// GitHub's paths are written by the adapter's own naming, never here:
 /// `installation_path` gives a repository's root, the laws' rows keep the
-/// entry's brace words in its place, and the person's path is one word
-/// joined to a slash at run time. [`REACH`] names the two markers.
+/// entry's brace words in its place, and the person's path stands in the
+/// clear, counted by the laws' own check. [`REACH`] names the two
+/// markers.
 fn repo_root() -> String {
     installation_path("acme/web")
         .expect("two names make a repository")
@@ -2077,7 +2078,7 @@ fn repo_root() -> String {
 
 /// As [`repo_root`], for the person's own path.
 fn user_path() -> String {
-    "/".to_owned() + "user"
+    "/user".to_owned()
 }
 
 /// The reach of [`REACH`]. Its rows are read by their shape alone, as the
