@@ -1,7 +1,8 @@
 //! What runs beside the sessions: the factory's events handed to its
 //! session, its queue kept in step with GitHub, and industry's status and
-//! token use for the landing page. The mint of the workshop's own token is
-//! cut: the token keepers refuse and say so, and write nothing.
+//! token use for the landing page. The mint of the workshop's own agent
+//! token is cut: pi's keeper refuses and writes nothing. The settings
+//! pull's files token is minted again through the credential port.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use factory_api::mcp::Event;
 use mcp::{FactoryTool, McpError};
 use queue::{Notice, View};
 use serde_json::Value;
-use tehas_ports::Site;
+use tehas_ports::{At, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
@@ -570,9 +571,10 @@ pub fn unsure_lines(
 }
 
 /// The site of a repository (`owner/name`) on tehas's ports, as the program
-/// builds it on its one `Program` (I4 slice 20a). The token keepers are
-/// handed one and never reach it: the mint that built its request on a site
-/// is cut.
+/// builds it on its one `Program` (I4 slice 20a). The refused keeper is
+/// handed one and never reaches it: the mint that built its request on a
+/// site is cut. The pull's keeper reads its repository's row through it and
+/// asks the credential port beside it ([`github::pull_pass`]).
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
 
 /// A token the watch refuses: the shape of what each `gh` directory of the
@@ -608,9 +610,16 @@ pub async fn keep_token(
     refused_forever(&sites, &dir, &scrub, &want, every).await;
 }
 
-/// Keeps the settings pull's own `gh` directory `dir` tokenless too: the
-/// mint of its files token over `settings_repo` is cut with pi's, and the
-/// pull runs with none until the mint comes back.
+/// Keeps the settings pull's own `gh` directory `dir` on a fresh files
+/// token over `settings_repo` alone: each check reads that repository's
+/// row through `sites` and asks the credential port what its `pull_want`
+/// names, through [`github::pull_port`]. A held token is renewed by its
+/// TRUE end, from the mint's answer, while a good part of its life is
+/// left; the renewed answer reaches the pull's `gh` on this pass or the
+/// next. A check that holds no token takes the written pair away and says
+/// why the pull stands, one line through the queue's `Notice` said once
+/// while it stands ([`github::Stood`]); `scrub` is told each token before
+/// the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
     dir: PathBuf,
@@ -625,7 +634,46 @@ pub async fn keep_pull_token(
             return;
         }
     };
-    refused_forever(&sites, &dir, &scrub, &want, every).await;
+    let mut stood = github::Stood::default();
+    let mut held: Option<(String, At, i64)> = None;
+    loop {
+        let (sites, dir, scrub, want, last) = (
+            sites.clone(),
+            dir.clone(),
+            scrub.clone(),
+            want.clone(),
+            held.clone(),
+        );
+        let open: github::PortOf = Arc::new(github::pull_port);
+        let now = net::now();
+        let pass = tokio::task::spawn_blocking(move || {
+            github::pull_pass(
+                &sites,
+                &open,
+                &dir,
+                &scrub,
+                &want,
+                last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a)),
+                now,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| github::PullPass::Stands(format!("the pull keeper died: {e}")));
+        let line = match pass {
+            github::PullPass::Holds(token, until) => {
+                held = Some((token, until, now));
+                stood.pass(None)
+            }
+            github::PullPass::Stands(why) => {
+                held = None;
+                stood.pass(Some(&why))
+            }
+        };
+        if let Some(line) = line {
+            eprintln!("industry-workshop: {line}");
+        }
+        tokio::time::sleep(every).await;
+    }
 }
 
 /// What the refused keeper last said, so a refusal that stands is said
@@ -702,9 +750,10 @@ pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
     })
 }
 
-/// One check of the token in `dir`: there is none, and there never will be
-/// one while the mint is cut. Every check gives back [`refused`]: no site
-/// is asked, nothing is written into `dir`, and nothing is told to `scrub`.
+/// One refused check of the token in `dir`, pi's arm: there is none while
+/// its mint is cut. Every check gives back [`refused`]: no site is asked,
+/// nothing is written into `dir`, and nothing is told to `scrub`. The
+/// settings pull's own check is [`github::pull_pass`], not this.
 pub fn token_once(
     _sites: &SiteOf,
     _dir: &Path,
@@ -715,10 +764,10 @@ pub fn token_once(
 }
 
 /// The refusal of `want` in its own words. The mint of the workshop's own
-/// token is cut because the socket side refuses it by design; it comes back
-/// with the mint unit of the adapter plugin, and until then the directories
-/// the keepers hold stay empty and the factories' `gh` goes unauthenticated.
-fn refused(want: &Want) -> String {
+/// agent token is cut because the socket side refuses it by design; it
+/// comes back with the mint unit of the adapter plugin, and until then pi's
+/// directory stays empty and the factories' `gh` goes unauthenticated.
+pub(crate) fn refused(want: &Want) -> String {
     match want {
         Want::Pi { home, projects } => format!(
             "{home}: the watch mints no agent token over the factories' {} repositories; pi's gh holds none",
