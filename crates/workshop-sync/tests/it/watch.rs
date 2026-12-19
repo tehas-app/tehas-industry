@@ -1772,6 +1772,55 @@ async fn the_pi_standing_refusal_is_said_once_and_the_working_again_once_after()
     assert!(!lines[1].contains("pi-back"), "{lines:?}");
 }
 
+/// The standing before the first write says why: a start whose first
+/// open fails has never written a pair, so its one line names the port
+/// road that does not read and says pi holds no token, said once while
+/// the reason stands, and the next step asks the port again at the
+/// loop's own pace. No file is written by it.
+#[tokio::test]
+async fn a_start_whose_first_open_fails_says_why_it_holds_no_token_and_asks_again() {
+    let d = dir();
+    let gh = d.path().join("gh");
+    let (sites, _, asks) = pull_rig(vec![]);
+    let record = Arc::clone(&asks);
+    let open: github::PortOf = Arc::new(move |repo: &str| {
+        record.lock().unwrap().push(format!("open {repo}"));
+        Err("the rows file /laws/road/rows.json does not read: No such file".to_owned())
+    });
+    let keeper = pi_keeper(gh.clone(), sites, open);
+    let (mut stood, mut held, mut lines) = (github::Stood::default(), None, Vec::new());
+    for at in [1_000, 1_060, 1_120] {
+        let (next, line) = pull_keeper_step(&keeper, held, at, &mut stood).await;
+        held = next;
+        lines.extend(line);
+    }
+    assert_eq!(held, None, "a failed open holds nothing");
+    assert_eq!(
+        lines.len(),
+        1,
+        "said once while the reason stands: {lines:?}"
+    );
+    let line = &lines[0];
+    assert!(
+        line.contains(PI_HOME) && line.contains("holds no token"),
+        "the line says why there is no token: {line}"
+    );
+    assert!(
+        line.contains("the rows file /laws/road/rows.json"),
+        "the line names the port road that does not read: {line}"
+    );
+    assert_eq!(
+        asks.lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.starts_with("open"))
+            .count(),
+        3,
+        "the next step asks the port again"
+    );
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
 // --- GitHub's rate limit ---
 
 /// A spent budget fails the sync in words a loop's notice reads as a hold,

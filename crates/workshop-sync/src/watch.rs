@@ -591,7 +591,10 @@ pub enum Want {
 /// factories' repositories of the first one's owner, `home` first: each
 /// check reads the home's row through `sites` and asks the credential
 /// port of that row the agent token [`Want::Pi`] names, through
-/// [`pi_pass`]. The rules are the pull keeper's: the held token is
+/// [`pi_pass`]. The port opens at the rows of the run, `rows` ([`github::
+/// keeper_port`], None being the shipped road), so the keeper asks the
+/// same host as every other site of the boot. The rules are the pull
+/// keeper's: the held token is
 /// renewed at half its answered end, a failure that passes keeps pair
 /// and token, and everything else takes the pair away and says why pi
 /// stands, once while it stands ([`github::Stood`]). While the mint is
@@ -601,6 +604,7 @@ pub enum Want {
 /// in any line.
 pub async fn keep_token(
     sites: SiteOf,
+    rows: Option<PathBuf>,
     dir: PathBuf,
     scrub: Known,
     repos: Vec<String>,
@@ -614,7 +618,7 @@ pub async fn keep_token(
         }
     };
     let keeper = Keeper {
-        open: Arc::new(github::pull_port),
+        open: github::keeper_port(rows),
         sites,
         dir,
         scrub,
@@ -626,7 +630,8 @@ pub async fn keep_token(
 /// Keeps the settings pull's own `gh` directory `dir` on a fresh files
 /// token over `settings_repo` alone: each check reads that repository's
 /// row through `sites` and asks the credential port what its `pull_want`
-/// names, through [`github::pull_port`]. A held token is renewed by its
+/// names, opened at the rows of the run, `rows` ([`github::keeper_port`],
+/// None being the shipped road). A held token is renewed by its
 /// TRUE end, from the mint's answer, while a good part of its life is
 /// left; the renewed answer reaches the pull's `gh` on this pass or the
 /// next. A check that holds no token takes the written pair away and says
@@ -635,6 +640,7 @@ pub async fn keep_token(
 /// the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
+    rows: Option<PathBuf>,
     dir: PathBuf,
     scrub: Known,
     settings_repo: String,
@@ -648,7 +654,7 @@ pub async fn keep_pull_token(
         }
     };
     let keeper = Keeper {
-        open: Arc::new(github::pull_port),
+        open: github::keeper_port(rows),
         sites,
         dir,
         scrub,
@@ -751,8 +757,10 @@ pub use self::keeper_step as pull_keeper_step;
 /// [`tehas_ports::Outcome::Unread`]) keeps pair and token while the held
 /// token's true end has not come. The mint's refusal says the want's own
 /// words, naming the App right that is missing ([`refused`]), and nothing
-/// stands written by it. The token goes to `scrub` before the write, and
-/// stands in no line.
+/// stands written by it. A failed open while nothing has ever been written
+/// stands in words that name the port road that does not read and say pi
+/// holds no token; the loop asks again at its own pace. The token goes to
+/// `scrub` before the write, and stands in no line.
 pub fn pi_pass(
     sites: &SiteOf,
     open: &github::PortOf,
@@ -790,7 +798,18 @@ pub fn pi_pass(
     };
     let mut port = match open(home) {
         Ok(port) => port,
-        Err(e) => return passed(format!("the credential port: {e}")),
+        Err(e) => {
+            if held.is_none() && !github::holds_pair(dir) {
+                // The standing before the first write says why: nothing
+                // of this keeper's was ever written, so the line names
+                // the port road that does not read and says pi holds no
+                // token; the loop asks the port again at its own pace.
+                return github::PullPass::Stands(format!(
+                    "{home}: pi holds no token: the credential port does not open: {e}"
+                ));
+            }
+            return passed(format!("the credential port: {e}"));
+        }
     };
     let minted = match port.mint(Scope::Agent) {
         Ok(minted) => minted,
