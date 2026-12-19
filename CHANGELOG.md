@@ -4,6 +4,11 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- A plant that answers the request for its view list with an error status
+  and a large body no longer drops the list industry had kept: the ask now
+  reads the status before the body, so an error page of any size keeps the
+  list, as the same status with a small body always did.
+  (tehas-app/tehas-industry#2866)
 - The A2UI reader comes from the Interface (`tehas-interface-a2ui` at its tag v2.3.0-alpha.5) and `crates/a2ui` is deleted. The code is the same; its own tests and the upstream cases run in the Interface's gate. It is the first crate industry takes from a git repository: the first build fetches tehas-app/tehas-interface from GitHub beside the crates of crates.io. No program of industry links it. (tehas-app/tehas-interface#21)
 - The pages come from the Interface (`tehas-interface-site`, `-pages` and `-model` at the same tag, v2.3.0-alpha.5) and industry's copy is deleted: the workshop's page templates, panels, scripts and styles, the theme and the Markdown renderer. `industry-workshop` links the new crates, and every page and every file a page loads is the same, byte for byte. Two scripts are served that were not, `features.pure.js` and `flags.pure.js`, the Interface's own for its feature flags; no page loads them and no flag is set. The web server, the sign-in, the view lists, the gate and the annex routes stay industry's. The pages' own tests, the property tests at their larger numbers among them, run in the Interface's gate. (tehas-app/tehas-interface#22)
 - The developer tools follow the pages: `cargo xtask oracle-fixture` says where the Interface's scripts are and the oracle's built run uses them, and the steps that named the pages' files, typed their scripts and ran their test pages in a browser are deleted here. `docs/pages.md` says how to change a page across the two repositories. No program of industry changes. (tehas-app/tehas-interface#23)

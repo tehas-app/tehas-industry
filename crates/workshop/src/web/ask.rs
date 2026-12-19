@@ -48,7 +48,10 @@ pub(crate) enum Raw {
     Timeout,
     /// The transport refused the ask.
     Refused,
-    /// The body went over the cap: no reader could hold it.
+    /// A 200 answer's body went over the cap: no reader could hold it.
+    /// An answer of another status says its kind before its body is
+    /// read, so this is never an error page that happens to be large
+    /// (#2866).
     TooLarge,
     /// The body broke mid-read.
     BrokenBody,
@@ -110,8 +113,19 @@ pub(crate) async fn ask_door(
             return Err(Raw::Refused);
         };
         let status = resp.status();
+        // The status is judged before the body: an answer of another
+        // status says its kind whatever its body holds, so a proxy error
+        // page over the cap keeps the ask a status and the poll its list
+        // (#2866). The cap then bounds only what a reader would hold.
+        if status != StatusCode::OK {
+            return Err(if status == StatusCode::NOT_FOUND {
+                Raw::NotFound
+            } else {
+                Raw::Status(status.as_u16())
+            });
+        }
         match Limited::new(resp.into_body(), body_max).collect().await {
-            Ok(body) => Ok((status, body.to_bytes())),
+            Ok(body) => Ok(body.to_bytes()),
             Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(Raw::TooLarge),
             Err(_) => Err(Raw::BrokenBody),
         }
@@ -119,9 +133,7 @@ pub(crate) async fn ask_door(
     match tokio::time::timeout(timeout, answer).await {
         Err(_) => Raw::Timeout,
         Ok(Err(raw)) => raw,
-        Ok(Ok((StatusCode::OK, body))) => Raw::Ok(body),
-        Ok(Ok((StatusCode::NOT_FOUND, _))) => Raw::NotFound,
-        Ok(Ok((status, _))) => Raw::Status(status.as_u16()),
+        Ok(Ok(body)) => Raw::Ok(body),
     }
 }
 
@@ -312,6 +324,39 @@ mod tests {
         )
         .await;
         assert!(matches!(raw, Raw::TooLarge));
+    }
+
+    /// The cap never swallows an error status: a proxy error page over
+    /// the cap says its kind, as the same status with a small body does
+    /// (#2866).
+    #[tokio::test]
+    async fn an_error_status_under_a_body_over_the_cap_says_its_kind() {
+        let door = fake_door(Says::to(502, &"x".repeat(100))).await;
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            "/view-list",
+            false,
+            10,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(raw, Raw::Status(502)), "{raw:?}");
+    }
+
+    #[tokio::test]
+    async fn a_not_found_under_a_body_over_the_cap_is_not_served() {
+        let door = fake_door(Says::to(404, &"x".repeat(100))).await;
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            "/view-list",
+            false,
+            10,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(raw, Raw::NotFound), "{raw:?}");
     }
 
     #[tokio::test]

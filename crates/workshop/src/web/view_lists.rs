@@ -1103,6 +1103,32 @@ mod tests {
         );
     }
 
+    /// An error status over the body cap is still an error status: the
+    /// ask says its kind before the body is read, so a proxy error page
+    /// of any size fails the ask and keeps the list, as the same status
+    /// with a small body does (#2866).
+    #[tokio::test]
+    async fn an_error_answer_with_a_large_body_keeps_the_list() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let good = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        *says.lock().unwrap() = Says {
+            status: 502,
+            body: Some("x".repeat(view_list::BODY_MAX + 6 * 1024)),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert_eq!(
+            kept.get(settings::view::annex::NAME, NOW)
+                .expect("the last good list"),
+            good,
+            "a 502 with a body over the cap replaced it"
+        );
+    }
+
     /// The spec's rule 3 of the list: a list that fails to read whole
     /// leaves that part's views out, not keeps them stale. A body that is
     /// not a list, and a list of another version, each clear the kept
