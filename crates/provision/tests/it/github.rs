@@ -225,7 +225,7 @@ fn no_child_opens_where_the_pinned_folder_does_not_stand() {
 }
 
 /// The pin of a pinned folder of the laws' own: one route table member,
-/// its hash whatever the bytes hold — the lender reads the table; the
+/// its hash whatever the bytes hold, since the lender reads the table; the
 /// opener's hash round stands beside it and checked it before.
 fn table_pin() -> provision::github::Pin {
     let mut files = std::collections::BTreeMap::new();
@@ -248,8 +248,8 @@ fn lender_words(dir: &std::path::Path, pin: &provision::github::Pin) -> String {
     }
 }
 
-/// The lender of the stranger's open lends nothing — the child keeps no
-/// key to lend, so every answer stays a stranger's — and it names the
+/// The lender of the stranger's open lends nothing: the child keeps no
+/// key to lend, so every answer stays a stranger's; and it names the
 /// addresses of every origin host of the pinned table, which the host
 /// never looks up of itself. The hosts come from the table, never a
 /// list written by hand: the two rows the law stands are named by it.
@@ -302,7 +302,7 @@ fn a_table_that_does_not_read_starts_no_child() {
     let e = lender_words(&dir, &table_pin());
     assert!(e.contains("names no host"), "{e}");
     // The pin of a folder with no table member: the open names that,
-    // and this is the line before Child::start — no child stands.
+    // and this is the line before Child::start: no child stands.
     let empty = TestDir::new("provision-pin-no-table");
     let pin = provision::github::Pin {
         tag: "v0".to_owned(),

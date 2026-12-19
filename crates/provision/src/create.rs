@@ -5691,9 +5691,10 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// never read. Where the stranger is refused because the repository is
 /// private, the run ends with the one line its kind names; and a fetch
 /// that ends by naming its own failure takes the staging folder with it.
-/// A fetch killed outright names no failure and leaves its folder where
-/// it stood: the next create writes the same paths whole, and what it
-/// renames in replaces what the half fetch left behind.
+/// A fetch killed outright names no failure and keeps its folder: the
+/// run made it, and no later run reuses it, each new run minting a
+/// scratch of its own; what the killed run left lies there until a
+/// person clears it.
 pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
