@@ -718,9 +718,7 @@ pub async fn keeper_step(
     let pass = tokio::task::spawn_blocking(move || {
         let last = last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a));
         match &want {
-            Want::Pull { .. } => {
-                github::pull_pass(&sites, &open, &dir, &scrub, &want, last, now)
-            }
+            Want::Pull { .. } => github::pull_pass(&sites, &open, &dir, &scrub, &want, last, now),
             Want::Pi { .. } => pi_pass(&sites, &open, &dir, &scrub, &want, last, now),
         }
     })
@@ -772,7 +770,9 @@ pub fn pi_pass(
         github::PullPass::Stands(line)
     };
     if let Err(e) = sites(home) {
-        return stands(format!("{home}: pi stands: the home repository is gone: {e}"));
+        return stands(format!(
+            "{home}: pi stands: the home repository is gone: {e}"
+        ));
     }
     if let Some((token, until, asked)) = held
         && now < until.secs()
@@ -815,12 +815,15 @@ pub fn pi_pass(
             // so the keeper's `Stood` reads the refusal as the passing
             // failure it is: said once while it stands, and the working
             // again once when the mint answers.
-            return stands(match o {
-                Outcome::Unavailable { .. } => {
-                    format!("{}; the host answers nothing: {}", refused(want), queue::UNREACHABLE)
-                }
-                _ => refused(want),
-            });
+            let missing = refused(want);
+            if matches!(o, Outcome::Unavailable { .. }) {
+                let why = format!(
+                    "{missing}; the host answers nothing: {}",
+                    queue::UNREACHABLE
+                );
+                return stands(why);
+            }
+            return stands(missing);
         }
     };
     if minted.scope != Scope::Agent {
@@ -836,7 +839,9 @@ pub fn pi_pass(
         ));
     }
     if minted.token.until.secs() <= now {
-        return stands(format!("{home}: pi stands: the answered token is past its end"));
+        return stands(format!(
+            "{home}: pi stands: the answered token is past its end"
+        ));
     }
     let token = minted.token.secret.expose();
     if held.is_some_and(|(old, _, _)| old == token) {
@@ -1277,4 +1282,3 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
         tokio::time::sleep(SCRATCH_EVERY).await;
     }
 }
-
