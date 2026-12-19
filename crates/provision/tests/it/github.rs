@@ -11,13 +11,15 @@ use std::sync::Arc;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, download_release, label_rows, label_rows_at,
-    mint_of, release_files_if_any, shown_to_stranger, stranger_site,
+    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, archive_source, download_release,
+    download_release_as, files_actor, label_rows, label_rows_at, mint_of, release_files,
+    release_files_as, release_files_if_any, resolve_ref, shown_to_stranger, stranger_site,
 };
 use provision::layout::Layout;
+use std::path::Path;
 use tehas_ports::Credentials;
-use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{Actor, Site};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 use testing::TestDir;
 
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it
@@ -369,4 +371,241 @@ fn a_row_that_cannot_be_read_ends_the_pass_with_its_name() {
             whole
         );
     }
+}
+
+// --- The reads of the asking: resolve, archive, download, eye, token ----------
+//
+// The laws the skills and the annex hand to this seam: the eye that answered
+// the asking decides the actor of every later call of that one read, a full
+// commit is its own commit and asks nothing, a tag is resolved once and what
+// follows goes by the resolved commit and never the tag again, a body over
+// the byte cap is stopped by name, a leg that dies leaves no part file, the
+// files token rides in no line, and a repository shown to a stranger is read
+// with no minted token.
+
+/// A commit, as the pure tests name one.
+const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+/// The four reads of a release, each armed to answer `Forbidden` for calls
+/// of `wrong`'s eye: the eye that the one read did not get, so a later call
+/// riding it stops the read there and then.
+fn eyes(site: FakeSite, wrong: Actor) -> Faulty<FakeSite> {
+    Faulty::new(site)
+        .on(Op::CodeHost(CodeHostOp::Release), Fault::Forbidden)
+        .by(wrong.clone())
+        .on(Op::CodeHost(CodeHostOp::ResolveTag), Fault::Forbidden)
+        .by(wrong.clone())
+        .on(Op::CodeHost(CodeHostOp::Download), Fault::Forbidden)
+        .by(wrong.clone())
+        .on(Op::CodeHost(CodeHostOp::Archive), Fault::Forbidden)
+        .by(wrong)
+}
+
+/// The one read of `acme/w`'s release at `v1.0.0`: its file list, its ref,
+/// its one file and the source at the resolved commit, all made as `by`.
+/// It gives back the commit the ref resolved to.
+fn read_at(site: &Arc<dyn Site>, by: Actor, dir: &Path) -> String {
+    release_files_as(site, by.clone(), "acme/w", "v1.0.0").unwrap();
+    let found = resolve_ref(site, by.clone(), "acme/w", "v1.0.0").unwrap();
+    let names = ["t.tgz".to_owned()];
+    download_release_as(site, by.clone(), "acme/w", "v1.0.0", &names, dir).unwrap();
+    archive_source(site, by, "acme/w", &found, &dir.join("src.tgz")).unwrap();
+    found
+}
+
+/// The eye that answered the asking decides the actor of every later call of
+/// that one read: a shown repository goes on read as a stranger, a hidden one
+/// as the files eye alone. A call riding the other eye would refuse the read
+/// where these laws let it stand.
+#[test]
+fn the_eye_that_answered_decides_the_actor_of_every_later_call_of_that_one_read() {
+    assert_eq!(files_actor(true), Actor::Anonymous);
+    assert_eq!(files_actor(false), Actor::Ours(Scope::Files));
+
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let commit = world.push("main", "skills", "someone");
+    let _ = world.clone().tag("v1.0.0", &commit);
+    let site: Arc<dyn Site> = Arc::new(eyes(FakeSite::new(&world), Actor::Ours(Scope::Files)));
+    let shown = shown_to_stranger(&site, "acme/w").unwrap();
+    assert!(shown, "the stranger is shown this repository");
+    let dir = TestDir::new("provision-eye-of-the-stranger");
+    let found = read_at(&site, files_actor(shown), &dir);
+    assert_eq!(found, commit.as_str());
+    assert_eq!(world.sent_by(&Actor::Ours(Scope::Files)), 0, "no call rode the files eye");
+
+    let world = World::new()
+        .named("acme/w")
+        .private()
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let commit = world.push("main", "skills", "someone");
+    let _ = world.clone().tag("v1.0.0", &commit);
+    let site: Arc<dyn Site> = Arc::new(eyes(FakeSite::new(&world), Actor::Anonymous));
+    let dir = TestDir::new("provision-eye-of-the-files");
+    let found = read_at(&site, files_actor(false), &dir);
+    assert_eq!(found, commit.as_str());
+    assert_eq!(world.sent_by(&Actor::Anonymous), 0, "no call rode the stranger's eye");
+}
+
+/// A full commit is its own commit: the answer is the name it was given and
+/// the site is asked nothing, so nobody can move what the read fetches under
+/// it between the asking and the fetching.
+#[test]
+fn a_full_commit_is_its_own_commit_and_asks_the_site_nothing() {
+    let world = World::new().named("acme/w");
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    assert_eq!(
+        resolve_ref(&site, Actor::Anonymous, "acme/w", COMMIT).unwrap(),
+        COMMIT
+    );
+    assert_eq!(world.sent(), 0, "the site was asked nothing");
+}
+
+/// A tag is resolved once and what the read fetches follows the resolved
+/// commit, never the tag again: the source lands with that commit's bytes
+/// after the branch has moved on, a tag is no handle a fetch takes, and the
+/// site was asked once for the tag and once for the source.
+#[test]
+fn a_tag_is_resolved_once_and_the_archive_follows_the_resolved_commit_never_the_tag() {
+    let world = World::new().named("acme/w");
+    let first = world.put_file("main", "SKILL.md", b"first");
+    let _ = world.clone().tag("v1.0.0", &first);
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let found = resolve_ref(&site, Actor::Anonymous, "acme/w", "v1.0.0").unwrap();
+    assert_eq!(found, first.as_str());
+    // The branch moves on: the handle this read holds does not.
+    let _second = world.put_file("main", "SKILL.md", b"second");
+    let dir = TestDir::new("provision-archive-follows");
+    archive_source(&site, Actor::Anonymous, "acme/w", &found, &dir.join("src.tgz")).unwrap();
+    assert_eq!(std::fs::read(dir.join("src.tgz")).unwrap(), b"SKILL.md\nfirst");
+    let e = archive_source(&site, Actor::Anonymous, "acme/w", "v1.0.0", &dir.join("nope.tgz"))
+        .unwrap_err();
+    assert!(e.contains("is not a commit"), "{e}");
+    assert!(!dir.join("nope.tgz").exists() && !dir.join("nope.tgz.part").exists());
+    assert_eq!(world.sent(), 2, "the tag once, the source once, the tag never fetched");
+}
+
+/// A body over the byte cap is stopped by name: the file's leg and the
+/// source's leg each end refused naming what they were fetching, and nothing
+/// is kept under the name the body was fetched for.
+#[test]
+fn a_body_over_the_byte_cap_is_stopped_by_name() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let commit = world.push("main", "skills", "someone");
+    let dir = TestDir::new("provision-over-cap");
+    let names = ["t.tgz".to_owned()];
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Download), Fault::TooLarge),
+    );
+    let e =
+        download_release_as(&site, Actor::Anonymous, "acme/w", "v1.0.0", &names, &dir).unwrap_err();
+    assert!(e.contains("the release v1.0.0 of acme/w"), "{e}");
+    assert!(
+        !dir.join("t.tgz").exists() && !dir.join("t.tgz.part").exists(),
+        "the refused body was kept"
+    );
+
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Archive), Fault::TooLarge),
+    );
+    let e = archive_source(&site, Actor::Anonymous, "acme/w", commit.as_str(), &dir.join("s.tgz"))
+        .unwrap_err();
+    assert!(e.contains(&format!("the source of acme/w at {}", commit.as_str())), "{e}");
+    assert!(
+        !dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists(),
+        "the refused source was kept"
+    );
+}
+
+/// A leg that dies leaves no part file behind: neither the file's leg nor
+/// the source's leaves a part beside the name it was fetched for, and the
+/// read ends named by the leg it died on.
+#[test]
+fn a_leg_that_dies_leaves_no_part_file_behind() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let commit = world.push("main", "skills", "someone");
+    let dir = TestDir::new("provision-dead-leg");
+    let names = ["t.tgz".to_owned()];
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Download), Fault::Timeout),
+    );
+    let e =
+        download_release_as(&site, Actor::Anonymous, "acme/w", "v1.0.0", &names, &dir).unwrap_err();
+    assert!(e.contains("the release v1.0.0 of acme/w"), "{e}");
+    assert!(!dir.join("t.tgz").exists());
+    assert!(!dir.join("t.tgz.part").exists(), "the dead leg left its part file");
+
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Archive), Fault::Unreachable),
+    );
+    archive_source(&site, Actor::Anonymous, "acme/w", commit.as_str(), &dir.join("s.tgz"))
+        .unwrap_err();
+    assert!(!dir.join("s.tgz").exists());
+    assert!(!dir.join("s.tgz.part").exists(), "the dead source leg left its part file");
+}
+
+/// The token of a files read lives in memory only, never in an argument, a
+/// log, an error or a file: the read makes no command line at all, its
+/// refusals say nothing of it, what lands holds only the release's bytes,
+/// and every call rides the files eye, the token's one handle.
+#[test]
+fn the_token_of_a_files_read_lives_in_memory_only_and_never_in_an_argument_a_log_an_error_or_a_file() {
+    let world = World::new()
+        .named("acme/w")
+        .with_app("acme-industry[bot]", &ROAD_GRANTS)
+        .install("acme/w", "9876543210")
+        .private()
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let l = Laptop::new(None).with_world(world.clone());
+    let minted = mint_of(&l, "acme/w", Scope::Files).unwrap();
+    assert_eq!(minted.scope, Scope::Files, "the one scope of the files read");
+    let secret = minted.token.secret.expose();
+    assert!(!secret.is_empty(), "the world lent this read a token");
+
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let dir = TestDir::new("provision-token-in-memory");
+    let names = ["t.tgz".to_owned()];
+    download_release_as(&site, files_actor(false), "acme/w", "v1.0.0", &names, &dir).unwrap();
+    // Never an argument: the read runs no program of the machine.
+    assert_eq!(*l.asked.borrow(), Vec::<String>::new(), "no command line, so no token on one");
+    // Never in a file: what landed is the release's bytes alone.
+    assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+    // Never in a refusal's words.
+    let e = download_release_as(
+        &site,
+        files_actor(false),
+        "acme/w",
+        "v1.0.0",
+        &["gone.tgz".to_owned()],
+        &dir,
+    )
+    .unwrap_err();
+    assert!(e.contains("has no gone.tgz"), "{e}");
+    assert!(!e.contains(secret), "the refusal said the token: {e}");
+}
+
+/// A repository a stranger can read is never minted a token: the asking
+/// shows it, the whole read answers on the stranger's eye, and the world
+/// mints nothing for it and is asked for no credential.
+#[test]
+fn a_repository_readable_by_a_stranger_is_never_minted_a_token() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    let l = Laptop::new(None).with_world(world.clone());
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    assert!(shown_to_stranger(&site, "acme/w").unwrap(), "a stranger is shown this repository");
+    let dir = TestDir::new("provision-shown-not-minted");
+    let names = ["t.tgz".to_owned()];
+    release_files(&site, "acme/w", "v1.0.0").unwrap();
+    download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap();
+    assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+    assert!(world.minted().is_empty(), "the shown repository was read with a minted token");
+    assert_eq!(world.sent_by(&Actor::Ours(Scope::Files)), 0, "no call carried the files eye");
+    assert_eq!(*l.asked.borrow(), Vec::<String>::new(), "gh was never asked for a token");
 }
