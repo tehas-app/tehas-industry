@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "693c769994c59df01d493b43e71dd1c5b94ce827",
-        "version": "2.0.0-alpha.11",
-        "dist_sha256": "a8372b05a003386cd53c7c6123d6503f86e4805c0602c472de029f9165b8646c",
-        "manifest_sha256": "75d1b2645bf0f6b43ae7f20065b4da8e6c208bbc19c596c551f34f71a32f2d41",
-        "routes_sha256": "dfa468275b6c4648b147b4311246de3e356e55cf627245372fdcdd84d6022561",
+        "commit": "0292a9673506ecb87d26b89e4f30f531405589a8",
+        "version": "2.0.0-alpha.12",
+        "dist_sha256": "a16fb9c765b2d29ed39b0a28fbded85c559ff8948dd8643b8eeb57cca35503ab",
+        "manifest_sha256": "d6b3e715b6293d5a35ec391444d3d3f714b7ff7a5a4f274ac5aaf24ceb6c9e0a",
+        "routes_sha256": "fca8e0bd88aeaf0b69f02ac0e317439a7e4dcfd47019248c5820fdc75cc26b2d",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "0fedf09586920158f3c2df5b3c3d7f2124865c72e1ba4ec955f3d33e833e5e80",
+            "sha256": "6ca36c26a14527e4842d4d108c0fe8d2d202998a1ea34a514a2a222933837a66",
             "rebuilt": true
           }
         },
@@ -220,23 +220,12 @@
               ],
               "answer": {
                 "take": {
-                  "account-id": [
-                    "account",
-                    "id"
-                  ],
-                  "account-login": [
-                    "account",
-                    "login"
-                  ],
                   "grant": [
                     "id"
                   ],
                   "granted": [
                     "permissions"
                   ]
-                },
-                "equal": {
-                  "repository_selection": "selected"
                 }
               },
               "app": {
@@ -346,7 +335,9 @@
               "keys": {},
               "body": {
                 "permissions": "{scope}",
-                "repository": "{name}"
+                "repositories": [
+                  "{name}"
+                ]
               },
               "credential": "app",
               "methods": [
@@ -358,11 +349,13 @@
                     "permissions"
                   ],
                   "project": [
-                    "repository",
+                    "repositories",
+                    0,
                     "full_name"
                   ],
                   "project-id": [
-                    "repository",
+                    "repositories",
+                    0,
                     "id"
                   ],
                   "token": [
@@ -438,12 +431,6 @@
               ],
               "answer": {
                 "take": {
-                  "account-id": [
-                    "id"
-                  ],
-                  "account-login": [
-                    "slug"
-                  ],
                   "login": [
                     "slug"
                   ]
@@ -453,9 +440,9 @@
             {
               "origin": "api",
               "method": "GET",
-              "path": "/users/{account-login}",
+              "path": "/users/{bot}",
               "vars": {
-                "account-login": {
+                "bot": {
                   "ty": "login",
                   "source": "taken",
                   "after": "[bot]"

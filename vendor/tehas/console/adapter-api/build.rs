@@ -73,12 +73,17 @@ const WIT: [&str; 5] = [
     "log.wit",
 ];
 
-/// The `site` interface as a component names its export: the world's
-/// package line, `tehas:adapter@2.0.0`, spells the interface there as
-/// `tehas:adapter/site@2.0.0`. The shim asks the naming export of the
-/// instance by this name; it is read from the world rather than written
-/// here, so the two can never part.
-fn site_of(wit: &str) -> String {
+/// One interface of the world as a component names its export: the
+/// world's package line, `tehas:adapter@3.0.0`, spells an interface of
+/// it as `tehas:adapter/<name>@3.0.0`. The shim asks the raw exports of
+/// the instance by these names; they are read from the world rather
+/// than written here, so the two can never part. The `site` name seeds
+/// the typed lookups of `bindings`; the `credential` name is the one
+/// the five credential exports answer off the instance untyped
+/// (tehas-app/tehas-factory#5179, tehas-app/tehas-factory#5533): a bare
+/// `credential` is never found, as the component exports the full name
+/// with its package and version.
+fn interface_of(wit: &str, name: &str) -> String {
     let line = wit
         .lines()
         .find(|l| l.trim_start().starts_with("package "))
@@ -93,7 +98,7 @@ fn site_of(wit: &str) -> String {
         !pkg.contains('@') && !version.is_empty() && !version.contains('@'),
         "the package line is exactly one package, not {words}"
     );
-    format!("{ns}:{pkg}/site@{version}")
+    format!("{ns}:{pkg}/{name}@{version}")
 }
 
 fn main() {
@@ -129,13 +134,18 @@ fn main() {
     // the instance one name, the world's, and no word of it is written
     // by hand in this crate's sources.
     let wit = std::fs::read_to_string(src.join("adapter.wit")).expect("adapter.wit reads");
-    let site = site_of(&wit);
+    let site = interface_of(&wit, "site");
+    let credential = interface_of(&wit, "credential");
     let made = format!(
         "/// The site's interface, spelled as the world's own package\n\
          /// line spells it: the name the shim asks its raw exports\n\
          /// of. Written by the recipe from `api/adapter/adapter.wit`,\n\
          /// so the world names itself and this crate's source does not.\n\
-         pub(crate) const SITE: &str = \"{site}\";\n"
+         pub(crate) const SITE: &str = \"{site}\";\n\
+         /// The credential interface, spelled the same way: the five\n\
+         /// credential exports answer off the instance under this full\n\
+         /// name, as the site's exports do under `SITE`.\n\
+         pub(crate) const CREDENTIAL: &str = \"{credential}\";\n"
     );
     let dir = std::env::var("OUT_DIR").expect("cargo gives an OUT_DIR");
     std::fs::write(std::path::Path::new(&dir).join("site_name.rs"), made)
