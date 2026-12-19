@@ -637,43 +637,61 @@ pub async fn keep_pull_token(
     let mut stood = github::Stood::default();
     let mut held: Option<(String, At, i64)> = None;
     loop {
-        let (sites, dir, scrub, want, last) = (
-            sites.clone(),
-            dir.clone(),
-            scrub.clone(),
-            want.clone(),
-            held.clone(),
-        );
         let open: github::PortOf = Arc::new(github::pull_port);
         let now = net::now();
-        let pass = tokio::task::spawn_blocking(move || {
-            github::pull_pass(
-                &sites,
-                &open,
-                &dir,
-                &scrub,
-                &want,
-                last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a)),
-                now,
-            )
-        })
-        .await
-        .unwrap_or_else(|e| github::PullPass::Stands(format!("the pull keeper died: {e}")));
-        let line = match pass {
-            github::PullPass::Holds(token, until) => {
-                held = Some((token, until, now));
-                stood.pass(None)
-            }
-            github::PullPass::Passes(why) => stood.pass(Some(&why)),
-            github::PullPass::Stands(why) => {
-                held = None;
-                stood.pass(Some(&why))
-            }
-        };
+        let (next, line) =
+            pull_keeper_step(held, now, &open, &sites, &dir, &scrub, &want, &mut stood).await;
+        held = next;
         if let Some(line) = line {
             eprintln!("industry-workshop: {line}");
         }
         tokio::time::sleep(every).await;
+    }
+}
+
+/// One check of the pull keeper's loop, outside the sleep: the step takes
+/// the held state and the second it runs at and gives the next held state
+/// and the line to say out. It is the only writer of an ask time: the pass
+/// carries it, so the loop stores what the step hands back and can never
+/// write a `now` it did not witness.
+#[allow(clippy::too_many_arguments)]
+pub async fn pull_keeper_step(
+    held: Option<(String, At, i64)>,
+    now: i64,
+    open: &github::PortOf,
+    sites: &SiteOf,
+    dir: &Path,
+    scrub: &Known,
+    want: &Want,
+    stood: &mut github::Stood,
+) -> (Option<(String, At, i64)>, Option<String>) {
+    let (open, sites, dir, scrub, want, last) = (
+        open.clone(),
+        sites.clone(),
+        dir.to_path_buf(),
+        scrub.clone(),
+        want.clone(),
+        held.clone(),
+    );
+    let pass = tokio::task::spawn_blocking(move || {
+        github::pull_pass(
+            &sites,
+            &open,
+            &dir,
+            &scrub,
+            &want,
+            last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a)),
+            now,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| github::PullPass::Stands(format!("the pull keeper died: {e}")));
+    match pass {
+        github::PullPass::Holds(token, until, asked) => {
+            (Some((token, until, asked)), stood.pass(None))
+        }
+        github::PullPass::Passes(why) => (held, stood.pass(Some(&why))),
+        github::PullPass::Stands(why) => (None, stood.pass(Some(&why))),
     }
 }
 

@@ -1656,8 +1656,11 @@ pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
 /// What one check of the pull's `dir` decided. No `Debug`: nothing of a
 /// token prints.
 pub enum PullPass {
-    /// The pair stands on `token`, whose true end the mint's answer gave.
-    Holds(String, At),
+    /// The pair stands on `token` until `until`, the mint's answered end,
+    /// asked at `asked`: the second the credential port was last asked for
+    /// it. A pass that kept without asking hands the old `asked` back; a
+    /// pass that minted answers with its own `now`.
+    Holds(String, At, i64),
     /// A failure that passes while the held token lives: pair and token
     /// stay, the line is said once, the next check asks again.
     Passes(String),
@@ -1734,7 +1737,7 @@ pub fn pull_pass(
         && now < until.secs()
         && 2 * (until.secs() - now) >= until.secs() - asked
     {
-        return PullPass::Holds(token.to_owned(), until);
+        return PullPass::Holds(token.to_owned(), until, asked);
     }
     let mut port = match open(repo) {
         Ok(port) => port,
@@ -1770,12 +1773,12 @@ pub fn pull_pass(
     }
     let token = minted.token.secret.expose();
     if held.is_some_and(|(old, _, _)| old == token) {
-        return PullPass::Holds(token.to_owned(), minted.token.until);
+        return PullPass::Holds(token.to_owned(), minted.token.until, now);
     }
     scrub.rotate(token);
     if let Err(e) = write_gh_config(dir, token) {
         let _ = clear_gh_config(dir);
         return stood(format!("{e}"));
     }
-    PullPass::Holds(token.to_owned(), minted.token.until)
+    PullPass::Holds(token.to_owned(), minted.token.until, now)
 }

@@ -1084,6 +1084,7 @@ use tehas_ports::{
     ProjectName, Refusal, Report, Reports, Scope, Secret, Sent, SetupCode, SignInCode, SignedIn,
     Token, WebLink,
 };
+use workshop_sync::pull_keeper_step;
 
 const SETTINGS: &str = "acme/industry-settings";
 const PULL_TOKEN: &str = "ghs_law_pull_token";
@@ -1178,7 +1179,7 @@ fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let scrub = Known::default();
     let gh = d.path().join("pull-gh");
     let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, None, net::now());
-    assert!(matches!(pass, github::PullPass::Holds(ref t, _) if t.as_str() == PULL_TOKEN));
+    assert!(matches!(pass, github::PullPass::Holds(ref t, _, _) if t.as_str() == PULL_TOKEN));
     assert_eq!(
         *asks.lock().unwrap(),
         [format!("open {SETTINGS}"), "mint Files".to_string()],
@@ -1349,14 +1350,14 @@ fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
         )
     };
     assert!(
-        matches!(pass(8_199), github::PullPass::Holds(ref t, _) if t.as_str() == "ghs_law_pull_first")
+        matches!(pass(8_199), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_first")
     );
     assert!(
         asks.lock().unwrap().is_empty(),
         "a token with its life left asks the port nothing"
     );
     assert!(
-        matches!(pass(8_201), github::PullPass::Holds(ref t, _) if t.as_str() == "ghs_law_pull_second")
+        matches!(pass(8_201), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_second")
     );
     assert_eq!(
         *asks.lock().unwrap(),
@@ -1483,12 +1484,89 @@ fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
     let first = held_pass!(&sites, &open, &gh, "good2", 9_500);
     assert!(matches!(first, github::PullPass::Passes(..)));
     let next = held_pass!(&sites, &open, &gh, "good2", 9_501);
-    assert!(matches!(next, github::PullPass::Holds(ref t, _) if t.as_str() == "new2"));
+    assert!(matches!(next, github::PullPass::Holds(ref t, _, _) if t.as_str() == "new2"));
     assert!(
         std::fs::read_to_string(gh.join("hosts.yml"))
             .unwrap()
             .contains("new2")
     );
+}
+
+/// The keeper's loop under a clock: the step walked minute by minute from
+/// 1_000 to 4_600, keeping what each check handed back.
+async fn walk(
+    sites: workshop_sync::SiteOf,
+    open: github::PortOf,
+    gh: PathBuf,
+    asks: Arc<Mutex<Vec<String>>>,
+) -> Vec<(i64, Option<(String, At, i64)>, usize, Option<String>)> {
+    let (mut stood, mut held, mut seen) = (github::Stood::default(), None, Vec::new());
+    let scrub = Known::default();
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    for m in 0..=60 {
+        let now = 1_000 + 60 * m;
+        let (next, _) =
+            pull_keeper_step(held, now, &open, &sites, &gh, &scrub, &want, &mut stood).await;
+        held = next;
+        let record = asks.lock().unwrap();
+        let n = record.iter().filter(|a| a.starts_with("mint")).count();
+        let file = std::fs::read_to_string(gh.join("hosts.yml")).ok();
+        seen.push((now, held.clone(), n, file));
+    }
+    seen
+}
+
+/// The wiring that the hand built held triples above can not see: one
+/// hour of the keeper's loop under a port that counts its asks. One ask
+/// at the start, none before half the answered life is gone, the next ask
+/// at the half, and no third ask while the renewed token still has life.
+#[tokio::test]
+async fn the_keeper_asks_again_at_half_the_answered_life_and_not_before() {
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, asks) = pull_rig(vec![
+        answered("half1", Scope::Files, SETTINGS, 4_600),
+        answered("half2", Scope::Files, SETTINGS, 8_200),
+    ]);
+    for (now, held, m, _) in walk(sites, open, gh.clone(), asks).await {
+        if now < 2_860 {
+            assert_eq!(m, 1, "one ask at the start, none before the half: {now}");
+            let pair = Some(("half1".to_owned(), At::new(4_600), 1_000));
+            assert_eq!(held, pair, "the asked second at {now}");
+        } else {
+            assert_eq!(m, 2, "the next ask came at the half of the answered life");
+            let pair = Some(("half2".to_owned(), At::new(8_200), 2_860));
+            assert_eq!(held, pair, "the asked second at {now}");
+        }
+    }
+}
+
+/// The outage the keeper's words promise to ride out: the port answers
+/// Unavailable, a passing failure, from the half of the answered life on.
+/// Every check past the half asks again, the pair stands until the true
+/// end, and the check at the end takes it away and no token lies about.
+#[tokio::test]
+async fn a_passing_outage_from_the_half_leaves_the_pair_until_the_true_end() {
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, asks) = pull_rig(vec![
+        answered("ride1", Scope::Files, SETTINGS, 4_600),
+        unavailable(Passing::Unreachable),
+    ]);
+    for (now, held, m, file) in walk(sites, open, gh.clone(), asks).await {
+        if now < 2_860 {
+            assert_eq!(m, 1, "one ask at the start, none before the half: {now}");
+        } else {
+            let want_m = 2 + (now - 2_860) / 60;
+            assert_eq!(m as i64, want_m, "asked at every check past the half");
+        }
+        if now < 4_600 {
+            assert!(file.is_some_and(|f| f.contains("ride1")), "pair at {now}");
+        } else {
+            assert_eq!(held, None, "the end takes the pair");
+        }
+    }
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
 }
 
 // --- GitHub's rate limit ---
