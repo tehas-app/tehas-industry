@@ -4957,7 +4957,14 @@ pub fn install<R: Runner>(
     // its bump and carries the answer to both pushes (#2667).
     let asked = match bot_login {
         Some(asked) => asked.map(str::to_owned),
-        None if upstream.is_some() => Some(crate::github::road_gate(runner, &f.repo)?),
+        // The row, the certificate and the unit were written by the host's
+        // prepare before this command asked anything: a refusal of the road
+        // here stops the create with all three standing, and the next run
+        // takes them as they are.
+        None if upstream.is_some() => Some(
+            crate::github::road_gate(runner, &f.repo)
+                .map_err(|e| format!("{e} The row, the certificate and the unit stand; the next run takes them as they are."))?,
+        ),
         None => None,
     };
     // The fifth line goes with the four only when the kit's words open

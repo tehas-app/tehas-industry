@@ -214,7 +214,9 @@ impl Sites {
             .rows
             .iter()
             .find(|row| row.repository.to_lowercase() == want)
-            .ok_or_else(|| format!("no row names {repo}: its adapter host answers no credential call"))?;
+            .ok_or_else(|| {
+                format!("no row names {repo}: its adapter host answers no credential call")
+            })?;
         if !adapter.origins.iter().any(|origin| origin.credential) {
             return Err(format!(
                 "{}: the vetted entry marks no origin a credential may ride: {repo} keeps its credential calls refused",
@@ -943,7 +945,13 @@ mod tests {
     /// the caller works inside `ask`, and the answer loop returns only
     /// when every connection ended, so its end witnesses that each call
     /// closed its own. True: every connection closed with its call.
-    fn answered(cred: &CredHost, folder: &Folder, id: &str, calls: usize, ask: impl FnOnce(&Sites)) -> bool {
+    fn answered(
+        cred: &CredHost,
+        folder: &Folder,
+        id: &str,
+        calls: usize,
+        ask: impl FnOnce(&Sites),
+    ) -> bool {
         let sock = folder.dir.join(id).join("sock");
         std::fs::create_dir_all(&sock).expect("the row's folder");
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
@@ -986,10 +994,16 @@ mod tests {
                 .credentials("acme/web", &shipped())
                 .expect("the row opens its credential port");
             let facts = port.app().expect("the host answers the App");
-            assert_eq!(facts.account.login.as_str(), HOLDER_LOGIN, "the host's holder");
+            assert_eq!(
+                facts.account.login.as_str(),
+                HOLDER_LOGIN,
+                "the host's holder"
+            );
             assert!(facts.here, "installed on the project");
             assert!(
-                facts.grants.contains(&("contents".to_string(), "write".to_string())),
+                facts
+                    .grants
+                    .contains(&("contents".to_string(), "write".to_string())),
                 "{:?}",
                 facts.grants
             );
@@ -1041,7 +1055,8 @@ mod tests {
                 .credentials("acme/web", &shipped())
                 .expect("the row opens its credential port");
             port.app().expect("the first call");
-            port.app().expect("the second call, on a connection of its own");
+            port.app()
+                .expect("the second call, on a connection of its own");
         });
         assert!(closed, "both connections closed with their calls");
         assert_eq!(
@@ -1070,7 +1085,8 @@ mod tests {
             let mut port = sites
                 .credentials("acme/web", &shipped())
                 .expect("the row names the folder, not the variable");
-            port.app().expect("the call is answered at the row's folder");
+            port.app()
+                .expect("the call is answered at the row's folder");
         });
         assert!(closed, "the connection closed with the call");
         assert_eq!(*cred.seen.lock().unwrap(), vec!["app".to_string()]);
@@ -1103,9 +1119,6 @@ mod tests {
             origin.credential = false;
         }
         let e = refusal(&sites, "acme/web", &no_lets);
-        assert!(
-            e.contains("marks no origin a credential may ride"),
-            "{e}"
-        );
+        assert!(e.contains("marks no origin a credential may ride"), "{e}");
     }
 }
