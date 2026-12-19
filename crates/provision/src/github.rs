@@ -78,6 +78,31 @@ pub(crate) fn road_words(what: &str, o: &Outcome) -> String {
     format!("{what}: {why}; nothing was touched")
 }
 
+/// The operator's words for a refused labels pass. The pass comes after
+/// the machine was made or upgraded, so the road words' clause that
+/// nothing was touched belongs to another moment: these name what stands
+/// (the machine as the run left it) and the command that goes on (run the
+/// command again, and the labels follow).
+pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
+    let why = match o {
+        Outcome::Spent { until, .. } => {
+            return format!(
+                "{what}: the site's budget for this machine is spent until {}; the machine stands as the run left it, and running the command again goes on with the labels",
+                until.secs()
+            );
+        }
+        Outcome::Unavailable { .. } => "the host of the row is down or does not answer in time",
+        Outcome::SignedOut => {
+            "the site will not take the App's assertion, or this machine's clock is off"
+        }
+        Outcome::Forbidden => "the App may not make the labels of this repository",
+        Outcome::NotFound => "the site does not know it",
+        Outcome::Unread(_) => "the site's answer could not be read whole",
+        _ => "the site refused the call",
+    };
+    format!("{what}: {why}; the machine stands as the run left it, and running the command again goes on with the labels")
+}
+
 /// The facts of the App the road acts as, through the runner's port; the
 /// pinned host signs from its own holder, so no program of provision
 /// opens the App key. Err names the kind of the refusal.
@@ -238,7 +263,7 @@ pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<()
         },
     )
     .map_err(|e| format!("{what}: {e}"))?
-    .map_err(|o| road_words(&what, &o))?;
+    .map_err(|o| label_words(&what, &o))?;
     if missing.is_empty() {
         return Ok(());
     }

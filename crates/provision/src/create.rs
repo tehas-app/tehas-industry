@@ -4954,16 +4954,31 @@ pub fn install<R: Runner>(
     // The road's two calls, before the first write anywhere: the App's
     // facts, then one token as the proof. The create asks them here, as
     // every other read of the create is; the upgrade asked them before
-    // its bump and carries the answer to both pushes (#2667).
+    // its bump and carries the answer to both pushes (#2667). Closed as
+    // it lands: until tehas-app/tehas-industry#3100 stands on both sides
+    // the gateway answers no App fact, so an upstream create stops at
+    // this question; nothing here promises the calls get answers.
     let asked = match bot_login {
         Some(asked) => asked.map(str::to_owned),
-        // The row, the certificate and the unit were written by the host's
-        // prepare before this command asked anything: a refusal of the road
-        // here stops the create with all three standing, and the next run
-        // takes them as they are.
+        // Two tellings, never both at once. Where the opener saw the row
+        // and its sockets standing and the road still refused, the row,
+        // the certificate and the unit stand, written by the host's
+        // prepare before this command asked anything, and the next run
+        // takes them as they are. Where the opener answered that no row
+        // stands or its sockets never came up (its UNITS refusal), the
+        // create says the thing to do instead: this command writes
+        // nothing of the three, sudo industry init --units-only does.
         None if upstream.is_some() => Some(
-            crate::github::road_gate(runner, &f.repo)
-                .map_err(|e| format!("{e} The row, the certificate and the unit stand; the next run takes them as they are."))?,
+            crate::github::road_gate(runner, &f.repo).map_err(|e| {
+                match e.strip_prefix(port_site::sites::UNITS) {
+                    Some(rest) => format!(
+                        "{rest} make the row and the units stand with sudo industry init --units-only, then run the command again"
+                    ),
+                    None => format!(
+                        "{e} The row, the certificate and the unit stand; the next run takes them as they are."
+                    ),
+                }
+            })?,
         ),
         None => None,
     };

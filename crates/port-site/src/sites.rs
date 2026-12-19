@@ -35,6 +35,12 @@ const SLOTS: usize = 4;
 /// The length of the pass a handle asked of a row's site directly gets.
 const PASS: Duration = Duration::from_secs(120);
 
+/// The prefix the credential opener puts on the refusals that mean the
+/// row or its sockets never stood: a caller reading it knows the thing
+/// to do is make the row and the units stand, not to look for a half
+/// answer. The refusals over a standing row carry no prefix.
+pub const UNITS: &str = "units: ";
+
 /// A failed connect is tried again after this, doubling to this bound,
 /// for at most the whole, and never past the pass's deadline.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -197,16 +203,41 @@ impl Sites {
     /// call is one connection and one instance of the port, with
     /// nothing kept between two (the vendored `AdapterCredentials`'s
     /// own rule), every call bound by the vendored caller's twenty
-    /// seconds and the first waiting for a just-started host up to the
-    /// bound the vendored child names. The sockets admit any process of
-    /// the instance's login user, named by `TEHAS_ADAPTER_LOGIN_UID`:
-    /// the peer rule is the host's and is not widened here. Err, in
-    /// plain words, fail-closed: no row names the repository, the row's
-    /// sockets are not there, or the entry says no.
+    /// seconds. A row whose host has only just been started is waited
+    /// for: the opener tries the connect, the missing folder included,
+    /// up to the bound the vendored child names for a start, and no
+    /// longer. The sockets admit any process of the instance's login
+    /// user, named by `TEHAS_ADAPTER_LOGIN_UID`: the peer rule is the
+    /// host's and is not widened here. Err, in plain words, fail-closed,
+    /// each of the three first prefixed [`UNITS`] so the caller can tell
+    /// a row and sockets that never stood from a refusal over them: no
+    /// row names the repository, the row's sockets did not come up
+    /// within the bound, or the entry says no.
     pub fn credentials(
         &self,
         repo: &str,
         adapter: &Adapter,
+    ) -> Result<Box<dyn Credentials>, String> {
+        let start = Instant::now();
+        self.credentials_within(repo, adapter, tehas_adapter_api::child::START, &mut || {
+            std::thread::sleep(RETRY_FIRST);
+            start.elapsed()
+        })
+    }
+
+    /// [`Self::credentials`] with its waiting told by an injected clock:
+    /// each round asks `standing` whether the console socket answers a
+    /// connect, and asks `clock` for the seconds gone so far. The
+    /// production opener sleeps between rounds; a law hands a clock that
+    /// only moves, so a socket that comes late is met without a test
+    /// ever waiting. Err keeps [`UNITS`] on the three refusals that
+    /// mean the row or its sockets never stood.
+    pub(crate) fn credentials_within(
+        &self,
+        repo: &str,
+        adapter: &Adapter,
+        bound: Duration,
+        clock: &mut dyn FnMut() -> Duration,
     ) -> Result<Box<dyn Credentials>, String> {
         let want = repo.trim().to_lowercase();
         let rows = self.inner.rows()?;
@@ -215,7 +246,9 @@ impl Sites {
             .iter()
             .find(|row| row.repository.to_lowercase() == want)
             .ok_or_else(|| {
-                format!("no row names {repo}: its adapter host answers no credential call")
+                format!(
+                    "{UNITS}no row names {repo}: its adapter host answers no credential call"
+                )
             })?;
         if !adapter.origins.iter().any(|origin| origin.credential) {
             return Err(format!(
@@ -224,12 +257,18 @@ impl Sites {
             ));
         }
         let dir = self.inner.sock_dir(&row.id);
-        if !dir.is_dir() {
-            return Err(format!(
-                "the sockets of row {} are not there under {}: its adapter host is not standing",
-                row.id,
-                dir.display()
-            ));
+        let sock = dir.join(Socket::Console.name());
+        loop {
+            if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+                break;
+            }
+            if clock() >= bound {
+                return Err(format!(
+                    "{UNITS}the sockets of row {} do not answer a connect under {} within the bound a host start takes: its adapter host is not standing",
+                    row.id,
+                    dir.display()
+                ));
+            }
         }
         let lender: Arc<dyn Lender> = Arc::new(Resolved {
             listener: self.inner.listener(),
