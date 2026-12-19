@@ -23,6 +23,11 @@ use tehas_ports::{
     Report, Reports, Site, TicketKey, WorkItem,
 };
 
+/// The user token string the laws give a person when they sign a session.
+/// The value is its own: the port hands each sign in its own credential,
+/// so only its being set and distinct matters to the rig.
+pub const USER_TOKEN: &str = "gho_fakeuser";
+
 /// What a [`Counted`] site and its boards share.
 #[derive(Default)]
 struct Shared {

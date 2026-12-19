@@ -22,8 +22,8 @@ mod kit;
 mod liveness;
 mod markdown_shown;
 mod masked;
-// mod obeya_api; held out: 14 laws, back with tehas-app/tehas-industry#2921
-// mod obeya_routes; held out: 127 laws, back with tehas-app/tehas-industry#2921
+mod obeya_api;
+mod obeya_routes;
 mod openapi_answers;
 mod pages;
 #[allow(dead_code)]

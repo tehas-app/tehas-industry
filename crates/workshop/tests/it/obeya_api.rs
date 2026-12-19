@@ -8,7 +8,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
@@ -27,7 +26,7 @@ use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake::USER_TOKEN;
+const PERSON_TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
 struct Rig {
     _dir: TestDir,
