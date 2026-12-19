@@ -4251,7 +4251,16 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
+    // The rig's own write, the mate of the reader in ports_fake: the
+    // comment opens with the marker on its first line, fields `k=v` apart.
+    let tehas_ports::Marker::Project { name, fields, .. } = marker else {
+        unreachable!("queue's hold carries the hold marker");
+    };
+    let mut line = format!("<!-- {}", name.as_str());
+    for (k, v) in &fields {
+        line.push_str(&format!(" {k}={v}"));
+    }
+    format!("{line} -->\n{text}")
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
