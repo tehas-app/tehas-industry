@@ -60,9 +60,9 @@ pub use progress::{
 pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
-    Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, SiteOf, TOKEN_EVERY, Watched,
-    achievements_pass, held_lines, held_says, keep_achievements, keep_activity, keep_live,
-    keep_milestones, keep_pull_token, keep_queue, keep_scratch, keep_status, keep_token,
-    keep_usage, noted_path, pi_want, pull_keeper_step, pull_want, queue_pass, read_mark,
-    refreshes_asked, token_once, unsure_lines, watch, write_mark,
+    Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, PullKeeper, SiteOf,
+    TOKEN_EVERY, Watched, achievements_pass, held_lines, held_says, keep_achievements,
+    keep_activity, keep_live, keep_milestones, keep_pull_token, keep_queue, keep_scratch,
+    keep_status, keep_token, keep_usage, noted_path, pi_want, pull_keeper_step, pull_want,
+    queue_pass, read_mark, refreshes_asked, token_once, unsure_lines, watch, write_mark,
 };

@@ -1084,7 +1084,7 @@ use tehas_ports::{
     ProjectName, Refusal, Report, Reports, Scope, Secret, Sent, SetupCode, SignInCode, SignedIn,
     Token, WebLink,
 };
-use workshop_sync::pull_keeper_step;
+use workshop_sync::{PullKeeper, pull_keeper_step};
 
 const SETTINGS: &str = "acme/industry-settings";
 const PULL_TOKEN: &str = "ghs_law_pull_token";
@@ -1501,12 +1501,16 @@ async fn walk(
     asks: Arc<Mutex<Vec<String>>>,
 ) -> Vec<(i64, Option<(String, At, i64)>, usize, Option<String>)> {
     let (mut stood, mut held, mut seen) = (github::Stood::default(), None, Vec::new());
-    let scrub = Known::default();
-    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let keeper = PullKeeper {
+        open,
+        sites,
+        dir: gh.clone(),
+        scrub: Known::default(),
+        want: workshop_sync::pull_want(SETTINGS).unwrap(),
+    };
     for m in 0..=60 {
         let now = 1_000 + 60 * m;
-        let (next, _) =
-            pull_keeper_step(held, now, &open, &sites, &gh, &scrub, &want, &mut stood).await;
+        let (next, _) = pull_keeper_step(&keeper, held, now, &mut stood).await;
         held = next;
         let record = asks.lock().unwrap();
         let n = record.iter().filter(|a| a.starts_with("mint")).count();
