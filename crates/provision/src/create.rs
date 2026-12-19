@@ -5633,8 +5633,8 @@ fn read_release(
              come back with the next head"
         ));
     }
-    let carried = crate::github::release_files(site, repo, tag)
-        .map_err(|e| format!("{what}: {e}"))?;
+    let carried =
+        crate::github::release_files(site, repo, tag).map_err(|e| format!("{what}: {e}"))?;
     let wanted = release_files(tag);
     let missing: Vec<&str> = wanted
         .iter()
@@ -5728,9 +5728,10 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
-        WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
-        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
+        WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
+        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, trusted_tehas_keys,
+        work_dir,
     };
     use std::process::Command;
 
@@ -6153,5 +6154,203 @@ mod tests {
         for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
             assert!(!is_plain_path(no), "{no:?}");
         }
+    }
+
+    /// The fetch trusts the vendored key first. Under `fakes` the seeded
+    /// fixture key of the tests stands second, and never in place of the
+    /// vendored key. That a shipped build trusts the vendored key alone
+    /// is no test's work: this module can only run with `fakes`, so the
+    /// law lives beside [`trusted_tehas_keys`] as a const check the
+    /// compiler makes of every build that ships.
+    #[test]
+    fn the_fetch_trusts_the_vendored_key_and_no_other_shipped() {
+        let keys = trusted_tehas_keys();
+        assert_eq!(
+            keys.first().map(String::as_str),
+            Some(RELEASE_KEY),
+            "the vendored key the binary carries is the one the fetch checks against first"
+        );
+        assert_eq!(
+            keys.len(),
+            2,
+            "under `fakes` the fixture key stands beside it"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "the fixture key never stands in place of the vendored"
+        );
+    }
+
+    // --- The fetch over the injected site (I-P17b) --------------------------
+    //
+    // The laws stand in for the child host at the seam production opens with
+    // [`Runner::release_site`]: each hands tehas's fake site over a
+    // `World`, answering public release files, or the refusal for a private
+    // repository. Nothing of the fetch can tell the injected site from a
+    // started child.
+
+    use super::{MachineHost, Machines, Output, Runner, fetch_release};
+    use crate::github::PASS;
+    use std::io;
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+    use tehas_ports::{Actor, At, Site};
+
+    /// The release repository of these laws, public as it is by ruling:
+    /// the name the settings give the fetch when a host names none.
+    const FETCH_REPO: &str = settings::RELEASE_REPO_DEFAULT;
+
+    /// A runner whose only answer is the injected site: nothing runs,
+    /// nothing is asked of a machine.
+    struct SiteOnly {
+        site: std::sync::Arc<dyn Site>,
+    }
+
+    impl Runner for SiteOnly {
+        fn machines(&self) -> impl Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other("nothing runs here"))
+        }
+
+        fn run(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+            Err(io::Error::other("nothing runs here"))
+        }
+
+        fn release_site(&self, _repo: &str) -> Result<std::sync::Arc<dyn Site>, String> {
+            Ok(std::sync::Arc::clone(&self.site))
+        }
+    }
+
+    /// The release `tag`, a real tarball signed with the tests' fixture
+    /// key and holding the installer, on `world`'s code host.
+    fn give_release(world: &World, tag: &str) {
+        let (files, _key) = crate::layout::signed_tehas_release(
+            tag,
+            &[(crate::layout::TEHAS_INSTALLER, b"sh install\n")],
+        );
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let _ = world.clone().release(tag, &files);
+    }
+
+    fn fetcher(world: &World) -> SiteOnly {
+        SiteOnly {
+            site: std::sync::Arc::new(FakeSite::new(world)),
+        }
+    }
+
+    /// The fetch of a public release lands the three files whole, writes
+    /// the installer out of the checked tarball beside them, and asks
+    /// nothing with a credential: every answer went to a stranger.
+    #[test]
+    fn the_fetch_lands_the_files_and_the_installer_and_carries_no_credential() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-whole");
+        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        let tarball = crate::layout::tehas_tarball("v9.9.9");
+        for name in [tarball.as_str(), "install"] {
+            assert!(dir.join(name).is_file(), "{name} did not land");
+        }
+        assert!(
+            !dir.join(format!("{tarball}.part")).exists(),
+            "no part file"
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(dir.join("install"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644,
+            "the installer is a file root runs as sh, nothing more"
+        );
+        assert_eq!(
+            world.sent_by(&Actor::Anonymous),
+            world.sent(),
+            "every read went out as a stranger"
+        );
+        assert_eq!(
+            world.sent_by(&Actor::Ours(tehas_ports::Scope::Files)),
+            0,
+            "no read carried a token"
+        );
+    }
+
+    /// A repository a stranger is not shown is private: the run ends with
+    /// the one line its kind names, before any file of the release is
+    /// made.
+    #[test]
+    fn a_private_release_repository_is_said_by_its_own_line() {
+        let world = World::new().named(FETCH_REPO).private();
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-private").join("release");
+        let e =
+            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(
+            e.contains("is private: private release repositories come back with the next head"),
+            "{e}"
+        );
+        assert!(!dir.exists(), "nothing was made for a private repository");
+    }
+
+    /// A fetch that does not finish leaves no half standing: the staging
+    /// folder goes whole, and a second create beside the dead first one
+    /// meets no half where it looks.
+    #[test]
+    fn a_fetch_that_dies_in_the_middle_leaves_no_half_for_the_next() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        // The second download of the first fetch dies mid-file.
+        let dead = SiteOnly {
+            site: std::sync::Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::CodeHost(CodeHostOp::Download), Fault::SignedOut)
+                    .after(1),
+            ),
+        };
+        let dir = testing::TestDir::new("provision-fetch-half").join("release");
+        let e = fetch_release(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(e.contains("no longer good"), "{e}");
+        assert!(!dir.exists(), "no half of the dead fetch stands");
+        // The second fetch, to the same path, meets no half and stands.
+        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        assert!(
+            dir.join("install").is_file(),
+            "the second fetch stands whole"
+        );
+    }
+
+    /// The whole fetch carries its own bound: a site that stops answering
+    /// within it is refused by the fetch itself, and the staging folder
+    /// goes with the refusal. A site that answers within the bound is not
+    /// refused by it.
+    #[test]
+    fn the_fetch_carries_its_own_time_bound() {
+        let world = World::new().named(FETCH_REPO);
+        give_release(&world, "v9.9.9");
+        let dir = testing::TestDir::new("provision-fetch-bound").join("release");
+        // The clock past the bound the fetch takes for its passes: every
+        // view of the site is already past its deadline.
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        world
+            .clock()
+            .set(At::new(wall + PASS.as_secs() as i64 + 60));
+        let e =
+            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(!dir.exists(), "a fetch the bound refused leaves no folder");
     }
 }

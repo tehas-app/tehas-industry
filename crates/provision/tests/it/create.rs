@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::common;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Op, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{
     Actor, AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Pool, Reports, Scope,
     SetupCode, SignInCode, SignedIn, WebLink,
@@ -110,8 +110,8 @@ struct Guest {
     valid: Option<Responder>,
 }
 
-/// `tehas-app/tehas-factory` on tehas's fake site, private to a stranger as the
-/// 1.x tests had it, so a release is read as the App with a token; and a
+/// `tehas-app/tehas-factory` on tehas's fake site, public as the release
+/// repository is by ruling, so a stranger is shown its releases; and a
 /// fault every call of one method answers, if any.
 struct Code {
     world: World,
@@ -121,7 +121,7 @@ struct Code {
 impl Default for Code {
     fn default() -> Code {
         Code {
-            world: World::new().named("tehas-app/tehas-factory").private(),
+            world: World::new().named("tehas-app/tehas-factory"),
             fault: RefCell::default(),
         }
     }
@@ -693,6 +693,18 @@ impl Runner for Fake {
             .borrow()
             .clone()
             .unwrap_or_else(factory_api::kit_words)
+    }
+
+    /// The seam the release read opens in production by starting the
+    /// pinned adapter child: a law stands in for the child here, handing
+    /// the fake world's site instead, its release answers or its refusal.
+    /// Nothing of the fetch can tell the two apart.
+    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+        let site = FakeSite::new(&self.code.world);
+        Ok(match *self.code.fault.borrow() {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -2256,11 +2268,11 @@ fn untouched_machine(fake: &Fake) {
     );
 }
 
-/// How many of the code host's answers went to the App with a token that
-/// reads code alone: the release read twice (its files, then before the
-/// download) and each file once.
-fn read_as_files(fake: &Fake) -> u64 {
-    fake.code.world.sent_by(&Actor::Ours(Scope::Files))
+/// How many of the code host's answers went to a stranger with no
+/// credential: the view of the repository, the release read twice (its
+/// files, then before the download) and each file once.
+fn read_as_stranger(fake: &Fake) -> u64 {
+    fake.code.world.sent_by(&Actor::Anonymous)
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -2347,9 +2359,15 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         calls[push]
     );
     assert_eq!(
-        read_as_files(&fake),
-        release_files("v2.0.0").len() as u64 + 2,
-        "every file once, as the App with a token that reads code alone"
+        read_as_stranger(&fake),
+        release_files("v2.0.0").len() as u64 + 3,
+        "every file once, and its release and repository each once, read as a \
+         stranger with no credential"
+    );
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "no read of the release carries a token"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
@@ -3406,17 +3424,25 @@ fn create_passes_app_id_and_key_to_setup() {
     );
 }
 
+/// The release read carries no credential: every answer went to a
+/// stranger, none to the operator or to a minted token, and no token of
+/// any kind reaches a command line.
 #[test]
-fn a_factory_is_downloaded_with_a_token_and_set_up_as_the_app() {
+fn a_release_is_read_as_a_stranger_with_no_token() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
-    assert!(read_as_files(&fake) > 0, "read as the App, with a token");
+    assert!(read_as_stranger(&fake) > 0, "read as a stranger");
     assert_eq!(
         fake.code.world.sent_by(&Actor::Operator),
         0,
         "never as the operator"
+    );
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "never with a token"
     );
     assert!(
         !calls

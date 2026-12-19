@@ -1,17 +1,24 @@
-//! What industry still asks of GitHub from the laptop: the token `gh`
-//! is signed in with here, and the two credential calls of the gateway
-//! road, `app` and `mint`, on the vendored port over the fake world's
-//! recorded answers. The stranger's view of a repository went with the
-//! built-in GitHub client: its laws travel back with the credential
-//! port's site (I-P17b).
+//! What industry asks of GitHub from the laptop and from the served
+//! release reader: the token `gh` is signed in with here, the two
+//! credential calls of the gateway road, `app` and `mint`, on the vendored
+//! port over the fake world's recorded answers, and the stranger's reads
+//! of a release over the child host's site (I-P17b). The laws hand the
+//! fake site at the reader's seam; no law of them starts a child.
 
 use std::io;
+use std::sync::Arc;
 
 use provision::Output;
 use provision::create::Runner;
-use provision::github::{ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, mint_of};
+use provision::github::{
+    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, download_release, mint_of,
+    release_files_if_any, shown_to_stranger, stranger_site,
+};
+use provision::layout::Layout;
 use tehas_ports::Credentials;
 use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{Actor, Site};
+use testing::TestDir;
 
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it
 /// prints), or does not run at all when `gh` is None. The credential port
@@ -123,4 +130,96 @@ fn the_ambient_token_is_gh_s_sign_in_or_none() {
         let l = Laptop::new(gh);
         assert_eq!(ambient_token(&l), None, "{gh:?}");
     }
+}
+
+// --- The release read as a stranger, over the injected site (I-P17b) --------
+//
+// The laws stand in for the child at the opener's seam: each hands the
+// fake site over a `World` where a started child's site would stand.
+
+/// The stranger's view of the repository: the facts of a stranger with no
+/// credential, and the private repository, which a stranger is not even
+/// shown, answers as private.
+#[test]
+fn the_stranger_view_answers_public_and_private_repositories() {
+    let world = World::new().named("acme/w");
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    assert!(shown_to_stranger(&site, "acme/w").unwrap());
+    assert_eq!(
+        world.sent_by(&Actor::Anonymous),
+        world.sent(),
+        "no read of the view carries a credential"
+    );
+    let hidden = World::new().named("acme/w").private();
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&hidden));
+    assert!(
+        !shown_to_stranger(&site, "acme/w").unwrap(),
+        "a repository a stranger is not even shown is private"
+    );
+}
+
+/// A draft is no release: its files are not listed and nothing of it is
+/// downloaded, as 1.x's read by the tag never gave a draft.
+#[test]
+fn a_draft_release_is_no_release() {
+    let world = World::new().named("acme/w").release_as(
+        "v1.0.0",
+        true,
+        false,
+        &[("tehas.tar.gz", b"the tarball")],
+    );
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    assert_eq!(release_files_if_any(&site, "acme/w", "v1.0.0"), Ok(None));
+    let dir = TestDir::new("provision-draft");
+    let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir).unwrap_err();
+    assert!(e.contains("not found"), "{e}");
+}
+
+/// A file this machine cannot write is said as its own error, never as
+/// the site's answer, and no file is left under the release file's name.
+#[test]
+fn a_disk_that_will_not_take_a_file_is_said_as_itself() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let dir = TestDir::new("provision-disk");
+    // The part file's name is taken by a folder, so it cannot be made.
+    std::fs::create_dir(dir.join("tehas.tar.gz.part")).unwrap();
+    let names = ["tehas.tar.gz".to_owned()];
+    let e = download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap_err();
+    assert!(e.contains("tehas.tar.gz.part: "), "{e}");
+    assert!(!e.contains("does not read"), "{e}");
+    assert!(!dir.join("tehas.tar.gz").exists());
+}
+
+/// A release file is written whole under its own name, with no part file
+/// left beside it.
+#[test]
+fn a_release_file_lands_whole_under_its_name() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let dir = TestDir::new("provision-whole");
+    let names = ["tehas.tar.gz".to_owned()];
+    download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("tehas.tar.gz")).unwrap(),
+        b"the tarball"
+    );
+    assert!(!dir.join("tehas.tar.gz.part").exists());
+}
+
+/// Fail-closed at the opener: where the pinned adapter folder does not
+/// stand hashed and whole, no child is started and the read is refused by
+/// the name of the folder it looked in.
+#[test]
+fn no_child_opens_where_the_pinned_folder_does_not_stand() {
+    let empty = TestDir::new("provision-no-pin");
+    let e = match stranger_site(&Layout::under(&empty), "acme/w") {
+        Ok(_) => panic!("a child opened where the pinned folder does not stand"),
+        Err(e) => e,
+    };
+    assert!(e.contains("does not stand here"), "{e}");
 }
