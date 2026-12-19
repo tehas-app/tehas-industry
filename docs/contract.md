@@ -90,6 +90,12 @@ for them.
   host but the owner's runs: tehas-obeya is a private repository). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
+- The settings file's table `[github]`, industry's own and a factory's, and
+  the settings pull's state word `pull-gh` are read in 2.2 with the notice
+  that names the new one each became, and are not read from 2.3: the carry
+  table of the settings holds the two pairs, and each notice's words are
+  the table's own. For every other public name the rule above holds: within
+  2.x a name is only added.
 
 ## Amendment of 2026-12-07: the upgrade path to the rc set (the owner, 2026-12-07)
 
