@@ -1,27 +1,22 @@
 //! What the ticket pages reach through tehas's ports (I4 slice 17): a
 //! ticket as the board reads it (`Board::work_item`), whether a number is
 //! a ticket (`Tickets::what_is`), and a person's press. The press acts as
-//! the person, whose credential is not served yet: it is refused here, fail
-//! closed, until a host can take a lent person's token. The reads run as
-//! one pass of the seam's `blocking`, their handles made in it and dropped
-//! with it, so a task never shares one. What comes back is the ports'
-//! outcomes, never GitHub's words.
+//! the person, whose token the workshop's lender lends to the adapter host
+//! for the pass alone: a key of no session answers signed out with nothing
+//! sent. The reads run as one pass of the seam's `blocking`, their handles
+//! made in it and dropped with it, so a task never shares one. What comes
+//! back is the ports' outcomes, never GitHub's words.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use port_site::{callers, pass};
 use tehas_ports::{
-    Actor, BoardAsk, Caller, ChangeStates, Depth, HappenedKind, Item, Outcome, PersonKey, Scope,
-    Site, Step, Unread, Window, WorkItem,
+    Actor, Applied, BoardAsk, Caller, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
+    PersonKey, Posted, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
 };
 
 use workshop_sync::ticket_chat;
-
-/// The sentence every path that would press as a person says instead: a
-/// person's credential is not served until a host can take a lent token.
-pub const PERSON_NOT_SERVED: &str =
-    "a person's credential is not served yet, so the workshop cannot press as you.";
 
 /// How many of a ticket's newest notes, and of each kind of its history,
 /// a page reads: as many as the 1.x read of the issue took.
@@ -49,12 +44,6 @@ pub fn page_ask() -> BoardAsk {
     ];
     ask.changes = Some((ChangeStates::All, Window::Last(CHANGES)));
     ask
-}
-
-/// The key a person's user token is held under: one per login, so every
-/// session of theirs presses with the token it was signed in with.
-pub fn person_key(login: &str) -> PersonKey {
-    PersonKey::new(format!("workshop:{}", login.to_ascii_lowercase()))
 }
 
 /// Ticket `n` as the board reads it, as the App; None when there is no
@@ -137,34 +126,73 @@ pub async fn is_ticket(site: &Arc<dyn Site>, n: u64) -> Result<bool, Outcome> {
     }
 }
 
-/// What a press came to. A press acts as the person, and a person's
-/// credential is not served yet: the only answer is the refusal, fail
-/// closed. The other answers return with a host that can take a lent
-/// person's token.
+/// What a press came to. A press acts as the person, whose token the
+/// workshop's lender lends to the adapter host for the pass alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pressed {
-    /// The press is refused here, with nothing asked. Say
-    /// [`PERSON_NOT_SERVED`].
-    Refused,
+    /// Every part was applied; the note's address, when it posted one.
+    Done(Option<String>),
+    /// Some parts were applied, `done`, and the next stopped for `why`: the
+    /// note's address and id, when it posted one.
+    Cut {
+        link: Option<String>,
+        posted: Option<String>,
+        done: Vec<StepPart>,
+        why: Outcome,
+    },
+    /// The note may have been posted: GitHub did not answer whether it was
+    /// (`Unavailable` once it may have been sent). Nothing after it was.
+    Unsure(Outcome),
+    /// Nothing was applied, for this outcome.
+    Failed(Outcome),
 }
 
-/// Applies `step` to ticket `n` as the person whose key is `person`: not
-/// served yet, so refused with [`Pressed::Refused`].
+/// Applies `step` to ticket `n` as the person whose session key is `person`.
 pub async fn press(site: &Arc<dyn Site>, person: PersonKey, n: u64, step: Step) -> Pressed {
     press_as(site, callers::WORKSHOP_PAGE, person, n, step).await
 }
 
 /// [`press`], under `caller`. A press acts as the person through
-/// `TicketWrites::apply`, and a person's credential is not served yet: the
-/// press is refused before anything is asked, fail closed.
+/// `TicketWrites::apply`; the adapter host asks this workshop's lender for
+/// the person's token on each call, and a key of no session answers signed
+/// out with nothing sent.
 pub async fn press_as(
-    _site: &Arc<dyn Site>,
-    _caller: Caller,
-    _person: PersonKey,
-    _n: u64,
-    _step: Step,
+    site: &Arc<dyn Site>,
+    caller: Caller,
+    person: PersonKey,
+    n: u64,
+    step: Step,
 ) -> Pressed {
-    Pressed::Refused
+    let Some(key) = ticket_chat::key(n) else {
+        return Pressed::Failed(Outcome::NotFound);
+    };
+    let got = pass::blocking(site, caller, move |h| {
+        Ok(h.ticket_writes(&Actor::Person(person))?.apply(&key, &step))
+    })
+    .await;
+    match got {
+        Ok(applied) => of_applied(applied),
+        Err(o) => Pressed::Failed(o),
+    }
+}
+
+fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>)) -> Pressed {
+    let link = posted.as_ref().map(|p| p.link.as_str().to_owned());
+    match applied.stopped {
+        None => Pressed::Done(link),
+        Some((StepPart::Note, why @ Outcome::Unavailable { sent, .. }))
+            if applied.done.is_empty() && sent != Sent::No =>
+        {
+            Pressed::Unsure(why)
+        }
+        Some((_, why)) if applied.done.is_empty() => Pressed::Failed(why),
+        Some((_, why)) => Pressed::Cut {
+            link,
+            posted: posted.map(|p| p.id.as_str().to_owned()),
+            done: applied.done,
+            why,
+        },
+    }
 }
 
 /// What a page says of `o`, in a plain sentence.

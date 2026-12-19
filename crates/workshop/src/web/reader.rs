@@ -177,6 +177,7 @@ impl App {
         let on = OnFor(lock(&self.board.known).factories.clone());
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: &on,

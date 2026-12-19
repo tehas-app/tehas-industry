@@ -2826,6 +2826,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "tokio",
