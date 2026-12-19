@@ -1301,6 +1301,127 @@ async fn sign_in_needs_the_client_id_and_no_secret() {
     assert!(!err.contains("CLIENT_SECRET"), "{err}");
 }
 
+/// The row's adapter host answering the credential port: it records the
+/// code and the back it was asked with, and answers the person these laws
+/// sign in as, with their token and its end. No web exchange stands
+/// anywhere on this road (I-P15b).
+#[derive(Default)]
+struct CredHost {
+    /// Each `signed_in` ask: the code and the back, in the clear words of
+    /// the question only. The answer's token is never a question.
+    asked: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl tehas_adapter_api::credential::CredentialHost for CredHost {
+    fn credential(
+        &self,
+        _socket: tehas_adapter_api::sockets::Socket,
+        method: tehas_adapter_api::credential::Method,
+        args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<tehas_ports::At>,
+        _desk: &tehas_adapter_api::lend::Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, tehas_ports::Outcome> {
+        use tehas_adapter_api::credential::{Method, end_signed_in};
+        match method {
+            Method::SignedIn => {
+                self.asked.lock().unwrap().push((
+                    args.code.as_ref().map_or("", |c| c.expose()).to_owned(),
+                    args.back.clone().unwrap_or_default(),
+                ));
+                let mut account = tehas_ports::Account::new(
+                    tehas_ports::Realm::CodeHost,
+                    tehas_ports::Login::new(LOGIN),
+                    tehas_ports::AccountKind::Person,
+                );
+                account.id = Some(tehas_ports::AccountId::new("7"));
+                Ok(end_signed_in(&tehas_ports::SignedIn::new(
+                    account,
+                    tehas_ports::Token::new(
+                        tehas_ports::Secret::new(PERSON_TOKEN),
+                        tehas_ports::At::new(4_000_000_000),
+                    ),
+                )))
+            }
+            _ => Err(tehas_ports::Outcome::Refused(
+                tehas_ports::Refusal::Unsupported,
+            )),
+        }
+    }
+}
+
+/// The boot whose home row answers the credential port, and whose
+/// `[gateway]` root names no web exchange at all: a closed port. The
+/// sign-in can only go through the row's host (I-P15b).
+fn setup_cred(mcp_url: &str) -> (Setup, Arc<CredHost>) {
+    let cred = Arc::new(CredHost::default());
+    let s = setup(mcp_url);
+    s.world.clone().ticket(9, |t| t.title("nine").author(LOGIN));
+    let report = World::new().named(workshop::report::REPO);
+    *s.hosts.lock().unwrap() = Some(Hosts::with_credential(
+        &[
+            (
+                REPO,
+                ports_fake::person_keep(&s.world, LOGIN, Arc::new(FakeSite::new(&s.world))),
+            ),
+            (
+                workshop::report::REPO,
+                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+            ),
+        ],
+        cred.clone(),
+    ));
+    // The `[gateway]` root names a port nobody listens on: the sign-in's
+    // code must not be asked of any web exchange.
+    let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
+    let text = toml.replace(
+        &format!("url = \"{}\"\n", s.gw.url),
+        &format!("url = \"http://127.0.0.1:{}\"\n", free_port()),
+    );
+    std::fs::write(s.repo.join("industry.toml"), text).unwrap();
+    (s, cred)
+}
+
+#[tokio::test]
+async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
+    // `signin/exchange` stands on the adapter listener alone: the workshop
+    // opens the credential port of the home's row and trades the code
+    // there, once, with the https back; the session opens with the
+    // account and the token the row's host answered (I-P15b, #2926).
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let (s, cred) = setup_cred(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    let (status, cookie) = s.sign_in("good").await;
+    assert_eq!(
+        status, 303,
+        "the sign-in must finish on the credential port"
+    );
+    let cookie = cookie.expect("the session cookie");
+    // The row's host saw the trade, once: the code and the https back.
+    // Nothing of the answer rode the question.
+    let asked = cred.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "good", "the code, once, in the clear");
+    assert_eq!(asked[0].1, "https://chat.tehas/auth/callback", "the back");
+    assert!(!asked[0].1.contains(PERSON_TOKEN), "{asked:?}");
+    // The session is the person the row's host answered, and it stands:
+    // a press reads through the seam as them.
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "industry.tehas",
+            "/f/acme-web/t/9",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "the signed-in ticket page");
+    served.stop().await;
+}
+
 #[tokio::test]
 async fn obeya_without_its_key_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");

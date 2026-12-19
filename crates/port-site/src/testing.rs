@@ -11,24 +11,43 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
-use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::credential::CredentialHost;
+use tehas_adapter_api::lend::{Desk, RENEW};
+use tehas_adapter_api::serve::answer_credentials;
 use tehas_ports::Site;
 
 use crate::sites::Sites;
+
+/// What a row's console answers the credential port with: the host's own
+/// answer to `signed_in` and the rest, as a test hands it.
+pub type Credential = Arc<dyn CredentialHost>;
 
 /// One `Site` per repository, served on the sockets of its row.
 pub struct Hosts {
     /// The folder: its rows file and each row's sockets. Removed on drop.
     dir: PathBuf,
-    /// The served hosts; their threads and sockets go with them.
-    _served: Vec<Served>,
+    /// The accept threads of each row's sockets; the sockets go with the
+    /// folder when this guard goes.
+    _threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Hosts {
     /// Serve each `(&str, site)` pair as the repository names it: a
     /// folder of its own, one served host per repository, and a rows
-    /// file naming them all.
+    /// file naming them all. The console answers no credential call.
     pub fn of(repos: &[(&str, Arc<dyn Site>)]) -> Hosts {
+        Hosts::build(repos, None)
+    }
+
+    /// As [`Hosts::of`], with the credential port of every row answered
+    /// from `cred`: the row's own host trades a finished sign-in, as on a
+    /// real host, where `signin/exchange` stands on the adapter listener
+    /// alone (I-P15b). The rest of the calls are the served site's.
+    pub fn with_credential(repos: &[(&str, Arc<dyn Site>)], cred: Credential) -> Hosts {
+        Hosts::build(repos, Some(cred))
+    }
+
+    fn build(repos: &[(&str, Arc<dyn Site>)], cred: Option<Credential>) -> Hosts {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "ih-{}-{}",
@@ -40,7 +59,7 @@ impl Hosts {
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&dir)
             .expect("the host folder is made");
-        let mut served = Vec::with_capacity(repos.len());
+        let mut threads = Vec::new();
         let mut rows = Vec::with_capacity(repos.len());
         for (repo, site) in repos {
             let id = row_id(repo);
@@ -48,7 +67,35 @@ impl Hosts {
             std::fs::create_dir_all(&sock).expect("the row's folder");
             std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
                 .expect("the row's folder is closed");
-            served.push(Served::start(&sock, Arc::clone(site)).expect("the host binds"));
+            // Each socket of the row answered on its own threads, as the
+            // adapter host's accept loop does: one connection, one
+            // thread, one desk. The socket's own table decides what it
+            // serves; a credential answer goes on the sockets whose
+            // table holds the port, as the host's does.
+            let bound = tehas_adapter_api::sockets::bind(&sock)
+                .expect("the row's sockets bind")
+                .into_bound();
+            for (socket, listener) in bound {
+                let site = Arc::clone(site);
+                let cred = cred.clone();
+                threads.push(std::thread::spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let site = Arc::clone(&site);
+                        let cred = cred.clone();
+                        std::thread::spawn(move || {
+                            let desk = Desk::new(RENEW);
+                            answer_credentials(
+                                stream,
+                                socket,
+                                site.as_ref(),
+                                &desk,
+                                None,
+                                cred.as_deref(),
+                            );
+                        });
+                    }
+                }));
+            }
             rows.push(format!(
                 r#"{{"id": "{id}", "place": "host", "repository": "{repo}", "spki": []}}"#
             ));
@@ -60,7 +107,7 @@ impl Hosts {
         .expect("the rows file is written");
         Hosts {
             dir,
-            _served: served,
+            _threads: threads,
         }
     }
 
