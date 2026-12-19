@@ -84,25 +84,40 @@ pub(super) enum Goes {
     NoUser,
     /// A mint that answers after six seconds, to keep a place held.
     Slow,
-    /// The two look ups answer as the contract's one sample: the App's
-    /// own record with its slug and its bot id, and an installed,
-    /// unsuspended installation granting the sample's four permissions.
+    /// The three look ups answer as the contract's one sample: the App's
+    /// own record with its slug, the bot account of type `Bot`, and an
+    /// installed installation granting the sample's four permissions
+    /// with its `suspended_at` null.
     Sample,
     /// The App's own look up answers this status instead.
     AppStatus(u16),
     /// The installation's look up answers this status instead.
     InstallStatus(u16),
+    /// The App's own look up answers this status with the rate headers
+    /// the bits name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
+    /// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at
+    /// zero.
+    AppSpent(u16, u8),
+    /// The installation's look up answers as [`Goes::AppSpent`] does.
+    InstallSpent(u16, u8),
     /// The App stands uninstalled: the installation's look up answers 404.
     Missing,
-    /// The installation answers with this `suspension_status` word.
-    Suspension(&'static str),
+    /// The installation's `suspended_at` is this date-time, and the
+    /// field is missing when None.
+    Suspension(Option<&'static str>),
     /// Both answers hold one field no reader knows: it is taken, never
     /// refused, and never reaches the answer.
     UnknownField,
     /// The installation grants one permission at a level no one knows.
     UnknownLevel,
-    /// The App's own answer names no bot id.
+    /// The installation holds more than the four of the contract, one of
+    /// them at a level no reader knows: the answer hands on every
+    /// permission of a level GitHub names, and none of the other.
+    Wide,
+    /// The bot's user answer names no id.
     NoBotId,
+    /// The bot's user answer gives this account type, never `Bot`.
+    BotType(&'static str),
     /// The App's own answer names no slug.
     NoSlug,
 }
@@ -156,41 +171,130 @@ pub(super) fn app_target() -> String {
     crate::adapter::app::app_path()
 }
 
-/// The answer the App's own look up gives: the record of a published App,
-/// written as GitHub writes it, with the field `goes` adds or leaves out.
+/// The bot account's path as the gateway names it: the fake dials what
+/// the listener asks, from the one place the path lives.
+pub(super) fn bot_target() -> String {
+    crate::adapter::app::bot_path(SLUG)
+}
+
+/// The App's own record as GitHub's published description draws an app:
+/// every required field of the app object, with the one `goes` leaves
+/// out and the one it adds.
 fn app_record(goes: Goes) -> String {
-    let whole = format!("\"id\":4242,\"slug\":\"{SLUG}\",\"bot_id\":{BOT_ID}");
-    let body = match goes {
-        Goes::NoBotId => format!("\"id\":4242,\"slug\":\"{SLUG}\""),
-        Goes::NoSlug => format!("\"id\":4242,\"bot_id\":{BOT_ID}"),
-        Goes::UnknownField => format!("{whole},\"future\":\"pro\""),
-        _ => whole,
-    };
-    format!("{{{body}}}")
+    let mut parts: Vec<String> = vec![
+        "\"id\":4242".into(),
+        "\"node_id\":\"I_kgDOAtF4c7\"".into(),
+        "\"owner\":{\"id\":4241,\"login\":\"{SLUG}\",\"type\":\"Organization\"}".into(),
+        "\"name\":\"Tehas Factory\"".into(),
+        "\"description\":\"the factory's App\"".into(),
+        "\"external_url\":\"https://ghe.test/tehas-factory\"".into(),
+        "\"html_url\":\"https://ghe.test/apps/tehas-factory\"".into(),
+        "\"created_at\":\"2026-01-01T00:00:00Z\"".into(),
+        "\"updated_at\":\"2026-01-01T00:00:00Z\"".into(),
+        "\"permissions\":{\"contents\":\"write\",\"issues\":\"write\"}".into(),
+        "\"events\":[\"push\"]".into(),
+    ];
+    if !matches!(goes, Goes::NoSlug) {
+        parts.push(format!("\"slug\":\"{SLUG}\""));
+    }
+    if let Goes::UnknownField = goes {
+        parts.push("\"future\":\"pro\"".into());
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+/// A GitHub user as the published description draws one: every required
+/// field, of the account type `kind`. The fake's answer to the bot ask
+/// and the `account` of every installation answer are made of it.
+fn user_body(login: &str, kind: &str) -> String {
+    format!(
+        "{{\"login\":\"{login}\",\"id\":{BOT_ID},\"node_id\":\"MDQ6VXNlcjkwMDE=\",\
+         \"avatar_url\":\"https://ghe.test/u/{login}\",\"gravatar_id\":\"\",\
+         \"url\":\"https://ghe.test/users/{login}\",\"html_url\":\"https://ghe.test/{login}\",\
+         \"followers_url\":\"https://ghe.test/f\",\"following_url\":\"https://ghe.test/g\",\
+         \"gists_url\":\"https://ghe.test/h\",\"starred_url\":\"https://ghe.test/i\",\
+         \"subscriptions_url\":\"https://ghe.test/j\",\"organizations_url\":\"https://ghe.test/k\",\
+         \"repos_url\":\"https://ghe.test/l\",\"events_url\":\"https://ghe.test/m\",\
+         \"received_events_url\":\"https://ghe.test/n\",\"type\":\"{kind}\",\"site_admin\":false,\
+         \"name\":\"{login}\",\"company\":null,\"blog\":\"\",\"location\":null,\"email\":null,\
+         \"hireable\":null,\"bio\":null,\"public_repos\":0,\"public_gists\":0,\"followers\":0,\
+         \"following\":0,\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\
+         \"private_gists\":0,\"total_private_repos\":0,\"owned_private_repos\":0,\"disk_usage\":0,\
+         \"collaborators\":0,\"two_factor_authentication\":false,\
+         \"plan\":{{\"collaborators\":0,\"name\":\"free\",\"space\":0,\"private_repos\":0}}}}"
+    )
+}
+
+/// An installation as the published description draws one: every
+/// required field, with these `permissions` and this `suspended_at`,
+/// both written as GitHub writes them (None leaves the field out). No
+/// reader of the gateway reads more than it needs of the two.
+fn installation_body(id: u64, permissions: &str, suspended_at: Option<&str>) -> String {
+    let account = user_body("acme", "Organization");
+    let suspension = suspended_at.map_or_else(String::new, |at| format!(",\"suspended_at\":{at}"));
+    format!(
+        "{{\"id\":{id},\"account\":{account},\"repository_selection\":\"all\",\
+         \"access_tokens_url\":\"https://ghe.test/a/{id}/access_tokens\",\
+         \"repositories_url\":\"https://ghe.test/r/{id}\",\"html_url\":\"https://ghe.test/v/{id}\",\
+         \"app_id\":4242,\"target_id\":4241,\"target_type\":\"Organization\",\
+         \"permissions\":{permissions},\"events\":[\"push\"],\
+         \"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\
+         \"single_file_name\":null,\"app_slug\":\"{SLUG}\",\"suspended_by\":null{suspension}}}"
+    )
 }
 
 /// The installation of the row's repository as the contract's sample
-/// draws it: the four grants in their order, unsuspended unless `goes`
-/// says another word, with `metadata` at a level no reader knows when
-/// `goes` is [`Goes::UnknownLevel`].
+/// draws it: the four grants, unsuspended unless `goes` says another
+/// date, with `metadata` at a level no reader knows when `goes` is
+/// [`Goes::UnknownLevel`] or [`Goes::Wide`], and the wide holding on.
 fn sample_installation(id: u64, goes: Goes) -> String {
     let metadata = match goes {
-        Goes::UnknownLevel => "pro",
+        Goes::UnknownLevel | Goes::Wide => "pro",
         _ => "read",
     };
-    let suspension = match goes {
-        Goes::Suspension(word) => word,
-        _ => "active",
+    let mut permissions = format!(
+        "{{\"contents\":\"write\",\"issues\":\"write\",\"metadata\":\"{metadata}\",\
+         \"pull_requests\":\"write\"}}"
+    );
+    if let Goes::Wide = goes {
+        permissions = permissions.replace(
+            "}}",
+            ",\"actions\":\"read\",\"checks\":\"admin\",\"statuses\":\"none\"}}",
+        );
+    }
+    let suspended = match goes {
+        Goes::Suspension(None) => None,
+        Goes::Suspension(Some(at)) => Some(format!("\"{at}\"")),
+        _ => Some("null".to_owned()),
     };
-    let extra = match goes {
-        Goes::UnknownField => ",\"plan\":\"free\"",
-        _ => "",
-    };
-    format!(
-        "{{\"id\":{id},\"permissions\":{{\"contents\":\"write\",\"issues\":\"write\",\
-         \"metadata\":\"{metadata}\",\"pull_requests\":\"write\"}},\
-         \"suspension_status\":\"{suspension}\"{extra}}}"
-    )
+    let mut body = installation_body(id, &permissions, suspended.as_deref());
+    if let Goes::UnknownField = goes {
+        body.insert_str(body.len() - 1, ",\"plan\":\"free\"");
+    }
+    body
+}
+
+/// A refused answer of `status` with the rate headers the bits of `h`
+/// name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
+/// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at zero.
+fn spent_answer(
+    status: u16,
+    h: u8,
+    id: &str,
+    now: Duration,
+) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) {
+    let mut headers = json_headers(id);
+    if h & 1 != 0 {
+        headers.push(("x-ratelimit-reset", (Utc::now().timestamp() + 600).to_string()));
+    }
+    if h & 2 != 0 {
+        headers.push(("retry-after", "30".into()));
+    }
+    if h & 4 != 0 {
+        headers.push(("x-ratelimit-remaining", "0".into()));
+    }
+    let body = json!({"message": "refused"}).to_string().into_bytes();
+    (status, headers, body, now)
 }
 
 /// The fake: GitHub's installation look up and mint as `goes` says, and
@@ -202,11 +306,10 @@ pub(super) fn github(goes: Goes) -> Script {
         if is_lookup(got) && got.target == app_target() {
             if let Goes::AppStatus(s) = goes {
                 let body = json!({"message": "refused"}).to_string().into_bytes();
-                let mut headers = json_headers("APP:refused");
-                if s == 429 {
-                    headers.push(("retry-after", "30".into()));
-                }
-                return (s, headers, body, now);
+                return (s, json_headers("APP:refused"), body, now);
+            }
+            if let Goes::AppSpent(s, h) = goes {
+                return spent_answer(s, h, "APP:refused", now);
             }
             let body = app_record(goes);
             return (200, json_headers("APP:1"), body.into_bytes(), now);
@@ -214,11 +317,10 @@ pub(super) fn github(goes: Goes) -> Script {
         if is_lookup(got) {
             if let Goes::InstallStatus(s) = goes {
                 let body = json!({"message": "refused"}).to_string().into_bytes();
-                let mut headers = json_headers("LOOKUP:refused");
-                if s == 429 {
-                    headers.push(("retry-after", "30".into()));
-                }
-                return (s, headers, body, now);
+                return (s, json_headers("LOOKUP:refused"), body, now);
+            }
+            if let Goes::InstallSpent(s, h) = goes {
+                return spent_answer(s, h, "LOOKUP:refused", now);
             }
             let Some(id) = fake_installation(&got.target) else {
                 return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
@@ -231,8 +333,8 @@ pub(super) fn github(goes: Goes) -> Script {
                 Goes::Sample
                     | Goes::UnknownField
                     | Goes::UnknownLevel
+                    | Goes::Wide
                     | Goes::Suspension(_)
-                    | Goes::NoBotId
                     | Goes::NoSlug
             );
             let body = if sample {
@@ -242,7 +344,7 @@ pub(super) fn github(goes: Goes) -> Script {
                     .iter()
                     .map(|(n, l)| ((*n).to_owned(), json!(l)))
                     .collect();
-                json!({"id": id, "permissions": granted}).to_string()
+                installation_body(id, &json!(granted).to_string(), Some("null"))
             };
             let mut headers = json_headers("LOOKUP:1");
             if let Goes::LookupGzip = goes {
@@ -346,6 +448,23 @@ pub(super) fn github(goes: Goes) -> Script {
                 headers.push(("content-encoding", "gzip".into()));
             }
             return (201, headers, body.to_string().into_bytes(), delay);
+        }
+        if got.method == "GET" && got.target == bot_target() {
+            if got.header("authorization").is_some() {
+                // The bot account is asked without any credential: one
+                // that comes signed is refused like the site's budget
+                // would be.
+                return (401, json_headers("BOT:signed"), b"{}".to_vec(), now);
+            }
+            let kind = match goes {
+                Goes::BotType(w) => w,
+                _ => "Bot",
+            };
+            let mut body = user_body(&format!("{SLUG}[bot]"), kind);
+            if let Goes::NoBotId = goes {
+                body = body.replacen(&format!("\"id\":{BOT_ID},"), "", 1);
+            }
+            return (200, json_headers("BOT:1"), body.into_bytes(), now);
         }
         if got.method == "GET" && got.target == user_path() {
             if let Goes::NoUser = goes {

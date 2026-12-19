@@ -24,6 +24,16 @@ const SAMPLE_GRANTS: [(&str, &str); 4] = [
     ("metadata", "read"),
     ("pull_requests", "write"),
 ];
+/// Every permission of the wide installation answer at a level GitHub
+/// names: the wide holds six, `metadata` and `statuses` at levels no
+/// reader knows.
+const WIDE_KEPT: [(&str, &str); 5] = [
+    ("actions", "read"),
+    ("checks", "admin"),
+    ("contents", "write"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+];
 
 /// The App question, with request id `id` and deadline `deadline`.
 pub(super) fn app_ask(id: &str, deadline: &str) -> String {
@@ -108,10 +118,11 @@ async fn the_app_answer_reads_field_for_field_against_the_one_sample() {
     keys_written_in_order(body_of(&got), &["repository", "account", "grants", "state"]);
     assert_eq!(read(&got), sample_read("acme/web"));
     let asks = sup.got.lock().unwrap().clone();
-    assert_eq!(asks.len(), 2, "{asks:?}");
+    assert_eq!(asks.len(), 3, "{asks:?}");
     assert_eq!(asks[0].target, app_target(), "the App's own comes first");
+    assert_eq!(asks[1].target, bot_target(), "then the bot, unasked");
     assert_eq!(
-        asks[1].target,
+        asks[2].target,
         installation_path("acme/web").unwrap(),
         "the installation of the row"
     );
@@ -158,12 +169,13 @@ async fn not_installed_answers_the_state_word_as_a_200_not_a_refusal() {
     assert_eq!(seen.cause, None);
 }
 
-/// A suspended installation answers not-installed, and the gateway's own
-/// record line carries the suspended cause. A word nobody knows cannot be
-/// told as either state: it fails closed.
+/// A `suspended_at` of a date-time answers not-installed, and the
+/// gateway's own record line carries the suspended cause. A value that
+/// names no date-time, and a field that is not there at all, tell
+/// neither state: they fail closed.
 #[tokio::test]
 async fn a_suspended_installation_answers_not_installed_and_records_its_cause() {
-    let (_sup, run, got) = asked(Goes::Suspension("suspended")).await;
+    let (_sup, run, got) = asked(Goes::Suspension(Some("2026-12-19T00:00:00Z"))).await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "not a refusal");
     let answer = read(&got);
@@ -172,9 +184,11 @@ async fn a_suspended_installation_answers_not_installed_and_records_its_cause() 
     let (seen, text) = lines(&run.records, 1).await.remove(0);
     assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 200));
     assert_eq!(seen.cause.as_deref(), Some("suspended"), "{text}");
-    let (_sup, _run, got) = asked(Goes::Suspension("pending")).await;
-    assert_eq!(status_of(&got), 502, "{got}");
-    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("app"));
+    for goes in [Goes::Suspension(Some("pending")), Goes::Suspension(None)] {
+        let (_sup, _run, got) = asked(goes).await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("app"));
+    }
 }
 
 /// The sign-in refusal stands its kind end to end: the header word, the
@@ -183,7 +197,11 @@ async fn a_suspended_installation_answers_not_installed_and_records_its_cause() 
 async fn the_signin_refusal_stands_its_kind_end_to_end() {
     for (goes, id, asks) in [
         (Goes::AppStatus(401), "APP:refused", 1),
-        (Goes::InstallStatus(401), "LOOKUP:refused", 2),
+        (Goes::InstallStatus(401), "LOOKUP:refused", 3),
+        // A `403` that names no rate at all is no spent budget: the
+        // token was sent away, and the refusal stays the sign-in one.
+        (Goes::AppStatus(403), "APP:refused", 1),
+        (Goes::InstallStatus(403), "LOOKUP:refused", 3),
     ] {
         let (sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 502, "{got}");
@@ -198,13 +216,21 @@ async fn the_signin_refusal_stands_its_kind_end_to_end() {
     }
 }
 
-/// The spent refusal keeps its kind and its `until`: one body, one key, a
-/// moment ahead drawn from the answer's `Retry-After`.
+/// The spent refusal keeps its kind and its `until`: one body, one key,
+/// on `403` as on `429`. A remaining budget of zero with a reset names
+/// the reset's moment, with a `Retry-After` the seconds it holds, and
+/// with neither the hour. The bits name the headers the fake sends: 1
+/// the reset ten minutes ahead, 2 the `Retry-After` of thirty seconds,
+/// 4 the remaining of zero.
 #[tokio::test]
 async fn the_spent_refusal_keeps_its_until() {
-    for (goes, id) in [
-        (Goes::AppStatus(429), "APP:refused"),
-        (Goes::InstallStatus(429), "LOOKUP:refused"),
+    for (goes, id, left) in [
+        (Goes::AppSpent(429, 5), "APP:refused", 590..=610),
+        (Goes::InstallSpent(429, 5), "LOOKUP:refused", 590..=610),
+        (Goes::AppSpent(429, 6), "APP:refused", 20..=45),
+        (Goes::InstallSpent(429, 6), "LOOKUP:refused", 20..=45),
+        (Goes::AppSpent(429, 4), "APP:refused", 3595..=3605),
+        (Goes::InstallSpent(403, 6), "LOOKUP:refused", 20..=45),
     ] {
         let (_sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 429, "{got}");
@@ -216,13 +242,10 @@ async fn the_spent_refusal_keeps_its_until() {
             words.until
         );
         let until = DateTime::parse_from_rfc3339(&words.until).unwrap();
-        let left = until
+        let got_left = until
             .signed_duration_since(Utc::now().fixed_offset())
             .num_seconds();
-        assert!(
-            (20..=45).contains(&left),
-            "the fake's thirty seconds: {left}"
-        );
+        assert!(left.contains(&got_left), "{left:?}: {got_left}");
         let (seen, _) = lines(&run.records, 1).await.remove(0);
         assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 429));
         assert_eq!(seen.request_id.as_deref(), Some("req-a"));
@@ -269,7 +292,7 @@ async fn the_answer_names_only_the_row_s_own_repository() {
     assert!(!body_of(&got).contains("acme"), "another row is not named");
     let asks = sup.got.lock().unwrap();
     assert_eq!(
-        asks[1].target,
+        asks[2].target,
         installation_path("beta/web").unwrap(),
         "the row's own installation"
     );
@@ -327,34 +350,42 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
 }
 
 /// An account without its login or its id is no answer: the App's own
-/// look up names both, or the question fails closed at the first ask.
+/// look up names the slug, and the bot's its type and its id, or the
+/// question fails closed there and the row is never asked.
 #[tokio::test]
 async fn an_account_without_its_login_or_its_id_is_no_answer() {
-    for goes in [Goes::NoBotId, Goes::NoSlug] {
+    for (goes, asks, id) in [
+        (Goes::NoSlug, 1, "APP:1"),
+        (Goes::NoBotId, 2, "BOT:1"),
+        (Goes::BotType("User"), 2, "BOT:1"),
+    ] {
         let (sup, run, got) = asked(goes).await;
         assert_eq!(status_of(&got), 502, "{got:?}");
         assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("app"));
-        assert_eq!(sup.got.lock().unwrap().len(), 1, "the row was not asked");
+        assert_eq!(sup.got.lock().unwrap().len(), asks, "the row was not asked");
         let (seen, _) = lines(&run.records, 1).await.remove(0);
         assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 502));
-        assert_eq!(seen.supplier_request_id.as_deref(), Some("APP:1"));
+        assert_eq!(seen.supplier_request_id.as_deref(), Some(id));
     }
 }
 
-/// The two look ups dial only the row's reachable addresses with the
-/// App's own token: no person's credential, no minted token, no mint.
+/// The three look ups dial only the row's reachable addresses: the two
+/// of the App with the App's own token, the bot's with none, as the
+/// site's small budget for asks without a credential is spent once. No
+/// person's credential, no minted token, no mint.
 #[tokio::test]
 async fn the_look_ups_dial_only_the_row_s_host_with_the_app_s_own_token() {
     let (sup, _run, got) = asked(Goes::Sample).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let asks = sup.got.lock().unwrap().clone();
-    assert_eq!(asks.len(), 2, "exactly the two look ups");
-    for g in &asks {
+    assert_eq!(asks.len(), 3, "exactly the three look ups");
+    for g in [&asks[0], &asks[2]] {
         assert!(as_app(g), "{} {} carried no App token", g.method, g.target);
         assert_eq!(g.header("host"), Some(API.as_bytes()));
         assert!(g.header("authorization").unwrap().len() > "Bearer ".len());
         assert!(g.header("user-agent").is_some());
     }
+    assert_eq!(asks[1].header("authorization"), None, "the bot asks unsigned");
     let seen = seen_bytes(&sup);
     assert!(
         !seen.contains(PERSON_TOKEN),
@@ -392,12 +423,60 @@ async fn the_app_question_walks_the_shipped_listener_to_the_whole_answer() {
     assert_eq!(seen.request_id.as_deref(), Some("req-e"));
     assert_eq!(seen.supplier_request_id.as_deref(), Some("LOOKUP:1"));
     let asks = sup.got.lock().unwrap();
-    assert_eq!(asks.len(), 2, "the two look ups and nothing else");
-    assert!(asks.iter().all(as_app));
+    assert_eq!(asks.len(), 3, "the three look ups and nothing else");
+    assert!(as_app(&asks[0]) && as_app(&asks[2]), "the App's asks signed");
+    assert_eq!(asks[1].target, bot_target(), "the bot asked unasked");
+    assert_eq!(asks[1].header("authorization"), None, "no signing");
     assert_eq!(
-        asks[1].target,
+        asks[2].target,
         installation_path("acme/web").unwrap(),
         "the row's own installation on the shipped road"
     );
     assert_eq!(asks[0].header("host"), Some(shipped_api().as_bytes()));
+}
+
+/// The bot's id never changes for an App, so it is held for the life of
+/// the process, keyed by slug: the second App question of the same
+/// listener asks the site nothing, and the small budget for asks
+/// without a credential is not spent by each setup.
+#[tokio::test]
+async fn the_bot_id_is_held_for_the_life_of_the_process_and_asks_once() {
+    let sup = fake("supplier", github(Goes::Sample)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(&run, &app_ask("req-h1", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let got = send_a(&run, &app_ask("req-h2", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let asks = sup.got.lock().unwrap().clone();
+    assert_eq!(asks.len(), 5, "{asks:?}");
+    assert_eq!(
+        asks.iter().filter(|g| g.target == bot_target()).count(),
+        1,
+        "the held id answers the second question"
+    );
+}
+
+/// The grants are what the form says: every permission the
+/// installation's answer holds at a level GitHub names is handed on,
+/// not the four fixed names; an unknown level still drops its
+/// permission alone.
+#[tokio::test]
+async fn the_grants_hand_on_every_permission_the_installation_holds() {
+    let (_sup, _run, got) = asked(Goes::Wide).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer = read(&got);
+    assert_eq!(answer.state, "installed");
+    for (name, level) in WIDE_KEPT {
+        assert_eq!(
+            answer.grants.get(name).map(String::as_str),
+            Some(level),
+            "{name}"
+        );
+    }
+    assert_eq!(answer.grants.len(), WIDE_KEPT.len(), "{:?}", answer.grants);
+    assert_eq!(
+        answer.grants.get("statuses"),
+        None,
+        "an unknown level drops its permission alone"
+    );
 }
