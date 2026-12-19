@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Deref;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use industry_host::HostRunner;
@@ -19,8 +19,8 @@ use provision::create::Runner;
 use provision::{
     Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
 };
-use tehas_ports::fake::{Fault, Op, World};
-use tehas_ports::{Actor, Scope};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 use testing::fake_host::{self, Reply};
 
 /// The code host the host's commands read releases, tags and tarballs
@@ -290,6 +290,27 @@ impl Runner for Host {
             Some(b) if b.len() as u64 > limit => Err(format!("{url}: past {limit} bytes")),
             got => Ok(got.cloned()),
         }
+    }
+
+    /// The reading's eye, answered from the code world this host carries
+    /// for `repo`: the fake site stands in place of a child, so no law
+    /// starts one, and the record names which eye answered. The faults a
+    /// law laid on the repository answer from the site itself.
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+        let world = self.1.world(repo);
+        let mut faulty = Faulty::new(FakeSite::new(&world));
+        let faults = self.1.faults.lock().unwrap().clone();
+        for (_, op, fault) in faults.iter().filter(|(at, _, _)| at == repo) {
+            faulty = faulty.on(*op, *fault);
+        }
+        let site: Arc<dyn Site> = Arc::new(faulty);
+        let shown = provision::github::shown_to_stranger(&site, repo)?;
+        self.1
+            .reaches
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), if shown { "stranger" } else { "app" }));
+        Ok((site, shown))
     }
 }
 

@@ -303,7 +303,11 @@ mod tests {
     const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
     const FILES: Actor = Actor::Ours(tehas_ports::Scope::Files);
     const SKILLS: Option<&str> = Some("skills");
-    struct Swap;
+    #[derive(Default)]
+    struct Swap {
+        /// Every line the fetch asked, as it asked it, in order.
+        asked: std::cell::RefCell<Vec<String>>,
+    }
     impl Runner for Swap {
         fn machines(&self) -> impl provision::Machines + '_ {
             provision::over_runner(self)
@@ -312,6 +316,7 @@ mod tests {
             provision::over_runner(self)
         }
         fn ask(&self, p: &str, a: &[String]) -> std::io::Result<provision::Output> {
+            self.asked.borrow_mut().push(format!("{p} {}", a.join(" ")));
             // Every program runs for real; tar takes the fixture's,
             // as the fake's archive is no tarball.
             let mut a = a.to_vec();
@@ -342,7 +347,13 @@ mod tests {
     fn fetch_one(w: &World, shown: bool, path: Option<&str>) -> Result<Vec<Fetched>, String> {
         let s = site(w);
         let mut eye = |_: &str| Ok((s.clone(), shown));
-        fetch(&Swap, &[acme(path)], &scratch(), &mut |_| {}, &mut eye)
+        fetch(
+            &Swap::default(),
+            &[acme(path)],
+            &scratch(),
+            &mut |_| {},
+            &mut eye,
+        )
     }
     fn scratch() -> testing::TestDir {
         testing::TestDir::new("skill-repos")
@@ -399,7 +410,14 @@ mod tests {
         let work = scratch();
         let s = site(&w);
         let mut eye = |_: &str| Ok((s.clone(), false));
-        let got = fetch(&Swap, &[acme(SKILLS)], &work, &mut |_| {}, &mut eye).unwrap();
+        let got = fetch(
+            &Swap::default(),
+            &[acme(SKILLS)],
+            &work,
+            &mut |_| {},
+            &mut eye,
+        )
+        .unwrap();
         assert_eq!(got[0].installed.repo, "acme/skills");
         assert_eq!(got[0].installed.commit, c);
         assert_eq!(got[0].installed.git_ref, "v1.0.0");
@@ -419,11 +437,16 @@ mod tests {
         assert_eq!(w.sent_by(&FILES), 0);
         assert_eq!(w.sent_by(&Actor::Anonymous), 2, "the tag and the tarball");
     }
+    /// What the fetch leaves unasked: the host holds no token of its
+    /// own, so the fetch asks for none to be minted and stands on the
+    /// eye the asking named. The count of the eye's reads is the
+    /// neighbouring law's; this one faults the minting that never comes.
     #[test]
     fn the_host_reads_a_private_repository_holding_no_token() {
         let (w, _) = world(true);
-        fetch_one(&w, false, SKILLS).unwrap();
-        assert_eq!(w.sent_by(&FILES), 2);
+        let got = fetch_one(&w, false, SKILLS).unwrap();
+        assert!(w.minted().is_empty(), "no token minted for the read");
+        assert_eq!(got[0].installed.skills, ["deploy", "review"]);
     }
     #[test]
     fn a_repository_this_machine_cannot_read_names_it() {
@@ -492,6 +515,27 @@ mod tests {
         assert_eq!(got[1], "cp -a /work/other/more/tidy /skills/tidy");
         assert_eq!(got[2], "install -m 0644 /work/REPOS /skills/REPOS");
         assert!(install_steps(&[], Path::new("/skills"), Path::new("/work/REPOS")).is_empty());
+        // What the fetch itself asks is the directory and the unpack,
+        // one repository at a time: no skill is copied and no record put
+        // there. The copies above are the swap's, made of the fetched
+        // list once every check has passed.
+        let (w, _) = world(true);
+        let s = site(&w);
+        let mut eye = |_: &str| Ok((s.clone(), false));
+        let work = scratch();
+        let runner = Swap::default();
+        fetch(&runner, &[acme(SKILLS)], &work, &mut |_| {}, &mut eye).unwrap();
+        assert_eq!(
+            runner.asked.borrow().clone(),
+            [
+                format!("install -d -m 0700 {}", work.join("0").display()),
+                format!(
+                    "tar -xzf {} -C {} --strip-components=1 --no-same-owner",
+                    work.join("0.tar.gz").display(),
+                    work.join("0").display()
+                ),
+            ]
+        );
     }
     #[test]
     fn a_change_of_repository_or_ref_is_pending_and_the_same_is_not() {

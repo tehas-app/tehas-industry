@@ -132,10 +132,26 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
         .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
 }
 
+/// The minting's words when no row speaks for the repository: the row and
+/// its units are what `init --units-only` writes, so the refusal names that
+/// command. Any other refusal of the credential port is said as it came.
+fn rowless_words(e: String) -> String {
+    match e.strip_prefix(port_site::sites::UNITS) {
+        Some(rest) => format!(
+            "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again"
+        ),
+        None if e.contains("no row names") => format!(
+            "{e}. Make the row stand with sudo industry init --units-only, then run the command again"
+        ),
+        None => e,
+    }
+}
+
 /// A token of the App for `repo` alone, under `scope` alone. The answer
-/// carries the project's own id; provision records it nowhere.
+/// carries the project's own id; provision records it nowhere. A port with
+/// no row for the repository is refused by [`rowless_words`].
 pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
-    let mut port = r.credentials(repo)?;
+    let mut port = r.credentials(repo).map_err(rowless_words)?;
     port.mint(scope)
         .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
 }
@@ -1135,7 +1151,9 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{Lent, account_from, child_account_from, files_actor, files_site_with};
+    use super::{
+        Lent, account_from, child_account_from, files_actor, files_site_with, shown_to_stranger,
+    };
     use std::sync::Arc;
     use tehas_adapter_api::site::Lender;
     use tehas_ports::fake::{FakeSite, World};
@@ -1492,5 +1510,132 @@ mod tests {
             e.starts_with("the files of acme/w:") && e.contains("died at the start"),
             "{e}"
         );
+    }
+
+    /// A runner that answers the minting's credential call from one fake
+    /// world and runs nothing, recording every line it was asked.
+    struct Minting {
+        world: World,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl crate::create::Runner for Minting {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.asked
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            Err(std::io::Error::other("nothing runs here"))
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn credentials(&self, _repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+            Ok(Box::new(FakeSite::new(&self.world)))
+        }
+    }
+
+    /// The files token lives in memory only: no line, log, error or file
+    /// holds it. The law rides the asking itself: the stranger's view is
+    /// asked, the one token is minted through the credential port, the
+    /// lent open takes that very token, and the read rides the answered site.
+    #[test]
+    fn the_files_token_lives_in_memory_only_never_in_an_argument_a_log_an_error_or_a_file() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210")
+            .private()
+            .release("v1.0.0", &[("t.tgz", b"the tarball" as &[u8])]);
+        let minter = Minting {
+            world: world.clone(),
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        let lent_saw = std::cell::RefCell::new(None);
+        let lent_saw_in = &lent_saw;
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>),
+            |site| shown_to_stranger(site, "acme/w"),
+            || super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token),
+            |token| {
+                *lent_saw_in.borrow_mut() = Some(token.secret.expose().to_owned());
+                Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>)
+            },
+        )
+        .expect("the lent child answers for the hidden repository");
+        assert!(!shown, "the lent eye served the read");
+        let secret = lent_saw
+            .borrow()
+            .clone()
+            .expect("the lent open held the minted token");
+        assert!(!secret.is_empty(), "the world lent this read a token");
+        assert_eq!(world.minted().len(), 1, "the one token of this read");
+        assert_eq!(world.minted()[0].0, Scope::Files, "the files scope alone");
+        let dir = testing::TestDir::new("provision-token-in-memory");
+        let names = ["t.tgz".to_owned()];
+        super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &names, &dir)
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+        let gone = ["gone.tgz".to_owned()];
+        let e =
+            super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &gone, &dir)
+                .unwrap_err();
+        assert!(e.contains("has no gone.tgz"), "{e}");
+        assert!(!e.contains(&secret), "the refusal said the token: {e}");
+        let asked = minter.asked.borrow().clone();
+        assert!(asked.is_empty(), "no command line: {asked:?}");
+    }
+
+    /// A repository shown to a stranger is read with no minted token at
+    /// all: the stranger's view answers, the minting is never reached.
+    #[test]
+    fn a_repository_readable_by_a_stranger_is_never_minted_a_token() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210")
+            .release("v1.0.0", &[("t.tgz", b"the tarball" as &[u8])]);
+        let minter = Minting {
+            world: world.clone(),
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        let minted = std::cell::Cell::new(false);
+        let minted_in = &minted;
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>),
+            |site| shown_to_stranger(site, "acme/w"),
+            || {
+                minted_in.set(true);
+                super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token)
+            },
+            |_| unreachable!("a shown repository stands no lent child"),
+        )
+        .expect("the stranger's site answers");
+        assert!(shown, "a stranger sees it");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Anonymous,
+            "the read rides the stranger's eye"
+        );
+        assert!(!minted.get(), "the minting was never reached");
+        assert!(world.minted().is_empty(), "no token minted for the read");
+        assert_eq!(world.sent_by(&Actor::Ours(Scope::Files)), 0);
+        let dir = testing::TestDir::new("provision-shown-not-minted");
+        let names = ["t.tgz".to_owned()];
+        super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &names, &dir)
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+        assert!(minter.asked.borrow().is_empty(), "no command line");
     }
 }

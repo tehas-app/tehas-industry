@@ -81,7 +81,8 @@ pub struct Named<'a> {
 /// Every repository the settings name that a program at `place` reaches,
 /// each a row, in a stable order and no row twice:
 ///
-/// - the host: every factory's repository and the settings repository;
+/// - the host: every factory's repository, every `[[skills]]` repository
+///   and the settings repository;
 /// - the workshop: every factory the workshop shows, the settings
 ///   repository, the annex that takes the debug reports, and the backlog
 ///   and the components `file-issue` names.
@@ -99,6 +100,11 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
         Place::Host => {
             for f in s.factories.values() {
                 push(&f.repo);
+            }
+            // The lent eye of a skills repository mints through the row
+            // of that repository: a hidden one needs its row to stand.
+            for k in &s.skills {
+                push(&k.repo);
             }
             push(named.settings);
         }

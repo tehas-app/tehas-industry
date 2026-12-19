@@ -552,6 +552,37 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
+/// What standing the pinned adapter program before the fetch added: a
+/// refusal before the swap takes it back the way the other refusals
+/// before the swap take their work back. The release's own copy of the
+/// tar stands in the work folder throughout, so taking away removes,
+/// never restores, what the run copied.
+#[derive(Default)]
+struct TakesBack {
+    /// The pinned program folder, when this run made it.
+    made_dir: Option<std::path::PathBuf>,
+    /// The adapter tar this run copied into the programs folder.
+    tar: Option<std::path::PathBuf>,
+}
+
+impl TakesBack {
+    fn done(&mut self) {
+        self.made_dir = None;
+        self.tar = None;
+    }
+}
+
+impl Drop for TakesBack {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.made_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        if let Some(tar) = &self.tar {
+            let _ = std::fs::remove_file(tar);
+        }
+    }
+}
+
 /// Whether an upgrade is under way, or ended without its release in place:
 /// what it unpacked is there until its check has passed. A 2.0 program, which
 /// drives the upgrade to this release, unpacks in the home folder.
@@ -677,14 +708,38 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
+    // Armed until the swap begins: a refusal before it takes back what the placing added.
+    let mut take = TakesBack::default();
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
+        // The asking reads a hidden repository on the child of the
+        // adapter program the pin names: stand that folder up from the
+        // release's own tar through the checks of `place_program` before
+        // the reading. Where it already answers the pin, nothing moves.
+        // With no tar in the package the child answers the pin or the
+        // asking refuses it, and `place_program` says which.
+        let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)
+            .map_err(|e| format!("{e}; nothing was changed"))?;
+        let dir = crate::adapter::program_dir(l, &pin.tag);
+        if !crate::adapter::folder_holds(&dir, &pin) {
+            let from = new.join(crate::adapter::ADAPTER_FILES);
+            let to = l.bin().join(crate::adapter::ADAPTER_FILES);
+            let copied = match std::fs::copy(&from, &to) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(format!("{}: {e}; nothing was changed", from.display())),
+            };
+            let made = crate::adapter::place_program(l, &pin, None, say)
+                .map_err(|e| format!("{e}; nothing was changed"))?;
+            take.made_dir = made.then_some(dir);
+            take.tar = copied.then_some(to);
+        }
         // Each repository is read by the asking, its own site opened
         // for it alone; the checks refuse the run before anything on
         // this host changes.
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), say, &mut |repo| {
-            provision::github::files_site_eyes(r, l, repo)
+            r.release_site(repo)
         })
         .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&new.join("skills"))
@@ -730,6 +785,8 @@ fn finish<R: HostRunner>(
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    // The swap has begun: the placed program stands with the release now.
+    take.done();
     if let Err(e) = run_steps(r, &put, say) {
         // Halfway is worse than either release: the old ones go back.
         restore(r, l, &kept, &added, say)?;

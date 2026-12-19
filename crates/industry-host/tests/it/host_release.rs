@@ -416,6 +416,40 @@ mod adapter_hosts {
         assert_eq!(ids.len(), before, "a repository stands twice");
     }
 
+    /// A settings file with `[[skills]]` repositories answers the host's
+    /// rows with each of them among the row names, beside the factories'
+    /// and the settings': the lent eye of a skills repository mints
+    /// through the row of that repository, so a hidden one needs its row.
+    #[test]
+    fn the_host_rows_hold_the_skills_repositories_too() {
+        let (_d, at, _s) = example("adapter-skill-rows", "v2.2.0");
+        let toml = at.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(
+            &toml,
+            format!("{text}\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\n[[skills]]\nrepo = \"other/more\"\nref = \"v1.0.0\"\n"),
+        )
+        .unwrap();
+        let s = settings::load(&at).expect("the settings with [[skills]] load");
+        let host =
+            settings::view::rows(&s, settings::view::Place::Host, &named("acme/settings")).unwrap();
+        let repos: Vec<&str> = host.iter().map(|r| r.repository.as_str()).collect();
+        for want in [
+            "example-org/acme-web",
+            "acme/settings",
+            "acme/skills",
+            "other/more",
+        ] {
+            assert!(repos.contains(&want), "{want} is no host row: {repos:?}");
+        }
+        assert!(host.iter().all(|r| r.place == settings::view::Place::Host));
+        let mut ids: Vec<&str> = host.iter().map(|r| r.id.as_str()).collect();
+        let before = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "a repository stands twice");
+    }
+
     /// The same repository at two places is two rows with two identifiers.
     #[test]
     fn one_repository_at_two_places_is_two_rows() {

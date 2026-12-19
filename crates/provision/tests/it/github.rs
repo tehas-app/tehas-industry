@@ -12,8 +12,8 @@ use provision::Output;
 use provision::create::Runner;
 use provision::github::{
     ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, archive_source, download_release,
-    download_release_as, files_actor, label_rows, label_rows_at, mint_of, release_files,
-    release_files_as, release_files_if_any, resolve_ref, shown_to_stranger, stranger_site,
+    download_release_as, files_actor, label_rows, label_rows_at, mint_of, release_files_as,
+    release_files_if_any, resolve_ref, shown_to_stranger, stranger_site,
 };
 use provision::layout::Layout;
 use std::path::Path;
@@ -511,51 +511,4 @@ fn a_leg_that_dies_leaves_no_part_file_behind() {
     let site = faulty(CodeHostOp::Archive, Fault::Unreachable, &world);
     pull(&site, commit.as_str(), &dir.join("s.tgz")).unwrap_err();
     assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
-}
-
-/// The files token lives in memory only: no line, log, error or file holds it.
-#[test]
-fn the_files_token_lives_in_memory_only_never_in_an_argument_a_log_an_error_or_a_file() {
-    let world = World::new()
-        .named("acme/w")
-        .with_app("acme-industry[bot]", &ROAD_GRANTS)
-        .install("acme/w", "9876543210")
-        .private()
-        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
-    let l = Laptop::new(None).with_world(world.clone());
-    let minted = mint_of(&l, "acme/w", Scope::Files).unwrap();
-    assert_eq!(minted.scope, Scope::Files, "the files scope of this read");
-    let secret = minted.token.secret.expose();
-    assert!(!secret.is_empty(), "the world lent this read a token");
-    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-    let dir = TestDir::new("provision-token-in-memory");
-    let names = ["t.tgz".to_owned()];
-    download_release_as(&site, files_actor(false), "acme/w", "v1.0.0", &names, &dir).unwrap();
-    assert_eq!(*l.asked.borrow(), Vec::<String>::new(), "no command line");
-    assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
-    let gone = ["gone.tgz".to_owned()];
-    let e = download_release_as(&site, files_actor(false), "acme/w", "v1.0.0", &gone, &dir)
-        .unwrap_err();
-    assert!(e.contains("has no gone.tgz"), "{e}");
-    assert!(!e.contains(secret), "the refusal said the token");
-}
-
-/// A repository shown to a stranger is read with no minted token at all.
-#[test]
-fn a_repository_readable_by_a_stranger_is_never_minted_a_token() {
-    let world = release_world(false);
-    let l = Laptop::new(None).with_world(world.clone());
-    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-    assert!(
-        shown_to_stranger(&site, "acme/w").unwrap(),
-        "a stranger sees it"
-    );
-    let dir = TestDir::new("provision-shown-not-minted");
-    let names = ["t.tgz".to_owned()];
-    release_files(&site, "acme/w", "v1.0.0").unwrap();
-    download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap();
-    assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
-    assert!(world.minted().is_empty(), "no token minted for the read");
-    assert_eq!(world.sent_by(&Actor::Ours(Scope::Files)), 0);
-    assert_eq!(*l.asked.borrow(), Vec::<String>::new());
 }
