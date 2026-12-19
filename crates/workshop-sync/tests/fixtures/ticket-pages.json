@@ -23,7 +23,8 @@
        "subIssues": {"nodes": []},
        "comments": {"nodes": [
          {"createdAt": "2026-11-05T11:00:00Z", "author": {"login": "acme-owner"}, "editor": null,
-          "body": "<!-- industry:hold by=acme-owner -->\nHeld by acme-owner: waits for the design review\n\nAdd `tehas:ready` again to release it."}
+          "body": "Held by acme-owner: waits for the design review\n\nAdd `tehas:ready` again to release it.",
+          "markers": [{"hold": {"by": "acme-owner", "waited_on": []}}]}
        ]},
        "timelineItems": {"nodes": [
          {"__typename": "LabeledEvent", "createdAt": "2026-11-05T08:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}},

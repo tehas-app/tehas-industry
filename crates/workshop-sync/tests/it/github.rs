@@ -108,9 +108,11 @@ fn parts_fall_back_to_marker() {
         "body": "- #40\n- #41",
         "subIssues": {"nodes": []},
         "comments": {"nodes": [
-            {"author": {"login": "x"}, "body": "<!-- tehas:blocked by=30 -->"},
+            {"author": {"login": "x"}, "body": "Was held.",
+             "markers": [{"blocked": [30]}]},
             {"author": {"login": "x"}, "body": "no marker here"},
-            {"author": {"login": "y"}, "body": "Now: <!-- tehas:blocked by=32,31,32 -->"},
+            {"author": {"login": "y"}, "body": "Now:",
+             "markers": [{"blocked": [32, 31, 32]}]},
         ]},
     });
     assert_eq!(github::parts(&item(&epic)), vec![32, 31]);
@@ -336,8 +338,10 @@ fn marker_by_stranger_is_ignored() {
         "number": 11,
         "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
         "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
-            {"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+             "markers": [{"blocked": [2]}]},
+            {"author": {"login": "stranger"}, "editor": null, "body": "No say.",
+             "markers": [{"blocked": [5]}]},
         ]},
         "closedByPullRequestsReferences": {"nodes": []},
     });
@@ -345,174 +349,6 @@ fn marker_by_stranger_is_ignored() {
         state(&i, &none(), &set(&[2, 5]), &markers()),
         State::Waits(vec![2])
     );
-}
-
-#[test]
-fn newest_marker_edited_by_another_account_holds() {
-    // The dispatcher takes the newest marker by an allowed account and holds
-    // the issue when someone other than its author edited it.
-    let i = json!({
-        "number": 11,
-        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-        "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
-            {"author": {"login": "acme-owner"}, "editor": {"login": "acme-millwright"}, "body": "<!-- tehas:blocked by=10 -->"},
-        ]},
-        "closedByPullRequestsReferences": {"nodes": []},
-    });
-    // Of the four reasons, this is Edited: an older marker does not stand in.
-    assert_eq!(
-        state(&i, &none(), &set(&[2, 10]), &markers()),
-        State::Unnamed(Unnamed::Edited)
-    );
-    // Edited by its own author, it reads.
-    let mut j = i.clone();
-    j["comments"]["nodes"][1]["editor"] = json!({"login": "acme-owner"});
-    assert_eq!(
-        state(&j, &none(), &set(&[2, 10]), &markers()),
-        State::Waits(vec![10])
-    );
-}
-
-#[test]
-fn prose_mention_is_not_a_marker() {
-    // A mention with no list after it names the marker; it is not one, so
-    // the older marker still holds.
-    let i = json!({
-        "number": 11,
-        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-        "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
-            {"author": {"login": "acme-millwright"}, "editor": null, "body": "I set the `tehas:blocked by=` marker on this one."},
-        ]},
-        "closedByPullRequestsReferences": {"nodes": []},
-    });
-    assert_eq!(
-        state(&i, &none(), &set(&[2, 3]), &markers()),
-        State::Waits(vec![2])
-    );
-}
-
-/// A blocked issue whose newest counted comment is `body`, after an older
-/// marker on #2.
-fn held(body: &str) -> Value {
-    json!({
-        "number": 11,
-        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-        "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
-            {"author": {"login": "acme-owner"}, "editor": null, "body": body},
-        ]},
-        "closedByPullRequestsReferences": {"nodes": []},
-    })
-}
-
-/// An epic with no sub-issues and no list items whose only marker is in
-/// `body`, so its parts come from the marker or are none.
-fn epic_marked(body: &str) -> Value {
-    json!({
-        "body": "An epic.",
-        "subIssues": {"nodes": []},
-        "comments": {"nodes": [{"author": {"login": "x"}, "body": body}]},
-    })
-}
-
-/// What both readers give: an epic's parts, and a hold's open blockers
-/// (all are open here). The dispatcher counts a comment as a hold only when
-/// it holds a wrapped marker, so a bare `body` is read for the hold inside
-/// a wrapped comment of its own: the same list, read by the same rules.
-fn both(body: &str) -> (Vec<u64>, State) {
-    let open: BTreeSet<u64> = (1..=100).collect();
-    let hold = if body.contains("<!-- tehas:blocked") {
-        body.to_string()
-    } else {
-        format!("<!-- {body} -->")
-    };
-    (
-        github::parts(&item(&epic_marked(body))),
-        state(&held(&hold), &none(), &open, &markers()),
-    )
-}
-
-#[test]
-fn bare_and_wrapped_markers_read_the_same_through_both_readers() {
-    for body in ["tehas:blocked by=12,34", "<!-- tehas:blocked by=12,34 -->"] {
-        assert_eq!(
-            both(body),
-            (vec![12, 34], State::Waits(vec![12, 34])),
-            "{body}"
-        );
-    }
-}
-
-#[test]
-fn a_marker_holds_whatever_the_case_of_its_authors_login() {
-    // GitHub's logins ignore case and GraphQL names an App by its slug, so a
-    // marker from `Acme-Millwright` is the settings' `acme-millwright[bot]`,
-    // and an edit by the author in another case is still the author's.
-    let i = json!({
-        "number": 11,
-        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-        "comments": {"nodes": [
-            {"author": {"login": "Acme-Millwright"}, "editor": {"login": "acme-millwright"}, "body": "<!-- tehas:blocked by=5 -->"},
-        ]},
-        "closedByPullRequestsReferences": {"nodes": []},
-    });
-    assert_eq!(
-        state(&i, &none(), &set(&[5]), &markers()),
-        State::Waits(vec![5])
-    );
-}
-
-#[test]
-fn a_comment_with_only_a_bare_marker_does_not_hold() {
-    // The dispatcher counts only comments with `<!-- tehas:blocked`. A newer
-    // bare marker on a closed #2 does not replace the older wrapped one on
-    // the open #5: tehas still holds on #5, and so does industry.
-    let i = json!({
-        "number": 11,
-        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-        "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "tehas:blocked by=2"},
-        ]},
-        "closedByPullRequestsReferences": {"nodes": []},
-    });
-    assert_eq!(
-        state(&i, &none(), &set(&[5]), &markers()),
-        State::Waits(vec![5])
-    );
-}
-
-/// Refused by both readers: the epic takes no parts from it, and the hold
-/// neither names numbers nor says it waits on nothing.
-fn refused(body: &str) {
-    assert_eq!(both(body), (vec![], State::Unreadable), "{body}");
-}
-
-#[test]
-fn a_leading_zero_is_refused_by_both_readers() {
-    refused("tehas:blocked by=012");
-    refused("<!-- tehas:blocked by=1,02 -->");
-}
-
-#[test]
-fn a_list_over_twenty_is_refused_by_both_readers_not_cut() {
-    let list: Vec<String> = (1..=21).map(|n| n.to_string()).collect();
-    refused(&format!("<!-- tehas:blocked by={} -->", list.join(",")));
-    refused(&format!("tehas:blocked by={}", list.join(",")));
-    // Twenty still reads, whole.
-    let twenty: Vec<u64> = (1..=20).collect();
-    let body = format!("tehas:blocked by={}", list[..20].join(","));
-    assert_eq!(both(&body), (twenty.clone(), State::Waits(twenty)));
-}
-
-#[test]
-fn an_empty_part_or_a_ten_digit_part_is_refused() {
-    refused("tehas:blocked by=1,,2");
-    refused("<!-- tehas:blocked by=1,,2 -->");
-    refused("tehas:blocked by=1234567890");
-    refused("<!-- tehas:blocked by=1,1234567890 -->");
 }
 
 #[test]
@@ -528,65 +364,20 @@ fn an_unreadable_marker_is_not_a_wait_on_nothing() {
     assert_eq!(no_marker, State::Unnamed(Unnamed::NoMarker));
     // The newest counted marker does not read: a different answer, and not
     // the older marker's #2 either.
-    let unreadable = state(
-        &held("<!-- tehas:blocked by=02 -->"),
-        &none(),
-        &set(&[2]),
-        &markers(),
-    );
+    let unreadable_issue = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+             "markers": [{"blocked": [2]}]},
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Still held.",
+             "markers": [{"unreadable": "blocked"}]},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    let unreadable = state(&unreadable_issue, &none(), &set(&[2]), &markers());
     assert_eq!(unreadable, State::Unreadable);
     assert_ne!(unreadable, no_marker);
-}
-
-#[test]
-fn a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read() {
-    // As the dispatcher's `blockers`: bare text in the comment is never read,
-    // a wrapped marker that does not read is skipped, and the first wrapped
-    // one that reads holds.
-    let open: BTreeSet<u64> = (1..=1000).collect();
-    for (body, on) in [
-        (
-            "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->",
-            vec![712],
-        ),
-        (
-            "Waits on 3 (tehas:blocked by=3, then more).\n<!-- tehas:blocked by=3 -->",
-            vec![3],
-        ),
-        (
-            "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->",
-            vec![6],
-        ),
-        (
-            "<!-- tehas:blocked by=2 and 3 --> fixed: <!-- tehas:blocked by=4 -->",
-            vec![4],
-        ),
-    ] {
-        assert_eq!(
-            state(&held(body), &none(), &open, &markers()),
-            State::Waits(on),
-            "{body}"
-        );
-    }
-}
-
-#[test]
-fn an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read() {
-    let body = "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->";
-    assert_eq!(github::parts(&item(&epic_marked(body))), vec![712]);
-    // A wrapped marker that reads is taken before a bare one, so the epic
-    // and the hold name the same numbers.
-    let body = "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->";
-    assert_eq!(github::parts(&item(&epic_marked(body))), vec![6]);
-}
-
-#[test]
-fn a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text() {
-    let body = "tehas:blocked by=7\n<!-- tehas:blocked by=07 -->";
-    assert_eq!(
-        state(&held(body), &none(), &set(&[2, 7]), &markers()),
-        State::Unreadable
-    );
 }
 
 #[test]
@@ -620,37 +411,6 @@ fn a_real_empty_wait_reads_as_it_did() {
 }
 
 #[test]
-fn newest_marker_that_does_not_read_holds() {
-    // tehas holds an issue whose newest marker cannot be read, and does not
-    // fall back to an older one. Of the four reasons, this is Unreadable:
-    // it waits on a person to mend the marker, not on nothing.
-    for bad in [
-        "<!-- tehas:blocked by=02 -->",
-        "<!-- tehas:blocked by=2,,3 -->",
-        "<!-- tehas:blocked by=2 and 3 -->",
-        "<!-- tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21 -->",
-        "<!-- tehas:blocked by=#12 -->",
-        "<!-- tehas:blocked by= 12 -->",
-        "<!-- tehas:blocked -->",
-    ] {
-        let i = json!({
-            "number": 11,
-            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
-            "comments": {"nodes": [
-                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
-                {"author": {"login": "acme-owner"}, "editor": null, "body": bad},
-            ]},
-            "closedByPullRequestsReferences": {"nodes": []},
-        });
-        assert_eq!(
-            state(&i, &none(), &set(&[2]), &markers()),
-            State::Unreadable,
-            "{bad}"
-        );
-    }
-}
-
-#[test]
 fn state_blocked_only_with_closed_blockers_can_start() {
     // The dispatcher lists an issue labelled tehas:blocked in no other flow
     // as ready, and starts it once its blockers are closed.
@@ -658,7 +418,8 @@ fn state_blocked_only_with_closed_blockers_can_start() {
         "number": 11,
         "labels": {"nodes": [{"name": "tehas:blocked"}]},
         "comments": {"nodes": [
-            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+             "markers": [{"blocked": [5]}]},
         ]},
         "closedByPullRequestsReferences": {"nodes": []},
     });
@@ -682,7 +443,8 @@ fn state_blocked_in_another_flow_needs_approval() {
             "number": 11,
             "labels": {"nodes": [{"name": "tehas:blocked"}, {"name": flow}]},
             "comments": {"nodes": [
-                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+                {"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+                 "markers": [{"blocked": [5]}]},
             ]},
             "closedByPullRequestsReferences": {"nodes": []},
         });
@@ -726,53 +488,11 @@ fn blocked_with(body: &str, comments: Value) -> Value {
 }
 
 #[test]
-fn a_marker_only_in_the_body_says_so() {
-    // Today's commonest case: the marker went into the body, which tehas
-    // does not read, so it held the issue on nothing anyone could see.
-    // Any wrapped marker counts, even one that would not read: either way
-    // it has to move into a comment.
-    for body in [
-        "Waits on the cart.\n\n<!-- tehas:blocked by=5 -->",
-        "<!-- tehas:blocked by=5,6 -->",
-        "<!-- tehas:blocked by=05 -->",
-    ] {
-        let i = blocked_with(body, json!([]));
-        assert_eq!(
-            state(&i, &none(), &set(&[5, 6]), &markers()),
-            State::Unnamed(Unnamed::InBody),
-            "{body}"
-        );
-        // A stranger's comment marker does not count either: still the body.
-        let j = blocked_with(
-            body,
-            json!([{"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"}]),
-        );
-        assert_eq!(
-            state(&j, &none(), &set(&[5, 6]), &markers()),
-            State::Unnamed(Unnamed::InBody),
-            "{body}"
-        );
-    }
-    // Prose naming the marker in the body is not one, and a bare one is no
-    // hold even in a comment, as the dispatcher reads only wrapped markers:
-    // NoMarker, whose words name the wrapped form.
-    for body in [
-        "Use the `tehas:blocked by=` marker.",
-        "tehas:blocked by=5,6",
-    ] {
-        let i = blocked_with(body, json!([]));
-        assert_eq!(
-            state(&i, &none(), &set(&[5, 6]), &markers()),
-            State::Unnamed(Unnamed::NoMarker),
-            "{body}"
-        );
-    }
-}
-
-#[test]
 fn a_counted_comment_marker_wins_over_the_body() {
-    let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=7 -->"}]);
-    let i = blocked_with("<!-- tehas:blocked by=5 -->", counted.clone());
+    let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "Held.",
+        "markers": [{"blocked": [7]}]}]);
+    let mut i = blocked_with("Waits on the cart.", counted.clone());
+    i["markers"] = json!([{"blocked": [5]}]);
     assert_eq!(
         state(&i, &none(), &set(&[5, 7]), &markers()),
         State::Waits(vec![7])
@@ -780,7 +500,8 @@ fn a_counted_comment_marker_wins_over_the_body() {
     // An edited one is Edited, not InBody: the comment is where to look.
     let mut edited = counted;
     edited[0]["editor"] = json!({"login": "stranger"});
-    let j = blocked_with("<!-- tehas:blocked by=5 -->", edited);
+    let mut j = blocked_with("Waits on the cart.", edited);
+    j["markers"] = json!([{"blocked": [5]}]);
     assert_eq!(
         state(&j, &none(), &set(&[5, 7]), &markers()),
         State::Unnamed(Unnamed::Edited)
@@ -789,7 +510,8 @@ fn a_counted_comment_marker_wins_over_the_body() {
 
 #[test]
 fn several_open_blockers_are_still_a_list() {
-    let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5,6,8 -->"}]);
+    let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "Held.",
+        "markers": [{"blocked": [5, 6, 8]}]}]);
     let mut all = vec![blocked_with("", counted)];
     for n in [5, 6, 8] {
         all.push(json!({
@@ -826,8 +548,10 @@ fn marker_without_the_label_holds_nothing() {
 /// handed over.
 #[test]
 fn a_held_ticket_is_never_handed_to_the_factory() {
-    let owner =
-        |body: &str| json!({"author": {"login": "acme-owner"}, "editor": null, "body": body});
+    let owner = |body: &str, by: &[u64]| {
+        json!({"author": {"login": "acme-owner"}, "editor": null, "body": body,
+               "markers": [{"blocked": by}]})
+    };
     let ticket = |n: u64, labels: &[&str], body: &str, comments: Vec<Value>| {
         let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
         json!({
@@ -841,14 +565,9 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
         // The blocker every hold names, open and not ready.
         ticket(1, &[], "", vec![]),
         // Waits on an open blocker, by a counted marker.
-        ticket(11, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        ticket(11, &held, "", vec![owner("Hold.", &[1])]),
         // A lone tehas:blocked waits the same way.
-        ticket(
-            12,
-            &["tehas:blocked"],
-            "",
-            vec![owner("<!-- tehas:blocked by=1 -->")],
-        ),
+        ticket(12, &["tehas:blocked"], "", vec![owner("Hold.", &[1])]),
         // Held with no counted marker: a stranger's, a bare one, one in the
         // body, one edited by another account.
         ticket(
@@ -856,37 +575,54 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
             &held,
             "",
             vec![
-                json!({"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=1 -->"}),
+                json!({"author": {"login": "stranger"}, "editor": null, "body": "No say.",
+                       "markers": [{"blocked": [1]}]}),
             ],
         ),
-        ticket(14, &held, "", vec![owner("tehas:blocked by=1")]),
-        ticket(15, &held, "<!-- tehas:blocked by=1 -->", vec![]),
+        ticket(
+            14,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "acme-owner"}, "editor": null, "body": "A bare one.",
+                       "markers": [{"bare": [1]}]}),
+            ],
+        ),
+        ticket(15, &held, "Held in the body.", vec![]),
         ticket(
             16,
             &held,
             "",
             vec![
-                json!({"author": {"login": "acme-owner"}, "editor": {"login": "stranger"}, "body": "<!-- tehas:blocked by=1 -->"}),
+                json!({"author": {"login": "acme-owner"}, "editor": {"login": "stranger"},
+                       "body": "Hold.", "markers": [{"blocked": [1]}]}),
             ],
         ),
         // Held by a marker that does not read.
-        ticket(17, &held, "", vec![owner("<!-- tehas:blocked by=01 -->")]),
+        ticket(
+            17,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "acme-owner"}, "editor": null, "body": "Hold.",
+                       "markers": [{"unreadable": "blocked"}]}),
+            ],
+        ),
         // An epic whose one part waits on the blocker.
         ticket(30, &["epic"], "- #31", vec![]),
-        ticket(31, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        ticket(31, &held, "", vec![owner("Hold.", &[1])]),
         // Nothing holds it: the marker names only a closed issue.
-        ticket(
-            20,
-            &["tehas:ready", "tehas:blocked"],
-            "",
-            vec![owner("<!-- tehas:blocked by=2 -->")],
-        ),
+        ticket(20, &held, "", vec![owner("Done with it.", &[2])]),
         // Held only by a "blocked by" link, with no tehas:blocked at all.
         linked(
             ticket(18, &["tehas:ready"], "", vec![]),
             vec![link(1, "OPEN", REPO)],
         ),
     ];
+    // The one marker in a body is a value of the port's type, as the ticket
+    // page rig gives it.
+    let mut all = all;
+    all.iter_mut().find(|t| t["number"] == 15).unwrap()["markers"] = json!([{"blocked": [1]}]);
     let v = view(&all, &none(), &markers());
     let holds = [11, 12, 13, 14, 15, 16, 17, 18, 31];
     for n in holds {
@@ -997,7 +733,7 @@ fn a_link_to_another_repository_holds() {
 #[test]
 fn a_ticket_that_did_not_read_still_holds_what_names_it() {
     let owner = json!({"author": {"login": "acme-owner"}, "editor": null,
-        "body": "<!-- tehas:blocked by=9 -->"});
+        "body": "Hold.", "markers": [{"blocked": [9]}]});
     let mut waits = ready(11);
     waits["labels"] = json!({"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]});
     waits["comments"] = json!({"nodes": [owner]});
@@ -1181,79 +917,11 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
     assert_eq!(github::hold_of(&item(&released)), None);
 }
 
-/// A press writes the hold marker with the person's folded login, while
-/// GitHub names the comment's author in their own spelling: the hold is
-/// read, with what it waited on, so its release puts the blocked mark back.
-#[test]
-fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
-    let mut issue = ticket_issue(7);
-    issue["comments"]["nodes"] = json!([{"createdAt": "2026-11-05T11:00:00Z",
-        "author": {"login": "JuleS"}, "editor": null,
-        "body": "<!-- industry:hold by=jules waited_on=423 -->\nHeld by jules: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]);
-    let (hold, posted) = github::hold_of(&item(&issue)).expect("held");
-    assert_eq!(hold.by, "jules");
-    assert_eq!(hold.reason, "later");
-    assert_eq!(hold.waited_on, [423]);
-    assert_eq!(posted, 1_793_876_400);
-}
-
 #[test]
 fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     let mut issue = ticket_issue(7);
     issue["comments"]["nodes"][0]["editor"] = json!({"login": "someone-else"});
     assert_eq!(github::hold_of(&item(&issue)), None);
-}
-
-/// The legacy read of slice 6: a hold comment as a 1.0.x install wrote it
-/// reads as the project marker `industry:hold` and still holds, with its
-/// reason and what it waited on, and one a person wrote that does not read
-/// holds too, saying so.
-#[test]
-fn a_one_zero_hold_comment_still_holds() {
-    let issue = |body: &str| {
-        json!({"comments": {"nodes": [{"createdAt": "2026-11-05T11:00:00Z",
-            "author": {"login": "acme-owner"}, "body": body}]}})
-    };
-    let written = [
-        (
-            "<!-- industry:hold by=acme-owner -->\nHeld by acme-owner: later\n\nAdd `tehas:ready` again to release it.",
-            vec![],
-        ),
-        (
-            "<!-- industry:hold by=acme-owner waited_on=3,4 -->\nHeld by acme-owner: later It waited on #3 and #4.\n\nAdd `tehas:ready` again to release it.",
-            vec![3, 4],
-        ),
-        (
-            "<!-- industry:hold by=acme-owner waited_on=3,4 -->\r\nHeld by acme-owner: later It waited on #3 and #4.\r\n\r\nAdd `tehas:ready` again to release it.",
-            vec![3, 4],
-        ),
-    ];
-    for (body, waited_on) in written {
-        let (hold, _) = github::hold_of(&item(&issue(body))).unwrap_or_else(|| panic!("{body}"));
-        assert_eq!(hold.by, "acme-owner");
-        assert_eq!(hold.reason, "later");
-        assert_eq!(hold.waited_on, waited_on);
-    }
-    for body in [
-        "> <!-- industry:hold by=acme-owner -->\n> Held by acme-owner: later",
-        "\n<!-- industry:hold by=acme-owner -->\nHeld by acme-owner: later",
-        "<!-- industry:hold by=acme-owner",
-        "<!-- industry:hold by=acme-owner extra=1 -->\nHeld by acme-owner: later",
-        "<!-- industry:hold by=someone -->\nHeld by someone: later",
-    ] {
-        let (hold, _) = github::hold_of(&item(&issue(body))).unwrap_or_else(|| panic!("{body}"));
-        assert_eq!(hold.by, "acme-owner", "{body}");
-        assert!(
-            hold.reason
-                .starts_with("a hold comment that does not read ("),
-            "{body}: {}",
-            hold.reason
-        );
-    }
-    assert_eq!(
-        github::hold_of(&item(&issue("Held by acme-owner: later"))),
-        None
-    );
 }
 
 #[test]

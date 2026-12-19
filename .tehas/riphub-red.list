@@ -152,62 +152,21 @@ crates/millwright reserved::why_names_where_a_reservation_comes_from
 
 # The last text readers of the rules' fixtures onto the ports, unit I-P5t
 # (tehas-app/tehas-industry#3023): the adapter's reader of marker words is
-# cut, and no port reads marker text yet. These laws pin that reader's
-# shapes and stand red until its mark comes back: the marker text read of
-# DS5, which unit I-P4b brings with the holds marker.
-crates/millwright rules::a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form
-crates/millwright rules::millwright_s_marker_reads_as_its_decision_on_its_issue
-crates/millwright rules::a_comment_carries_the_marker_tehas_reads_beside_its_words
-crates/millwright rules::is_millwrights_is_any_marker_of_millwright_s
+# cut, and no port reads marker text yet. The two laws that ask what the
+# rules do with a marker's meaning now give their markers as values of the
+# port's own type and answer green, and their rows left the list by name.
+# The two whose whole question was how marker text reads left the test
+# file and stand named beside the plugin law of
+# tehas-app/tehas-plugin-github#299.
 
-# The client's deletion, unit I-P26 (tehas-app/tehas-industry#2902): the marker text
-# reader of the adapter left with the crate and no port reads marker text yet, so
-# these sync laws pin that reader's shapes; they stand red until the marker text
-# read of DS5 comes back with tehas-app/tehas-industry#2920 (cure owner
-# l6-industry, same family as the I-P5t rows).
-crates/workshop-sync fields::an_app_link_stands_while_anything_names_it_or_nothing_is_known
-crates/workshop-sync fields::what_the_markers_name_is_read_from_each_ticket
-crates/workshop-sync github::a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text
-crates/workshop-sync github::a_comment_with_only_a_bare_marker_does_not_hold
-crates/workshop-sync github::a_counted_comment_marker_wins_over_the_body
-crates/workshop-sync github::a_held_ticket_is_never_handed_to_the_factory
-crates/workshop-sync github::a_hold_comment_is_read_until_ready_comes_after_it
-crates/workshop-sync github::a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read
-crates/workshop-sync github::a_leading_zero_is_refused_by_both_readers
-crates/workshop-sync github::a_list_over_twenty_is_refused_by_both_readers_not_cut
-crates/workshop-sync github::a_marker_holds_whatever_the_case_of_its_authors_login
-crates/workshop-sync github::a_marker_only_in_the_body_says_so
-crates/workshop-sync github::a_mixed_case_person_s_hold_is_read_with_what_it_waited_on
-crates/workshop-sync github::an_empty_part_or_a_ten_digit_part_is_refused
-crates/workshop-sync github::an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read
-crates/workshop-sync github::an_unreadable_marker_is_not_a_wait_on_nothing
-crates/workshop-sync github::a_one_zero_hold_comment_still_holds
-crates/workshop-sync github::a_ticket_that_did_not_read_still_holds_what_names_it
-crates/workshop-sync github::bare_and_wrapped_markers_read_the_same_through_both_readers
-crates/workshop-sync github::marker_by_stranger_is_ignored
-crates/workshop-sync github::newest_marker_edited_by_another_account_holds
-crates/workshop-sync github::newest_marker_that_does_not_read_holds
-crates/workshop-sync github::parts_fall_back_to_marker
-crates/workshop-sync github::prose_mention_is_not_a_marker
-crates/workshop-sync github::several_open_blockers_are_still_a_list
-crates/workshop-sync github::state_blocked_in_another_flow_needs_approval
-crates/workshop-sync github::state_blocked_only_with_closed_blockers_can_start
-crates/workshop-sync github::state_waits
-crates/workshop-sync github::state_waits_not_on_closed_blockers
-crates/workshop-sync github::ticket_reads_give_each_open_issue_its_state
-crates/workshop-sync github::view_leaves_out_parts_that_are_not_open
-crates/workshop-sync github::view_puts_parts_in_their_epic_and_rest_loose
-crates/workshop-sync obeya::a_comment_of_someone_who_cannot_write_answers_nothing
-crates/workshop-sync obeya::a_marker_counts_only_from_the_account_that_writes_it
-crates/workshop-sync obeya::an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket
-crates/workshop-sync obeya::an_ask_the_millwright_has_moved_past_waits_on_nobody
-crates/workshop-sync obeya::an_ask_with_no_answer_after_it_is_open
-crates/workshop-sync obeya::a_tickets_row_says_its_state_its_epic_and_what_is_urgent
-crates/workshop-sync obeya::a_writers_comment_after_the_ask_answers_it
-crates/workshop-sync obeya::no_act_of_the_millwright_goes_untold
-crates/workshop-sync obeya::the_factorys_and_the_millwrights_own_comments_answer_nothing
-crates/workshop-sync obeya::the_millwrights_acts_are_told_in_obeyas_words
-crates/workshop-sync watch::a_lost_store_is_rebuilt_from_github
+# The client's deletion, unit I-P26 (tehas-app/tehas-industry#2902): the
+# marker text reader of the adapter left with the crate and no port reads
+# marker text yet. The sync laws that ask what the board, the queue, Obeya
+# and the fields pass do with a marker's meaning now give their markers as
+# values of the port's own type and answer green, and their rows left the
+# list by name. The seventeen whose whole question was how marker text
+# reads left the test files, never parked, never allowed, and stand named
+# beside the plugin law of tehas-app/tehas-plugin-github#299.
 
 # The nine labels laws that stood here waited on the reader that fetches
 # a release through a child host; that reader landed with the alpha.11

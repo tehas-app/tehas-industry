@@ -8,7 +8,9 @@ use millwright::check::{self, Decision, Precedent};
 use millwright::facts::{self, Factory, Facts, Read, Skip};
 use millwright::marker::Action;
 use millwright::{markers, question_of, render};
-use tehas_ports::{BlueprintNo, Marker, MillwrightAction, MillwrightMarker, ParkMarker, Sha256};
+use tehas_ports::{
+    BlueprintNo, Marker, MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker, Sha256,
+};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -160,73 +162,6 @@ fn decision(action: Action) -> Decision {
 // --- Markers -----------------------------------------------------------------
 
 #[test]
-fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
-    let p = item::park_of(&park(7, SIG_A, true), 7).unwrap();
-    assert_eq!(
-        (p.step.as_str(), p.kind.as_str(), p.provider),
-        ("gate", "test", true)
-    );
-    assert_eq!(p.sig, SIG_A);
-    assert_eq!(item::park_of(&park(7, SIG_A, false), 8), None);
-    for bad in [
-        "<!-- tehas:park issue=7 step=gate kind=test provider=2 sig=aaaa -->".to_owned(),
-        format!("<!-- tehas:park issue=7 step=Gate kind=test provider=0 sig={SIG_A} -->"),
-        format!("<!-- tehas:park issue=7 step=gate kind=test provider=2 sig={SIG_A} -->"),
-        format!("<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} extra -->"),
-    ] {
-        assert_eq!(item::park_of(&bad, 7), None, "{bad}");
-    }
-    // The adapter's reader takes a wrapped marker wherever it stands
-    // outside a quote and code, where 1.0 took one on a line of its own.
-    let inline =
-        format!("text <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
-    assert!(item::park_of(&inline, 7).is_some());
-    let quoted =
-        format!("> <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
-    assert_eq!(item::park_of(&quoted, 7), None);
-    let empty = format!("<!-- tehas:park issue=7 step= kind= provider=0 sig={SIG_A} -->");
-    assert_eq!(item::park_of(&empty, 7).unwrap().step, "");
-}
-
-#[test]
-fn millwright_s_marker_reads_as_its_decision_on_its_issue() {
-    // As 1.0 wrote it, read by the adapter's reader of markers.
-    assert_eq!(
-        item::line(7, Action::Ask),
-        "<!-- tehas:millwright issue=7 action=ask -->"
-    );
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->\ntext", 7),
-        Some(Action::Ask)
-    );
-    // A marker of another issue is none of this one's.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->", 8),
-        None
-    );
-    // The reader takes no line to be the decision's: one further down
-    // reads too, and only millwright's own comments are read for it.
-    assert_eq!(
-        item::decision_of("hi\n<!-- tehas:millwright issue=7 action=retry -->", 7),
-        Some(Action::Retry)
-    );
-    // A word not of the row does not read; another kind is not millwright's.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=merge -->", 7),
-        None
-    );
-    assert_eq!(
-        item::decision_of("<!-- tehas:other issue=7 action=ask -->", 7),
-        None
-    );
-    // An older comment's `change` was a start.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=change -->", 7),
-        Some(Action::Retry)
-    );
-}
-
-#[test]
 fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
     assert_eq!(
         item::decision_of("<!-- tehas:fixer issue=7 action=retry -->\ntext", 7),
@@ -240,6 +175,7 @@ fn a_comment_carries_the_marker_tehas_reads_beside_its_words() {
         let d = decision(a);
         let markers = markers(&d).expect("markers");
         assert_eq!(millwright::marker::decision(&markers, 7), Some(a));
+        item::marked(&item::written(&d, "m", "alice"), &markers);
         assert_eq!(
             item::decision_of(&item::written(&d, "m", "alice"), 7),
             Some(a)
@@ -1112,18 +1048,37 @@ fn decide_as_one(issue: &Issue) -> Read {
 #[test]
 fn is_millwrights_is_any_marker_of_millwright_s() {
     let d = item::written(&decision(Action::Retry), "m", "alice");
+    item::marked(&d, &[millwright_mark(MillwrightAction::Retry)]);
     assert!(item::is_millwrights(&d, 7));
+    item::marked(
+        &format!("note\n{}", item::line(7, Action::Ask)),
+        &[millwright_mark(MillwrightAction::Ask)],
+    );
     assert!(item::is_millwrights(
         &format!("note\n{}", item::line(7, Action::Ask)),
         7
     ));
+    item::marked(&park(7, SIG_A, false), &[park_marker(7, SIG_A, false)]);
     assert!(!item::is_millwrights(&park(7, SIG_A, false), 7));
     // One of millwright's that does not read is still millwright's.
+    item::marked(
+        "text <!-- tehas:millwright issue=7 -->",
+        &[Marker::Unreadable {
+            kind: MarkerKind::Millwright,
+        }],
+    );
     assert!(item::is_millwrights(
         "text <!-- tehas:millwright issue=7 -->",
         7
     ));
     // Its words with no wrapper are no marker of anyone's.
+    item::marked(
+        "text tehas:millwright issue=7",
+        &[Marker::Bare {
+            kind: MarkerKind::Millwright,
+            read: None,
+        }],
+    );
     assert!(!item::is_millwrights("text tehas:millwright issue=7", 7));
 }
 
