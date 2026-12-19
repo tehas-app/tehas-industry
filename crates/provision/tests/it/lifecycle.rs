@@ -8069,3 +8069,54 @@ async fn a_direct_upgrade_asks_nothing_of_the_labels() {
         f.calls()
     );
 }
+
+/// The same pass over the checkout's road, where no release is fetched:
+/// the labels stand green here while the release's road waits for its
+/// reader. The write is asked once, after the install and before the
+/// undrain.
+#[tokio::test]
+async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_and_before_the_undrain() {
+    let mut d = Dirs::new("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy checkout upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let asks = f.labels.asks();
+    assert_eq!(f.labels.prepares(), 1, "the write is asked once: {asks:#?}");
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "./install.sh --check",
+            "github site acme/a as app 1",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// The labels pass driven itself over the scripted site, three answers
+/// of its own: the whole table held stands, a read that holds no row
+/// names it, and a refused write gets the pass's words — what stands and
+/// the command that goes on — never the road's clause that nothing was
+/// touched, for the machine was already made.
+#[test]
+fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
+    let f = upgradable("v2.30.0", "v2.31.0");
+    provision::github::prepare_labels(&f, "acme/a").expect("the whole table is held");
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    f.labels.hold(held);
+    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    assert!(e.contains("holds no") && e.contains("epic"), "the row is named: {e}");
+    f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
+    assert!(e.contains("the App may not make the labels of this repository"), "{e}");
+    assert!(e.contains("the machine stands as the run left it"), "{e}");
+    assert!(e.contains("running the command again goes on with the labels"), "{e}");
+    assert!(!e.contains("nothing was touched"), "the road's clause is not this pass's: {e}");
+}

@@ -97,6 +97,9 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: RefCell<Option<Outcome>>,
+    /// The opener's own refusal line, when a law scripts the row itself
+    /// as missing or its sockets as never stood; `None` opens the world.
+    cred_err: RefCell<Option<String>>,
     /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
 }
@@ -246,6 +249,7 @@ impl Default for Fake {
             // needs, installed on the project.
             cred: RefCell::new(Some(whole_road())),
             cred_refusal: RefCell::default(),
+            cred_err: RefCell::default(),
             labels: common::Labels::default(),
         }
     }
@@ -701,6 +705,9 @@ impl Runner for Fake {
     /// The credential port of the road: the fake world's rows, or the
     /// one outcome of a law that says the site is down or its budget spent.
     fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
+        if let Some(e) = self.cred_err.borrow().clone() {
+            return Err(e);
+        }
         if let Some(o) = self.cred_refusal.borrow().clone() {
             return Ok(Box::new(CredRefused { o }));
         }
@@ -10254,6 +10261,36 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
             fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
             "{name} mints no token"
         );
+    }
+}
+
+/// The two tellings of a road refusal never both appear, by the scripted
+/// opener line: where the opener answers that no row names the repository
+/// or its sockets never came up, the line names the command that makes
+/// them stand and never claims they stand; over any other refusal the
+/// three stand and the next run takes them, and no init command is spoken.
+#[test]
+fn the_two_tellings_of_a_road_refusal_never_both_appear() {
+    for (err, want, ban) in [
+        (
+            format!("{}no row names acme/web", port_site::sites::UNITS),
+            "make the row and the units stand with sudo industry init --units-only",
+            "The row, the certificate and the unit stand",
+        ),
+        (
+            "the sites of this host do not open".to_string(),
+            "The row, the certificate and the unit stand; the next run takes them as they are.",
+            "units-only",
+        ),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        *fake.cred_err.borrow_mut() = Some(err);
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.contains(want), "the line says {want}: {e}");
+        assert!(!e.contains(ban), "never both at once: {e}");
+        assert!(fake.pushed().is_empty(), "a road refusal pushes nothing");
     }
 }
 

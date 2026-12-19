@@ -996,10 +996,20 @@ mod tests {
         let sites = folder.sites();
         std::thread::scope(|s| {
             let host = s.spawn(|| {
-                for _ in 0..calls {
+                // The opener tries the socket before it connects for a
+                // call, and a tried connection the host meets is dropped
+                // with no method on it. As the real host's accept loop
+                // does, this one answers every connection and counts only
+                // those that asked a method.
+                let mut served = 0;
+                while served < calls {
                     let (stream, _) = listener.accept().expect("a connection");
                     let desk = Desk::new(RENEW);
+                    let before = cred.seen.lock().unwrap().len();
                     answer_credentials(stream, Socket::Console, &site, &desk, None, Some(cred));
+                    if cred.seen.lock().unwrap().len() > before {
+                        served += 1;
+                    }
                 }
             });
             ask(&sites);
@@ -1098,6 +1108,64 @@ mod tests {
         assert!(closed, "the connection closed with the call");
     }
 
+    /// A console socket that comes up late is met by tries, never by real
+    /// waiting: the injected clock moves while the socket stands up after
+    /// a few rounds and the opener takes it. A socket that never stands
+    /// meets the row's own refusal at the bound the vendored child names
+    /// for a start, its clock already past, so the law waits on nothing.
+    #[test]
+    fn a_late_socket_is_met_by_tries_and_a_socket_that_never_stood_refuses_at_the_bound() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = folder.sites();
+        let sock = folder.dir.join("1234abcd").join("sock");
+        std::fs::create_dir_all(&sock).expect("the socket folder");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+            .expect("the socket folder is closed");
+        let mut rounds = 0u32;
+        let mut late: Option<_> = None;
+        let port = sites
+            .credentials_within(
+                "acme/web",
+                &shipped(),
+                tehas_adapter_api::child::START,
+                &mut || {
+                    rounds += 1;
+                    if rounds == 3 {
+                        late = Some(
+                            sockets::bind(&sock)
+                                .expect("the sockets bind")
+                                .into_bound()
+                                .into_iter()
+                                .find_map(|(bound, l)| (bound == Socket::Console).then_some(l))
+                                .expect("the console's listener"),
+                        );
+                    }
+                    Duration::from_secs(u64::from(rounds))
+                },
+            )
+            .expect("the late socket is met within the bound");
+        drop(port);
+        assert_eq!(rounds, 3, "the socket stood up after a few tries");
+        // Never stood: the listener goes, the clock says the bound is
+        // spent on the first look, and the refusal is the row's own.
+        drop(late);
+        let e = match sites.credentials_within(
+            "acme/web",
+            &shipped(),
+            tehas_adapter_api::child::START,
+            &mut || tehas_adapter_api::child::START,
+        ) {
+            Ok(_) => panic!("a socket that never stood must be refused"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS)
+                && e.contains("do not answer a connect")
+                && e.contains("not standing"),
+            "{e}"
+        );
+    }
+
     /// What `sites` answers for `repo` under `adapter`, which must refuse.
     fn refusal(sites: &Sites, repo: &str, adapter: &entry::Adapter) -> String {
         match sites.credentials(repo, adapter) {
@@ -1107,7 +1175,7 @@ mod tests {
     }
 
     /// Each fail-closed line of its own: no row names the repository, the
-    /// row's sockets are not there, and an entry that marks no origin a
+    /// row's sockets never stood, and an entry that marks no origin a
     /// credential may ride keeps the refusal. None reaches a socket.
     #[test]
     fn the_opener_refuses_without_row_folder_or_lets_in_its_own_words() {
@@ -1115,8 +1183,24 @@ mod tests {
         let sites = folder.sites();
         let e = refusal(&sites, "acme/api", &shipped());
         assert!(e.contains("no row names acme/api"), "{e}");
-        let e = refusal(&sites, "acme/web", &shipped());
-        assert!(e.contains("are not there") && e.contains("1234abcd"), "{e}");
+        // Sockets that never stood are tried to the bound a host start
+        // takes: the law hands a clock already past it, so the refusal
+        // comes at once and the test waits on nothing.
+        let e = match sites.credentials_within(
+            "acme/web",
+            &shipped(),
+            tehas_adapter_api::child::START,
+            &mut || tehas_adapter_api::child::START,
+        ) {
+            Ok(_) => panic!("sockets that never stood must be refused"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with(super::UNITS)
+                && e.contains("do not answer a connect")
+                && e.contains("1234abcd"),
+            "{e}"
+        );
         let mut no_lets = shipped();
         for origin in &mut no_lets.origins {
             origin.credential = false;

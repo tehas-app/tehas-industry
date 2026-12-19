@@ -240,7 +240,7 @@ fn held_name(mark: &Mark, rows: &[LabelRow]) -> String {
 /// when the write failed and the labels it lacks when the read does not
 /// hold a row. Called only on the create and the upgrade of an upstream
 /// factory, which is given no App key and could not make them itself.
-pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
+pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
     let what = format!("the labels of {repo}");
     let missing = port_site::pass::on_own_runtime(
         || r.labels_site(repo),
