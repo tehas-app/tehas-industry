@@ -53,7 +53,7 @@ fn the_listener_one_liner_carries_the_name() {
 }
 
 /// A listener name that is an address takes the IP shape in the
-/// alternative name, not the DNS one — and the question runs: the made
+/// alternative name, not the DNS one, and the question runs: the made
 /// certificate answers its own address, and no other.
 #[test]
 fn an_address_takes_the_ip_shape_in_the_name() {

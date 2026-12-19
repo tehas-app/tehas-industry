@@ -237,8 +237,8 @@ pub fn shift_pins(have: &[String], now: &str) -> Vec<String> {
 }
 
 /// Stand one certificate and its key, made with the documented one-liner
-/// when the file is not there, holds fewer than four hundred days, or — when
-/// the spec names a listener — carries no subject alternative name; true
+/// when the file is not there, holds fewer than four hundred days, or when
+/// the spec names a listener, carries no subject alternative name; true
 /// when it was made anew. A key that stands is kept: the certificate is
 /// made again from it, so its subject public key and every pin held of the
 /// old one stay good.
