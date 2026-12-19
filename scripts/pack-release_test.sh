@@ -591,9 +591,9 @@ mkdir -p "$fbase/v9.9.9"
 cp "$fx/factory-tarball" "$fbase/v9.9.9/factory-tarball"
 cp "$fx/factory-tarball.good.minisig" "$fbase/v9.9.9/factory-tarball.minisig"
 hash=$(sha "$fx/factory-tarball")
-run_fetch() { # the fetch of the pin in hand, into the folder it names
+run_fetch() { # the fetch of the adapter's pin in hand, into the folder it names
   GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
-    "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$1" "file://$fbase"
+    "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$1" adapter "file://$fbase"
 }
 printf 'tag v9.9.9\nrelease %s factory-tarball\n' "$hash" >"$tmp/fetch/pin"
 : >"$tmp/fetch/env"
@@ -630,7 +630,7 @@ printf '\n' | minisign -S -s "$tmp/fetch/front-key.sec" -m "$fbase/v9.9.9/$ftar"
   fail "minisign refused to sign the front fixture"
 run_front() { # the fetch of the front's pin, into the folder it names
   GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
-    "$tmp/fetch/pin" "$tmp/fetch/front-key.pub" "$1" "file://$fbase"
+    "$tmp/fetch/pin" "$tmp/fetch/front-key.pub" "$1" front "file://$fbase"
 }
 printf 'tag v9.9.9\nfile %s libexec/front/tehas-front\n' "$hash" >"$tmp/fetch/pin"
 : >"$tmp/fetch/env"
@@ -651,5 +651,40 @@ out=$(printf '\n' | minisign -S -s "$tmp/fetch/front-key.sec" -m "$fbase/v9.9.9/
 if run_front "$tmp/fetch/fbad" 2>/dev/null; then
   fail "a front package signed as another file was fetched"
 fi
+# The fetch is told which pin it reads (tehas-app/tehas-industry#3106):
+# it never guesses from the shape of the pin. An adapter pin that lost its
+# release line is refused by name, not fetched as the front's tarball of
+# the tag line; a front pin that carries a release line is refused by name
+# too; a kind besides the two is a bad argument.
+st=0
+printf 'tag v9.9.9\n' >"$tmp/fetch/tehas-adapter.pin"
+: >"$tmp/fetch/env"
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/tehas-adapter.pin" "$fx/fetch-test-key.pub" "$tmp/fetch/nofetch" adapter \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 1 ] || fail "an adapter pin without its release line was fetched: $st"
+printf '%s\n' "$out" | grep -qF tehas-adapter.pin ||
+  fail "the adapter pin without its release line was refused without naming it: $out"
+[ ! -e "$tmp/fetch/nofetch" ] ||
+  fail "an adapter pin without its release line fetched bytes of its own"
+if grep -q FRONT_TARBALL "$tmp/fetch/env"; then
+  fail "the lost adapter pin was named to the pack as the front's tarball"
+fi
+st=0
+printf 'tag v9.9.9\nrelease %s factory-tarball\n' "$hash" >"$tmp/fetch/tehas-front.pin"
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/tehas-front.pin" "$tmp/fetch/front-key.pub" "$tmp/fetch/nofetch-front" front \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 1 ] || fail "a front pin carrying a release line was fetched: $st"
+printf '%s\n' "$out" | grep -qF tehas-front.pin ||
+  fail "the front pin with a release line was refused without naming it: $out"
+[ ! -e "$tmp/fetch/nofetch-front" ] ||
+  fail "a front pin with a release line fetched bytes of its own"
+st=0
+out=$(GITHUB_ENV=$tmp/fetch/env "$root/scripts/fetch-factory-tarball.sh" \
+  "$tmp/fetch/pin" "$fx/fetch-test-key.pub" "$tmp/fetch/nofetch-kind" neither \
+  "file://$fbase" 2>&1) || st=$?
+[ "$st" = 64 ] || fail "a kind besides adapter and front was not refused with 64: $st"
+[ ! -e "$tmp/fetch/nofetch-kind" ] || fail "a bad kind reached for bytes"
 
 echo "pack-release: ok"
