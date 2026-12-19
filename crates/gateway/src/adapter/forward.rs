@@ -733,6 +733,10 @@ pub(crate) struct Own {
     pub(crate) status: StatusCode,
     pub(crate) supplier_request_id: Option<String>,
     pub(crate) identity: bool,
+    /// The seconds the answer's `Retry-After` held out, when it named a
+    /// plain number: the spent refusal's moment to come back is drawn
+    /// from it.
+    pub(crate) retry_after: Option<u64>,
     pub(crate) body: Bytes,
 }
 
@@ -753,8 +757,17 @@ pub(crate) async fn own(
         status: head.status,
         supplier_request_id: request_id_of(&head.headers),
         identity: encoding(&head.headers) == Some(Encoding::Identity),
+        retry_after: retry_after_of(&head.headers),
         body,
     })
+}
+
+/// The seconds of an answer's `Retry-After`, when it is a plain number.
+fn retry_after_of(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("retry-after")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
 }
 
 /// The supplier's request id in `headers`, when it is one worth recording.

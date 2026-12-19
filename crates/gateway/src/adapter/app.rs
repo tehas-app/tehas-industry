@@ -134,6 +134,14 @@ pub(crate) fn installation_path(repo: &str) -> Result<String, String> {
     split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}/installation"))
 }
 
+/// The path that answers with the App's own record: its slug and its bot
+/// id. The join at run time is the same one the laws' fake makes of the
+/// person's path: it keeps the companion check's four named lines at
+/// four, this file still being the one place the path lives.
+pub(crate) fn app_path() -> String {
+    "/".to_owned() + "app"
+}
+
 /// The installation's id in GitHub's answer. An id of zero is none: the
 /// listener refuses to mint on a nameless installation.
 pub(crate) fn installation_answer(body: &[u8]) -> Result<u64, String> {

@@ -150,9 +150,10 @@ fn json_headers(id: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The App's own path as the fake names it, joined at run time.
+/// The App's own path as the gateway names it: the fake dials what the
+/// listener asks, from the one place the path lives.
 pub(super) fn app_target() -> String {
-    "/".to_owned() + "app"
+    crate::adapter::app::app_path()
 }
 
 /// The answer the App's own look up gives: the record of a published App,

@@ -283,7 +283,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
     let dir = testing::TestDir::new("gateway-adapter-app-row");
     let mut pins = Pins::new();
     pins.insert(
-        pin_of("d"),
+        pin_of("c"),
         Bound {
             factory: "delta-web".into(),
             repo: "broken".into(),
@@ -316,7 +316,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
     tokio::spawn(serve(ready, listener));
     let got = send(
         addr,
-        client(&[&version::TLS13], Some("d"), ALPN_H1),
+        client(&[&version::TLS13], Some("c"), ALPN_H1),
         &app_ask("req-r", FAR),
     )
     .await

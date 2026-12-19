@@ -592,6 +592,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             request_id: Some("r-1".into()),
             supplier_request_id: None,
             status: 403,
+            cause: None,
         }
     );
     let core = Request::builder()
@@ -792,6 +793,7 @@ fn queue_line(i: usize) -> Line {
         request_id: Some(format!("req-{i}")),
         supplier_request_id: None,
         status: 503,
+        cause: None,
     }
 }
 
