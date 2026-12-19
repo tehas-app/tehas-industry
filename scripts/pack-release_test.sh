@@ -721,5 +721,62 @@ grep -q 'stands under libexec' "$tmp/check-err" ||
 check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
   "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" ||
   fail "the pair with its pinned front was refused: $(tr '\n' ' ' <"$tmp/check-err")"
+# The pair check also tells a pinned file MISSING from one package
+# (tehas-app/tehas-industry#3106): the pair walks drop the known entries
+# by name, so only the weighing of the members can speak, and it names
+# what it misses. A pinned member taken out of the old package's tar is
+# refused by name, and likewise one taken out of the new package's
+# adapter folder.
+rm -rf "$tmp/missing" "$tmp/missing-tar"
+mkdir -p "$tmp/missing" "$tmp/missing-tar"
+tar -xzf "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missing"
+tar -xf "$tmp/missing/industry-adapter-files" -C "$tmp/missing-tar"
+rm "$tmp/missing-tar/tehas-adapter"
+tar --owner=0 --group=0 --numeric-owner --format=ustar --no-recursion \
+  -cf "$tmp/missing/industry-adapter-files" -C "$tmp/missing-tar" \
+  adapter/adapter.wasm adapter/dist/operations.json adapter/dist/routes.json
+repack "$tmp/missing-old.tar.gz" "$tmp/missing"
+if check "$atop" "$tmp/missing-old.tar.gz" \
+  "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a pinned member missing from the old package's tar passed the pair check"
+fi
+grep -q 'the tar holds no tehas-adapter' "$tmp/check-err" ||
+  fail "the member missing from the tar was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+rm -rf "$tmp/missingf"
+mkdir -p "$tmp/missingf"
+tar -xzf "$tmp/adist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missingf"
+rm "$tmp/missingf/$atop/adapter/tehas-adapter"
+repack "$tmp/missingf-new.tar.gz" "$tmp/missingf" "$atop"
+if check "$atop" "$tmp/adist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/missingf-new.tar.gz" "$fake/vendor/tehas-adapter.pin"; then
+  fail "a pinned member missing from the new package's adapter folder passed the pair check"
+fi
+grep -q 'the adapter folder holds no tehas-adapter' "$tmp/check-err" ||
+  fail "the member missing from the adapter folder was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+# The front's member likewise: the pair check is told the front's pin and
+# refuses the new package that carries no front, as it refuses a front
+# carried under libexec of the flat package, which never carries one.
+rm -rf "$tmp/missingr"
+mkdir -p "$tmp/missingr"
+tar -xzf "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/missingr"
+rm "$tmp/missingr/$atop/libexec/front/tehas-front"
+repack "$tmp/missingr-new.tar.gz" "$tmp/missingr" "$atop"
+if check "$atop" "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" \
+  "$tmp/missingr-new.tar.gz" "$fake/vendor/tehas-adapter.pin" "$fake/vendor/tehas-front.pin"; then
+  fail "a new package missing its pinned front passed the pair check"
+fi
+grep -q 'it carries no libexec/front/tehas-front' "$tmp/check-err" ||
+  fail "the front missing from the new package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+rm -rf "$tmp/frontflat"
+mkdir -p "$tmp/frontflat/libexec/front"
+tar -xzf "$tmp/fdist/industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" -C "$tmp/frontflat"
+cp "$tmp/fx/$atop/libexec/front/tehas-front" "$tmp/frontflat/libexec/front/tehas-front"
+repack "$tmp/frontflat-old.tar.gz" "$tmp/frontflat"
+if check "$atop" "$tmp/frontflat-old.tar.gz" \
+  "$tmp/fdist/tehas-industry-v9.9.9-alpha.1-linux-x86_64.tar.gz" "$fake/vendor/tehas-adapter.pin" "$fake/vendor/tehas-front.pin"; then
+  fail "a front carried under libexec of the flat package passed the pair check"
+fi
+grep -q 'the flat package carries' "$tmp/check-err" ||
+  fail "the front in the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
 
 echo "pack-release: ok"

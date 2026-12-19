@@ -21,7 +21,7 @@
 # says nothing about which one a tag has.
 #
 #   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]
-#   scripts/pack-release.sh --check TOP OLD NEW [PIN]
+#   scripts/pack-release.sh --check TOP OLD NEW [PIN [FRONT-PIN]]
 #
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT and FLEET the
@@ -70,8 +70,8 @@ refuse() { # why
 # paths are weighed as the strict walk of the readers weighs them: plain
 # parts only, and no name of more than the 100 bytes its 100-byte name
 # field reads, the top folder and all.
-checked_pair() { # <top> <old> <new> [pin]
-  local top=$1 old=$2 new=$3 pin=${4:-}
+checked_pair() { # <top> <old> <new> [pin] [front-pin]
+  local top=$1 old=$2 new=$3 pin=${4:-} fpin=${5:-}
   local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np f
   local lib_known lib_keep lib_words
   od=$(mktemp -d) nd=$(mktemp -d)
@@ -155,6 +155,24 @@ checked_pair() { # <top> <old> <new> [pin]
           return 1; } ;;
     esac
   done <"$old_list"
+
+  # The front's member, when the front pin is given (tehas-app/
+  # tehas-industry#3106): it stands in the new package alone. Its absence
+  # there is refused by its name, as is any front carried under libexec
+  # of the flat shape, which never carries one.
+  if [ -n "$fpin" ] && grep -q '^file [0-9a-f]* libexec/front/tehas-front$' "$fpin"; then
+    grep -qxF "$top/libexec/front/tehas-front" "$new_list" || {
+      refuse "$new: it carries no libexec/front/tehas-front, which the front pin names"
+      return 1
+    }
+    while IFS= read -r n; do
+      case $n in
+        libexec/front/tehas-front | libexec/front | libexec/front/)
+          refuse "$old: the flat package carries $n, which stands in the new package alone"
+          return 1 ;;
+      esac
+    done <"$old_list"
+  fi
 
   # The members each package may hold beside the other: the old keeps the
   # rows of the kind gone and the one tar in place of the adapter folder,
@@ -290,15 +308,11 @@ checked_pair() { # <top> <old> <new> [pin]
 # to run on a pair the pack itself would never write.
 if [ "${1:-}" = "--check" ]; then
   LC_ALL=C
-  if [ $# -eq 4 ]; then
-    checked_pair "$2" "$3" "$4" ""
+  if [ $# -eq 4 ] || [ $# -eq 5 ] || [ $# -eq 6 ]; then
+    checked_pair "$2" "$3" "$4" "${5:-}" "${6:-}"
     exit 0
   fi
-  if [ $# -eq 5 ]; then
-    checked_pair "$2" "$3" "$4" "$5"
-    exit 0
-  fi
-  echo "usage: scripts/pack-release.sh --check TOP OLD NEW [PIN]" >&2
+  echo "usage: scripts/pack-release.sh --check TOP OLD NEW [PIN [FRONT-PIN]]" >&2
   exit 64
 fi
 
@@ -492,7 +506,7 @@ trap 'rm -rf "${cleanup[@]}"
         rm -f "$dist/$old_name" "$dist/$new_name"
         exit 1
       fi' EXIT
-checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin"
+checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin" "${fpin:-}"
 pair_open=0
 trap 'rm -rf "${cleanup[@]}"' EXIT
 (cd "$dist" && sha256sum "$old_name" >"$old_name.sha256" && sha256sum "$new_name" >"$new_name.sha256")
