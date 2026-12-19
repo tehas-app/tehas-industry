@@ -607,3 +607,48 @@ async fn others_open_pull_requests_past_the_bound_do_not_cut_the_factorys() {
     }
     assert_eq!(titles(&site(&w)).await, ["titled #1 a"]);
 }
+
+/// A busy project: the board cuts the one call for the open changes,
+/// and the read asks again for less and walks the changes one by one,
+/// reading each change's issue by itself, so the rule still brings every
+/// pull request to its label and its bare title. A second cut stops the
+/// run with the counting line and writes nothing (tehas-industry#3097).
+#[tokio::test(flavor = "current_thread")]
+async fn a_cut_open_changes_read_goes_on_in_smaller_asks() {
+    let cut = |w: &World, times: Option<u32>| -> Arc<dyn Site> {
+        let mut f = Faulty::new(FakeSite::new(w)).on(
+            Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+            Fault::Cut,
+        );
+        if let Some(n) = times {
+            f = f.times(n);
+        }
+        Arc::new(f)
+    };
+    let w = pull(world(), 1, 11, "WIP: a", &[RUNNING], &[]);
+    let w = pull(w, 2, 12, "b", &[NEEDS], &[]);
+    assert_eq!(
+        titles(&cut(&w, Some(1))).await,
+        [
+            "labelled #1 tehas:running",
+            "titled #1 a",
+            "labelled #2 needs-human-attention",
+        ]
+    );
+    assert_eq!(
+        writes(&w),
+        [
+            "mark #1 tehas:running",
+            "title #1 a",
+            "mark #2 needs-human-attention",
+        ]
+    );
+    // The same world read whole in one ask writes the same lines.
+    let w = pull(world(), 3, 13, "c", &[NEEDS], &[]);
+    let e = titles_as(&cut(&w, None), BOT).await.unwrap_err();
+    assert!(
+        e.contains("none read") && e.contains("nothing is written"),
+        "{e}"
+    );
+    assert!(w.wrote().is_empty(), "a cut read writes nothing");
+}
