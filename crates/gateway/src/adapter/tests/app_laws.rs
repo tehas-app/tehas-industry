@@ -385,7 +385,11 @@ async fn the_look_ups_dial_only_the_row_s_host_with_the_app_s_own_token() {
         assert!(g.header("authorization").unwrap().len() > "Bearer ".len());
         assert!(g.header("user-agent").is_some());
     }
-    assert_eq!(asks[1].header("authorization"), None, "the bot asks unsigned");
+    assert_eq!(
+        asks[1].header("authorization"),
+        None,
+        "the bot asks unsigned"
+    );
     let seen = seen_bytes(&sup);
     assert!(
         !seen.contains(PERSON_TOKEN),
@@ -424,7 +428,10 @@ async fn the_app_question_walks_the_shipped_listener_to_the_whole_answer() {
     assert_eq!(seen.supplier_request_id.as_deref(), Some("LOOKUP:1"));
     let asks = sup.got.lock().unwrap();
     assert_eq!(asks.len(), 3, "the three look ups and nothing else");
-    assert!(as_app(&asks[0]) && as_app(&asks[2]), "the App's asks signed");
+    assert!(
+        as_app(&asks[0]) && as_app(&asks[2]),
+        "the App's asks signed"
+    );
     assert_eq!(asks[1].target, bot_target(), "the bot asked unasked");
     assert_eq!(asks[1].header("authorization"), None, "no signing");
     assert_eq!(

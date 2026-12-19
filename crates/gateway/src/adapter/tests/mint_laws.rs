@@ -260,8 +260,8 @@ fn sample_installation(id: u64, goes: Goes) -> String {
     );
     if let Goes::Wide = goes {
         permissions = permissions.replace(
-            "}}",
-            ",\"actions\":\"read\",\"checks\":\"admin\",\"statuses\":\"none\"}}",
+            "}",
+            ",\"actions\":\"read\",\"checks\":\"admin\",\"statuses\":\"none\"}",
         );
     }
     let suspended = match goes {
@@ -287,7 +287,10 @@ fn spent_answer(
 ) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) {
     let mut headers = json_headers(id);
     if h & 1 != 0 {
-        headers.push(("x-ratelimit-reset", (Utc::now().timestamp() + 600).to_string()));
+        headers.push((
+            "x-ratelimit-reset",
+            (Utc::now().timestamp() + 600).to_string(),
+        ));
     }
     if h & 2 != 0 {
         headers.push(("retry-after", "30".into()));

@@ -166,7 +166,7 @@ pub(crate) fn access_tokens_path(installation: u64) -> String {
 }
 
 /// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
-fn epoch_of(t: &str) -> Option<u64> {
+pub(crate) fn epoch_of(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
         return None;

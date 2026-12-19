@@ -60,9 +60,10 @@
 //! held to the factory's own project, out byte for byte as it was read
 //! with the factory's minted token. The listener answers its own `GET
 //! /v2/app` for real: the App's own record and the installation of the
-//! row's repository, both signed by the App, say what the App is and how
-//! far it reaches, and a suspension answers not-installed with its cause
-//! on the record line. The `open` class and the fetch route await the
+//! row's repository, signed by the App, and the App's bot account, asked
+//! without a credential, say what the App is and how far it reaches, and
+//! a suspension answers not-installed with its cause on the record line.
+//! The `open` class and the fetch route await the
 //! entry reader and the credential host, and are answered `503` and
 //! `not-served` too; their grammar is the gate's.
 //!
@@ -1023,12 +1024,12 @@ const INSTALLED: &str = "installed";
 const NOT_INSTALLED: &str = "not-installed";
 
 /// The answer of `GET /v2/app`: exactly four keys, in this order, built
-/// field by field from the two look ups and never GitHub's answer passed
+/// field by field from the three look ups and never GitHub's answer passed
 /// through: `repository` the row's own and nothing else, `account` the
-/// App's own id and bot login, `grants` the four permissions at the
-/// levels GitHub wrote them (an unknown level dropped its permission
-/// alone in the reading), and `state` one of [`INSTALLED`] and
-/// [`NOT_INSTALLED`]. No key, no token and no other repository's name
+/// App's own id and bot login, `grants` every permission the
+/// installation holds at the level GitHub wrote it (an unknown level
+/// dropped its permission alone in the reading), and `state` one of
+/// [`INSTALLED`] and [`NOT_INSTALLED`]. No key, no token and no other repository's name
 /// stands in it. As JSON, never to be kept by a cache, with GitHub's
 /// request id of the installation's look up.
 fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
