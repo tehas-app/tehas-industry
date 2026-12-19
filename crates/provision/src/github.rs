@@ -22,9 +22,9 @@ use tehas_adapter_api::child::Child;
 use tehas_adapter_api::site::AdapterSite;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    Actor, AppFacts, At, Blueprints, BlueprintWrites, Board, Caller, CodeHost, CodeHostWrites,
-    Facts, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Release, RepoName, Realm,
-    Scope, Site, TagName, TicketWrites, Tickets, Unread,
+    Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm, Release, RepoName, Scope,
+    Site, TagName, TicketWrites, Tickets, Unread,
 };
 
 use crate::create::Runner;
@@ -107,11 +107,7 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
 
 /// A token of the App for `repo` alone, under `scope` alone. The answer
 /// carries the project's own id; provision records it nowhere.
-pub fn mint_of<R: Runner + ?Sized>(
-    r: &R,
-    repo: &str,
-    scope: Scope,
-) -> Result<Minted, String> {
+pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
     let mut port = r.credentials(repo)?;
     port.mint(scope)
         .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
@@ -134,7 +130,8 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     let need = ROAD_GRANTS
         .iter()
         .map(|(perm, level)| format!("{perm} ({level})"))
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+        .join(", ");
     let lacked: Vec<String> = ROAD_GRANTS
         .iter()
         .filter(|(need, level)| {
@@ -177,10 +174,7 @@ const DOWNLOAD_MAX: u64 = 1 << 30;
 /// key to lend, so every read it answers is a stranger's.
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
-    let dir = l
-        .root
-        .join("usr/local/lib/industry/adapter")
-        .join(&pin.tag);
+    let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
     holds_pinned(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
@@ -224,11 +218,7 @@ impl Site for HeldChild {
         self.site.blueprints(by, caller)
     }
 
-    fn blueprint_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.site.blueprint_writes(by, caller)
     }
 
@@ -236,11 +226,7 @@ impl Site for HeldChild {
         self.site.code_host(by, caller)
     }
 
-    fn code_host_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.site.code_host_writes(by, caller)
     }
 
@@ -295,11 +281,7 @@ impl Site for Bounded {
         self.view.blueprints(by, caller)
     }
 
-    fn blueprint_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.view.blueprint_writes(by, caller)
     }
 
@@ -307,11 +289,7 @@ impl Site for Bounded {
         self.view.code_host(by, caller)
     }
 
-    fn code_host_writes(
-        &self,
-        by: &Actor,
-        caller: Caller,
-    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.view.code_host_writes(by, caller)
     }
 
@@ -378,11 +356,25 @@ fn tag_of(tag: &str) -> Result<TagName, String> {
 
 /// Whether the child's site shows `repo` to a stranger: `CodeHost::facts`
 /// as `Actor::Anonymous`, with no credential, so it sees no more than a
-/// stranger does. Any answer but a public repository counts as private.
+/// stranger does. A repository the stranger is not shown even is answered
+/// as unknown: that refusal is the private answer. Any other refusal
+/// stands as itself.
 pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, String> {
     let what = format!("the release repository {repo}");
-    pass(site, &what, |h| h.code_host(&Actor::Anonymous)?.facts())
-        .map(|got| got.is_ok_and(|f| f.public))
+    let bounded = Arc::clone(site);
+    match port_site::pass::on_own_runtime(
+        move || Ok(Arc::clone(&bounded).until(deadline())),
+        port_site::callers::HOST,
+        |h| h.code_host(&Actor::Anonymous)?.facts(),
+    )
+    .map_err(|e| format!("{what}: {e}"))?
+    {
+        Ok(facts) => Ok(facts.public),
+        // The stranger's refusal of a private repository: GitHub answers
+        // it as one it does not know.
+        Err(Outcome::NotFound) => Ok(false),
+        Err(o) => Err(format!("{what}: {}", o.line())),
+    }
 }
 
 /// `repo`'s published release at `tag`. A draft is no release here: the
@@ -559,7 +551,9 @@ pub fn download_release(
             return Ok(Some(file.as_str().to_owned()));
         }
         for (file, path) in files {
-            into_file(&path, disk, |f| code.download(&name, &file, DOWNLOAD_MAX, f))?;
+            into_file(&path, disk, |f| {
+                code.download(&name, &file, DOWNLOAD_MAX, f)
+            })?;
         }
         Ok(None)
     })?;
@@ -605,11 +599,12 @@ fn holds_pinned(dir: &Path, pin: &crate::adapter::Pin) -> Result<(), String> {
             } else if !meta.is_file() {
                 return Err(format!("{}: no link of any kind", e.path().display()));
             } else {
-                let rel = e.path().strip_prefix(dir).map_err(|_| {
-                    format!("{}: outside the pinned folder", e.path().display())
-                })?;
+                let path = e.path();
+                let rel = path
+                    .strip_prefix(dir)
+                    .map_err(|_| format!("{}: outside the pinned folder", path.display()))?;
                 if !pin.files.contains_key(rel.display().to_string().as_str()) {
-                    return Err(format!("{}: no pinned member", e.path().display()));
+                    return Err(format!("{}: no pinned member", path.display()));
                 }
             }
         }
