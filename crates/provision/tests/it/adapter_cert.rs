@@ -11,6 +11,7 @@ use provision::create::{Runner, System};
 use provision::{
     CertSpec, cert_make, cert_names, cert_probe, ensure_cert, parse_rows, render_rows, spki,
 };
+use std::os::unix::fs::PermissionsExt;
 
 /// The name the listener's certificate must carry.
 const CN: &str = "adapter.industry.internal";
@@ -209,4 +210,76 @@ fn the_rows_document_writes_the_credential_fields_no_more() {
         doc,
         "the file does not read back whole"
     );
+}
+
+/// A making that fails half way leaves the old pair standing: a broken
+/// openssl begins the `.new` certificate and dies there, and the old
+/// certificate and the old key keep their bytes, never half-renamed, with
+/// no `.new` pair left to be mistaken for the pair. The remake from the
+/// standing key is driven the same way.
+#[test]
+fn a_making_that_fails_half_way_leaves_the_old_pair_standing() {
+    let r = testing::TestDir::new("adapter-cert-half-way");
+    let dir = r.path().join("etc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cp, kp) = (dir.join("listener.pem"), dir.join("listener.key"));
+    let (cp, kp) = (cp.display().to_string(), kp.display().to_string());
+    let line = cert_make(&cp, &kp, CN, "0640", None, Some(CN));
+    assert!(ask_ok(&line), "the pair did not make");
+    let cert_bytes = std::fs::read(&cp).unwrap();
+    let key_bytes = std::fs::read(&kp).unwrap();
+    let fake = dir.join("openssl");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$p\" = -out ] && : > \"$a\"; p=$a\ndone\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let broken = Ahead(&dir);
+    let old_stands = || {
+        assert_eq!(
+            (
+                std::fs::read(&cp).unwrap().as_slice(),
+                std::fs::read(&kp).unwrap().as_slice()
+            ),
+            (cert_bytes.as_slice(), key_bytes.as_slice()),
+            "the old pair did not stand"
+        );
+        assert!(
+            !(dir.join("listener.pem.new").exists() && dir.join("listener.key.new").exists()),
+            "a half pair was left to be mistaken for the pair"
+        );
+    };
+    let out = broken.ask("sh", &["-c".to_owned(), line]).unwrap();
+    assert!(!out.ok(), "the broken making answered as if it had made");
+    old_stands();
+    assert!(
+        ensure_cert(&broken, &dir, &CertSpec::listener(CN), &mut |_| {}).is_err(),
+        "the broken remake answered as if it had made"
+    );
+    old_stands();
+}
+
+/// Runs the real shell with the broken openssl standing ahead of the real
+/// one on the command, as the laws beside it drive the real shell.
+struct Ahead<'a>(&'a std::path::Path);
+
+impl Runner for Ahead<'_> {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        let mut path = std::env::var("PATH").unwrap_or_default();
+        path.insert_str(0, &format!("{}:", self.0.display()));
+        System.ask_env(program, args, &[("PATH".to_owned(), path)])
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.ask(program, args)
+    }
 }
