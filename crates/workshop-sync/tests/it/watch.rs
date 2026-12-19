@@ -1073,6 +1073,506 @@ fn pull_want_refuses_a_name_that_is_not_a_repository() {
     assert!(workshop_sync::pull_want("not a repo").is_err());
 }
 
+// --- the settings pull's own token (tehas-app/tehas-industry#2925) -------
+
+use std::collections::VecDeque;
+use std::os::unix::fs::PermissionsExt as _;
+
+use redact::REMOVED;
+use tehas_ports::{
+    AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Passing, ProjectId,
+    ProjectName, Refusal, Report, Reports, Scope, Secret, Sent, SetupCode, SignInCode, SignedIn,
+    Token, WebLink,
+};
+use workshop_sync::{PullKeeper, pull_keeper_step};
+
+const SETTINGS: &str = "acme/industry-settings";
+const PULL_TOKEN: &str = "ghs_law_pull_token";
+
+/// The pull keeper's credential port of the laws: every ask lands in one
+/// record, in the order it came, and the mint answers the script; its last
+/// answer stands for every later pass.
+struct Port {
+    asks: Arc<Mutex<Vec<String>>>,
+    answers: Arc<Mutex<VecDeque<Result<Minted, Outcome>>>>,
+}
+
+impl Credentials for Port {
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.asks.lock().unwrap().push(format!("mint {scope:?}"));
+        let mut answers = self.answers.lock().unwrap();
+        let got = answers.front().cloned();
+        if answers.len() > 1 {
+            answers.pop_front();
+        }
+        got.unwrap_or(Err(Outcome::Refused(Refusal::Unsupported)))
+    }
+    fn app(&mut self) -> Got<AppFacts> {
+        unreachable!("the pull keeper asks no facts")
+    }
+    fn is_group(&mut self, _: &Login) -> Got<bool> {
+        unreachable!("the pull keeper asks no groups")
+    }
+    fn signed_in(&mut self, _: &SignInCode, _: &WebLink) -> Got<SignedIn> {
+        unreachable!("the pull keeper signs in no one")
+    }
+    fn app_made(&mut self, _: &SetupCode) -> Got<AppMade> {
+        unreachable!("the pull keeper makes no App")
+    }
+}
+
+impl Reports for Port {
+    fn take_reports(&mut self) -> Vec<Report> {
+        Vec::new()
+    }
+}
+
+/// The sites and the port of a pull law: every ask of both lands in one
+/// record, and the mint answers `answers`.
+fn pull_rig(
+    answers: Vec<Result<Minted, Outcome>>,
+) -> (
+    workshop_sync::SiteOf,
+    github::PortOf,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(Mutex::new(answers.into_iter().collect::<VecDeque<_>>()));
+    let w = World::new();
+    let sites: workshop_sync::SiteOf = Arc::new(move |_| Ok(Arc::new(FakeSite::new(&w))));
+    let (a, o) = (Arc::clone(&asks), Arc::clone(&answers));
+    let open: github::PortOf = Arc::new(move |repo: &str| {
+        a.lock().unwrap().push(format!("open {repo}"));
+        Ok(Box::new(Port {
+            asks: Arc::clone(&a),
+            answers: Arc::clone(&o),
+        }))
+    });
+    (sites, open, asks)
+}
+
+/// A mint's answer: `token` under `scope` over `project`, ending at `until`.
+fn answered(token: &str, scope: Scope, project: &str, until: i64) -> Result<Minted, Outcome> {
+    Ok(Minted::new(
+        Token::new(Secret::new(token), At::new(until)),
+        scope,
+        ProjectName::new(project),
+        ProjectId::new("7"),
+    ))
+}
+
+/// The mint of the pull's token is back: one check asks the credential
+/// port the files token over the settings repository ALONE, and the answer
+/// lands as the two `gh` files with their contents, mode 0600 under 0700,
+/// with the scrub knowing the token before it is written. pi's keeper is
+/// refused still, and pi gets nothing by this unit.
+#[test]
+fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
+    let d = dir();
+    let (sites, open, asks) = pull_rig(vec![answered(
+        PULL_TOKEN,
+        Scope::Files,
+        SETTINGS,
+        4e9 as i64,
+    )]);
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let scrub = Known::default();
+    let gh = d.path().join("pull-gh");
+    let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, None, net::now());
+    assert!(matches!(pass, github::PullPass::Holds(ref t, _, _) if t.as_str() == PULL_TOKEN));
+    assert_eq!(
+        *asks.lock().unwrap(),
+        [format!("open {SETTINGS}"), "mint Files".to_string()],
+        "the files scope over the settings repository alone"
+    );
+    assert_eq!(
+        std::fs::read_to_string(gh.join("hosts.yml")).unwrap(),
+        format!("github.com:\n    oauth_token: {PULL_TOKEN}\n    git_protocol: https\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(gh.join("config.yml")).unwrap(),
+        "version: \"1\"\n"
+    );
+    for f in ["config.yml", "hosts.yml"] {
+        let mode = std::fs::metadata(gh.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
+    }
+    assert_eq!(
+        std::fs::metadata(&gh).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        scrub.clean(PULL_TOKEN),
+        REMOVED,
+        "the scrub knows the token before the write"
+    );
+    let pi = workshop_sync::pi_want(&[SETTINGS.into()]).unwrap();
+    let err = workshop_sync::token_once(&sites, &d.path().join("gh"), &Known::default(), &pi)
+        .unwrap_err();
+    assert!(err.contains("mints no agent token"), "{err}");
+    assert!(
+        !d.path().join("gh").join("hosts.yml").exists(),
+        "pi gets nothing by this unit"
+    );
+}
+
+/// A token the keeper did not ask for lands nowhere: an answer for another
+/// repository, or one under a scope carrying writes, stands the pull, and
+/// a written pair goes with it, so no token lies about in `dir`.
+#[test]
+fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
+    let d = dir();
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let scrub = Known::default();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, _) = pull_rig(vec![
+        answered(PULL_TOKEN, Scope::Files, SETTINGS, 4e9 as i64),
+        answered(PULL_TOKEN, Scope::Files, "acme/elsewhere", 4e9 as i64),
+    ]);
+    assert!(matches!(
+        github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000),
+        github::PullPass::Holds(..)
+    ));
+    let why = match github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
+        github::PullPass::Stands(why) => why,
+        _ => panic!("an answer for another repository stands the pull"),
+    };
+    assert!(why.contains("another repository"), "{why}");
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    let (sites, open, _) = pull_rig(vec![answered(
+        PULL_TOKEN,
+        Scope::Session,
+        SETTINGS,
+        4e9 as i64,
+    )]);
+    let why = match github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
+        github::PullPass::Stands(why) => why,
+        _ => panic!("a scope carrying a write stands the pull"),
+    };
+    assert!(why.contains("wider scope"), "{why}");
+    assert!(
+        !gh.join("hosts.yml").exists(),
+        "no file is written for a wider scope"
+    );
+}
+
+/// A refused mint writes no file and says one line; a refusal that stands
+/// is said once, not on every pass. No token stands in a line.
+#[test]
+fn a_refused_mint_says_one_line_and_writes_no_file() {
+    let d = dir();
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, _) = pull_rig(vec![Err(Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::No,
+    })]);
+    let mut stood = github::Stood::default();
+    let mut lines = Vec::new();
+    for _ in 0..3 {
+        match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000) {
+            github::PullPass::Stands(why) => lines.extend(stood.pass(Some(&why))),
+            github::PullPass::Holds(..) => panic!("a refused mint writes no file"),
+            github::PullPass::Passes(..) => panic!("nothing is held, nothing is kept"),
+        }
+    }
+    assert_eq!(
+        lines.len(),
+        1,
+        "the standing refusal is said once: {lines:?}"
+    );
+    assert!(
+        lines[0].contains(SETTINGS) && lines[0].contains("the mint"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| !l.contains(PULL_TOKEN)), "{lines:?}");
+    assert!(
+        !gh.join("hosts.yml").exists(),
+        "no file is written on a refusal"
+    );
+}
+
+/// When the settings repository is taken away the written files GO, and
+/// the pull says why it stands.
+#[test]
+fn the_written_pair_goes_when_the_settings_repository_is_taken_away() {
+    let d = dir();
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, _) = pull_rig(vec![answered(
+        PULL_TOKEN,
+        Scope::Files,
+        SETTINGS,
+        4e9 as i64,
+    )]);
+    assert!(matches!(
+        github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000),
+        github::PullPass::Holds(..)
+    ));
+    let gone: workshop_sync::SiteOf = Arc::new(|repo| Err(format!("no row names {repo}")));
+    let why = match github::pull_pass(&gone, &open, &gh, &Known::default(), &want, None, 1_000) {
+        github::PullPass::Stands(why) => why,
+        _ => panic!("a taken-away repository stands the pull"),
+    };
+    assert!(why.contains("gone"), "{why}");
+    assert!(
+        !gh.join("hosts.yml").exists() && !gh.join("config.yml").exists(),
+        "no old token lies about"
+    );
+}
+
+/// The renewal is asked while a good part of the answered life is left, by
+/// the TRUE end from the mint's answer: one second above the half of an
+/// answered hour the dir keeps the token and the port asks nothing; one
+/// below it the keeper renews, with 29 minutes of the hour still left, and
+/// the renewed answer reaches the pull's `gh` on the later pass.
+#[test]
+fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
+    let d = dir();
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, asks) = pull_rig(vec![answered(
+        "ghs_law_pull_second",
+        Scope::Files,
+        SETTINGS,
+        46_000,
+    )]);
+    let held = ("ghs_law_pull_first", At::new(10_000), 6_400);
+    let pass = |now| {
+        github::pull_pass(
+            &sites,
+            &open,
+            &gh,
+            &Known::default(),
+            &want,
+            Some(held),
+            now,
+        )
+    };
+    assert!(
+        matches!(pass(8_199), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_first")
+    );
+    assert!(
+        asks.lock().unwrap().is_empty(),
+        "a token with its life left asks the port nothing"
+    );
+    assert!(
+        matches!(pass(8_201), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_second")
+    );
+    assert_eq!(
+        *asks.lock().unwrap(),
+        [format!("open {SETTINGS}"), "mint Files".to_string()]
+    );
+    assert!(
+        std::fs::read_to_string(gh.join("hosts.yml"))
+            .unwrap()
+            .contains("ghs_law_pull_second")
+    );
+}
+
+/// A token that is empty or not one word is refused and nothing is
+/// written; the pull says why it stands.
+#[test]
+fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    for bad in ["", "ghs two words"] {
+        let d = dir();
+        let gh = d.path().join("pull-gh");
+        let (sites, open, _) = pull_rig(vec![answered(bad, Scope::Files, SETTINGS, 4e9 as i64)]);
+        let why = match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000)
+        {
+            github::PullPass::Stands(why) => why,
+            _ => panic!("a token that is not one word is refused"),
+        };
+        assert!(why.contains("not one word"), "{why}");
+        assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    }
+}
+
+/// The seed of the passing laws: the pair on disk by the keeper's own
+/// hand; `answers` then script the mint, the token held to 10_000 at 6_400.
+fn pull_seeded(
+    token: &'static str,
+    mut answers: Vec<Result<Minted, Outcome>>,
+) -> (
+    testing::TestDir,
+    PathBuf,
+    workshop_sync::SiteOf,
+    github::PortOf,
+) {
+    answers.insert(0, answered(token, Scope::Files, SETTINGS, 10_000));
+    let (sites, open, _) = pull_rig(answers);
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let want = workshop_sync::pull_want(SETTINGS).unwrap();
+    let seed = github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 6_400);
+    assert!(matches!(seed, github::PullPass::Holds(..)));
+    (d, gh, sites, open)
+}
+
+fn unavailable(why: Passing) -> Result<Minted, Outcome> {
+    Err(Outcome::Unavailable {
+        why,
+        sent: Sent::No,
+    })
+}
+
+/// One held check of the passing laws: the want and scrub it brings, and
+/// the token held to the true end 10_000, asked at 6_400.
+macro_rules! held_pass {
+    ($sites:expr, $open:expr, $gh:expr, $token:expr, $now:expr) => {{
+        let want = workshop_sync::pull_want(SETTINGS).unwrap();
+        let held = ($token, At::new(10_000), 6_400);
+        github::pull_pass(
+            $sites,
+            $open,
+            $gh,
+            &Known::default(),
+            &want,
+            Some(held),
+            $now,
+        )
+    }};
+}
+
+/// A failure that passes keeps a good token on disk and says its line once.
+#[test]
+fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() {
+    let (_d, gh, sites, open) = pull_seeded("good1", vec![unavailable(Passing::Unreachable)]);
+    let mut stood = github::Stood::default();
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        match held_pass!(&sites, &open, &gh, "good1", 9_500) {
+            github::PullPass::Passes(why) => lines.extend(stood.pass(Some(&why))),
+            _ => panic!("a passing failure keeps the pair"),
+        }
+    }
+    assert_eq!(lines.len(), 1, "said once: {lines:?}");
+    assert!(
+        std::fs::read_to_string(gh.join("hosts.yml"))
+            .unwrap()
+            .contains("good1")
+    );
+}
+
+/// The same failure at the true end goes: no keeping arm holds past it.
+#[test]
+fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
+    let (_d, gh, sites, open) = pull_seeded("end1", vec![unavailable(Passing::Unreachable)]);
+    let pass = held_pass!(&sites, &open, &gh, "end1", 10_000);
+    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("mint")));
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
+/// A word that is an answer goes at once: Forbidden takes the pair away.
+#[test]
+fn a_forbidden_answer_with_life_left_takes_the_pair_away() {
+    let (_d, gh, sites, open) = pull_seeded("forbid1", vec![Err(Outcome::Forbidden)]);
+    let pass = held_pass!(&sites, &open, &gh, "forbid1", 9_500);
+    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("Forbidden")));
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
+/// After a passing failure the next check mints and writes the new token.
+#[test]
+fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
+    let answers = vec![
+        unavailable(Passing::Timeout),
+        answered("new2", Scope::Files, SETTINGS, 20_000),
+    ];
+    let (_d, gh, sites, open) = pull_seeded("good2", answers);
+    let first = held_pass!(&sites, &open, &gh, "good2", 9_500);
+    assert!(matches!(first, github::PullPass::Passes(..)));
+    let next = held_pass!(&sites, &open, &gh, "good2", 9_501);
+    assert!(matches!(next, github::PullPass::Holds(ref t, _, _) if t.as_str() == "new2"));
+    assert!(
+        std::fs::read_to_string(gh.join("hosts.yml"))
+            .unwrap()
+            .contains("new2")
+    );
+}
+
+/// The keeper's loop under a clock: the step walked minute by minute from
+/// 1_000 to 4_600, keeping what each check handed back.
+async fn walk(
+    sites: workshop_sync::SiteOf,
+    open: github::PortOf,
+    gh: PathBuf,
+    asks: Arc<Mutex<Vec<String>>>,
+) -> Vec<(i64, Option<(String, At, i64)>, usize, Option<String>)> {
+    let (mut stood, mut held, mut seen) = (github::Stood::default(), None, Vec::new());
+    let keeper = PullKeeper {
+        open,
+        sites,
+        dir: gh.clone(),
+        scrub: Known::default(),
+        want: workshop_sync::pull_want(SETTINGS).unwrap(),
+    };
+    for m in 0..=60 {
+        let now = 1_000 + 60 * m;
+        let (next, _) = pull_keeper_step(&keeper, held, now, &mut stood).await;
+        held = next;
+        let record = asks.lock().unwrap();
+        let n = record.iter().filter(|a| a.starts_with("mint")).count();
+        let file = std::fs::read_to_string(gh.join("hosts.yml")).ok();
+        seen.push((now, held.clone(), n, file));
+    }
+    seen
+}
+
+/// The wiring that the hand built held triples above can not see: one
+/// hour of the keeper's loop under a port that counts its asks. One ask
+/// at the start, none before half the answered life is gone, the next ask
+/// at the half, and no third ask while the renewed token still has life.
+#[tokio::test]
+async fn the_keeper_asks_again_at_half_the_answered_life_and_not_before() {
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, asks) = pull_rig(vec![
+        answered("half1", Scope::Files, SETTINGS, 4_600),
+        answered("half2", Scope::Files, SETTINGS, 8_200),
+    ]);
+    for (now, held, m, _) in walk(sites, open, gh.clone(), asks).await {
+        if now < 2_860 {
+            assert_eq!(m, 1, "one ask at the start, none before the half: {now}");
+            let pair = Some(("half1".to_owned(), At::new(4_600), 1_000));
+            assert_eq!(held, pair, "the asked second at {now}");
+        } else {
+            assert_eq!(m, 2, "the next ask came at the half of the answered life");
+            let pair = Some(("half2".to_owned(), At::new(8_200), 2_860));
+            assert_eq!(held, pair, "the asked second at {now}");
+        }
+    }
+}
+
+/// The outage the keeper's words promise to ride out: the port answers
+/// Unavailable, a passing failure, from the half of the answered life on.
+/// Every check past the half asks again, the pair stands until the true
+/// end, and the check at the end takes it away and no token lies about.
+#[tokio::test]
+async fn a_passing_outage_from_the_half_leaves_the_pair_until_the_true_end() {
+    let d = dir();
+    let gh = d.path().join("pull-gh");
+    let (sites, open, asks) = pull_rig(vec![
+        answered("ride1", Scope::Files, SETTINGS, 4_600),
+        unavailable(Passing::Unreachable),
+    ]);
+    for (now, held, m, file) in walk(sites, open, gh.clone(), asks).await {
+        if now < 2_860 {
+            assert_eq!(m, 1, "one ask at the start, none before the half: {now}");
+        } else {
+            let want_m = 2 + (now - 2_860) / 60;
+            assert_eq!(m as i64, want_m, "asked at every check past the half");
+        }
+        if now < 4_600 {
+            assert!(file.is_some_and(|f| f.contains("ride1")), "pair at {now}");
+        } else {
+            assert_eq!(held, None, "the end takes the pair");
+        }
+    }
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
 // --- GitHub's rate limit ---
 
 /// A spent budget fails the sync in words a loop's notice reads as a hold,
