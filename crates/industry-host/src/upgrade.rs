@@ -833,7 +833,7 @@ fn finish<R: HostRunner>(
     // The adapter folder a new-shape package carries stands as the
     // installer folder of its own tag, made beside its place and renamed
     // in before the units step: the new release's own init reads the
-    // adapter files from there when no flat tar answers from the programs
+    // adapter files from there before any flat tar in the programs
     // folder. A rollback takes away a folder this run made and puts back
     // the one that stood; after a good settle it stays, for the new
     // release's own init is the one that reads it and takes it away once

@@ -3962,3 +3962,320 @@ fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
         "the failed release left its folder or its kept copy standing: {aside}"
     );
 }
+
+/// A host whose file commands run for real on its folders as the upgrade
+/// asks them, where `industry init --units-only` answers as the program
+/// that stands in the programs folder: the release it is, with the pin it
+/// carries, stands its adapter program up. Everything else the fake
+/// answers. So a placing that is refused fails the check of the upgrade
+/// that asked for it, and the upgrade goes the way it would on a host.
+struct Standing<'a> {
+    h: &'a Host,
+    l: &'a Layout,
+    releases: &'a [Release],
+}
+
+/// A release of the laws of the steps: its tag, the pin it carries, the
+/// bytes of its adapter files, and whether its init sweeps the flat tar.
+/// The releases that went out before that sweep leave it.
+struct Release {
+    tag: &'static str,
+    pin: industry_host::adapter::Pin,
+    body: &'static [u8],
+    sweeps: bool,
+}
+
+impl Release {
+    fn new(tag: &'static str, adapter: &str, body: &'static [u8], sweeps: bool) -> Release {
+        let mut pin = law_pin(body);
+        pin.tag = adapter.to_owned();
+        Release {
+            tag,
+            pin,
+            body,
+            sweeps,
+        }
+    }
+
+    /// Its package in the new shape: each program holds the tag, so the
+    /// host says which release stands, and the adapter folder its files.
+    fn package(&self) -> Vec<u8> {
+        let mut made = release_members(self.tag);
+        for (name, bytes, _) in &mut made {
+            if name.contains("/bin/") {
+                *bytes = self.tag.as_bytes().to_vec();
+            }
+        }
+        let top = provision::layout::top_folder(self.tag);
+        for name in member_names() {
+            made.push((format!("{top}/adapter/{name}"), self.body.to_vec(), 0o644));
+        }
+        let members: Vec<(&str, &[u8], u32)> = made
+            .iter()
+            .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+            .collect();
+        common::release_tar(&members)
+    }
+
+    /// Whether its program folder stands whole on the host.
+    fn stands(&self, l: &Layout) -> bool {
+        let dir = industry_host::adapter::program_dir(l, &self.pin.tag);
+        industry_host::adapter::folder_holds(&dir, &self.pin)
+    }
+}
+
+/// The tag of the release whose program stands on the host.
+fn in_place(l: &Layout) -> String {
+    std::fs::read_to_string(l.bin().join("industry")).unwrap()
+}
+
+impl Standing<'_> {
+    fn init(&self) -> Result<(), String> {
+        use industry_host::adapter::{place_program, stand_program};
+        let tag = in_place(self.l);
+        // 2.1's init knows no adapter files.
+        let Some(r) = self.releases.iter().find(|r| r.tag == tag) else {
+            return Ok(());
+        };
+        if r.sweeps {
+            stand_program(self.l, &r.pin, None, Some(&tag), &mut quiet())?;
+        } else {
+            place_program(self.l, &r.pin, None, Some(&tag), &mut quiet())?;
+        }
+        if r.stands(self.l) {
+            Ok(())
+        } else {
+            Err(format!("{tag}: no adapter program stands"))
+        }
+    }
+
+    /// The upgrade from the release in place to `tag`, as `industry
+    /// upgrade --force` runs it.
+    fn upgrade(&self, tag: &str) -> Result<(), String> {
+        let from = in_place(self.l);
+        let from = from.trim_start_matches('v');
+        run(self, self.l, from, Some(tag), true, signed, &mut quiet())
+    }
+}
+
+impl provision::create::Runner for Standing<'_> {
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        let mut out = self.h.ask(program, args)?;
+        let (ok, stderr) = if ["cp", "install", "rm", "mv"].contains(&program) {
+            // Root's umask: the tests' own may let the group write.
+            let did = std::process::Command::new("sh")
+                .args(["-c", "umask 022; exec \"$@\"", "sh", program])
+                .args(args)
+                .output()?;
+            (
+                did.status.success(),
+                String::from_utf8_lossy(&did.stderr).into_owned(),
+            )
+        } else if args == ["init", "--units-only"] {
+            let did = self.init();
+            (did.is_ok(), did.err().unwrap_or_default())
+        } else {
+            return Ok(out);
+        };
+        out.status = Some(i32::from(!ok));
+        out.stderr = stderr;
+        Ok(out)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.ask(program, args)
+    }
+
+    fn downloads_root(&self) -> String {
+        self.h.downloads_root()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, t: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.h.fetch(url, limit, t)
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        self.h.machines()
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.h.machine_host()
+    }
+}
+
+impl industry_host::HostRunner for Standing<'_> {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        self.h.host()
+    }
+}
+
+/// The upgrade 2.1.3's program drives, in the lines of its `swap` and its
+/// end: the flat package `first` is unpacked in the work folder, every
+/// file named as a program goes into the programs folder, the adapter tar
+/// among them, and nothing of 2.1.3 takes that tar away again.
+fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
+    use provision::create::Runner;
+    let (l, new) = (s.l, work(s.l).join("new"));
+    stand_host_files(l);
+    let names = member_names();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), first.body)).collect();
+    let mut programs = industry_host::host_programs().unwrap();
+    for p in &programs {
+        std::fs::write(new.join(p), first.tag).unwrap();
+    }
+    std::fs::create_dir_all(new.join("skills/millwright")).unwrap();
+    std::fs::write(new.join("skills/millwright/SKILL.md"), "new").unwrap();
+    let tar = industry_host::adapter::ADAPTER_FILES;
+    std::fs::write(new.join(tar), adapter_tar(&files)).unwrap();
+    let (bin, skills) = (l.bin().display().to_string(), l.skills());
+    let (skills, new) = (skills.display().to_string(), new.display().to_string());
+    let mut lines: Vec<String> = programs
+        .iter()
+        .map(|p| format!("cp -p {bin}/{p} {bin}/{p}.prev"))
+        .collect();
+    lines.push(format!("rm -rf {skills}.prev"));
+    lines.push(format!("cp -a {skills} {skills}.prev"));
+    programs.push(tar);
+    lines.extend(
+        programs
+            .iter()
+            .map(|p| format!("install -m 0755 {new}/{p} {bin}/{p}")),
+    );
+    lines.push(format!("rm -rf {skills}"));
+    lines.push(format!("cp -a {new}/skills {skills}"));
+    lines.push(format!("{bin}/industry init --units-only"));
+    lines.push(format!("rm -rf {}", work(l).display()));
+    for line in lines {
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        let out = s.ask(&words[0], &words[1..]).unwrap();
+        assert!(out.ok(), "{line}: {}", out.stderr);
+    }
+}
+
+/// The releases of the steps: the first 2.2 release a 2.1 host comes to,
+/// and the next, which carries other adapter files.
+fn two_releases(first_sweeps: bool) -> [Release; 2] {
+    [
+        Release::new(
+            "v2.2.0-alpha.11",
+            "v8.0.0",
+            b"the first files",
+            first_sweeps,
+        ),
+        Release::new("v2.2.0-alpha.12", "v8.1.0", b"the next files", true),
+    ]
+}
+
+/// A host of 2.1.3 upgraded to one 2.2 release, then to the next, which
+/// carries other adapter files: the flat tar 2.1.3 left is the first
+/// release's, and the next one stands from its own folder with nothing
+/// put back. Then the same two steps back. With a first release that
+/// leaves the tar, as those that are out do, and with one that sweeps it.
+#[test]
+fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
+    for first_sweeps in [false, true] {
+        let (_r, l, h) = host();
+        let releases = two_releases(first_sweeps);
+        let [first, next] = &releases;
+        for r in &releases {
+            release_package_bytes(&h, r.tag, &r.package());
+        }
+        let mut old = release_members("v2.1.3");
+        for (_, bytes, _) in old.iter_mut().filter(|(_, _, mode)| *mode == 0o755) {
+            *bytes = b"v2.1.3".to_vec();
+        }
+        let old: Vec<(&str, &[u8], u32)> = old
+            .iter()
+            .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+            .collect();
+        release_package_bytes(&h, "v2.1.3", &common::release_tar(&old));
+        let s = Standing {
+            h: &h,
+            l: &l,
+            releases: &releases,
+        };
+        let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+
+        upgraded_by_2_1_3(&s, first);
+        assert!(first.stands(&l));
+        assert_eq!(tar.exists(), !first_sweeps, "the tar after the first step");
+
+        s.upgrade(next.tag).unwrap();
+        assert_eq!(in_place(&l), next.tag);
+        assert!(next.stands(&l));
+        assert!(!tar.exists(), "the old tar outlived the upgrade past it");
+
+        s.upgrade(first.tag).unwrap();
+        assert_eq!(in_place(&l), first.tag);
+        assert!(first.stands(&l));
+
+        s.upgrade("v2.1.3").unwrap();
+        assert_eq!(in_place(&l), "v2.1.3");
+        assert!(!tar.exists(), "2.1.3 reads no tar and is left none");
+    }
+}
+
+/// An upgrade past the old tar whose check fails for another reason puts
+/// the first release back, and the tar, which answers that release's pin
+/// and not the next one's, is still there for it.
+#[test]
+fn a_failed_check_past_the_old_tar_leaves_the_tar_to_the_release_put_back() {
+    let (_r, l, h) = host();
+    let releases = two_releases(false);
+    let [first, next] = &releases;
+    release_package_bytes(&h, next.tag, &next.package());
+    let s = Standing {
+        h: &h,
+        l: &l,
+        releases: &releases,
+    };
+    upgraded_by_2_1_3(&s, first);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = s.upgrade(next.tag).unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    let calls = h.calls.borrow().clone();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let ran = calls.iter().filter(|c| **c == units).count();
+    assert_eq!(ran, 3, "2.1.3's step, the next release and the way back");
+    assert_eq!(in_place(&l), first.tag);
+    assert!(first.stands(&l));
+    assert!(
+        l.bin()
+            .join(industry_host::adapter::ADAPTER_FILES)
+            .is_file(),
+        "the tar of the release put back was taken away"
+    );
+}
+
+/// Where neither the folder of the running release nor the flat tar
+/// answers the pin, nothing is placed and the refusal names both, each
+/// with what is wrong in it.
+#[test]
+fn a_folder_and_a_tar_that_both_miss_the_pin_are_refused_naming_both() {
+    let d = testing::TestDir::new("industry-upgrade-both-refused");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let folder = industry_host::adapter::program_dir(&l, "v8.8.8");
+    let names = member_names();
+    for name in &names {
+        write_member(&folder, name, b"other bytes");
+    }
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"old"[..])).collect();
+    let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    write_member(
+        &l.bin(),
+        industry_host::adapter::ADAPTER_FILES,
+        &adapter_tar(&files),
+    );
+    let e = industry_host::adapter::place_program(&l, &pin, None, Some("v8.8.8"), &mut quiet())
+        .unwrap_err();
+    for at in [&folder, &tar] {
+        assert!(e.contains(&format!("{}: ", at.display())), "{e}");
+    }
+    assert_eq!(e.matches("its hash is not the pin's").count(), 2, "{e}");
+    assert!(
+        !industry_host::adapter::program_dir(&l, &pin.tag).exists(),
+        "bytes that miss the pin were placed"
+    );
+    assert!(tar.is_file(), "a tar that misses the pin was taken away");
+}

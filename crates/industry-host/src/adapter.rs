@@ -177,15 +177,12 @@ fn folder_endures(dir: &Path, pin: &Pin) -> bool {
 }
 
 /// Stand the program folder of the pinned release, taking the members from
-/// `src` when given (the package's `adapter/` folder or its adapter tar), else from the tar
-/// the old release put in the programs folder. True when the folder was
-/// made anew. A folder that already holds exactly the pinned files is left;
-/// with no good folder and no source the run says what to do instead.
-/// The tag of the release the running program is, when its caller knows
-/// it: the installer folder of that tag holds this shape's adapter files
-/// beside the programs, and is the source read when no tar answers from
-/// the programs folder. A folder that stands and does not answer the pin
-/// is refused naming it; a folder that is not there leaves the old words.
+/// `src` when given (the package's `adapter/` folder or its adapter tar), else from
+/// what this host keeps ([`members_here`]). True when the folder was made
+/// anew. A folder that already holds exactly the pinned files is left; with
+/// no good folder and no source the run says what to do instead.
+/// `own_tag` is the tag of the release the running program is, when its
+/// caller knows it.
 pub fn place_program(
     l: &Layout,
     pin: &Pin,
@@ -208,46 +205,19 @@ pub fn place_program(
                 read_members(from, pin)?
             }
         }
-        None => {
-            let tar = l.bin().join(ADAPTER_FILES);
-            match std::fs::read(&tar) {
-                Ok(bytes) => untar_plain(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // A release whose package carries no flat tar leaves
-                    // its adapter files in the installer folder of its own
-                    // tag: read them there, whole and against the pin,
-                    // before saying there are no adapter files here yet.
-                    // Read before the swap below, which ends at that same
-                    // folder when the running tag is the pin's.
-                    let installer = own_tag.map(|t| program_dir(l, t));
-                    let stands = installer
-                        .as_deref()
-                        .map(std::fs::symlink_metadata)
-                        .is_some_and(|m| m.is_ok_and(|m| m.is_dir()));
-                    if stands {
-                        // A folder that stands and does not answer the pin
-                        // is refused naming it: a person hears which folder
-                        // to look at.
-                        let folder = installer.unwrap();
-                        let members = read_members(&folder, pin)?;
-                        check_members(&members, pin)
-                            .map_err(|e| format!("{}: {e}", folder.display()))?;
-                        members
-                    } else {
-                        // The release's own paths put the tar here: a host
-                        // whose init runs before them says so and lets each
-                        // row answer for itself, the check naming those
-                        // that do not.
-                        say(&format!(
-                            "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
-                            tar.display()
-                        ));
-                        return Ok(false);
-                    }
-                }
-                Err(e) => return Err(format!("{}: {e}", tar.display())),
+        None => match members_here(l, pin, own_tag)? {
+            Some(members) => members,
+            // The release's own paths put its files here: a host whose
+            // init runs before them says so and lets each row answer for
+            // itself, the check naming those that do not.
+            None => {
+                say(&format!(
+                    "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
+                    l.bin().join(ADAPTER_FILES).display()
+                ));
+                return Ok(false);
             }
-        }
+        },
     };
     check_members(&members, pin)?;
     let fresh = dir.with_extension("new");
@@ -288,6 +258,55 @@ pub fn place_program(
         dir.display()
     ));
     Ok(true)
+}
+
+/// The pinned members from the files this host keeps, read whole: the
+/// installer folder of the running release's own tag first, then the flat
+/// tar in the programs folder. The tar may be an older release's: a 2.1
+/// upgrade puts it there and never takes it away. So one that does not
+/// answer the pin is passed over where the folder answers. `None` when
+/// neither is there; where what is there does not answer, the error names
+/// each, for a person to look at.
+fn members_here(
+    l: &Layout,
+    pin: &Pin,
+    own_tag: Option<&str>,
+) -> Result<Option<BTreeMap<String, Vec<u8>>>, String> {
+    let mut refused = Vec::new();
+    let folder = own_tag
+        .map(|t| program_dir(l, t))
+        .filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    if let Some(folder) = folder {
+        match read_members(&folder, pin).and_then(|m| check_members(&m, pin).map(|()| m)) {
+            Ok(members) => return Ok(Some(members)),
+            Err(e) => refused.push(format!("{}: {e}", folder.display())),
+        }
+    }
+    match flat_members(l, pin) {
+        Some(Ok(members)) => return Ok(Some(members)),
+        Some(Err(e)) => refused.push(e),
+        None => {}
+    }
+    if refused.is_empty() {
+        Ok(None)
+    } else {
+        Err(refused.join("\n"))
+    }
+}
+
+/// The members of the flat tar in the programs folder, where one stands
+/// there, or why it does not answer the pin, naming it.
+fn flat_members(l: &Layout, pin: &Pin) -> Option<Result<BTreeMap<String, Vec<u8>>, String>> {
+    let tar = l.bin().join(ADAPTER_FILES);
+    let read = match std::fs::read(&tar) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        read => read.map_err(|e| e.to_string()),
+    };
+    Some(
+        read.and_then(|bytes| untar_plain(&bytes))
+            .and_then(|m| check_members(&m, pin).map(|()| m))
+            .map_err(|e| format!("{}: {e}", tar.display())),
+    )
 }
 
 /// The pinned members read from a folder, each a plain file and no link.
@@ -511,6 +530,36 @@ pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool 
     std::fs::remove_dir_all(&installer).is_ok()
 }
 
+/// The pinned program on this host, and the sweep the upgrade may not
+/// make, made by the one who knows both folders: once the folder of the
+/// pin stands, answers the pin and ends its members runnable, what stood
+/// it has served its turn. That is the installer folder of the running
+/// release's own tag ([`take_installer_folder_away`]) and the flat tar of
+/// this release, which 2.1 puts in the programs folder and neither reads
+/// nor takes away. A tar that does not answer the pin is another
+/// release's: an upgrade whose check fails may put that release back, so
+/// it stays until the upgrade has settled. The first answer is whether the
+/// program folder was made anew, which the rows on it restart for; the
+/// second, whether a source was taken away.
+pub fn stand_program(
+    l: &Layout,
+    pin: &Pin,
+    src: Option<&Path>,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<(bool, bool), String> {
+    let placed = place_program(l, pin, src, own_tag, say)?;
+    let mut swept = own_tag.is_some_and(|tag| take_installer_folder_away(l, tag, pin));
+    let home = program_dir(l, &pin.tag);
+    if folder_holds(&home, pin)
+        && folder_endures(&home, pin)
+        && matches!(flat_members(l, pin), Some(Ok(_)))
+    {
+        swept |= std::fs::remove_file(l.bin().join(ADAPTER_FILES)).is_ok();
+    }
+    Ok((placed, swept))
+}
+
 /// Stand the adapter hosts of these settings up: the program's folder, the
 /// users, the certificates and the factories' pairs, the directories and
 /// records, the rows file, the units, and then systemd's word on each row.
@@ -527,17 +576,8 @@ pub fn sync<R: Runner>(
     let mut out = Sync::default();
     let pin = parse_pin(ADAPTER_PIN)?;
     // The program's folder first: every unit names it.
-    let placed = place_program(l, &pin, src, own_tag, say)?;
-    out.changed |= placed;
-    // The sweep the upgrade may not make, made by the one who knows both
-    // folders: once the folder of the pin stands, answers the pin and
-    // ends its members runnable, the installer folder of the running
-    // release's own tag has served its turn, its bytes having stood the
-    // pin's folder. Where the two are one folder, or where the pin's does
-    // not answer, the helper takes nothing away.
-    if let Some(tag) = own_tag {
-        out.changed |= take_installer_folder_away(l, tag, &pin);
-    }
+    let (placed, swept) = stand_program(l, &pin, src, own_tag, say)?;
+    out.changed |= placed || swept;
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
     let (name, port, address) = listener_of(s);
     // The address a host is told to reach: the name, and the port when it
