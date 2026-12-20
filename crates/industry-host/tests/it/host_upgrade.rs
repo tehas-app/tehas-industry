@@ -162,7 +162,7 @@ fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
 
 /// `tag`'s release tarball as bytes, of its shape: [common::release_tar]
 /// of [`release_members`].
-fn release_package(tag: &str) -> Vec<u8> {
+pub(crate) fn release_package(tag: &str) -> Vec<u8> {
     let made = release_members(tag);
     let members: Vec<(&str, &[u8], u32)> = made
         .iter()
@@ -3680,7 +3680,7 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
 /// bytes, in the shape the tag's package has. Their hashes answer
 /// [`law_pin`]; the modes are the ones the placing and the folder that
 /// endures ask of them.
-fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+pub(crate) fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
     let mut members = release_members(tag);
     let names = member_names();
     if provision::layout::release_is_new(tag) {

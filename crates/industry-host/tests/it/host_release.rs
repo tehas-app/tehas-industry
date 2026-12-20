@@ -3,9 +3,11 @@
 //! are there (provision's tests/it/release.rs).
 
 use crate::common::line;
-use std::path::Path;
+use crate::host_upgrade::{pinned_members, release_package};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
-use industry_host::{PUBLIC_KEY, verify};
+use industry_host::{PUBLIC_KEY, adapter, verify};
 use industry_host::{bootstrap_install_steps as install_steps, init_command};
 use provision::layout::{
     annex_files, annex_requires, arch, files, is_key, tehas_front, tehas_tarball,
@@ -1356,4 +1358,158 @@ fn bootstrap_gives_an_arm_host_no_adapter_files() {
             .any(|l| l.contains("--strip-components=2 tehas-industry-v9.0.0/bin/industry ")),
         "{lines:#?}"
     );
+}
+
+fn law_path(at: &Path, p: &str) -> PathBuf {
+    at.join(p.strip_prefix('/').unwrap_or(p))
+}
+
+/// Run the very lines of `steps` on this machine: the scp copy lands under
+/// `at` by a plain copy, ssh lines run with host and `sudo` words dropped.
+fn run_lines(at: &Path, steps: &[provision::create::Step]) {
+    for s in steps {
+        let l = line(s);
+        let mut w: Vec<String> = match l.program {
+            "scp" => {
+                let to = law_path(at, l.args[2].split_once(':').unwrap().1);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(&l.args[1], &to).unwrap();
+                continue;
+            }
+            "ssh" => l.args[1..].to_vec(),
+            other => panic!("{}: the bootstrap speaks no {other}", s.what),
+        };
+        w.retain(|x| x != "sudo");
+        for x in &mut w {
+            if let Some(p) = x.strip_prefix('/') {
+                *x = law_path(at, p).display().to_string();
+            }
+        }
+        let mut c = std::process::Command::new(&w[0]);
+        let out = c.args(&w[1..]).output().unwrap();
+        assert!(out.status.success(), "{}: {} failed", s.what, w.join(" "));
+    }
+}
+
+/// The law's own pin: a `tag` line and a `file <hex> libexec/<name>` line each.
+fn law_pin(body: &[u8]) -> adapter::Pin {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(body);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let carried = adapter::parse_pin(adapter::ADAPTER_PIN).unwrap();
+    let mut text = "tag v9.9.9\n".to_owned();
+    for n in carried.files.keys() {
+        text.push_str(&format!("file {hex} libexec/{n}\n"));
+    }
+    adapter::parse_pin(&text).unwrap()
+}
+
+/// A truly packed release tarball of `tag`'s shape: `pinned_members` of the
+/// rig, the packer over the very `adapter_tar`, plus the folders the lines name.
+fn packed(tag: &str, arch: &str) -> Vec<u8> {
+    if arch != "x86_64" {
+        return release_package(tag);
+    }
+    let mut made = pinned_members(tag);
+    let dirs = if provision::layout::release_is_new(tag) {
+        let top = provision::layout::top_folder(tag);
+        vec![format!("{top}/skills/"), format!("{top}/adapter/")]
+    } else {
+        vec!["skills/".to_owned()]
+    };
+    made.extend(dirs.into_iter().map(|d| (d, Vec::new(), 0o755)));
+    let ms: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    crate::common::release_tar(&ms)
+}
+
+/// Pack `tag` for `arch`, run its lines whole under a law folder, and hand
+/// back that folder with BIN, SHARE and the installer folder of the tag.
+fn law_run(what: &str, tag: &str, arch: &str) -> (testing::TestDir, PathBuf, PathBuf, PathBuf) {
+    let r = testing::TestDir::new(what);
+    let dl = r.path().join("dl");
+    std::fs::create_dir_all(&dl).unwrap();
+    let tar = dl.join(provision::layout::tarball(tag, arch));
+    std::fs::write(&tar, packed(tag, arch)).unwrap();
+    let host = provision::layout::Layout::system();
+    let p = |x: &Path| law_path(r.path(), &x.display().to_string());
+    let (bin, share, adapter) = (
+        p(&host.bin()),
+        p(host.skills().parent().unwrap()),
+        p(&adapter::program_dir(&host, tag)),
+    );
+    std::fs::create_dir_all(&bin).unwrap();
+    let steps = install_steps("root@factory-host", tag, arch, &dl, None).unwrap();
+    run_lines(r.path(), &steps);
+    (r, bin, share, adapter)
+}
+
+/// Host programs stand at BIN by their own names and nothing else, the skill
+/// once at SHARE/skills, not doubled into `skills/skills`.
+fn stands_at(d: &Path, share: &Path, extra: &[&str]) {
+    let host = industry_host::host_programs().unwrap();
+    let mut want: Vec<String> = host.iter().map(|p| p.to_string()).collect();
+    want.extend(extra.iter().map(|x| x.to_string()));
+    want.sort();
+    let mut got = Vec::new();
+    for e in std::fs::read_dir(d).unwrap() {
+        got.push(e.unwrap().file_name().to_str().unwrap().to_owned());
+    }
+    got.sort();
+    assert_eq!(got, want, "what stands under BIN");
+    let sk = share.join("skills/millwright/SKILL.md");
+    assert!(sk.is_file(), "no skill at SHARE/skills");
+    let dd = share.join("skills/skills");
+    assert!(!dd.exists(), "the skills stand doubled");
+}
+
+/// The first law of the packed tree, on the disk: the new-shape lines run
+/// whole stand every program at BIN by its own name and none under a `bin`
+/// under it, the skill once at SHARE/skills, and the adapter's members inside
+/// the installer folder `program_dir` names: 0755, the pin's bytes, runnable.
+#[test]
+fn the_new_shape_lines_stand_their_files_where_the_host_reads_them() {
+    let (_r, bin, share, adapter) = law_run("bootstrap-new-shape-runs", "v9.0.0", "x86_64");
+    stands_at(&bin, &share, &[]);
+    let pin = law_pin(b"the member");
+    let holds = adapter::folder_holds(&adapter, &pin);
+    assert!(holds, "the installer folder {adapter:?} fails the pin");
+    let mode = |at: &Path| at.symlink_metadata().unwrap().permissions().mode();
+    let m = mode(&adapter) & 0o777;
+    assert_eq!(m, 0o755, "not the 0755 the install stands");
+    for name in pin.files.keys() {
+        let runs = mode(&adapter.join(name)) & 0o111 != 0;
+        let data = name.ends_with(".wasm") || name.ends_with(".json");
+        assert_eq!(runs, !data, "{name} runnable is {runs}");
+    }
+}
+
+/// The flat shape of a tag before the new one, run whole: the named programs
+/// land at BIN by their own names, `industry-adapter-files` stands at BIN
+/// beside them, and no installer folder stands.
+#[test]
+fn the_flat_lines_carry_the_adapter_tar_beside_the_programs() {
+    let (_r, bin, share, adapter) = law_run("bootstrap-flat-runs", "v2.1.0", "x86_64");
+    stands_at(&bin, &share, &[adapter::ADAPTER_FILES]);
+    assert!(!adapter.exists(), "no installer folder for the flat shape");
+}
+
+/// A machine of another kind on the new shape, run whole: no adapter step ran
+/// and no adapter folder of the tag stands at all.
+#[test]
+fn the_arm_lines_run_no_adapter_step_and_stand_no_folder() {
+    let (_r, bin, share, adapter) = law_run("bootstrap-arm-runs", "v9.0.0", "aarch64");
+    stands_at(&bin, &share, &[]);
+    assert!(!adapter.exists(), "an adapter folder stands on an arm host");
+}
+
+/// The flat shape on a machine of another kind: `industry-adapter-files` is
+/// carried on x86_64 only, so BIN holds the programs and nothing else.
+#[test]
+fn the_flat_arm_lines_carry_no_adapter_tar() {
+    let (_r, bin, share, adapter) = law_run("bootstrap-flat-arm-runs", "v2.1.0", "aarch64");
+    stands_at(&bin, &share, &[]);
+    assert!(!adapter.exists(), "no adapter folder for the flat arm");
 }
