@@ -1453,6 +1453,31 @@ async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
 }
 
 #[tokio::test]
+async fn a_refused_trade_names_its_kind_on_the_workshop_line_and_nothing_else() {
+    // The rig's host refuses a code it never took, as the real host does.
+    // The person keeps the one plain sentence; the operator's line names
+    // the refusal's kind, and nothing of the trade rides it (I-P15b, #2926).
+    const REFUSED: &str = "The sign-in did not finish. Try again.";
+    const LINE: &str = "industry-workshop: the sign-in's row: this actor may not do this";
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    let (state, nonce) = s.start_sign_in("chat.tehas").await;
+    let path = format!("/auth/callback?code=no-such-code&state={state}");
+    let got = s.request("GET", "chat.tehas", &path, Some(&nonce), None);
+    let (status, _, page) = got.await;
+    assert_eq!(status, 400, "{page}");
+    assert!(page.contains(REFUSED), "{page}");
+    assert!(!page.contains("this actor may not do this"), "{page}");
+    let said = served.stop().await;
+    assert!(said.contains(LINE), "{said}");
+    assert!(!said.contains("no-such-code"), "{said}");
+    assert!(!said.contains(PERSON_TOKEN), "{said}");
+    assert!(!said.contains("https://chat.tehas/auth/callback"), "{said}");
+}
+
+#[tokio::test]
 async fn obeya_without_its_key_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();

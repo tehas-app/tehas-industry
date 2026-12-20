@@ -2884,7 +2884,10 @@ impl App {
             })?;
             let link = tehas_ports::WebLink::new(back).map_err(|_| SIGN_IN_REFUSED.to_owned())?;
             port.signed_in(&tehas_ports::SignInCode::new(finished.code), &link)
-                .map_err(|_| SIGN_IN_REFUSED.to_owned())
+                .map_err(|why| {
+                    eprintln!("industry-workshop: the sign-in's row: {}", why.line());
+                    SIGN_IN_REFUSED.to_owned()
+                })
         })
         .await
         .map_err(|_| SIGN_IN_REFUSED.to_owned())??;
