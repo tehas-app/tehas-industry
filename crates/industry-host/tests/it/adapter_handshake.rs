@@ -334,7 +334,7 @@ fn a_dial_by_the_units_pins_reaches_the_listener_the_file_vouches_for() {
             backlog: None,
             components: &[],
         },
-        None,
+        &crate::common::carried_pin(),
         None,
         &mut |_| {},
     )
@@ -606,8 +606,16 @@ fn an_address_named_listener_is_made_once_and_the_second_sync_is_still() {
         backlog: None,
         components: &[],
     };
-    let first =
-        industry_host::adapter::sync(&prod, &l, &s, &named, None, None, &mut |_| {}).unwrap();
+    let first = industry_host::adapter::sync(
+        &prod,
+        &l,
+        &s,
+        &named,
+        &crate::common::carried_pin(),
+        None,
+        &mut |_| {},
+    )
+    .unwrap();
     assert!(first.failures.is_empty(), "{:?}", first.failures);
     let cp = industry_host::adapter::etc(&l)
         .join("listener.pem")
@@ -621,9 +629,15 @@ fn an_address_named_listener_is_made_once_and_the_second_sync_is_still() {
     );
     let stood = bytes_under(&l.root);
     let mut said = Vec::new();
-    let second = industry_host::adapter::sync(&prod, &l, &s, &named, None, None, &mut |w| {
-        said.push(w.to_owned())
-    })
+    let second = industry_host::adapter::sync(
+        &prod,
+        &l,
+        &s,
+        &named,
+        &crate::common::carried_pin(),
+        None,
+        &mut |w| said.push(w.to_owned()),
+    )
     .unwrap();
     assert!(second.failures.is_empty(), "{:?}", second.failures);
     assert!(

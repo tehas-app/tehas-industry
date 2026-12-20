@@ -585,7 +585,7 @@ mod adapter_hosts {
                 backlog: None,
                 components: &[],
             },
-            None,
+            &common::carried_pin(),
             None,
             &mut |_| {},
         )
@@ -700,7 +700,7 @@ mod adapter_hosts {
                 backlog: None,
                 components: &[],
             },
-            None,
+            &common::carried_pin(),
             None,
             &mut |_| {},
         )
@@ -820,7 +820,7 @@ mod adapter_hosts {
                 backlog: None,
                 components: &[],
             },
-            None,
+            &common::carried_pin(),
             None,
             &mut |_| {},
         )
@@ -976,8 +976,16 @@ mod adapter_hosts {
         l: &Layout,
         s: &settings::Settings,
     ) -> industry_host::adapter::Sync {
-        industry_host::adapter::sync(h, l, s, &named("acme/settings"), None, None, &mut |_| {})
-            .unwrap()
+        industry_host::adapter::sync(
+            h,
+            l,
+            s,
+            &named("acme/settings"),
+            &common::carried_pin(),
+            None,
+            &mut |_| {},
+        )
+        .unwrap()
     }
 
     /// The pins a row's unit dials by, as its unit file says them.
