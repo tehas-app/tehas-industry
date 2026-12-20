@@ -9,16 +9,18 @@
 //!
 //! This is the one place in the gateway that holds permission words. The
 //! bound of a `mint/cycle`, and every token this listener mints, comes
-//! from one table of five fixed lists: [`FULL`], [`SESSION`], [`READ`] and
-//! [`ADAPTER_READ`], the four that version 1's protocol names, and
+//! from one table of six fixed lists: [`FULL`], [`SESSION`], [`READ`] and
+//! [`ADAPTER_READ`], the four that version 1's protocol names, [`AGENT`] and
 //! [`FILES`]. A bound is one of the four, pair for pair, in any order, and
 //! answers with the scope word the list stands for: `full`, `session` or
 //! `read`. Any other list is refused with `403` and `permissions`, and
 //! nothing is minted. A version 2 raw mint, `POST /v2/mint/<scope>`, asks a
 //! word directly: a factory's certificate asks `session` or `read`; the
-//! `adapter` class may also ask `full`; `files` is a raw mint's alone, for
-//! the rows of the settings repository and no other certificate; any other
-//! word is refused with `403` and `scope`, and nothing is minted.
+//! `adapter` class may also ask `full`, and for a row of the workshop
+//! `agent`, which no raw mint hands out; `files` is a raw mint's alone, for
+//! the rows of the settings repository, for the host's row of a repository
+//! whose files the settings have the host read, and for no other certificate;
+//! any other word is refused with `403` and `scope`, and nothing is minted.
 //!
 //! # The one under way
 //!
@@ -59,8 +61,12 @@
 //! repository and its exact bound, the order sent aside, until
 //! [`KEPT_LEFT`] before its expiry, the spec's ten minutes: a token of one
 //! factory or bound never serves another, and none is kept past its
-//! expiry. A cycle's credential is handed to the factory, so it is minted
-//! for each request and never kept. No token, JSON web token or key is
+//! expiry. One that GitHub answers with `401` is forgotten as soon as the
+//! head of that answer is read, and the next request mints anew; the
+//! request itself goes back as GitHub answered it and is not sent again.
+//! That one token alone goes ([`Lent::turned_away`]), at most one a minute
+//! for each scope of a factory ([`FORGET_EVERY`]). A cycle's credential is
+//! handed to the factory, so it is minted for each request and never kept. No token, JSON web token or key is
 //! ever written to an answer but the cycle's or mint's own, a record or a
 //! log line; none of the types that hold one prints it. The App's token
 //! is signed by the holder ([`super::holder`]) once per call.
@@ -81,6 +87,7 @@ use serde::{Deserialize, Deserializer};
 use super::forward::{self, Failure, Supplier};
 use super::gate::{Level, Permissions};
 use super::holder::Holder;
+use super::shown::Shown;
 use super::tls::Bound;
 
 /// One JSON object read whole, values and all: GitHub's answers pass the
@@ -93,6 +100,11 @@ pub(crate) type JsonObject = serde_json::Map<String, serde_json::Value>;
 pub(crate) const KEPT_LEFT: u64 = 600;
 /// The most tokens kept at once; past it the keep starts over.
 const KEPT_MAX: usize = 256;
+/// The least between two tokens of one scope of a factory that are
+/// forgotten because GitHub turned them away. A supplier that takes no
+/// token at all then costs one mint more a minute, not one for each
+/// request: until the minute is over the newest token is kept and sent.
+const FORGET_EVERY: Duration = Duration::from_secs(60);
 /// The least between two raw mints of one certificate and scope.
 const RAW_EVERY: Duration = Duration::from_secs(60);
 
@@ -126,28 +138,47 @@ pub(crate) const ADAPTER_READ: [(&str, Level); 3] = [
     ("pull_requests", Level::Read),
 ];
 
-/// The settings pull's list: the files of its repository, read.
+/// The list of the workshop's agent: the full one with the code read and
+/// not written, so what goes out under it pushes, merges and tags nothing.
+pub(crate) const AGENT: [(&str, Level); 7] = [
+    ("contents", Level::Read),
+    ("issues", Level::Write),
+    ("pull_requests", Level::Write),
+    ("metadata", Level::Read),
+    ("actions", Level::Read),
+    ("checks", Level::Read),
+    ("statuses", Level::Read),
+];
+
+/// The list of who reads the files of one repository: the settings pull, and
+/// the host's commands that fetch skills or a release.
 pub(crate) const FILES: [(&str, Level); 1] = [("contents", Level::Read)];
 
 /// The fixed table: each list and the scope word it stands for. A bound
 /// is one of these lists whole, compared pair for pair and in any order.
-pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 5] = [
+pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 6] = [
     ("full", &FULL),
     ("session", &SESSION),
     ("read", &READ),
     ("read", &ADAPTER_READ),
+    (AGENT_SCOPE, &AGENT),
     (FILES_SCOPE, &FILES),
 ];
 /// The words every certificate may ask raw.
 pub(crate) const RAW_SCOPES: [&str; 2] = ["session", "read"];
-/// The word the settings repository's rows alone may ask raw beside them.
+/// The word a row alone may ask raw beside them ([`Minter::may_raw`]).
 pub(crate) const FILES_SCOPE: &str = "files";
-/// The words the `adapter` class may ask.
+/// The word a row of the workshop alone may ask beside [`ADAPTER_SCOPES`]
+/// ([`Minter::may_ask`]), and nobody raw.
+pub(crate) const AGENT_SCOPE: &str = "agent";
+/// The words the `adapter` class may ask, whatever its certificate. Version
+/// 1's bounds are read by them too ([`scope_word`]).
 pub(crate) const ADAPTER_SCOPES: [&str; 3] = ["full", "session", "read"];
 
 /// The scope word of a bound: the word of the table's list it equals,
 /// pair for pair and in any order. None for a bound that is none of version
-/// 1's four: the files list is no bound of a factory's, so it is none here.
+/// 1's four: neither the files list nor the agent's is a bound of a
+/// factory's, so they are none here.
 pub(crate) fn scope_word(permissions: &Permissions) -> Option<&'static str> {
     let mut got: Vec<(&str, Level)> = permissions
         .pairs()
@@ -213,7 +244,7 @@ pub(crate) const REPOSITORY_PERMISSIONS: [&str; 23] = [
     "workflows",
 ];
 /// The `User-Agent` of the gateway's own requests, which GitHub needs.
-pub(crate) const AGENT: &str = "tehas-industry-gateway";
+pub(crate) const PROGRAM: &str = "tehas-industry-gateway";
 
 const MINT: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
@@ -414,6 +445,94 @@ struct Kept {
     until: u64,
 }
 
+/// The `adapter` tokens kept, and when one of them was last turned away.
+#[derive(Default)]
+struct Keep(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    tokens: HashMap<Key, Kept>,
+    /// The keys whose token was forgotten within the last
+    /// [`FORGET_EVERY`].
+    forgotten: HashMap<Key, Instant>,
+}
+
+impl Keep {
+    /// A kept token of `key` with more than [`KEPT_LEFT`] left at `now`.
+    fn get(&self, key: &Key, now: u64) -> Option<HeaderValue> {
+        let held = self.0.lock().ok()?;
+        held.tokens
+            .get(key)
+            .filter(|k| k.until > now.saturating_add(KEPT_LEFT))
+            .map(|k| k.credential.clone())
+    }
+
+    /// Keep `credential` under `key` until `until`, at `now`, dropping what
+    /// has too little left first; a token too close to its expiry is not
+    /// kept.
+    fn put(&self, key: Key, credential: &HeaderValue, until: u64, now: u64) {
+        let fresh = now.saturating_add(KEPT_LEFT);
+        if until <= fresh {
+            return;
+        }
+        let Ok(mut held) = self.0.lock() else {
+            return;
+        };
+        held.tokens.retain(|_, k| k.until > fresh);
+        if held.tokens.len() >= KEPT_MAX {
+            held.tokens.clear();
+        }
+        held.tokens.insert(
+            key,
+            Kept {
+                credential: credential.clone(),
+                until,
+            },
+        );
+    }
+
+    /// Forget the token of `key`, when it is `sent` and none of `key` was
+    /// forgotten within [`FORGET_EVERY`] before `now`. A late answer to an
+    /// older token leaves its successor where it is.
+    fn forget(&self, key: &Key, sent: &HeaderValue, now: Instant) {
+        let Ok(mut held) = self.0.lock() else {
+            return;
+        };
+        if held.tokens.get(key).is_none_or(|k| k.credential != *sent) {
+            return;
+        }
+        held.forgotten
+            .retain(|_, then| now.duration_since(*then) < FORGET_EVERY);
+        if held.forgotten.contains_key(key) {
+            return;
+        }
+        held.tokens.remove(key);
+        held.forgotten.insert(key.clone(), now);
+    }
+}
+
+/// A minted token on its way out with one forwarded request, and the keep
+/// it was taken from. No `Debug`: nothing prints it.
+pub(crate) struct Lent {
+    credential: HeaderValue,
+    key: Key,
+    keep: Arc<Keep>,
+}
+
+impl Lent {
+    /// The `Authorization` the request goes with, marked sensitive.
+    pub(crate) fn credential(&self) -> &HeaderValue {
+        &self.credential
+    }
+
+    /// GitHub answered `401` to the request that carried this token: it is
+    /// forgotten, so the next request mints anew.
+    pub(crate) fn turned_away(&self) {
+        self.keep
+            .forget(&self.key, &self.credential, Instant::now());
+    }
+}
+
 /// A token minted, with the request id of GitHub's answer to the mint
 /// and, for the cycle's and the raw mint's answer, what GitHub's answer
 /// says of the token: its permissions and the factory's one repository.
@@ -475,9 +594,10 @@ pub(crate) struct Minter {
     /// The settings repository, `owner/name`, as the settings' own checkout
     /// names it. With none named nobody is minted the files reads.
     settings_repo: Option<String>,
-    /// The projects a row of the workshop may be of beside it.
-    projects: Vec<String>,
-    kept: Mutex<HashMap<Key, Kept>>,
+    /// The projects a row of the workshop may be of beside it, and the
+    /// repositories whose files a row of the host may read beside it.
+    shown: Shown,
+    keep: Arc<Keep>,
     under_way: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     raw: Mutex<HashMap<(String, String), Instant>>,
     bots: Mutex<HashMap<String, u64>>,
@@ -500,8 +620,8 @@ impl Minter {
             holder,
             api: api.to_owned(),
             settings_repo: None,
-            projects: Vec::new(),
-            kept: Mutex::new(HashMap::new()),
+            shown: Shown::of(None),
+            keep: Arc::default(),
             under_way: Mutex::new(HashMap::new()),
             raw: Mutex::new(HashMap::new()),
             bots: Mutex::new(HashMap::new()),
@@ -509,47 +629,49 @@ impl Minter {
     }
 
     /// The same minter, with the settings repository it mints the files
-    /// reads for, and the `projects` a row of the workshop may be of beside
-    /// it.
-    pub(crate) fn with_settings(
-        self,
-        settings_repo: Option<String>,
-        projects: Vec<String>,
-    ) -> Minter {
+    /// reads for, and what the settings give the rows beside it.
+    pub(crate) fn with_settings(self, settings_repo: Option<String>, shown: Shown) -> Minter {
         Minter {
             settings_repo,
-            projects,
+            shown,
             ..self
         }
     }
 
     /// Whether the certificate of `bound` is given the files reads and no
     /// other thing: the workshop's row of the settings repository, which root
-    /// on the host loads, while the key of the row is in a container. That
-    /// repository and the projects are read when the gateway starts, the rows
-    /// while it runs. So a row of the workshop that is none of the projects'
-    /// is taken for that one too, and where the settings repository has no
-    /// name every row of the workshop is.
+    /// on the host loads, while the key of the row is in a container. A row of
+    /// the workshop that is of no project the settings show now is taken for
+    /// that one too, and where the settings repository has no name every row
+    /// of the workshop is. That name is read when the gateway starts.
     pub(crate) fn files_alone(&self, bound: &Bound) -> bool {
         let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
         bound.workshop
-            && (self.settings_repo.as_ref().is_none_or(is) || !self.projects.iter().any(is))
+            && (self.settings_repo.as_ref().is_none_or(is) || !self.shown.has(&bound.repo))
     }
 
     /// Whether the certificate of `bound` may ask a raw mint of `scope`: a
     /// factory `session` and `read`; a row of the host `read`, which the
     /// creation of a factory asks; a row of the workshop nothing, since what
     /// it is handed can be carried off with its key. The files reads are the
-    /// settings repository's rows' alone, wherever their key is kept.
+    /// settings repository's rows', wherever their key is kept, and the host's
+    /// row's of a repository whose files the settings have the host read now.
+    /// They are of the row's own repository alone, as every mint is.
     pub(crate) fn may_raw(&self, bound: &Bound, scope: &str) -> bool {
         if scope == FILES_SCOPE {
+            let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
             return bound.row
-                && self
-                    .settings_repo
-                    .as_deref()
-                    .is_some_and(|repo| repo.eq_ignore_ascii_case(&bound.repo));
+                && (self.settings_repo.as_ref().is_some_and(is)
+                    || (!bound.workshop && self.shown.on_host(&bound.repo)));
         }
         RAW_SCOPES.contains(&scope) && (!bound.row || (scope == "read" && !bound.workshop))
+    }
+
+    /// Whether the `adapter` class of the certificate of `bound` may name
+    /// `scope`: the agent's word is a row of the workshop's alone. Any other
+    /// word is judged against the table, where it is minted.
+    pub(crate) fn may_ask(&self, bound: &Bound, scope: &str) -> bool {
+        scope != AGENT_SCOPE || bound.workshop
     }
 
     /// Whether it mints: the holder holds an App.
@@ -576,7 +698,7 @@ impl Minter {
         (factory, repo): (&str, &str),
         permissions: &Permissions,
         deadline: DateTime<Utc>,
-    ) -> Result<HeaderValue, Refused> {
+    ) -> Result<Lent, Refused> {
         if !repository_level(permissions) {
             return Err(NOT_REPOSITORY.into());
         }
@@ -584,58 +706,70 @@ impl Minter {
             return Err(TABLE.into());
         };
         let list = list_of(word).ok_or(TABLE)?;
-        let key = Key {
-            factory: factory.to_owned(),
-            repo: repo.to_owned(),
-            asked: word.to_owned(),
-        };
-        if let Some(credential) = self.kept(&key, epoch()) {
-            return Ok(credential);
-        }
-        let pairs = list.to_vec();
-        let minted = self
-            .one_under_way(factory, deadline, self.mint(supplier, repo, &pairs, false))
-            .await?;
-        let Some(credential) = bearer(&minted.token.value) else {
-            return Err(refused(MINT, minted.supplier_request_id));
-        };
-        self.keep(key, &credential, minted.until, epoch());
-        Ok(credential)
+        self.lent(supplier, (factory, repo), (word, list), deadline)
+            .await
     }
 
     /// The `Authorization` of a version 2 `adapter` request of `factory`
     /// on `repo`, asking the scope word `scope`: kept until
     /// [`KEPT_LEFT`] before its expiry, as the version 1 one is. Only the
-    /// three words of [`ADAPTER_SCOPES`] are minted; any other is refused
-    /// with `403` and `scope`, and nothing is minted.
+    /// three words of [`ADAPTER_SCOPES`] and the agent's are minted; any
+    /// other is refused with `403` and `scope`, and nothing is minted. Who
+    /// may ask the agent's is settled before this ([`Self::may_ask`]).
     pub(crate) async fn adapter_scope(
         &self,
         supplier: &Supplier,
         (factory, repo): (&str, &str),
         scope: &str,
         deadline: DateTime<Utc>,
-    ) -> Result<HeaderValue, Refused> {
-        if !ADAPTER_SCOPES.contains(&scope) {
+    ) -> Result<Lent, Refused> {
+        if !ADAPTER_SCOPES.contains(&scope) && scope != AGENT_SCOPE {
             return Err(SCOPE.into());
         }
         let list = list_of(scope).ok_or(SCOPE)?;
+        self.lent(supplier, (factory, repo), (scope, list), deadline)
+            .await
+    }
+
+    /// The token of the scope `word`, whose list is `list`, for `factory` on
+    /// `repo`: the one kept, else a new one, which is kept. A request that
+    /// waited for another's mint looks again before it mints, so requests
+    /// that come together after a token went make one mint, not one each.
+    async fn lent(
+        &self,
+        supplier: &Supplier,
+        (factory, repo): (&str, &str),
+        (word, list): (&str, &[(&str, Level)]),
+        deadline: DateTime<Utc>,
+    ) -> Result<Lent, Refused> {
         let key = Key {
             factory: factory.to_owned(),
             repo: repo.to_owned(),
-            asked: scope.to_owned(),
+            asked: word.to_owned(),
         };
-        if let Some(credential) = self.kept(&key, epoch()) {
-            return Ok(credential);
-        }
-        let pairs = list.to_vec();
-        let minted = self
-            .one_under_way(factory, deadline, self.mint(supplier, repo, &pairs, false))
-            .await?;
-        let Some(credential) = bearer(&minted.token.value) else {
-            return Err(refused(MINT, minted.supplier_request_id));
+        let credential = match self.keep.get(&key, epoch()) {
+            Some(credential) => credential,
+            None => {
+                let work = async {
+                    if let Some(credential) = self.keep.get(&key, epoch()) {
+                        return Ok(credential);
+                    }
+                    let minted = self.mint(supplier, repo, list, false).await?;
+                    let Some(credential) = bearer(&minted.token.value) else {
+                        return Err(refused(MINT, minted.supplier_request_id));
+                    };
+                    self.keep
+                        .put(key.clone(), &credential, minted.until, epoch());
+                    Ok(credential)
+                };
+                self.one_under_way(factory, deadline, work).await?
+            }
         };
-        self.keep(key, &credential, minted.until, epoch());
-        Ok(credential)
+        Ok(Lent {
+            credential,
+            key,
+            keep: Arc::clone(&self.keep),
+        })
     }
 
     /// The cycle's credential of `repo`: the bound `permissions` must be
@@ -731,38 +865,6 @@ impl Minter {
             .await
             .map_err(|failure| refused(failure, None))?;
         bounded(deadline, work).await
-    }
-
-    /// A kept token of `key` with more than [`KEPT_LEFT`] left at `now`.
-    fn kept(&self, key: &Key, now: u64) -> Option<HeaderValue> {
-        let kept = self.kept.lock().ok()?;
-        kept.get(key)
-            .filter(|k| k.until > now.saturating_add(KEPT_LEFT))
-            .map(|k| k.credential.clone())
-    }
-
-    /// Keep `credential` under `key` until `until`, at `now`, dropping what
-    /// has too little left first; a token too close to its expiry is not
-    /// kept.
-    fn keep(&self, key: Key, credential: &HeaderValue, until: u64, now: u64) {
-        let fresh = now.saturating_add(KEPT_LEFT);
-        if until <= fresh {
-            return;
-        }
-        let Ok(mut kept) = self.kept.lock() else {
-            return;
-        };
-        kept.retain(|_, k| k.until > fresh);
-        if kept.len() >= KEPT_MAX {
-            kept.clear();
-        }
-        kept.insert(
-            key,
-            Kept {
-                credential: credential.clone(),
-                until,
-            },
-        );
     }
 
     /// The two requests of a mint: the installation of `repo` and its
@@ -1110,7 +1212,7 @@ fn ask(
         ACCEPT,
         HeaderValue::from_static("application/vnd.github+json"),
     );
-    headers.insert(USER_AGENT, HeaderValue::from_static(AGENT));
+    headers.insert(USER_AGENT, HeaderValue::from_static(PROGRAM));
     if json {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
@@ -1409,7 +1511,12 @@ mod tests {
             "the files list is no bound: it is asked by its word alone"
         );
         assert_eq!(list_of("files"), Some(&FILES[..]));
-        assert_eq!(list_of("agent"), None);
+        assert_eq!(
+            scope_word(&asked(AGENT.as_ref())),
+            None,
+            "nor is the agent's list"
+        );
+        assert_eq!(list_of("agent"), Some(&AGENT[..]));
         assert_eq!(list_of("full"), Some(&FULL[..]));
         assert_eq!(list_of("session"), Some(&SESSION[..]));
         assert_eq!(list_of("contents"), None);
@@ -1417,8 +1524,7 @@ mod tests {
 
     #[test]
     fn a_token_is_kept_by_its_whole_key_and_not_near_its_expiry() {
-        let holder = Arc::new(Holder::new(None, None));
-        let minter = Minter::new(holder, "api.test");
+        let keep = Keep::default();
         let key = |factory: &str, asked: &str| Key {
             factory: factory.to_owned(),
             repo: "acme/web".to_owned(),
@@ -1426,23 +1532,56 @@ mod tests {
         };
         let now = 1_000_000;
         let value = bearer("kept-1").unwrap();
-        minter.keep(key("acme", "issues:read"), &value, now + 3600, now);
-        assert!(minter.kept(&key("acme", "issues:read"), now).is_some());
-        assert!(minter.kept(&key("beta", "issues:read"), now).is_none());
-        assert!(minter.kept(&key("acme", "issues:write"), now).is_none());
+        keep.put(key("acme", "issues:read"), &value, now + 3600, now);
+        assert!(keep.get(&key("acme", "issues:read"), now).is_some());
+        assert!(keep.get(&key("beta", "issues:read"), now).is_none());
+        assert!(keep.get(&key("acme", "issues:write"), now).is_none());
         assert!(
-            minter.kept(&key("acme", "session"), now).is_none(),
+            keep.get(&key("acme", "session"), now).is_none(),
             "a scope word is its own keep"
         );
         // Within the margin before its expiry it serves nothing.
-        assert!(
-            minter
-                .kept(&key("acme", "issues:read"), now + 3000)
-                .is_none()
-        );
+        assert!(keep.get(&key("acme", "issues:read"), now + 3000).is_none());
         // A token with too little left is never kept.
-        minter.keep(key("acme", "session"), &value, now + KEPT_LEFT, now);
-        assert!(minter.kept(&key("acme", "session"), now).is_none());
+        keep.put(key("acme", "session"), &value, now + KEPT_LEFT, now);
+        assert!(keep.get(&key("acme", "session"), now).is_none());
+    }
+
+    /// A `401` forgets the token it answers: an older one's, which comes
+    /// late, leaves the successor, and within [`FORGET_EVERY`] of one
+    /// forgotten the next one stays.
+    #[test]
+    fn a_kept_token_is_forgotten_by_its_own_401_and_once_a_minute() {
+        let keep = Keep::default();
+        let key = |factory: &str| Key {
+            factory: factory.to_owned(),
+            repo: "acme/web".to_owned(),
+            asked: "read".to_owned(),
+        };
+        let tokens = ["kept-1", "kept-2", "kept-3"].map(|t| bearer(t).unwrap());
+        let [first, second, third] = &tokens;
+        let (now, then) = (1_000_000, Instant::now());
+        let put = |factory: &str, t: &HeaderValue| keep.put(key(factory), t, now + 3600, now);
+        put("acme", first);
+        put("beta", first);
+        keep.forget(&key("acme"), first, then);
+        assert!(keep.get(&key("acme"), now).is_none());
+        assert!(keep.get(&key("beta"), now).is_some(), "another factory's");
+        // Its late twin, long after: the successor is not its to drop.
+        put("acme", second);
+        keep.forget(&key("acme"), first, then + 2 * FORGET_EVERY);
+        assert_eq!(keep.get(&key("acme"), now).as_ref(), Some(second));
+        // Turned away within the minute it stays, and after it goes.
+        let within = then + FORGET_EVERY - Duration::from_millis(1);
+        keep.forget(&key("acme"), second, within);
+        assert_eq!(keep.get(&key("acme"), now).as_ref(), Some(second));
+        keep.forget(&key("acme"), second, then + FORGET_EVERY);
+        assert!(keep.get(&key("acme"), now).is_none());
+        // The minute of one factory is not another's.
+        put("acme", third);
+        keep.forget(&key("beta"), first, then + FORGET_EVERY);
+        assert!(keep.get(&key("beta"), now).is_none());
+        assert_eq!(keep.get(&key("acme"), now).as_ref(), Some(third));
     }
 
     #[test]
@@ -1457,7 +1596,7 @@ mod tests {
         };
         let named = |name: Option<&str>| {
             Minter::new(Arc::new(Holder::new(None, None)), "api.test")
-                .with_settings(name.map(str::to_owned), Vec::new())
+                .with_settings(name.map(str::to_owned), Shown::of(None))
         };
         let minter = named(Some("Acme/Settings"));
         for (row, repo, may) in [
@@ -1493,15 +1632,48 @@ mod tests {
         assert!(!nameless.may_raw(&bound(true, ""), "files"));
     }
 
-    /// The settings repository's name and the projects are read when the
-    /// gateway starts, the rows while it runs: a row of the workshop that
-    /// neither names is held as the settings repository's.
+    /// The files reads of a repository whose files the settings have the host
+    /// read are the host's row's of it: no factory's, though it works there, no
+    /// row's of the workshop, and no row's of another repository.
+    #[test]
+    fn the_files_word_is_also_the_hosts_rows_of_what_the_settings_have_it_read() {
+        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test").with_settings(
+            Some("acme/settings".to_owned()),
+            Shown::fixed(&["acme/web"], &["Acme/Skills", "acme/web"]),
+        );
+        for (repo, named) in [
+            ("acme/skills", true),
+            ("acme/web", true),
+            ("acme/skills-two", false),
+            ("other/skills", false),
+            ("", false),
+        ] {
+            for (row, workshop) in [(true, false), (true, true), (false, false)] {
+                let bound = Bound {
+                    factory: "law".to_owned(),
+                    repo: repo.to_owned(),
+                    origins: None,
+                    own_app: false,
+                    row,
+                    workshop,
+                };
+                let may = named && row && !workshop;
+                assert_eq!(minter.may_raw(&bound, "files"), may, "{bound:?}");
+                for word in ["session", "full", "agent"] {
+                    assert!(!row || !minter.may_raw(&bound, word), "{word}: {bound:?}");
+                }
+            }
+        }
+    }
+
+    /// A row of the workshop that is of none of the projects the settings
+    /// show is held as the settings repository's.
     #[test]
     fn a_row_of_the_workshop_is_held_unless_it_is_known_to_be_a_projects() {
         let held = |named: Option<&str>, workshop: bool, repo: &str| {
-            let projects = vec!["acme/web".to_owned(), "acme/settings".to_owned()];
+            let shown = Shown::fixed(&["acme/web", "acme/settings"], &[]);
             let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
-                .with_settings(named.map(str::to_owned), projects);
+                .with_settings(named.map(str::to_owned), shown);
             minter.files_alone(&Bound {
                 factory: "law".to_owned(),
                 repo: repo.to_owned(),

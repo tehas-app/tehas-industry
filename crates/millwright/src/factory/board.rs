@@ -184,6 +184,7 @@ pub async fn chain(
         chain.failed = Some(("epic", format!("#{n}: no issue")));
         return chain;
     };
+    let own = repo.to_owned();
     let epic = site::pass(site, said, move |h: &Handles| {
         let mut board = match h.board(&OPERATOR) {
             Ok(b) => b,
@@ -191,12 +192,14 @@ pub async fn chain(
         };
         let mut ask = BoardAsk::new(Depth::Last { notes: EPIC_NOTES });
         ask.history = Some(Window::Last(NonZeroU32::MIN));
-        let got = board.work_item(&epic_key, &ask);
+        let got = board
+            .work_item(&epic_key, &ask)
+            .and_then(|item| read::epic(&item, &own, |text| h.read_names(text)));
         (got, site::taken(PortName::Board, &mut *board))
     })
     .await;
     let epic = match epic {
-        Ok(item) => read::epic(&item, repo),
+        Ok(epic) => epic,
         Err(o) => {
             chain.failed = Some(("epic", site::failed(&format!("#{n}"), &o)));
             return chain;

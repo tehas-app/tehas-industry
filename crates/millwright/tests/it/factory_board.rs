@@ -591,7 +591,10 @@ async fn park_evidence_that_is_not_read_is_an_error() {
 /// request 30.
 fn epic(pr: ChangeState) -> World {
     world()
-        .ticket(10, |t| t.title("E").text("- one #11\n- two #12\ntext #99"))
+        .ticket(10, |t| {
+            t.title("E")
+                .text("- one ticket 11\n- two ticket 12\ntext ticket 99")
+        })
         .ticket(11, |t| t.title("a").closed(tehas_ports::CloseReason::Done))
         .ticket(12, |t| {
             t.title("b").mark(APPROVE).mark(BLOCK).comment_marked(
@@ -660,8 +663,8 @@ async fn chain_reads_past_a_reference_that_is_not_a_part() {
     let w = world()
         .ticket(10, |t| {
             t.title("E").text(
-                "- part #11\n- landed in #791\n- upstream trail/pi#1896\n- gone #2457\n\
-                 - hidden no/no#1\n- `--accent: #2457c5` and --b: #3a3a3a",
+                "- part ticket 11\n- landed in change 791\n- upstream ticket 1896 of trail/pi\n\
+                 - gone ticket 2457\n- hidden ticket 1 of no/no\n- `ticket 2458` and --b: #3a3a3a",
             )
         })
         .ticket(11, |t| t.title("a").mark(APPROVE))
@@ -694,7 +697,9 @@ async fn chain_reads_past_a_reference_that_is_not_a_part() {
     );
     let pi = pi.ticket(1896, |t| t.closed(tehas_ports::CloseReason::Done));
     let sites = |_: &str| -> Result<Arc<dyn Site>, String> { Ok(site(&pi)) };
-    let w = w.ticket(10, |t| t.text("- upstream trail/pi#1896\n- trail/pi#7"));
+    let w = w.ticket(10, |t| {
+        t.text("- upstream ticket 1896 of trail/pi\n- ticket 7 of trail/pi")
+    });
     let c = chain_with(&site(&w), &sites, 10).await;
     assert_eq!(
         &c.lines[2..4],
@@ -715,7 +720,10 @@ async fn chain_reads_past_a_reference_that_is_not_a_part() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_part_in_review_running_parked_or_unqueued_says_so() {
     let w = world()
-        .ticket(10, |t| t.title("E").text("- #1\n- #2\n- #3\n- #4\n- #5"))
+        .ticket(10, |t| {
+            t.title("E")
+                .text("- ticket 1\n- ticket 2\n- ticket 3\n- ticket 4\n- ticket 5")
+        })
         .ticket(1, |t| t.title("t").mark(APPROVE))
         .change(9, "feature/issue-1", |c| c.closes(1))
         .ticket(2, |t| t.title("t").mark(RUNNING))
@@ -747,7 +755,7 @@ async fn a_part_in_review_running_parked_or_unqueued_says_so() {
 async fn a_parts_links_hold_as_the_queue_reads_them() {
     let w = |five_open: bool| {
         let w = world()
-            .ticket(10, |t| t.title("E").text("- #1"))
+            .ticket(10, |t| t.title("E").text("- ticket 1"))
             .ticket(1, |t| {
                 t.title("t").mark(APPROVE).blocker(Item::Ticket(key(5)))
             });
@@ -799,7 +807,7 @@ async fn a_parts_links_hold_as_the_queue_reads_them() {
 async fn a_parts_marker_reads_as_the_queue_reads_it() {
     let w = |marker: Marker| {
         world()
-            .ticket(10, |t| t.title("E").text("- #1"))
+            .ticket(10, |t| t.title("E").text("- ticket 1"))
             .ticket(1, |t| {
                 t.title("t")
                     .mark(APPROVE)
@@ -835,13 +843,17 @@ async fn a_parts_marker_reads_as_the_queue_reads_it() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_epic_says_where_its_parts_came_from() {
     let source = |w: World| item(&w, 10);
+    let reader = site(&world());
+    let names = |text: &str| reader.read_names(text);
     let e = millwright::epic(
         &source(world().ticket(10, |t| {
-            t.text("- #4")
+            t.text("- ticket 4")
                 .comment_marked("alice", "", vec![blocked(&[7, 8])])
         })),
         REPO,
-    );
+        names,
+    )
+    .expect("the names read");
     assert_eq!(
         e.source_line(),
         "parts: its own blocked marker; it has no sub-issues"
@@ -855,23 +867,34 @@ async fn an_epic_says_where_its_parts_came_from() {
             t.text("## Sub-issues (to cut)\n1. the check\n2. use it\n- upstream half")
         })),
         REPO,
-    );
+        names,
+    )
+    .expect("the names read");
     assert!(e.parts.is_empty());
     assert_eq!(
         e.source_line(),
         "no parts found: no sub-issues, no blocked marker, and none of the body's 3 list items names an issue"
     );
     let e = millwright::epic(
-        &source(world().ticket(10, |t| t.text("```css\n- a: #123\n```\n- part #5"))),
+        &source(world().ticket(10, |t| {
+            t.text("```css\n- a: ticket 123\n```\n- part ticket 5")
+        })),
         REPO,
-    );
+        names,
+    )
+    .expect("the names read");
     assert_eq!(e.parts.iter().map(Listed::name).collect::<Vec<_>>(), ["#5"]);
     let e = millwright::epic(
         &source(world().ticket(10, |t| {
-            t.text("1. first #4\n  * second #5 and #6\n- #4 again\nnot a list #9\n2) no #8")
+            t.text(
+                "1. first ticket 4\n  * second change 5 and ticket 6 of Acme/Web\n\
+                 - ticket 4 again\nnot a list ticket 9\n2) no ticket 8\n- by key ticket ABC-5",
+            )
         })),
         REPO,
-    );
+        names,
+    )
+    .expect("the names read");
     assert_eq!(
         e.parts.iter().map(Listed::name).collect::<Vec<_>>(),
         ["#4", "#5", "#6"]
@@ -891,7 +914,8 @@ fn a_sub_issue_elsewhere_keeps_its_name() {
         },
         true,
     ));
-    let epic = millwright::epic(&e, REPO);
+    let epic = millwright::epic(&e, REPO, |text| panic!("asked what {text:?} names"))
+        .expect("no name is read");
     assert_eq!(epic.source_line(), "parts: its sub-issues");
     assert_eq!(
         epic.parts.iter().map(Listed::name).collect::<Vec<_>>(),
@@ -916,6 +940,36 @@ fn a_sub_issue_elsewhere_keeps_its_name() {
         ),
         "trail/pi#1896 done"
     );
+}
+
+/// An epic whose list's names cannot be read is a failed read of the epic,
+/// never an epic with no parts. The names are asked for the list alone, once
+/// for each item with a digit, so sub-issues and a marker need none.
+#[tokio::test(flavor = "current_thread")]
+async fn an_epic_whose_names_do_not_read_is_a_failed_chain() {
+    let deaf = |w: &World| -> Arc<dyn Site> {
+        Arc::new(Faulty::new(FakeSite::new(w)).on_reads(Fault::Unreachable))
+    };
+    let none = |_: &str| -> Result<Arc<dyn Site>, String> { Err("no other repository".into()) };
+    let w = epic(ChangeState::Open);
+    let c = chain_with(&deaf(&w), &none, 10).await;
+    assert_eq!(c.lines, Vec::<String>::new());
+    let (what, why) = c.failed.expect("the read failed");
+    assert_eq!(what, "epic");
+    assert!(why.starts_with("#10: "), "{why}");
+    for w in [
+        epic(ChangeState::Open).ticket(10, |t| t.part(key(12))),
+        epic(ChangeState::Open).ticket(10, |t| t.comment_marked("alice", "", vec![blocked(&[12])])),
+    ] {
+        let c = chain_with(&deaf(&w), &none, 10).await;
+        assert_eq!(c.failed, None);
+        assert_eq!(c.lines[2], "#12 waits #30 (open)  b");
+    }
+    let w = epic(ChangeState::Open).ticket(10, |t| {
+        t.text("- no number\n- one ticket 11\n- two ticket 12")
+    });
+    assert_eq!(chain(&w, 10).await.failed, None);
+    assert_eq!(w.names_asks(), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]

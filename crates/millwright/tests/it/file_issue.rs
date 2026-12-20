@@ -1240,14 +1240,14 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
     assert!(writes(&w).is_empty());
 }
 
-/// What the old check refused inside a word is refused still: a GitHub
+/// What the old check refused inside a word is refused still: a host
 /// token's or a model key's prefix with 20 or more after it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_token_inside_a_word_is_refused_as_before() {
     let dir = TestDir::new("millwright-file-issue-inside");
     let at = Sites::of(vec![(BACKLOG, site(&backlog()))]);
     let tail = "abcdefghijklmnopqrst";
-    for p in redact::GITHUB_PREFIXES {
+    for p in redact::host_prefixes() {
         let words = format!("x{p}{tail}");
         let (code, _, err) = run(&at, &dir, &["search", &words]).await;
         assert_eq!(code, TOKEN, "{words}: {err}");

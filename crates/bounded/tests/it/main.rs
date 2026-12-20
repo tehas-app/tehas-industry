@@ -6,4 +6,5 @@ mod capped;
 mod capture;
 mod groups;
 mod last_line;
+mod program;
 mod support;

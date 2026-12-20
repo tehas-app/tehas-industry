@@ -384,13 +384,13 @@ fn the_head_is_text_and_links_only_to_github() {
 }
 
 #[test]
-fn github_urls_are_issues_pulls_and_their_comments() {
+fn item_urls_are_issues_pulls_and_their_comments() {
     for ok in [
         "https://github.com/acme/acme-web/issues/398",
         "https://github.com/acme/acme.web_2/pull/1",
         "https://github.com/acme/acme-web/issues/398#issuecomment-12",
     ] {
-        assert!(workshop::github_url(ok), "{ok}");
+        assert!(workshop::item_url(ok), "{ok}");
     }
     for bad in [
         "http://github.com/acme/acme-web/issues/398",
@@ -401,17 +401,17 @@ fn github_urls_are_issues_pulls_and_their_comments() {
         "https://github.com/acme/acme-web/issues/1#a b",
         "https://github.com/acme/acme-web/issues/1?x=1",
     ] {
-        assert!(!workshop::github_url(bad), "{bad}");
+        assert!(!workshop::item_url(bad), "{bad}");
     }
 }
 
 #[test]
-fn a_github_url_is_its_plain_page_or_one_comment_on_it() {
+fn an_item_url_is_its_plain_page_or_one_comment_on_it() {
     for ok in [
         "https://github.com/Acme/Acme-Web/pull/398",
         "https://github.com/acme/acme-web/pull/398#discussion_r12",
     ] {
-        assert!(workshop::github_url(ok), "{ok}");
+        assert!(workshop::item_url(ok), "{ok}");
     }
     for bad in [
         "https://github.com/acme/acme-web/issues/398/",
@@ -431,24 +431,22 @@ fn a_github_url_is_its_plain_page_or_one_comment_on_it() {
         " https://github.com/acme/acme-web/issues/398",
         "https://github.com/acme/acme-web/issues/398\n",
     ] {
-        assert!(!workshop::github_url(bad), "{bad:?}");
+        assert!(!workshop::item_url(bad), "{bad:?}");
     }
 }
 
-/// Any run of digits is a number here, zero and leading zeros included and
-/// with no limit on its length, and an owner or repository of `.` or `..`
-/// passes the name rule, where the history's pull request reader and the
-/// remote readers are stricter.
+/// The number and the names follow the rule of the ports' reader: from 1, no
+/// leading zero, at most 64 bits, and no owner or repository of dots alone.
 #[test]
-fn a_github_url_takes_any_digits_and_dot_names_today() {
-    for ok in [
+fn an_item_url_takes_no_odd_number_and_no_dot_names() {
+    for bad in [
         "https://github.com/acme/acme-web/pull/0",
         "https://github.com/acme/acme-web/issues/0398",
         "https://github.com/acme/acme-web/issues/123456789012345678901234567890",
         "https://github.com/../acme-web/issues/1",
         "https://github.com/acme/./pull/1",
     ] {
-        assert!(workshop::github_url(ok), "{ok}");
+        assert!(!workshop::item_url(bad), "{bad}");
     }
 }
 

@@ -353,8 +353,9 @@ pub async fn run(
     f: &Factory,
     host: &impl HostStart,
 ) -> Result<Report, String> {
-    // Who millwright is, read first: its own comments read as `Ours` only
-    // once the site knows the App's bot account.
+    // Who millwright is, read first: a run whose site cannot say it stops
+    // here. Its own comments read as `Ours` by the id of the App's bot
+    // account, which `industry millwright` read once and gave to the sites.
     site::pass(site, said, |h| {
         let mut who = match h.identity(&BATCH) {
             Ok(w) => w,

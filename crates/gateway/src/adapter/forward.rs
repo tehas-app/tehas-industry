@@ -82,6 +82,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 
 use super::gate::{Class, PORT_METHOD, PROTOCOL, REQUEST_ID};
+use super::mint::Lent;
 use super::{BoxBody, BoxError, UPSTREAM_ERROR, addr, boxed_body, tls};
 
 /// The most bytes of a request body, counted after it is inflated.
@@ -169,8 +170,9 @@ pub(crate) const ANSWER_HEADERS: [&str; 16] = [
 pub(crate) struct Outgoing {
     pub(crate) class: Class,
     /// The `Authorization` the upstream attaches in `adapter`: the token it
-    /// minted, marked sensitive. None in the other classes.
-    pub(crate) credential: Option<HeaderValue>,
+    /// minted, marked sensitive. None in the other classes. Boxed, so that
+    /// work with no such token is not as large as work with one.
+    pub(crate) credential: Option<Box<Lent>>,
     pub(crate) host: String,
     pub(crate) path: String,
     pub(crate) query: Option<String>,
@@ -449,7 +451,7 @@ where
 {
     let body = read_request_body(body, &out.headers, supplier.request_max).await?;
     let request = outgoing_request(&out, body)?;
-    let (head, raw) = exchange(supplier, &out.host, request).await?;
+    let (head, raw) = exchange(supplier, &out.host, request, out.credential.as_deref()).await?;
     let supplier_request_id = request_id_of(&head.headers);
     let response = whole_answer(head, raw, &out.method, supplier.answer_max).await?;
     Ok(Answered {
@@ -505,10 +507,14 @@ struct Opened {
     driver: Abort<Result<(), hyper::Error>>,
 }
 
+/// Sends `request`, which carries the minted token `lent` when there is
+/// one. A `401` is told to it here, at the head: the token is turned away
+/// whatever becomes of the rest of the answer.
 async fn open(
     supplier: &Supplier,
     host: &str,
     request: Request<Full<Bytes>>,
+    lent: Option<&Lent>,
     cap: usize,
 ) -> Result<Opened, Failure> {
     let stream = connect(supplier, host).await?;
@@ -518,6 +524,11 @@ async fn open(
     let driver = Abort(tokio::spawn(conn));
     let answer = send.send_request(request).await.map_err(|_| ANSWER)?;
     let (head, incoming) = answer.into_parts();
+    if head.status == StatusCode::UNAUTHORIZED
+        && let Some(lent) = lent
+    {
+        lent.turned_away();
+    }
     // A `1xx` hyper hands on, a `101` above all, is no answer to a request
     // that asked no upgrade.
     if head.status.is_informational() {
@@ -540,13 +551,14 @@ async fn exchange(
     supplier: &Supplier,
     host: &str,
     request: Request<Full<Bytes>>,
+    lent: Option<&Lent>,
 ) -> Result<(hyper::http::response::Parts, Bytes), Failure> {
     let Opened {
         head,
         body,
         _send,
         driver,
-    } = open(supplier, host, request, supplier.answer_max).await?;
+    } = open(supplier, host, request, lent, supplier.answer_max).await?;
     let raw = body
         .collect()
         .await
@@ -617,7 +629,14 @@ where
         body,
         _send,
         driver,
-    } = open(supplier, &out.host, request, supplier.sink_max).await?;
+    } = open(
+        supplier,
+        &out.host,
+        request,
+        out.credential.as_deref(),
+        supplier.sink_max,
+    )
+    .await?;
     let supplier_request_id = request_id_of(&head.headers);
     if head.status != StatusCode::OK {
         // What is not the stream is an answer whole, capped as the others
@@ -759,7 +778,7 @@ pub(crate) async fn own(
 ) -> Result<Own, Failure> {
     let value = HeaderValue::from_str(host).map_err(|_| Failure::body("not a host name"))?;
     request.headers_mut().insert(HOST, value);
-    let (head, body) = exchange(supplier, host, request).await?;
+    let (head, body) = exchange(supplier, host, request, None).await?;
     Ok(Own {
         status: head.status,
         supplier_request_id: request_id_of(&head.headers),
@@ -878,7 +897,7 @@ fn outgoing_request(out: &Outgoing, body: Bytes) -> Result<Request<Full<Bytes>>,
     }
     let credential = match out.class {
         Class::Person => out.headers.get(AUTHORIZATION),
-        Class::Adapter => out.credential.as_ref(),
+        Class::Adapter => out.credential.as_deref().map(Lent::credential),
         Class::None => None,
         // The open class is the credential host's way back: it is answered
         // before any forward, so nothing of it is ever sent here, and it

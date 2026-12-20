@@ -30,9 +30,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tehas_ports::{
     AccountKind, Actor, At, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark,
-    MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, Standing,
-    TicketKey, Unread, Within,
+    MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, SitePage,
+    Standing, TicketKey, Unread, WebLink, Within,
 };
+use ticket_text::Home;
 
 /// The labels a field report carries, besides its priority's.
 pub use queue::ticket::INDUSTRY_OM as LABEL;
@@ -110,7 +111,22 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
     })
 }
 
-/// The title and body as filed on `repo`: through the neutral pass, the
+/// Where `repo`'s texts are filed, from the address of its page. Err: the
+/// address names no host or no path, so no link could be told from a foreign
+/// one.
+pub fn home<'a>(repo: &'a str, page: &'a WebLink) -> Result<Home<'a>, String> {
+    let whole = page.as_str();
+    let address = whole.split(['?', '#']).next().unwrap_or_default();
+    address
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(host, path)| (host, path.trim_matches('/')))
+        .filter(|(host, path)| !host.is_empty() && !path.is_empty())
+        .map(|(host, path)| Home { repo, host, path })
+        .ok_or_else(|| format!("{whole:?} is no page of a project"))
+}
+
+/// The title and body as filed at `home`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
 /// [`BODY_CHARS`] after the pass is refused. Whether a marker still stands
@@ -122,9 +138,9 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// again after the pass: the pass drops hidden characters, which can join
 /// a value split in two, and its quoting of a mention can cut an address
 /// that holds a password.
-pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
-    let title = ticket_text::neutral(&d.title, repo);
-    let body = ticket_text::neutral(&d.body, repo);
+pub fn text(d: &Draft, home: &Home) -> Result<(String, String), String> {
+    let title = ticket_text::neutral(&d.title, home);
+    let body = ticket_text::neutral(&d.body, home);
     for (part, raw, passed) in [("title", &d.title, &title), ("body", &d.body, &body)] {
         if let Some(shape) = redact::holds_secret(raw).or_else(|| redact::holds_secret(passed)) {
             return Err(format!(
@@ -243,6 +259,9 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
 /// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
 pub trait Tracker {
+    /// The address of the project's page. Err: it could not be read, or the
+    /// site gives none. Nothing is asked of GitHub for it.
+    async fn project_page(&self) -> Result<WebLink, String>;
     /// Whether `text`, as it would be filed, holds a marker. Nothing is
     /// asked of GitHub for it.
     async fn marked(&self, text: &str) -> Marked;
@@ -302,7 +321,10 @@ async fn holds<T: Tracker>(
 /// One pass: every new draft in `entries` to `tracker`, `state` updated as
 /// each write ends. `now` stamps a pending write. A draft is asked about
 /// before anything of it is looked for or written, so one that is skipped
-/// for good costs GitHub nothing, on this pass or a later one.
+/// for good costs GitHub nothing, on this pass or a later one. The project's
+/// page is asked for once, before the first draft's text is made. While it
+/// does not read the pass ends with nothing filed and nothing recorded: what
+/// `text` refuses is never read again, and these drafts are not at fault.
 pub async fn intake<T: Tracker>(
     entries: &[Entry],
     repo: &str,
@@ -312,6 +334,7 @@ pub async fn intake<T: Tracker>(
     save_state: &mut dyn FnMut(&State) -> Result<(), String>,
 ) -> Report {
     let mut r = Report::default();
+    let mut page: Option<WebLink> = None;
     for e in entries {
         let d = match parse(&e.text) {
             Ok(d) => d,
@@ -335,7 +358,24 @@ pub async fn intake<T: Tracker>(
             }
             continue;
         }
-        let checked = match text(&d, repo) {
+        if page.is_none() {
+            page = match tracker.project_page().await {
+                Ok(read) => Some(read),
+                Err(why) => {
+                    r.problems.push(format!("{why}; nothing filed"));
+                    return r;
+                }
+            };
+        }
+        let home = match page.as_ref().map(|page| home(repo, page)) {
+            Some(Ok(home)) => home,
+            Some(Err(why)) => {
+                r.problems.push(format!("{why}; nothing filed"));
+                return r;
+            }
+            None => return r,
+        };
+        let checked = match text(&d, &home) {
             Ok((title, body)) => match holds(tracker, &title, &body).await {
                 Ok(None) => Ok((title, body)),
                 Ok(Some(part)) => Err(format!(
@@ -557,12 +597,18 @@ fn number_of(key: &TicketKey) -> Option<u64> {
 /// GitHub as the industry's App, on one repository: the adapter's site of
 /// it, the App's agent acting (I4 slice 21).
 pub struct OnPorts {
+    /// Given the App's account id before a look for what om filed.
+    sites: Sites,
     site: Arc<dyn Site>,
 }
 
 impl OnPorts {
-    pub fn new(site: Arc<dyn Site>) -> OnPorts {
-        OnPorts { site }
+    /// The tracker of `repo`. Err, in plain words: no row names it.
+    pub fn new(sites: &Sites, repo: &str) -> Result<OnPorts, String> {
+        Ok(OnPorts {
+            site: sites.site(repo)?,
+            sites: sites.clone(),
+        })
     }
 
     /// One pass of the site as om, its outcome in om's words after `what`.
@@ -578,9 +624,16 @@ impl OnPorts {
 }
 
 impl Tracker for OnPorts {
-    /// Asked in a view of its own: the connection a site keeps for its
-    /// questions ends with its first deadline, and an intake of many
-    /// drafts may outlast it.
+    async fn project_page(&self) -> Result<WebLink, String> {
+        self.pass("the address of the project's page", |h| {
+            h.read_page(&SitePage::Project)
+        })
+        .await?
+        .ok_or_else(|| "the site gives no address of the project's page".to_owned())
+    }
+
+    /// Asked in a view of its own, whose [`ASK`] bounds the question and
+    /// its repeats together.
     async fn marked(&self, text: &str) -> Marked {
         let site = Arc::clone(&self.site);
         let text = text.to_owned();
@@ -590,8 +643,9 @@ impl Tracker for OnPorts {
     }
 
     /// The issue om filed for the fingerprint, open or closed. The App's
-    /// bot account is read first (`Identity::me`), since only what it wrote
-    /// is ours. Then the issues carrying [`LABEL`] whose text or a comment
+    /// bot account is read first (`Identity::me`) and its id given to the
+    /// sites, since only what it wrote is ours and the site tells it by
+    /// that id. Then the issues carrying [`LABEL`] whose text or a comment
     /// of ours holds the fingerprint's marker (`find_marked`): written by
     /// the bot and unedited, or last edited by it or by an account of
     /// Triage standing or higher ([`vouched`] here). If that read
@@ -616,9 +670,13 @@ impl Tracker for OnPorts {
             "tehas-om",
             queue::ticket::OM_FINGERPRINT
         );
-        self.pass("the search for its marker", move |h| {
+        let what = "the search for its marker";
+        let (id, _) = pass::bot_id_as(&self.site, callers::OM, by())
+            .await
+            .map_err(|o| format!("{what}: {}", o.line()))?;
+        self.sites.bot(id);
+        self.pass(what, move |h| {
             let mut who = h.identity(&by())?;
-            who.me()?;
             let mut t = h.tickets(&by())?;
             let mut b = h.blueprints(&by())?;
             let mut found = match t.find_marked(&om, &kind, &key, None) {
@@ -784,8 +842,8 @@ pub async fn once(
                 continue;
             }
         };
-        let gh = match sites.site(&f.repo) {
-            Ok(site) => OnPorts::new(site),
+        let gh = match OnPorts::new(&sites, &f.repo) {
+            Ok(gh) => gh,
             Err(why) => {
                 say(&format!("{}: {why}", f.name));
                 clean = false;
@@ -842,6 +900,9 @@ mod tests {
     }
 
     impl Tracker for Record {
+        async fn project_page(&self) -> Result<WebLink, String> {
+            WebLink::new("https://code.test/o/shop").map_err(|_| "no link".to_owned())
+        }
         async fn marked(&self, _text: &str) -> Marked {
             Marked::No
         }

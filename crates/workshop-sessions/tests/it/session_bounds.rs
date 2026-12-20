@@ -107,6 +107,7 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
         passed: None,
         shell,
         pass_max_age,
+        logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(

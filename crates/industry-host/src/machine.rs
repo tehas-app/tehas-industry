@@ -13,10 +13,7 @@ use provision::create::{Step, already_done, run_steps};
 use provision::layout::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
-const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \
-&& curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-&& echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list \
-&& apt-get update -q && apt-get install -y -q git gh minisign";
+const TOOLS: &str = "apt-get update -q && apt-get install -y -q git minisign";
 
 fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
@@ -85,13 +82,8 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         before.extend(preflight::fix_steps(Fix::InstallIncus, BRIDGE));
     }
     before.push(
-        Step::new("git, gh and minisign", "sh", args(&["-c", TOOLS])).unless_cmd(
-            "sh",
-            &[
-                "-c",
-                "command -v git && command -v gh && command -v minisign",
-            ],
-        ),
+        Step::new("git and minisign", "sh", args(&["-c", TOOLS]))
+            .unless_cmd("sh", &["-c", "command -v git && command -v minisign"]),
     );
     let mut out = Vec::new();
     out.push(

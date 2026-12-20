@@ -262,7 +262,8 @@ millwright binary reads it as approved and offers only `person` and `ask`:
 its `tehas:ready` would build the unrefined request, and its own
 `tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
 
-- read why the session stopped (the bot's last comments, `planning.md`);
+- read why the session stopped (the bot's last comments,
+  `industry-millwright issue <n> --comments`; `planning.md`);
 - ask the owner one named question when a choice holds it (the request
   reads two ways, a part is the owner's to decide);
 - hand it to the owner in the chat with its link and the one step to take:

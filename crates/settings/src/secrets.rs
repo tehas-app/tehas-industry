@@ -20,6 +20,30 @@ pub fn is_industry_env(s: &str) -> bool {
     })
 }
 
+/// The secrets `s` asks a person for and `has` does not hold, by name, in
+/// init's order. An App secret counts as held under either spelling and is
+/// named by the new one. The keys init makes itself are not among them.
+pub fn unset(s: &crate::Settings, has: impl Fn(&str) -> bool) -> Vec<String> {
+    use crate::AppSecret::{ClientId, ClientSecret, Key};
+    let app = match (s.github, &s.workshop) {
+        (None, _) => &[][..],
+        (Some(_), None) => &[Key],
+        (Some(_), Some(_)) => &[Key, ClientId, ClientSecret],
+    };
+    let app = app.iter().map(|a| a.names());
+    let mut names: Vec<String> = app
+        .filter(|both| !both.iter().any(|n| has(n)))
+        .map(|[new, _]| new.to_owned())
+        .collect();
+    let servers = s.gateway.iter().flat_map(|g| g.servers.values().flatten());
+    for token in servers.filter_map(|v| v.token_env.as_ref()) {
+        if !has(token) && !names.contains(token) {
+            names.push(token.clone());
+        }
+    }
+    names
+}
+
 /// `bytes` as lowercase hex.
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

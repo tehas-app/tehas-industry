@@ -267,9 +267,10 @@ function nextText(q) {
 
 /**
  * The queue panel's model, from the server's queue `q`, the tokens of the
- * work at hand and the open factory `f`.
+ * work at hand and the open factory `f`. `adapter` is the name the page
+ * says the queue is read from.
  */
-export function queueView(q, activity, f) {
+export function queueView(q, activity, f, adapter) {
   if (!q || !q.view) {
     return {
       ready: false,
@@ -278,7 +279,7 @@ export function queueView(q, activity, f) {
       prio: [],
       epics: [],
       loose: [],
-      next: [{ text: q && q.paused ? "The queue is paused: " + q.paused : "Reading the queue from GitHub…" }],
+      next: [{ text: q && q.paused ? "The queue is paused: " + q.paused : "Reading the queue from " + adapter + "…" }],
     };
   }
   return {

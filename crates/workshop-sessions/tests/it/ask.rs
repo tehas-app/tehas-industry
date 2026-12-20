@@ -392,32 +392,30 @@ fn a_link_is_the_plain_page_on_github_com_alone() {
     );
 }
 
-/// The owner and the repository are only checked for being there, and the
-/// number is any run of digits that fits in 64 bits, leading zeros kept as
-/// written, where the history's pull request reader and the remote readers
-/// are stricter.
+/// The owner, the name and the number follow the one rule of the ports'
+/// reader: a name a repository can have, and a number from 1 that fits in 64
+/// bits with no leading zero.
 #[test]
-fn a_link_takes_any_owner_and_any_digits_today() {
+fn a_link_takes_the_owner_and_the_number_the_ports_reader_takes() {
     for (text, want) in [
-        ("https://github.com/o/r/pull/09", "o/r/pull/09"),
-        ("https://github.com/o/r/pull/0", "o/r/pull/0"),
         (
             "https://github.com/o/r/pull/18446744073709551615",
             "o/r/pull/18446744073709551615",
         ),
         ("https://github.com/O/R/pull/9", "O/R/pull/9"),
-        ("https://github.com/../r/pull/9", "../r/pull/9"),
-        ("https://github.com/o%20x/r/pull/9", "o%20x/r/pull/9"),
-        ("https://github.com/o@x/r/pull/9", "o@x/r/pull/9"),
-        ("https://github.com/o:x/r/pull/9", "o:x/r/pull/9"),
     ] {
         assert_eq!(link(text, None), Some(want.into()), "{text}");
     }
-    // A leading zero is the same number as the ask's own.
-    assert_eq!(
-        link("https://github.com/o/r/pull/09", Some(9)),
-        Some("o/r/pull/09".into())
-    );
+    for text in [
+        "https://github.com/o/r/pull/09",
+        "https://github.com/o/r/pull/0",
+        "https://github.com/../r/pull/9",
+        "https://github.com/o%20x/r/pull/9",
+        "https://github.com/o@x/r/pull/9",
+        "https://github.com/o:x/r/pull/9",
+    ] {
+        assert_eq!(link(text, None), None, "{text}");
+    }
 }
 
 #[test]

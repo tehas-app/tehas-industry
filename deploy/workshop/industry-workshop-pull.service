@@ -2,8 +2,8 @@
 # as industry-pull does for the host's checkout. Fast-forward only. git asks
 # tehas's credential helper, which answers for @ORIGIN@ alone with a token
 # that only reads the settings repository: industry-workshop keeps it fresh in
-# a folder of its own. pi's, @STATE@/gh, holds a token of the factories only.
-# The empty helper first takes out the one that a clone of 2.1 names.
+# a folder of its own. The empty helper first takes out the one that a clone of
+# 2.1 names.
 [Unit]
 Description=industry-workshop: pull the settings clone
 

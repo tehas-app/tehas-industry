@@ -142,17 +142,6 @@ pub fn module_of(path: &str, depth: u8) -> &str {
     }
 }
 
-/// `owner/name` of a GitHub remote URL: https, ssh, or scp-like.
-pub fn repo_of_url(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| url.strip_prefix("git@github.com:"))?;
-    let rest = rest.trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    queue::login::is_repo(rest).then(|| rest.to_owned())
-}
-
 /// One commit of `git log -z --format=%x01%ct --name-only`: its time and the
 /// paths it touched.
 #[derive(Clone, Debug, PartialEq, Eq)]

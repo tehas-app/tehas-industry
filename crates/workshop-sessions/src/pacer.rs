@@ -224,6 +224,8 @@ pub struct Pacer {
     restart_at: Option<i64>,
     gave_up: bool,
     shift: Shift,
+    /// This agent does not know the App's login, and the next one will.
+    renew: bool,
     /// The last tick's time. A settle has no time of its own.
     clock: i64,
     /// The latest reading of this agent's context, and its highest.
@@ -284,6 +286,7 @@ impl Pacer {
             restart_at: None,
             gave_up: false,
             shift,
+            renew: false,
             clock: 0,
             context: 0,
             peak: 0,
@@ -320,6 +323,12 @@ impl Pacer {
             peak: self.peak,
             last_end: self.last_why.map(|w| w.as_str().to_owned()),
         })
+    }
+
+    /// The shift ends as soon as this agent is idle: the App's login, which
+    /// it was started without, is read now.
+    pub fn renew(&mut self) {
+        self.renew = true;
     }
 
     pub fn on(&mut self, input: Input) -> Vec<Action> {
@@ -489,6 +498,7 @@ impl Pacer {
 
     fn up(&mut self) {
         self.up = true;
+        self.renew = false;
         self.running = false;
         self.in_pass = false;
         // A new pi owes no reports; pi-rukas says "0" on attach too.
@@ -513,6 +523,8 @@ impl Pacer {
             Some(Why::Hours)
         } else if self.context >= self.shift.context_tokens && ran >= SHIFT_FLOOR_SECONDS {
             Some(Why::Context)
+        } else if self.renew {
+            Some(Why::Login)
         } else {
             None
         }

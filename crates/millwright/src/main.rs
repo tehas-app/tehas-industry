@@ -47,7 +47,7 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
        industry-millwright file-issue <verb> [args]
        industry-millwright change <change> [--repo OWNER/NAME]
        industry-millwright changes <branch> [--repo OWNER/NAME]
-       industry-millwright issue <issue> [--body] [--repo OWNER/NAME]
+       industry-millwright issue <issue> [--body|--comments] [--repo OWNER/NAME]
        industry-millwright branch <branch> [--repo OWNER/NAME]
        industry-millwright epics [--repo OWNER/NAME]
        industry-millwright list [--without <mark>] [--repo OWNER/NAME]
@@ -171,7 +171,12 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              #<n> state=<open|merged|closed> draft=<yes|no> <title>
   issue    one item, its state and its title:
              #<n> state=<open|closed> <title>
-           with --body, its body alone.
+           with --body, its body alone. With --comments, its comments,
+           oldest first, each as
+             comment by=<login> at=<ISO>
+           with its text under it, set in by two spaces; nothing when it has
+           none, and past the newest 100 standard error says there are
+           older. A change has no such read.
   branch   the commit a branch stands at, alone on a line; 1 when there
            is no such branch.
   epics    the open epics whose approve mark moved, one event a line,

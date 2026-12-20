@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use tehas_ports::{
     Act, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
-    CloseReason, Depth, Filter, Got, Happened, HappenedKind, Mark, MarkerEdit, Marks, NewBlueprint,
-    Outcome, PortName, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
+    CloseReason, Comment, Depth, Filter, Got, Happened, HappenedKind, Mark, MarkerEdit, Marks,
+    NewBlueprint, Outcome, PortName, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
 };
 
 use crate::file_issue::BAD_USAGE;
@@ -44,10 +44,24 @@ pub const NOT_READ: u8 = 2;
 const LIST_MAX: u32 = 200;
 /// The hits one search asks for, the most the site gives in one answer.
 const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(100).unwrap();
+/// The comments one read of an item prints, its newest: one page of the
+/// site's.
+const COMMENTS_LAST: NonZeroU32 = NonZeroU32::new(100).unwrap();
 /// The events one epic's history read takes.
 const EVENTS_MAX: u32 = 200;
 /// The files, reviews and comments one change read takes.
 const CHANGE_MAX: u32 = 200;
+
+/// What `issue` prints of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// Its state and title on one line.
+    Line,
+    /// Its body alone.
+    Body,
+    /// Its newest comments, oldest first.
+    Comments,
+}
 
 /// One of the twelve verbs, with what its arguments gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +76,12 @@ pub enum Verb {
         /// The branch's name.
         name: String,
     },
-    /// The state and title of an item, or its body alone.
+    /// The state and title of an item, its body or its comments.
     Issue {
         /// The item's number.
         no: u64,
-        /// Print the body alone.
-        body: bool,
+        /// What to print of it.
+        show: Show,
     },
     /// The commit a branch stands at.
     Branch {
@@ -175,7 +189,7 @@ impl Call {
 /// command before anything reads or writes.
 pub fn parse(verb: &str, args: &[String]) -> Result<Call, String> {
     let mut repo = None;
-    let mut body = false;
+    let mut show = Show::Line;
     let mut without = None;
     let mut body_file = None;
     let mut pos: Vec<&String> = Vec::new();
@@ -185,9 +199,8 @@ pub fn parse(verb: &str, args: &[String]) -> Result<Call, String> {
             "--repo" if repo.is_none() => {
                 repo = Some(take(a, &mut it)?.clone());
             }
-            "--body" if verb == "issue" && !body => {
-                body = true;
-            }
+            "--body" if verb == "issue" && show == Show::Line => show = Show::Body,
+            "--comments" if verb == "issue" && show == Show::Line => show = Show::Comments,
             "--without" if verb == "list" && without.is_none() => {
                 without = Some(take(a, &mut it)?.clone());
             }
@@ -202,7 +215,7 @@ pub fn parse(verb: &str, args: &[String]) -> Result<Call, String> {
         ("change", [n]) => Verb::Change { change: number(n)? },
         ("issue", [n]) => Verb::Issue {
             no: number(n)?,
-            body,
+            show,
         },
         ("branch", [name]) => Verb::Branch {
             name: (*name).clone(),
@@ -525,9 +538,15 @@ async fn run_on(
                 }
             }
         }
-        Verb::Issue { no, body } => {
+        Verb::Issue { no, show } => {
             let Some(which) = BlueprintNo::new(*no) else {
                 return BAD_USAGE;
+            };
+            let depth = match show {
+                Show::Comments => Depth::Last {
+                    notes: COMMENTS_LAST,
+                },
+                Show::Line | Show::Body => Depth::Cut { notes: 0 },
             };
             let got = site::pass(site, said, move |h| {
                 let mut reports = Vec::new();
@@ -535,7 +554,7 @@ async fn run_on(
                     Ok(bps) => bps,
                     Err(o) => return (Err(o), reports),
                 };
-                let got = bps.blueprint(which, Depth::Cut { notes: 0 });
+                let got = bps.blueprint(which, depth);
                 reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
@@ -550,16 +569,31 @@ async fn run_on(
                     NOT_READ
                 }
                 Ok(b) => {
-                    if *body {
-                        let _ = write!(out, "{}", b.body);
-                    } else {
-                        let _ = writeln!(
-                            out,
-                            "#{} state={} {}",
-                            which.get(),
-                            if b.open { "open" } else { "closed" },
-                            b.title,
-                        );
+                    match show {
+                        Show::Body => {
+                            let _ = write!(out, "{}", b.body);
+                        }
+                        Show::Line => {
+                            let _ = writeln!(
+                                out,
+                                "#{} state={} {}",
+                                which.get(),
+                                if b.open { "open" } else { "closed" },
+                                b.title,
+                            );
+                        }
+                        Show::Comments => {
+                            for c in &b.comments.items {
+                                let _ = write!(out, "{}", comment_text(c));
+                            }
+                            if b.comments.more {
+                                let _ = writeln!(
+                                    err,
+                                    "millwright: {repo}: item {}: it has older comments than the newest {COMMENTS_LAST}",
+                                    which.get()
+                                );
+                            }
+                        }
                     }
                     0
                 }
@@ -1023,6 +1057,21 @@ fn read_body(path: &Path) -> Option<String> {
     std::fs::read(path)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// A comment: who wrote it and when, then its text as it was written, each
+/// line set in by two spaces. A line at the margin is so never a comment's
+/// own, whatever its author wrote.
+fn comment_text(c: &Comment) -> String {
+    let mut text = format!(
+        "comment by={} at={}\n",
+        c.author.as_ref().map_or("-", |a| a.login.as_str()),
+        iso(c.created.secs())
+    );
+    for line in c.raw.as_deref().unwrap_or(&c.body).lines() {
+        text.push_str(&format!("  {line}\n"));
+    }
+    text
 }
 
 /// The item's number, or its key when it has one.

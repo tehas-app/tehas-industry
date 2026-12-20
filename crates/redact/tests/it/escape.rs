@@ -2,7 +2,7 @@
 //! address or a terminal's colours have one, starts a word: a token there is
 //! hidden whole, and the escape stays as it was.
 
-use redact::{GITHUB_PREFIXES, HIDDEN, find, holds_secret, mask};
+use redact::{HIDDEN, find, holds_secret, host_prefixes, mask};
 
 /// Escapes, each whole. The last letter or digit of most would else count as
 /// the first of the word after it.
@@ -57,8 +57,7 @@ const ESCAPES: &[&str] = &[
 
 /// A made-up token of every known shape, a JWT and a private key.
 fn secrets() -> Vec<String> {
-    let mut out: Vec<String> = GITHUB_PREFIXES
-        .into_iter()
+    let mut out: Vec<String> = host_prefixes()
         .map(|p| format!("{p}{}", "MadeUp0Tok3n".repeat(3)))
         .collect();
     let head = "0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9";

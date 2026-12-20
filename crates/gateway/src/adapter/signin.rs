@@ -60,7 +60,7 @@ use super::app;
 use super::forward::{self, Failure, Supplier};
 use super::gate::{NOT_SERVED, PROTOCOL, Version};
 use super::holder::Holder;
-use super::mint::AGENT;
+use super::mint::PROGRAM;
 
 /// The most bytes of a sign-in body: a code and a URI.
 const BODY_MAX: usize = 4 << 10;
@@ -279,7 +279,7 @@ impl Exchanger {
         };
         let (exchanged, id) = app::sign_in_exchange(
             &self.web,
-            AGENT,
+            PROGRAM,
             (&client.id, &client.secret),
             &form.code,
             &client.registered(back),
@@ -310,7 +310,7 @@ impl Exchanger {
             ACCEPT,
             HeaderValue::from_static("application/vnd.github+json"),
         );
-        headers.insert(USER_AGENT, HeaderValue::from_static(AGENT));
+        headers.insert(USER_AGENT, HeaderValue::from_static(PROGRAM));
         let answer = forward::own(supplier, &self.api, request)
             .await
             .map_err(|_| FAILED)?;

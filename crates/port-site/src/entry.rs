@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use tehas_ports::Reach;
+use tehas_ports::{Item, Reach, RepoName};
 
 /// The component's path inside the plugin's package, as the vetted entry
 /// lists it. The pin holds the same bytes under the release's path.
@@ -24,6 +24,8 @@ const COMPONENT_IN_PACKAGE: &str = "dist/wasm/adapter.wasm";
 const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
 /// Longest label, as the entry schema holds it.
 const LABEL_MAX: usize = 24;
+/// What no label holds: the characters of markup.
+const LABEL_BARRED: [char; 5] = ['<', '>', '&', '"', '`'];
 /// Longest docs address, as the entry schema holds it.
 const DOCS_MAX: usize = 256;
 /// Longest operation name, as the entry schema holds it.
@@ -107,8 +109,9 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 /// that names no adapter package, a pin without its component line, a
 /// candidate whose bytes are not the pin's, two candidates or none, two
 /// origins under one id or on one host, and an entry without its label,
-/// origins, reach or operations are each refused with a reason that
-/// names the plugin. `docs` is the one field an entry may leave out.
+/// origins, reach or operations, or with a label that holds markup or a
+/// hidden character, are each refused with a reason that names the plugin.
+/// `docs` is the one field an entry may leave out.
 pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let read: DefaultList = serde_json::from_str(list)
         .map_err(|why| format!("the vetted list does not read: {why}"))?;
@@ -164,6 +167,11 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     }
     if entry.label.chars().count() > LABEL_MAX {
         return Err(format!("{name}: its label is longer than {LABEL_MAX}"));
+    }
+    if wire::view_list::hides(&entry.label) || entry.label.contains(LABEL_BARRED) {
+        return Err(format!(
+            "{name}: its label holds markup, a control character or one that hides"
+        ));
     }
     let docs = if entry.docs.is_empty() {
         None
@@ -387,10 +395,49 @@ struct EntryOrigin {
     credential: bool,
 }
 
+/// The host of the pages a person reads, as the shipped entry names it: its
+/// origin with the id `web`. Compiled in: no host is asked. Empty when the
+/// entry does not read, and then the readers below read nothing.
+pub fn web_host() -> &'static str {
+    static HOST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .ok()
+            .and_then(|a| a.origins.into_iter().find(|o| o.id == "web"))
+            .map_or_else(String::new, |o| o.host)
+    });
+    &HOST
+}
+
+/// The project a git remote names on [`web_host`], its ssh forms over the
+/// https port included; None for any other remote.
+pub fn project_of_remote(remote: &str) -> Option<RepoName> {
+    let host = web_host();
+    tehas_ports::remote_repo(remote, host, Some(&format!("ssh.{host}")))
+}
+
+/// The project and the item whose page on [`web_host`] `url` is, or a place
+/// on that page; None for any other address.
+pub fn item_of_page(url: &str) -> Option<(RepoName, Item)> {
+    tehas_ports::item_link(url, web_host())
+}
+
+/// The adapter's name as a person knows it: the shipped entry's label.
+/// Compiled in: no host is asked.
+pub fn label() -> &'static str {
+    static LABEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .map_or_else(|_| "the adapter".to_string(), |a| a.label)
+    });
+    &LABEL
+}
+
 #[cfg(test)]
 mod tests {
+    use tehas_ports::{Item, TicketKey};
+
     use super::{
         DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
+        item_of_page, label, project_of_remote, web_host,
     };
 
     /// The world a fixture list speaks, as its vendored WIT would.
@@ -566,6 +613,42 @@ mod tests {
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no label is held");
         assert!(why.contains("no label"), "{why}");
+    }
+
+    /// The label goes on pages and into sentences: one that holds markup, a
+    /// control character or one that hides is held, and the plugin is named.
+    #[test]
+    fn a_label_with_markup_or_a_hidden_character_is_refused() {
+        let read = |label: &str| {
+            let fields = full().replace("the fixture", label);
+            let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+            adapter(&one, &pin(HASH), WORLD)
+        };
+        assert_eq!(read("Forge").expect("a plain word").label, "Forge");
+        // As JSON writes them: a quote, a line break and a turn to the left.
+        let taken: Vec<&str> = [
+            "Forge & Co",
+            "For<ge",
+            "For>ge",
+            r#"For\"ge"#,
+            "For`ge",
+            r"a\nb",
+            r"For\u202ege",
+        ]
+        .into_iter()
+        .filter(|bad| {
+            !read(bad).is_err_and(|why| why.starts_with("fixture: ") && why.contains("label"))
+        })
+        .collect();
+        assert!(taken.is_empty(), "not refused by name: {taken:?}");
+    }
+
+    /// The word the pages wear is the label of the shipped entry.
+    #[test]
+    fn the_label_is_the_shipped_entrys() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+            .expect("the shipped list, pin and world read as the adapter");
+        assert_eq!(super::label(), read.label);
     }
 
     /// An entry with no reach is unfenced: a host reads only a fenced
@@ -813,6 +896,49 @@ mod tests {
         let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("no name is held");
         assert!(why.contains("empty or longer"), "{why}");
+    }
+
+    /// The shipped entry names the host of the pages, and that host reads
+    /// an item's page, a place on it, and a remote in each form git writes
+    /// it, the ssh host over the https port included.
+    #[test]
+    fn the_shipped_web_host_reads_a_page_and_a_remote() {
+        let host = web_host();
+        let shipped = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
+        let git = shipped.git_origin().map(|(git, _)| git);
+        assert_eq!(Some(host), git, "the pages stand where git clones from");
+        assert!(!host.is_empty(), "the shipped entry names a web host");
+        for at in ["", "#issuecomment-1"] {
+            let url = format!("https://{host}/acme/web/issues/7{at}");
+            let (repo, item) = item_of_page(&url).expect("an item's page");
+            assert_eq!(repo.as_str(), "acme/web", "{url}");
+            let seven = std::num::NonZeroU64::new(7).expect("seven");
+            assert_eq!(item, Item::Ticket(TicketKey::Number(seven)), "{url}");
+        }
+        for remote in [
+            format!("https://{host}/acme/web.git"),
+            format!("git@{host}:acme/web.git"),
+            format!("ssh://git@{host}/acme/web"),
+            format!("ssh://git@ssh.{host}:443/acme/web.git"),
+            format!("ssh://git@ssh.{host}/acme/web.git"),
+        ] {
+            let repo = project_of_remote(&remote).expect("a remote of the host");
+            assert_eq!(repo.as_str(), "acme/web", "{remote}");
+        }
+        for other in [
+            "https://code.test/acme/web",
+            "https://code.test/acme/web/issues/7",
+        ] {
+            assert_eq!(project_of_remote(other), None, "{other}");
+            assert_eq!(item_of_page(other), None, "{other}");
+        }
+    }
+
+    /// The word for the adapter is the shipped entry's label.
+    #[test]
+    fn the_shipped_label_is_the_entrys() {
+        let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
+        assert_eq!(label(), read.label);
     }
 
     /// The three queries the released host composes ride the entry by

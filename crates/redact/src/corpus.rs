@@ -45,8 +45,7 @@ fn alone(shape: Shape, value: String) -> Sample {
 /// a true one's.
 fn app_token() -> String {
     format!(
-        "{}1234567_eyJ{}.eyJ{}.{}",
-        crate::GITHUB_PREFIXES[3],
+        "ghs_1234567_eyJ{}.eyJ{}.{}",
         "0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9",
         "pc3MiOiJtYWRlLXVwIn0",
         "Made_Up-5ignature".repeat(20)
@@ -56,33 +55,24 @@ fn app_token() -> String {
 /// Samples of every shape.
 pub fn secret_samples() -> Vec<Sample> {
     let mut out = Vec::new();
-    for p in crate::GITHUB_PREFIXES.iter().take(5) {
-        out.push(alone(
-            Shape::GithubToken,
-            format!("{p}{}", "MadeUp0Tok3n".repeat(3)),
-        ));
+    for p in crate::host_prefixes() {
+        for tail in [
+            "MadeUp0Tok3n".repeat(3),
+            "x".repeat(16),
+            format!("11MADEUP0_{}", "Fake9".repeat(12)),
+        ] {
+            out.push(alone(Shape::HostToken, format!("{p}{tail}")));
+        }
     }
-    out.push(alone(
-        Shape::GithubToken,
-        format!("{}{}", crate::GITHUB_PREFIXES[0], "x".repeat(16)),
-    ));
     // An App's token in its form of October 2026: the App's id and a JWT.
     let app = app_token();
-    out.push(alone(Shape::GithubToken, app.clone()));
-    out.push(sample(Shape::GithubToken, format!("(\"{app}\")."), &app));
+    out.push(alone(Shape::HostToken, app.clone()));
+    out.push(sample(Shape::HostToken, format!("(\"{app}\")."), &app));
     // Raw JSON: the token stands right behind the letter of a written escape.
     out.push(sample(
-        Shape::GithubToken,
+        Shape::HostToken,
         format!(r#"{{"said":"pushed with\n{app}\nand more"}}"#),
         &app,
-    ));
-    out.push(alone(
-        Shape::GithubFineGrained,
-        format!(
-            "{}11MADEUP0_{}",
-            crate::GITHUB_PREFIXES[5],
-            "Fake9".repeat(12)
-        ),
     ));
     out.push(alone(
         Shape::GitlabToken,

@@ -49,7 +49,7 @@ fn fresh_host_steps_in_order() {
 fn the_storage_comes_after_the_tools_and_before_the_users() {
     let all = steps(&Layout::system(), &report(&[Fix::InstallIncus]), true);
     let before: Vec<&str> = all.before_storage.iter().map(|s| s.what.as_str()).collect();
-    assert_eq!(before.last(), Some(&"git, gh and minisign"), "{before:?}");
+    assert_eq!(before.last(), Some(&"git and minisign"), "{before:?}");
     assert!(before.iter().any(|w| w.contains("Incus")), "{before:?}");
     assert_eq!(all.after_storage[0].what, "the industry user");
 }
@@ -67,9 +67,30 @@ fn every_step_that_makes_something_is_skipped_when_it_is_there() {
     assert_eq!(unless(user), ("id", "industry".to_owned()));
     let tools = all
         .iter()
-        .find(|s| s.what.contains("git, gh and minisign"))
+        .find(|s| s.what.contains("git and minisign"))
         .unwrap();
     assert!(tools.unless.is_some());
+}
+
+/// The host runs no program of a code host: no step installs one, names its
+/// package source or asks whether it is there.
+#[test]
+fn no_step_of_the_machine_names_gh_or_its_source() {
+    let all = steps(
+        &Layout::system(),
+        &report(&[Fix::InstallIncus, Fix::DockerForward, Fix::Ufw]),
+        true,
+    );
+    for s in all.iter() {
+        let run = line(s);
+        let mut said = format!("{} {} {}", s.what, run.program, run.args.join(" "));
+        if let Some((program, args)) = s.unless.as_ref().map(|_| unless(s)) {
+            said.push_str(&format!(" {program} {args}"));
+        }
+        assert!(!said.contains("cli.github.com"), "{said}");
+        let words = said.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        assert!(words.into_iter().all(|w| w != "gh"), "{said}");
+    }
 }
 
 #[test]

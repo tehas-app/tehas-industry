@@ -12,15 +12,36 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
 use tehas_adapter_api::credential::CredentialHost;
-use tehas_adapter_api::lend::{Desk, RENEW};
+use tehas_adapter_api::lend::{BotId, Desk, RENEW};
 use tehas_adapter_api::serve::answer_credentials;
-use tehas_ports::Site;
+use tehas_ports::{
+    Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, ProjectName, Realm, Site, SitePage,
+    TicketWrites, Tickets, WebLink,
+};
 
 use crate::sites::Sites;
 
 /// What a row's console answers the credential port with: the host's own
 /// answer to `signed_in` and the rest, as a test hands it.
 pub type Credential = Arc<dyn CredentialHost>;
+
+/// A row's site as a real adapter serves it: whose the App's own account is
+/// hangs on the id the caller names with each open. The fake site answers
+/// its own account as the App's whoever asks, so a program that never gives
+/// its sites the id reads right there and wrong on a host.
+#[derive(Clone)]
+pub struct ById {
+    /// The id of the App's bot account.
+    pub id: u64,
+    /// Answers a caller that names `id`.
+    pub named: Arc<dyn Site>,
+    /// Answers every other caller.
+    pub unnamed: Arc<dyn Site>,
+}
+
+/// The site one connection is answered from, made with its desk.
+type Served = Arc<dyn Fn(&Desk) -> Arc<dyn Site> + Send + Sync>;
 
 /// One `Site` per repository, served on the sockets of its row.
 pub struct Hosts {
@@ -36,7 +57,7 @@ impl Hosts {
     /// folder of its own, one served host per repository, and a rows
     /// file naming them all. The console answers no credential call.
     pub fn of(repos: &[(&str, Arc<dyn Site>)]) -> Hosts {
-        Hosts::build(repos, None)
+        Hosts::build(plain(repos), None)
     }
 
     /// As [`Hosts::of`], with the credential port of every row answered
@@ -44,10 +65,26 @@ impl Hosts {
     /// real host, where `signin/exchange` stands on the adapter listener
     /// alone (I-P15b). The rest of the calls are the served site's.
     pub fn with_credential(repos: &[(&str, Arc<dyn Site>)], cred: Credential) -> Hosts {
-        Hosts::build(repos, Some(cred))
+        Hosts::build(plain(repos), Some(cred))
     }
 
-    fn build(repos: &[(&str, Arc<dyn Site>)], cred: Option<Credential>) -> Hosts {
+    /// As [`Hosts::of`], each row answered by the id its caller names
+    /// ([`ById`]), and the credential port from `cred` where one is given.
+    pub fn by_id(repos: &[(&str, ById)], cred: Option<Credential>) -> Hosts {
+        let rows = repos.iter().map(|(repo, row)| {
+            let row = row.clone();
+            let served: Served = Arc::new(move |desk| {
+                Arc::new(Told {
+                    row: row.clone(),
+                    bot: desk.bot(),
+                })
+            });
+            (*repo, served)
+        });
+        Hosts::build(rows.collect(), cred)
+    }
+
+    fn build(repos: Vec<(&str, Served)>, cred: Option<Credential>) -> Hosts {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "ih-{}-{}",
@@ -76,7 +113,7 @@ impl Hosts {
                 .expect("the row's sockets bind")
                 .into_bound();
             for (socket, listener) in bound {
-                let site = Arc::clone(site);
+                let site = Arc::clone(&site);
                 let cred = cred.clone();
                 threads.push(std::thread::spawn(move || {
                     for stream in listener.incoming().flatten() {
@@ -87,7 +124,7 @@ impl Hosts {
                             answer_credentials(
                                 stream,
                                 socket,
-                                site.as_ref(),
+                                site(&desk).as_ref(),
                                 &desk,
                                 None,
                                 cred.as_deref(),
@@ -138,6 +175,91 @@ impl Drop for Hosts {
     }
 }
 
+/// Each site served whoever asks.
+fn plain<'a>(repos: &[(&'a str, Arc<dyn Site>)]) -> Vec<(&'a str, Served)> {
+    let served = |site: &Arc<dyn Site>| -> Served {
+        let site = Arc::clone(site);
+        Arc::new(move |_| Arc::clone(&site))
+    };
+    repos
+        .iter()
+        .map(|(repo, site)| (*repo, served(site)))
+        .collect()
+}
+
+/// A [`ById`] on one connection: each open is answered by the id the call
+/// in flight carries, as the adapter's own shim reads it.
+struct Told {
+    row: ById,
+    bot: Arc<dyn BotId>,
+}
+
+impl Told {
+    fn site(&self) -> &dyn Site {
+        match self.bot.bot_id() {
+            Some(id) if id.get() == self.row.id => self.row.named.as_ref(),
+            _ => self.row.unnamed.as_ref(),
+        }
+    }
+}
+
+impl Site for Told {
+    fn realms(&self) -> &[Realm] {
+        self.site().realms()
+    }
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.site().tickets(by, caller)
+    }
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.site().ticket_writes(by, caller)
+    }
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.site().blueprints(by, caller)
+    }
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.site().blueprint_writes(by, caller)
+    }
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.site().code_host(by, caller)
+    }
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.site().code_host_writes(by, caller)
+    }
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.site().identity(by, caller)
+    }
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.site().board(by, caller)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.site().meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.site().mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.site().marker_text(marker)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.site().read_names(text)
+    }
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        self.site().project_of(remote)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.site().read_page(page)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site().holds_marker(text)
+    }
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        self.site().commit_email(who)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.site().until(until)
+    }
+}
+
 /// The row id of a repository: eight lower case hex digits, the start of
 /// the sha256 of `host/<owner>/<name>`, lower case. The test host is the
 /// rows' writer here, so it names each row's folder by the same rule the
@@ -157,7 +279,9 @@ mod tests {
     use std::sync::Arc;
 
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{Actor, Scope, Site};
+    use tehas_ports::{
+        Account, AccountId, AccountKind, Actor, GitRemote, Login, Realm, Scope, Site,
+    };
 
     use super::Hosts;
     use crate::callers;
@@ -283,5 +407,57 @@ mod tests {
         drop(gone);
         assert!(site.holds_marker("a plain note"), "no host, no word");
         assert!(pass.holds_marker("a plain note"), "nor from its pass");
+        let (ours, who) = asked_of(&World::new());
+        for s in [&site, &pass] {
+            assert_eq!(s.project_of(&ours), None, "no host, no project");
+            assert_eq!(s.commit_email(&who), None, "nor an address");
+        }
+    }
+
+    /// What the fake site of `world` knows: its own remote and an account.
+    fn asked_of(world: &World) -> (GitRemote, Account) {
+        let remote = format!("https://fake.test/{}.git", world.project().as_str());
+        let mut who = Account::new(Realm::CodeHost, Login::new("jules"), AccountKind::Person);
+        who.id = Some(AccountId::new("7"));
+        (GitRemote::new(remote).expect("a remote"), who)
+    }
+
+    /// A remote's project and an account's commit address are the host's
+    /// own words, from the kept site and from a pass alike.
+    #[test]
+    fn a_remotes_project_and_a_commit_address_are_the_hosts() {
+        let world = World::new();
+        let (ours, who) = asked_of(&world);
+        let other = GitRemote::new("https://fake.test/some/other.git").expect("a remote");
+        let folder = Hosts::of(&[("acme/web", Arc::new(FakeSite::new(&world)))]);
+        let site = folder.sites().site("acme/web").expect("the row is there");
+        let pass = site.until(tehas_ports::At::new(i64::MAX));
+        for (from, s) in [("the site", &site), ("its pass", &pass)] {
+            assert_eq!(s.project_of(&ours), Some(world.project()), "{from}");
+            assert_eq!(s.project_of(&other), None, "{from}");
+            assert_eq!(
+                s.commit_email(&who).as_deref(),
+                Some("jules@fake.test"),
+                "{from}"
+            );
+        }
+    }
+
+    /// The kept site serves every question of the process, so a question
+    /// asked after the first one's time is answered as the first one was.
+    /// No word of a marker is kept, so each ask here reaches the host.
+    #[test]
+    fn a_question_after_the_first_ones_time_is_still_answered() {
+        let folder = Hosts::of(&[("acme/web", fake_site())]);
+        let second = std::time::Duration::from_secs(1);
+        let site = folder
+            .sites()
+            .site_of_passes("acme/web", second)
+            .expect("the row is there");
+        assert!(!site.holds_marker("a plain note"), "the first is answered");
+        // Past the second the first question had, whatever part of a
+        // second the clock stood at.
+        std::thread::sleep(2 * second);
+        assert!(!site.holds_marker("a plain note"), "and one after it");
     }
 }

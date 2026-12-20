@@ -1,7 +1,5 @@
 use mcp::FactoryTool;
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
@@ -1178,51 +1176,6 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
     assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
 }
 
-// --- gh's config ---
-
-/// A scratch directory, and a path in it that is not there yet: the config
-/// writer makes it, with its own mode.
-fn dir() -> (testing::TestDir, PathBuf) {
-    let t = testing::TestDir::new("chat-gh");
-    let d = t.join("gh");
-    (t, d)
-}
-
-#[test]
-fn gh_config_is_mode_600() {
-    let (_t, d) = dir();
-    // Not `write_exe`: production writes both files here and nothing runs
-    // them, so no fork can hold one, and the modes are what is asserted.
-    github::write_gh_config(&d, "ghs_one").unwrap();
-    github::write_gh_config(&d, "ghs_two").unwrap();
-    let hosts = d.join("hosts.yml");
-    let mode = std::fs::metadata(&hosts).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
-    let text = std::fs::read_to_string(&hosts).unwrap();
-    assert!(text.contains("oauth_token: ghs_two"), "{text}");
-    assert!(!text.contains("ghs_one"), "{text}");
-    // Without a config of version 1, gh tries to migrate the hosts file,
-    // which needs the account's name, and an installation token has none.
-    let config = std::fs::read_to_string(d.join("config.yml")).unwrap();
-    assert!(config.contains("version: \"1\""), "{config}");
-    let dir_mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    // Nothing is left beside them.
-    let mut names: Vec<String> = std::fs::read_dir(&d)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names, vec!["config.yml", "hosts.yml"]);
-}
-
-#[test]
-fn gh_config_refuses_a_token_that_could_break_the_file() {
-    let (_t, d) = dir();
-    assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
-    assert!(github::write_gh_config(&d, "").is_err());
-}
-
 // --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
 
 /// `sync` over the usual issues with `status` as the factory's answer, and
@@ -1480,6 +1433,59 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(!sent[0].split([' ', ',']).any(|w| w == "2"), "{sent:?}");
     }
+}
+
+// --- the App's own account ---
+
+/// A queue whose site does not know the App's account reads it from a
+/// `me` that answers `Unknown` with the id and login, as the plugin does of
+/// its own account: the id and the login are given to the program, once, the
+/// site becomes known, and the line is said once, on the read that got
+/// there. The answer is written by hand: no recording of the plugin's own
+/// `me` is in this repository.
+#[tokio::test]
+async fn ask_me_knows_the_site_though_it_cannot_tell_the_kind_of_its_own_account() {
+    use std::sync::Arc;
+    use tehas_ports::fake::{FACTORY, FACTORY_ID, FakeSite, World};
+    use tehas_ports::{AccountKind, Standing};
+    let world = World::new().with_account(FACTORY, AccountKind::Unknown, Standing::Write);
+    let given = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sites = Arc::clone(&given);
+    let q = github::QueueSite {
+        site: Arc::new(FakeSite::new(&world)),
+        me: workshop_sync::github::Me::unread(move |id, login| {
+            sites.lock().unwrap().push((id, login.to_owned()));
+        }),
+    };
+    assert_eq!(
+        github::ask_me(&q).await,
+        Some(
+            "the App's bot account was read: its own account counts as the App's again".to_owned()
+        ),
+    );
+    assert!(q.me.is_known(), "the site knows the App now");
+    assert_eq!(github::ask_me(&q).await, None, "nothing is asked twice");
+    assert_eq!(
+        *given.lock().unwrap(),
+        [(FACTORY_ID, FACTORY.to_owned())],
+        "the program holds both"
+    );
+}
+
+/// A `me` that says a person is no read of the App: the site stays
+/// unknown, quietly, and the next sync asks again.
+#[tokio::test]
+async fn ask_me_stays_unknown_on_a_site_that_answers_its_own_account_a_person() {
+    use std::sync::Arc;
+    use tehas_ports::fake::{FACTORY, FakeSite, World};
+    use tehas_ports::{AccountKind, Standing};
+    let world = World::new().with_account(FACTORY, AccountKind::Person, Standing::Write);
+    let q = github::QueueSite {
+        site: Arc::new(FakeSite::new(&world)),
+        me: workshop_sync::github::Me::unread(|id, _| panic!("{id} is a person's")),
+    };
+    assert_eq!(github::ask_me(&q).await, None, "a person is not the App");
+    assert!(!q.me.is_known(), "the site stays unknown");
 }
 
 // --- epics ---
@@ -2378,6 +2384,13 @@ fn repo_of_remote_takes_every_form_of_a_github_remote() {
         "ssh://git@ssh.github.com:443/acme/app",
         "ssh://git@ssh.github.com/acme/app",
         " https://github.com/acme/app.git ",
+        "https://github.com/acme/app/",
+        "git@github.com:acme/app/",
+        "ssh://git@github.com/acme/app/",
+        "ssh://git@ssh.github.com:443/acme/app/",
+        "https://github.com/acme/app.git/",
+        "git@github.com:acme/app.git/",
+        "ssh://git@ssh.github.com/acme/app.git/",
     ] {
         assert_eq!(
             github::repo_of_remote(remote).as_deref(),
@@ -2390,8 +2403,6 @@ fn repo_of_remote_takes_every_form_of_a_github_remote() {
         "https://github.com/acme/app/extra",
         "https://github.com/../app",
         "https://github.com//acme/app.git",
-        "https://github.com/acme/app.git/",
-        "git@github.com:acme/app.git/",
         "https://github.com.evil.example/acme/app.git",
         "https://ssh.github.com.evil.example/acme/app.git",
         "ssh://github.com/acme/app.git",
@@ -2440,17 +2451,12 @@ fn repo_of_remote_keeps_the_case_and_one_git_and_refuses_other_hosts() {
     }
 }
 
-/// `repo_of_remote` trims no slash off the end, so a remote written with
-/// one names no repository here, where the other remote readers take it.
+/// One slash at the end is taken off, and no more than one.
 #[test]
-fn repo_of_remote_refuses_a_trailing_slash_today() {
+fn repo_of_remote_takes_one_trailing_slash_alone() {
     for remote in [
-        "https://github.com/acme/app/",
         "https://github.com/acme/app//",
-        "git@github.com:acme/app/",
-        "ssh://git@github.com/acme/app/",
-        "ssh://git@ssh.github.com:443/acme/app/",
-        "ssh://git@ssh.github.com/acme/app.git/",
+        "git@github.com:acme/app.git//",
     ] {
         assert_eq!(github::repo_of_remote(remote), None, "{remote}");
     }

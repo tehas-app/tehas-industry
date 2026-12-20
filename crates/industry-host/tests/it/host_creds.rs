@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry_host::creds::{layer, list, names, set, set_value, unset};
+use industry_host::creds::{doubts, layer, list, names, set, set_value, unset, unset_line};
 use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -549,17 +549,382 @@ fn listed(text: &str) -> (Vec<String>, Vec<String>) {
     (shown, said)
 }
 
-/// A value written by hand with no name may hold an `=`, and what stands
-/// before it is then a part of the value: the line is told by its number
-/// and the reason, and none of its text is shown or said.
+/// What stands before the `=` of a refused line may be a part of a value:
+/// the line is told by its number. Its name is still one `unset` takes out
+/// (#3112).
 #[test]
 fn list_tells_a_refused_line_by_its_number_alone() {
-    let (shown, said) = listed("A_B=1\nc2VjcmV0LXZhbHVl=x$y\nC=2\n");
-    assert_eq!(shown, ["A_B", "C"]);
+    let text = "A=1\nc2VjcmV0=two words\nc2VjcmV0+/x=y\nGH_X=a b\nc2VjcmV0=x\r\nB_C=\n";
+    let (shown, said) = listed(text);
+    assert_eq!(shown, ["A", "B_C"]);
+    assert_eq!(said.len(), 4, "{said:#?}");
+    for (said, n) in said.iter().zip(2..) {
+        let at = format!("acme-web.env: line {n}: ");
+        assert!(said.starts_with(&at), "a refusal has no mark: {said}");
+        assert!(!said.contains("c2Vj") && !said.contains("GH_X"), "{said}");
+    }
+    let r = Fake {
+        stored: RefCell::new(text.to_owned()),
+        ..Fake::default()
+    };
+    unset(&r, &host(), Some("acme-web"), &["GH_X"], &mut |_| {}).unwrap();
+    assert!(!r.stored.borrow().contains("GH_X"));
+}
+
+/// Base64 ends in `=` and reads as a name with nothing after it, or only
+/// more `=`. The line goes on to who reads the file, and a person is told
+/// its number and nothing of it (#3112).
+#[test]
+fn a_bare_value_that_fits_the_grammar_is_told_by_its_number_alone() {
+    for line in [
+        "c2VjcmV0XZhbHVl=",
+        "c2VjcmV0XZhbHVl==",
+        "export c2VjcmV0XZhbHVl==",
+        "\tc2VjcmV0XZhbHVl= ",
+        "c2VjcmV0XZhbHVl= # 'from' the console",
+        "c2VjcmV0_XZhbHVl==",
+        "JBSWY3DPEHPK3PXP====",
+    ] {
+        let text = format!("A_B=1\n{line}\nC=2\n");
+        let read = settings::envfile::checked("x", &text).map(settings::envfile::parse);
+        assert_eq!(read.unwrap().len(), 3, "{line:?} is dropped");
+        let doubts = doubts("acme-web.env", "acme-web.env", &text);
+        assert_eq!(doubts.len(), 1, "{line:?}: {doubts:?}");
+        assert!(doubts[0].starts_with(
+            "note: acme-web.env: line 2: has nothing after its name's = but more = or what \
+             begins with = or #,"
+        ));
+        let part = settings::envfile::sets(line).unwrap();
+        assert!(!doubts[0].contains(part), "{line:?}: {doubts:?}");
+        let (shown, said) = listed(&text);
+        assert_eq!(shown, ["A_B", "C"], "{line:?}");
+        assert_eq!(said, doubts, "{line:?}");
+    }
+}
+
+/// The note says that the line stays in use, how far the layer goes, and the
+/// command for that layer. It holds for one `=` and for two, and asks for
+/// nothing that `secrets set` refuses, which takes no empty value (#3112).
+#[test]
+fn a_doubt_says_that_the_line_stays_in_use_and_what_can_be_done() {
+    let note = |layer: &str, every: &str, of: &str| {
+        format!(
+            "note: {layer}: line 1: has nothing after its name's = but more = or what begins \
+             with = or #, and may be a value with no name. It stays in use{every}. Leave it if \
+             it is a name you set, whatever its value; if not, sudo industry secrets unset \
+             --line 1{of} takes it out"
+        )
+    };
+    for text in ["c2VjcmV0XZhbHVl=\n", "c2VjcmV0XZhbHVl==\n"] {
+        for (layer, every, of) in [
+            ("industry.env", " and goes on to every factory", ""),
+            ("millwright.env", "", " --factory millwright"),
+            ("acme-web.env", "", " --factory acme-web"),
+        ] {
+            assert_eq!(doubts(layer, layer, text), [note(layer, every, of)]);
+        }
+    }
+    assert!(set_value("", "PAGER", "").is_err());
+}
+
+/// A line that the list tells by its number goes by that number, and
+/// nothing of it is on a command line or said. Every other line stays as it
+/// is, the last one with no line end too (#3112).
+#[test]
+fn unset_line_takes_out_a_line_by_its_number_and_shows_nothing_of_it() {
+    let text = "A=1\r\nc2VjcmV0XZhbHVl==\nc2VjcmV0+/x=y\n# c\nB_C=2\nc2VjcmV0=two words";
+    for (n, left) in [
+        (2, "A=1\r\nc2VjcmV0+/x=y\n# c\nB_C=2\nc2VjcmV0=two words"),
+        (
+            3,
+            "A=1\r\nc2VjcmV0XZhbHVl==\n# c\nB_C=2\nc2VjcmV0=two words",
+        ),
+        (6, "A=1\r\nc2VjcmV0XZhbHVl==\nc2VjcmV0+/x=y\n# c\nB_C=2\n"),
+    ] {
+        let r = Fake {
+            stored: RefCell::new(text.to_owned()),
+            ..Fake::default()
+        };
+        let mut said = Vec::new();
+        unset_line(&r, &host(), None, n, &mut |m| said.push(m.to_owned())).unwrap();
+        assert_eq!(*r.stored.borrow(), left, "line {n}");
+        assert!(said.contains(&format!("line {n} removed from industry.env")));
+        assert!(
+            said.last()
+                .unwrap()
+                .contains("still holds the removed line;")
+        );
+        let argv = r.argv.borrow();
+        let shown = said.iter().chain(argv.iter());
+        assert!(
+            !shown.clone().any(|m| m.contains("c2Vj")),
+            "{said:?} {argv:?}"
+        );
+        let again = argv.iter().filter(|a| a.contains("try-restart")).count();
+        assert_eq!(again, 2, "each reader once: {argv:?}");
+    }
+}
+
+/// A number may be older than the layer: a line with a name of its own, a
+/// comment, a blank line and no line at all are refused, nothing is written,
+/// and nothing of the line is said (#3112).
+#[test]
+fn unset_line_refuses_a_line_that_the_list_does_not_tell_by_its_number() {
+    let text = "GH_X=c2VjcmV0\n# c2VjcmV0=\n\nGH_PAGER=\nc2VjcmV0XZhbHVl=\n";
+    for n in [0, 1, 2, 3, 4, 6, 7] {
+        let r = Fake {
+            stored: RefCell::new(text.to_owned()),
+            ..Fake::default()
+        };
+        let e = unset_line(&r, &host(), Some("acme-web"), n, &mut |_| {}).unwrap_err();
+        let why = "is not one that industry secrets list tells by its number";
+        assert_eq!(e, format!("line {n} of acme-web.env {why}"));
+        assert_eq!(*r.stored.borrow(), text, "line {n}");
+        let argv = r.argv.borrow();
+        assert!(!argv.iter().any(|a| a.contains("encrypt ")), "{argv:?}");
+    }
+    let r = Fake::default();
+    let e = unset_line(&r, &host(), Some("gateway"), 1, &mut |_| {}).unwrap_err();
+    assert!(e.starts_with("gateway: "), "{e}");
+    assert!(r.argv.borrow().is_empty(), "nothing ran");
+}
+
+/// An empty value a person meant is no doubt: a name written as programs
+/// write theirs, or quotes after the `=`.
+#[test]
+fn an_empty_value_under_a_programs_name_or_in_quotes_is_no_doubt() {
+    for line in [
+        "INDUSTRY_ADAPTER_APP_KEY=",
+        "INDUSTRY_MCP_KEY_ACME_WEB==",
+        "TEHAS_MODEL_KEY_MAIN=",
+        "export GH_PAGER= # none",
+        "https_proxy=",
+        "PAGER=''",
+        "PAGER=\"\"",
+        "pad='='",
+        "c2VjcmV0=x",
+        "hunter=2",
+    ] {
+        assert!(doubts("a.env", "a.env", line).is_empty(), "{line:?}");
+        let name = settings::envfile::sets(line).unwrap();
+        assert_eq!(listed(line), (vec![name.to_owned()], vec![]), "{line:?}");
+    }
+    assert!(doubts("a.env", "a.env", "").is_empty());
+    assert_eq!(listed("\n# A=\n  \n"), (vec![], vec![]));
+}
+
+/// Every shape of a key with no name, between good lines, in the shared
+/// layer and in a factory's: the list shows the good names alone, tells each
+/// such line by its number, and says no piece of a key. A key with no `=`
+/// is refused; one with its `=` reads and is a doubt. Lower case and digits
+/// alone, or upper case and digits with no `_`, are not written as programs
+/// name variables. A name written so is still listed with an empty value.
+#[test]
+fn the_list_shows_no_shape_of_a_value_with_no_name() {
+    let keys = [
+        "aGVsbG8td29ybGQtdGhpcy1pcy1hLWZlcm5ldC1rZXk=",
+        "c2VjcmV0LXZhbHVlLXRoaXJ0eS10d28tYnl0ZXMtbG9uZw==",
+        "MIIBIjANBgkqhkiG9w0BAQ==",
+        "q7v2k9x4m1p8w3z6=",
+        "q7v2k9x4m1p8w3z6r5t0==",
+        "7q2v9k4x1m8p3w6z==",
+        "QWERTY12ASDF34ZX==",
+    ];
+    let mut shapes = Vec::new();
+    for key in keys {
+        let bare = key.trim_end_matches('=');
+        shapes.extend([
+            key.to_owned(),
+            bare.to_owned(),
+            format!("export {key}"),
+            format!("{key} # pasted"),
+        ]);
+    }
+    let good = [
+        "GH_TOKEN=x",
+        "pager=less",
+        "NO_PROXY=",
+        "MY_TOKEN=",
+        "http_proxy=",
+        "EDITOR='vi'",
+    ];
+    let mut text = String::new();
+    let (mut wanted, mut at) = (Vec::new(), Vec::new());
+    for (i, shape) in shapes.iter().enumerate() {
+        let g = good[i % good.len()];
+        text.push_str(&format!("{g}\n{shape}\n"));
+        wanted.push(settings::envfile::sets(g).unwrap().to_owned());
+        at.push(2 * i + 2);
+    }
+    text.push_str("LAST_ONE=1\n");
+    wanted.push("LAST_ONE".to_owned());
+    let pieces: Vec<&str> = keys
+        .iter()
+        .map(|k| k.trim_end_matches('='))
+        .flat_map(|k| (0..=k.len() - 8).map(move |i| &k[i..i + 8]))
+        .collect();
+    for (factory, layer) in [(None, "industry.env"), (Some("acme-web"), "acme-web.env")] {
+        let r = Fake {
+            stored: RefCell::new(text.clone()),
+            ..Fake::default()
+        };
+        let (mut shown, mut said) = (Vec::new(), Vec::new());
+        list(
+            &r,
+            &host(),
+            factory,
+            &mut |n: &str| shown.push(n.to_owned()),
+            &mut |m: &str| said.push(m.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(shown, wanted, "{layer}");
+        let mut told: Vec<usize> = said
+            .iter()
+            .map(|m| {
+                let rest = m.strip_prefix("note: ").unwrap_or(m);
+                let rest = rest.strip_prefix(&format!("{layer}: line ")).unwrap();
+                rest.split(':').next().unwrap().parse().unwrap()
+            })
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, at, "{layer}: {said:#?}");
+        for piece in &pieces {
+            for m in shown.iter().chain(said.iter()) {
+                assert!(!m.contains(piece), "{layer}: {piece:?} in {m:?}");
+            }
+        }
+    }
+}
+
+/// What `industry secrets list` of the shared layer, or of a factory's,
+/// with `text` shows on standard output and says on standard error.
+fn listed_in(factory: Option<&str>, text: &str) -> (Vec<String>, Vec<String>) {
+    let r = Fake {
+        stored: RefCell::new(text.to_owned()),
+        ..Fake::default()
+    };
+    let (mut shown, mut said) = (Vec::new(), Vec::new());
+    list(
+        &r,
+        &host(),
+        factory,
+        &mut |n: &str| shown.push(n.to_owned()),
+        &mut |m: &str| said.push(m.to_owned()),
+    )
+    .unwrap();
+    (shown, said)
+}
+
+/// The line number each message of the list tells, in order.
+fn told_lines(layer: &str, said: &[String]) -> Vec<usize> {
+    said.iter()
+        .map(|m| {
+            let rest = m.strip_prefix("note: ").unwrap_or(m);
+            let rest = rest.strip_prefix(&format!("{layer}: line ")).unwrap();
+            rest.split(':').next().unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+/// A key glued to a comment with no blank before its `#` reads as a name
+/// with `=#...` for its value. Its `==` says it is a value with no name: the
+/// list tells it by its number and shows no piece of it. With a blank in the
+/// comment, or after the `#`, the grammar refuses the line, which is told by
+/// its number as well.
+#[test]
+fn a_key_glued_to_a_comment_is_told_by_its_number_alone() {
+    let keys = ["aGVsbG8gd29ybGQ", "c2VjcmV0LXZhbHVl", "Zm9vYmFy"];
+    let text = "GH_TOKEN=x\naGVsbG8gd29ybGQ==#pasted\npager=less\n\
+                c2VjcmV0LXZhbHVl==#x y\nMY_TOKEN=\nZm9vYmFy==# pasted\nLAST_ONE=1\n";
+    let pieces: Vec<&str> = keys
+        .iter()
+        .flat_map(|k| (0..=k.len() - 8).map(move |i| &k[i..i + 8]))
+        .collect();
+    for (factory, layer) in [(None, "industry.env"), (Some("acme-web"), "acme-web.env")] {
+        let (shown, said) = listed_in(factory, text);
+        assert_eq!(
+            shown,
+            ["GH_TOKEN", "pager", "MY_TOKEN", "LAST_ONE"],
+            "{layer}"
+        );
+        let mut told = told_lines(layer, &said);
+        told.sort_unstable();
+        assert_eq!(told, [2, 4, 6], "{layer}: {said:#?}");
+        let notes: Vec<_> = said.iter().filter(|m| m.starts_with("note: ")).collect();
+        assert_eq!(notes.len(), 1, "{layer}: {said:#?}");
+        assert!(notes[0].starts_with(&format!("note: {layer}: line 2: ")));
+        for piece in &pieces {
+            for m in shown.iter().chain(said.iter()) {
+                assert!(!m.contains(piece), "{layer}: {piece:?} in {m:?}");
+            }
+        }
+    }
+}
+
+/// A key glued to a comment with one `=` before its `#` reads as a name with
+/// `#...` for its value, as one with `==` does. A value that begins with `#`
+/// says it may be a value with no name: the list tells it by its number and
+/// shows no piece of it. A name written as programs name variables is still
+/// listed; a lower-case name with such a value, as `pager=#less`, is noted.
+#[test]
+fn a_value_that_begins_with_a_comment_mark_is_a_doubt() {
+    let text = "GH_TOKEN=x\nZm9vYmFy=#x\nMY_VAR=#x\nZm9vYmFy=#\nNO_PROXY=#x\n\
+                aGVsbG8==#pasted\npager=#less\nLAST_ONE=1\n";
+    let problems = settings::envfile::problems(text);
+    assert!(problems.is_empty(), "every line reads: {problems:?}");
+    let keys = ["Zm9vYmFy=", "aGVsbG8=="];
+    let pieces: Vec<&str> = keys
+        .iter()
+        .flat_map(|k| (0..=k.len() - 8).map(move |i| &k[i..i + 8]))
+        .collect();
+    for (factory, layer) in [(None, "industry.env"), (Some("acme-web"), "acme-web.env")] {
+        let (shown, said) = listed_in(factory, text);
+        assert_eq!(
+            shown,
+            ["GH_TOKEN", "MY_VAR", "NO_PROXY", "LAST_ONE"],
+            "{layer}"
+        );
+        assert_eq!(told_lines(layer, &said), [2, 4, 6, 7], "{layer}: {said:#?}");
+        for m in &said {
+            let words = "has nothing after its name's = but more = or what begins with = or #, \
+                         and may be a value with no name. It stays in use";
+            assert!(m.starts_with("note: "), "{layer}: {said:#?}");
+            assert!(m.contains(words), "{layer}: {m:?}");
+            assert!(!m.contains("pager") && !m.contains("less"), "{m:?}");
+        }
+        for piece in &pieces {
+            for m in shown.iter().chain(said.iter()) {
+                assert!(!m.contains(piece), "{layer}: {piece:?} in {m:?}");
+            }
+        }
+    }
+}
+
+/// An empty value under a name in upper case with no `_` may be a key: only
+/// a name with a `_` is written as programs name their variables.
+#[test]
+fn an_upper_case_name_with_no_underscore_and_an_empty_value_is_a_doubt() {
+    let (shown, said) = listed_in(Some("acme-web"), "A_B=1\nABCDEF=\nAB_CD=\nC=2\n");
+    assert_eq!(shown, ["A_B", "AB_CD", "C"]);
     assert_eq!(said.len(), 1, "{said:#?}");
-    assert!(said[0].starts_with("acme-web.env: line 2: "), "{said:#?}");
-    for l in shown.iter().chain(&said) {
-        assert!(!l.contains("c2VjcmV0LXZhbHVl"), "{l}");
+    assert!(
+        said[0].starts_with("note: acme-web.env: line 2: "),
+        "{said:#?}"
+    );
+    assert!(!said[0].contains("ABCDEF"), "{said:#?}");
+}
+
+/// A refused line that would be a value with no name if it read is told
+/// once, as refused, and is no note as well.
+#[test]
+fn a_refused_line_is_told_once_and_is_no_doubt() {
+    let text = "A_B=1\nc2VjcmV0XZhbHVl==\r\nc2VjcmV0LXZhbHVl==#x y\nZm9vYmFy==# pasted\nC=2\n";
+    assert!(doubts("acme-web.env", "acme-web.env", text).is_empty());
+    let (shown, said) = listed_in(Some("acme-web"), text);
+    assert_eq!(shown, ["A_B", "C"]);
+    assert_eq!(told_lines("acme-web.env", &said), [2, 3, 4], "{said:#?}");
+    for m in &said {
+        assert!(!m.starts_with("note: "), "{said:#?}");
     }
 }
 

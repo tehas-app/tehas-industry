@@ -13,6 +13,9 @@
 scripts/pack-release.sh # 2
 scripts/pack-release_test.sh # 2
 
+# 3 and 4. What is written from the default plugin entry and the vetted list
+crates/redact/src/shapes.rs # 3 4 written by a pull from the vetted list (#2827)
+
 # 5. The loaders' tables of old names
 crates/settings/src/rewrite.rs # 5
 

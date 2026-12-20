@@ -958,6 +958,19 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
+/// What a view says before the first read of its milestones.
+fn not_read_yet() -> String {
+    format!("{} has not been read yet", port_site::entry::label())
+}
+
+/// What a move of the queue is told before the queue's first read.
+fn queue_not_read_yet() -> String {
+    format!(
+        "The queue has not been read from {} yet. Try again in a minute.",
+        port_site::entry::label()
+    )
+}
+
 /// A refused answer as an event's data: its status, and its problem's
 /// title under `error`, or what the status says when the answer holds
 /// none.
@@ -2687,10 +2700,7 @@ impl App {
         };
         match lock(&m.read).get(name) {
             Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": milestones::public(v) })),
-            _ => json_answer(
-                StatusCode::OK,
-                &json!({ "error": "GitHub has not been read yet" }),
-            ),
+            _ => json_answer(StatusCode::OK, &json!({ "error": not_read_yet() })),
         }
     }
 
@@ -4955,7 +4965,10 @@ impl App {
                 Value::String(_) => {
                     return Err(refuse(
                         StatusCode::BAD_REQUEST,
-                        "That is too long for one comment on GitHub.",
+                        &format!(
+                            "That is too long for one comment on {}.",
+                            port_site::entry::label()
+                        ),
                     ));
                 }
                 _ => return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press")),
@@ -5483,9 +5496,10 @@ impl App {
                 return Err(failed(
                     &o,
                     format!(
-                        "{} GitHub did not say whether the note was posted. Press it again: \
+                        "{} {} did not say whether the note was posted. Press it again: \
                          it is finished, and the note is not posted twice.",
-                        ticket_port::says(&o)
+                        ticket_port::says(&o),
+                        port_site::entry::label()
                     ),
                 ));
             }
@@ -5500,8 +5514,9 @@ impl App {
                 return Err(failed(
                     &why,
                     format!(
-                        "GitHub took part of the press and stopped: {} Press it again to \
+                        "{} took part of the press and stopped: {} Press it again to \
                          finish it: the note is not posted twice.",
+                        port_site::entry::label(),
                         ticket_port::says(&why)
                     ),
                 ));
@@ -5605,10 +5620,7 @@ impl App {
         {
             let _moves = tab.moves.lock().await;
             let Some(view) = lock(&tab.synced).view.clone() else {
-                return Err(refuse(
-                    StatusCode::CONFLICT,
-                    "The queue has not been read from GitHub yet. Try again in a minute.",
-                ));
+                return Err(refuse(StatusCode::CONFLICT, &queue_not_read_yet()));
             };
             let pin = if view.epics.contains_key(&n) {
                 queue::Pin::Epic(n)
@@ -5846,10 +5858,7 @@ impl App {
         match lock(&m.read).get(name) {
             Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": v })),
             Some(Err(why)) => json_answer(StatusCode::OK, &json!({ "error": why })),
-            None => json_answer(
-                StatusCode::OK,
-                &json!({ "error": "GitHub has not been read yet" }),
-            ),
+            None => json_answer(StatusCode::OK, &json!({ "error": not_read_yet() })),
         }
     }
 
@@ -5892,7 +5901,10 @@ impl App {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
         let Some(sites) = m.sites.get(name) else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("{} is not set up here", port_site::entry::label()),
+            );
         };
         let key = self.hold_person(&person);
         let done =
@@ -6445,10 +6457,7 @@ impl App {
         let note = {
             let _moves = tab.moves.lock().await;
             let Some(view) = lock(&tab.synced).view.clone() else {
-                return error(
-                    StatusCode::CONFLICT,
-                    "The queue has not been read from GitHub yet. Try again in a minute.",
-                );
+                return error(StatusCode::CONFLICT, &queue_not_read_yet());
             };
             let order = match self.store.order(f) {
                 Ok(o) => queue::reconcile(&o, &view),

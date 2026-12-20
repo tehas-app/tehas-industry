@@ -43,7 +43,9 @@ the issue it files waits for triage like any other finding.
 - A full clone of the factory's product (`TEHAS_REPO` in its
   `instance.env`), the millwright's own, never the factory's. Bring it up
   to date with `git fetch --tags origin` before counting; the commands
-  themselves never fetch or write to it.
+  themselves never fetch or write to it. In the chat this works for a public
+  product alone, with no login: the workshop holds none that clones or
+  fetches a private one. There, say so in the report and stop.
 
 ## One work order
 

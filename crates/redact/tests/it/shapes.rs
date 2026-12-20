@@ -1,7 +1,7 @@
 //! Each shape of secret, from the shared corpus: found with its shape, named
 //! by `holds_secret`, and masked whole. Every plain line stays as it was.
 
-use redact::{HIDDEN, Shape, find, holds_secret, mask};
+use redact::{HIDDEN, Shape, find, holds_secret, host_prefixes, inside_words, mask};
 use redact::{Sample, plain_lines, secret_samples};
 
 fn samples_of(shape: Shape) -> Vec<Sample> {
@@ -36,13 +36,8 @@ fn holds(shape: Shape) {
 }
 
 #[test]
-fn a_github_token_is_found() {
-    holds(Shape::GithubToken);
-}
-
-#[test]
-fn a_fine_grained_github_token_is_found() {
-    holds(Shape::GithubFineGrained);
+fn a_token_of_the_code_host_is_found() {
+    holds(Shape::HostToken);
 }
 
 #[test]
@@ -101,7 +96,7 @@ fn every_shape_has_a_test_and_a_sample() {
     for shape in Shape::ALL {
         samples_of(shape);
     }
-    assert_eq!(Shape::ALL.len(), 12);
+    assert_eq!(Shape::ALL.len(), 11);
 }
 
 #[test]
@@ -130,8 +125,7 @@ fn an_ssh_key_type_is_no_model_key_and_a_model_key_stays_one() {
 #[test]
 fn only_a_model_key_shape_gives_way_to_an_ssh_key_type() {
     let tokens = [
-        Shape::GithubToken,
-        Shape::GithubFineGrained,
+        Shape::HostToken,
         Shape::GitlabToken,
         Shape::SlackToken,
         Shape::AwsKeyId,
@@ -201,18 +195,120 @@ fn spans_are_in_order_and_apart() {
 }
 
 #[test]
-fn github_prefixes_are_the_six_and_each_is_a_github_shape() {
-    assert_eq!(redact::GITHUB_PREFIXES.len(), 6);
-    for p in redact::GITHUB_PREFIXES {
+fn the_host_s_prefixes_are_not_empty_and_each_is_a_host_token() {
+    assert!(host_prefixes().next().is_some());
+    for p in host_prefixes() {
         let token = format!("{p}{}", "Ab1".repeat(8));
-        assert!(
-            matches!(
-                holds_secret(&token),
-                Some(Shape::GithubToken | Shape::GithubFineGrained)
-            ),
-            "{token}"
-        );
+        assert_eq!(holds_secret(&token), Some(Shape::HostToken), "{token}");
     }
+}
+
+/// The rule of industry 2.1 for the code host's tokens, written out here and
+/// never read from the table under test: the floor no later list may go
+/// under. A list that drops a prefix or asks for more after one fails here.
+mod floor {
+    use std::ops::Range;
+
+    pub const PREFIXES: [&str; 6] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+    const WHOLE: usize = 16;
+    const INSIDE: usize = 20;
+
+    fn word(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_' || c == '-'
+    }
+
+    /// The length of the word characters `text` starts with.
+    fn run(text: &str) -> usize {
+        text.chars().take_while(|c| word(*c)).count()
+    }
+
+    /// What the mask hid: a whole word that starts with a prefix and goes on
+    /// for 16 or more.
+    pub fn masked(text: &str) -> Vec<Range<usize>> {
+        starts(text, WHOLE)
+            .into_iter()
+            .filter(|r| !text[..r.start].chars().next_back().is_some_and(word))
+            .collect()
+    }
+
+    /// What the gate refused beside it: a prefix anywhere with 20 or more
+    /// word characters after it.
+    pub fn refused(text: &str) -> Vec<Range<usize>> {
+        starts(text, INSIDE)
+    }
+
+    fn starts(text: &str, least: usize) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        for p in PREFIXES {
+            for (at, _) in text.match_indices(p) {
+                let tail = run(&text[at + p.len()..]);
+                if tail >= least {
+                    out.push(at..at + p.len() + tail);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Every text the 2.1 rule hid is hidden, whole, every one it refused is
+/// refused, and nothing more of these texts is: prose stays readable.
+#[test]
+fn nothing_2_1_hid_is_shown() {
+    let (mut hidden, mut refused, mut plain) = (0, 0, 0);
+    for prefix in floor::PREFIXES {
+        for pattern in ["a1B2c", "a1_B2", "a1-B2", "a_1-B"] {
+            for len in 0..=40 {
+                let tail: String = pattern.chars().cycle().take(len).collect();
+                for before in ["", " ", "x", "abc_", "x-", "\"", "=", "\u{e9}"] {
+                    for after in ["", " ", ".", "\"", "@openssh.com", "\u{e9}"] {
+                        let text = format!("{before}{prefix}{tail}{after}");
+                        let masked = floor::masked(&text);
+                        let inside = floor::refused(&text);
+                        let found = find(&text);
+                        let in_words = inside_words(&text);
+                        for want in &masked {
+                            assert!(
+                                found
+                                    .iter()
+                                    .any(|(_, r)| r.start <= want.start && want.end <= r.end),
+                                "{want:?} not in {found:?} of {text:?}"
+                            );
+                        }
+                        for want in &inside {
+                            assert!(
+                                in_words
+                                    .iter()
+                                    .any(|(_, r)| r.start <= want.start && want.end <= r.end),
+                                "{want:?} not in {in_words:?} of {text:?}"
+                            );
+                        }
+                        if masked.is_empty() {
+                            assert_eq!(found, [], "{text:?}");
+                            assert_eq!(mask(&text), text);
+                        } else {
+                            assert_eq!(mask(&text), format!("{before}{HIDDEN}{after}"), "{text:?}");
+                            hidden += 1;
+                        }
+                        if masked.is_empty() && inside.is_empty() {
+                            assert_eq!(holds_secret(&text), None, "{text:?}");
+                            plain += 1;
+                        } else {
+                            assert_eq!(holds_secret(&text), Some(Shape::HostToken), "{text:?}");
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Both sides of each bound are asked: the five places before a prefix
+    // that end a word, with 16 to 40 after it, are hidden; those and the
+    // three inside a word, with 20 to 40 after it, are refused.
+    let kinds = 6 * 4 * 6;
+    assert_eq!(hidden, kinds * 5 * 25);
+    assert_eq!(refused, kinds * (5 * 25 + 3 * 21));
+    assert_eq!(hidden + plain + kinds * 3 * 21, kinds * 8 * 41);
 }
 
 #[test]

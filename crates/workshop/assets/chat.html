@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="{{ crate::assets::CHAT_CSS }}">
 {% for path in crate::assets::CHAT_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
 {% endfor %}</head>
-<body>
+<body data-adapter="{{ port_site::entry::label() }}">
 {% include "shell-bar.html" %}
 <div id="app" data-start data-login="{{login}}">
   <noscript><p class="noscript">The chat needs JavaScript.</p></noscript>

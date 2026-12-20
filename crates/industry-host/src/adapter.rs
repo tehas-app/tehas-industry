@@ -887,7 +887,7 @@ pub fn sync<R: Runner>(
     let mut rows_text = Vec::new();
     for row in &host_rows {
         let id = row.id.as_str();
-        let extra_env: Vec<String> = if row.repository == named.settings {
+        let extra_env: Vec<String> = if row.files {
             vec!["Environment=TEHAS_ADAPTER_FOR=files".to_owned()]
         } else {
             Vec::new()

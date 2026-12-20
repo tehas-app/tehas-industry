@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bounded::{Kill, Out};
+use port_site::entry::{project_of_remote, web_host};
 
 use crate::{At, Module, Seconds};
 
@@ -105,12 +106,13 @@ impl Product {
         let url = p
             .text(&["remote", "get-url", "origin"])
             .map_err(|g| stop(g, &|e| format!("no origin: {e}")))?;
-        match crate::repo_of_url(url.trim()) {
-            Some(r) if r.eq_ignore_ascii_case(repo) => {}
+        match project_of_remote(&url) {
+            Some(r) if r.as_str().eq_ignore_ascii_case(repo) => {}
             _ => {
                 return Err(refused(format!(
-                    "origin {:?} is not github.com/{repo}",
-                    url.trim()
+                    "origin {:?} is not {}/{repo}",
+                    url.trim(),
+                    web_host()
                 )));
             }
         }

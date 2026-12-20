@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Every program is started by its `program`, without a group of ours.
+bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }

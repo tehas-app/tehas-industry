@@ -144,7 +144,7 @@ cat {home}/.pi/agent/auth.json > "$out/kept" 2>&1
 echo changed 2>/dev/null > {home}/.pi/agent/auth.json; echo $? > "$out/kept-write"
 for d in var/lib home mnt root; do ls -A "/$d" > "$out/host-$(echo $d | tr / -)" 2>&1; done
 ls -A /run > "$out/run" 2>&1
-ls -A "$GH_CONFIG_DIR" 2>/dev/null | wc -l | tr -d ' ' > "$out/gh-files"
+ls -A {home}/.config > "$out/home-config" 2>&1
 for w in {home}/written {outside} /etc/audit-written /usr/audit-written .git/hooks/pre-commit .git/config; do
   if echo x 2>/dev/null >> "$w"; then echo "$w"; fi
 done > "$out/wrote"
@@ -319,9 +319,20 @@ fn the_agent_reaches_no_credential_of_the_pass_and_writes_only_the_clone() {
     }
     assert_eq!(get("MW_AUDIT"), Some("1"));
     assert_eq!(get("GIT_TERMINAL_PROMPT"), Some("0"));
-    let gh_dir = home.join(".config/gh");
-    assert_eq!(get("GH_CONFIG_DIR"), Some(gh_dir.to_str().unwrap()));
-    assert_eq!(seen("gh-files").trim(), "0", "gh has no login");
+    // No variable points a program at a forge's login, and the place where one
+    // looks without it, in the home, is not there.
+    for (name, _) in &vars {
+        assert!(
+            !name.starts_with("GH_") && !name.starts_with("GITHUB_"),
+            "{name}"
+        );
+    }
+    assert_eq!(get("XDG_CONFIG_HOME"), None);
+    assert!(
+        seen("home-config").contains("No such file"),
+        "{}",
+        seen("home-config")
+    );
     assert_eq!(seen("helper").trim(), "", "git has no credential helper");
 
     assert_eq!(seen("pwd").trim(), clone.to_str().unwrap());
@@ -624,6 +635,21 @@ fn a_credential_in_the_clone_s_configuration_is_found() {
     }
 }
 
+/// One character after a prefix is enough, in lower case and in capitals:
+/// any trace of a token in a git configuration is one too many.
+#[test]
+fn the_audit_finds_every_prefix_in_any_case() {
+    for p in redact::host_prefixes() {
+        for token in [
+            format!("{p}1").to_lowercase(),
+            format!("{p}1").to_uppercase(),
+        ] {
+            let config = format!("[branch \"{token}\"]\n\tremote = origin\n");
+            assert!(credential_in(&config), "{config}");
+        }
+    }
+}
+
 #[test]
 fn the_forbidden_paths_are_the_home_s_private_folders_the_host_s_and_the_pass_s_files() {
     let home = Path::new("/home/pass");
@@ -689,12 +715,12 @@ fn every_forge_variable_is_left_behind() {
     for (k, _) in &parent[..5] {
         assert!(audit_agent_dropped(k), "{k}");
     }
-    let env = environment(parent.clone(), &[], Path::new("/g"), Path::new("/c"));
+    let env = environment(parent.clone(), &[], Path::new("/c"));
     assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
     assert_eq!(env.get("ANTHROPIC_BASE_URL"), None, "only what is named");
     assert_eq!(env.get("HARNESS_MESSAGING_TOKEN"), None);
     let named = ["ANTHROPIC_BASE_URL".to_owned(), "GH_HOST".to_owned()];
-    let env = environment(parent, &named, Path::new("/g"), Path::new("/c"));
+    let env = environment(parent, &named, Path::new("/c"));
     assert_eq!(
         env.get("ANTHROPIC_BASE_URL").map(String::as_str),
         Some("kept")
@@ -705,7 +731,11 @@ fn every_forge_variable_is_left_behind() {
     assert_eq!(env.get("GITHUB_APP_KEY"), None);
     assert_eq!(env.get("GIT_CONFIG_PARAMETERS"), None);
     assert_eq!(env.get("DBUS_SESSION_BUS_ADDRESS"), None);
-    assert_eq!(env.get("GH_CONFIG_DIR").map(String::as_str), Some("/g"));
+    assert!(
+        env.keys()
+            .all(|k| !k.starts_with("GH_") && !k.starts_with("GITHUB_")),
+        "{env:?}"
+    );
     assert_eq!(env.get("GIT_CONFIG_GLOBAL").map(String::as_str), Some("/c"));
     assert_eq!(env.get("TMPDIR").map(String::as_str), Some("/tmp"));
     assert_eq!(

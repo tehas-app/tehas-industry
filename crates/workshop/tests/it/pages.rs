@@ -1828,6 +1828,71 @@ fn the_chat_page_hands_its_script_who_is_signed_in() {
     assert!(!html.contains("{{login}}"), "{html}");
 }
 
+/// The pages whose scripts say the adapter's name hand it to them on the
+/// body: it is the label of the entry the release carries.
+#[test]
+fn the_shell_gives_the_scripts_the_label() {
+    let body = format!("<body data-adapter=\"{}\">", port_site::entry::label());
+    let host = pages::TicketHome::Host;
+    for (page, html) in [
+        ("chat", pages::chat(None, None)),
+        ("ticket", pages::ticket(FACTORY, 7, None, None)),
+        ("ticket_at", pages::ticket_at(host, FACTORY, 7, None, None)),
+        ("milestones", pages::milestones(FACTORY, None, None)),
+        ("releases", pages::releases(FACTORY, None, None)),
+    ] {
+        assert!(html.contains(&body), "{page}: {html}");
+    }
+}
+
+/// The texts that name the adapter take its label: no line but a comment
+/// writes a provider's name in the files that hold them, save the one that
+/// tells an administrator which login to add.
+#[test]
+fn the_labelled_texts_name_no_provider() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        ("web.rs", include_str!("../../src/web.rs")),
+        (
+            "web/ticket_port.rs",
+            include_str!("../../src/web/ticket_port.rs"),
+        ),
+        (
+            "web/debug_output.rs",
+            include_str!("../../src/web/debug_output.rs"),
+        ),
+        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
+        ("signin.html", include_str!("../../assets/signin.html")),
+        (
+            "milestones.html",
+            include_str!("../../assets/milestones.html"),
+        ),
+        ("milestones.js", include_str!("../../assets/milestones.js")),
+        (
+            "industry-ticket.render.js",
+            include_str!("../../assets/industry-ticket.render.js"),
+        ),
+        (
+            "industry-chat-queue.model.js",
+            include_str!("../../assets/industry-chat-queue.model.js"),
+        ),
+        (
+            "industry-chat-talk.model.js",
+            include_str!("../../assets/industry-chat-talk.model.js"),
+        ),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("GitHub")
+                && !line.trim_start().starts_with("//")
+                && !line.contains("login to TEHAS_ALLOWED_LABELERS")
+            {
+                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
+}
+
 fn landing_of(s: &Value) -> String {
     landing_value(
         Some(s),

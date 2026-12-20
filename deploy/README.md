@@ -18,6 +18,10 @@ minisign -Vm install -P RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
 sudo industry init
 ```
 
+`latest` names the newest stable release, never a beta or a release
+candidate. To try a pre-release on a test host, name its tag in place of the
+second line, for example `tag=v2.2.0-beta.2`, and run the rest as it stands.
+
 The installer runs only once its signature holds with industry's release
 key (`deploy/minisign.pub`) and its trusted comment names the tag it was
 downloaded as; `install` then checks the release's tarball the same way.
@@ -308,6 +312,7 @@ sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
 sudo industry secrets unset GH_CYCLE_TOKEN
 sudo industry secrets list
+sudo industry secrets unset --line 7
 ```
 
 `secrets set` reads the value on standard input and restarts the units that
@@ -318,6 +323,22 @@ to count pull requests awaiting review. `init` restarts the loop too when it
 writes that layer. A unit that systemd refuses to start because it started
 too often in a short time (its start limit) is cleared with `systemctl
 reset-failed` and tried once more.
+
+`industry doctor` names each of these secrets that is not set, with the
+command that sets it and never a value, and exits 1:
+
+- with `[adapter]`, the key of industry's App, and with `[workshop]` too the
+  ID and the secret of its sign-in client;
+- the token of each model server that has a `token_env`;
+- with `[warehouse]`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`;
+- for a factory with an App of its own, `INDUSTRY_FACTORY_APP_KEY` in that
+  factory's layer.
+
+A layer that it cannot decrypt, `millwright.env` and each factory's among
+them, is told as that, and it exits 1 too. The check that `init` and
+`upgrade` end with says the same lines and does not fail on them. The key of a
+program in `[workshop.senders]` is not among them: `industry workshop create`
+names it when it is missing.
 
 `secrets unset NAME...` removes one or more names from a layer, writes the
 layer once and restarts the same units once. Each name is checked as `set`
@@ -331,6 +352,31 @@ than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
+
+`secrets list` tells some lines by their number and a reason, and not by a
+name: a line the grammar refuses, and one with no value after its name but
+`=` or a comment glued to it. What looks like the name of such a line may be a part of a secret, for
+instance base64 that was stored with no name. Do not type it: a command line
+stays in the shell's history and in sudo's log. Take the line out by its
+number:
+
+```
+sudo industry secrets list --factory acme-web
+sudo industry secrets unset --line 7 --factory acme-web
+```
+
+Leave `--factory` out for `industry.env`, and write `--factory millwright`
+for `millwright.env`. The command says the number alone. It takes one line a
+call, and refuses the number of a line that has a name of its own, which goes
+by that name, unless that line may be a value with no name, as `secrets list`
+notes it. The lines below move up by one, so run `secrets list` again
+before the next. The readers restart, and the previous layer is kept, as for
+a name: delete the kept copy with the `rm` line the command prints, since it
+still holds the secret. Then store the value under its name with `secrets
+set`. A line of `industry.env` with no value after its name but `=` or a
+comment goes on to
+every factory, and a factory keeps its copy until the next `industry factory
+upgrade`.
 
 A factory's client certificate and key for the gateway's adapter upstream
 are not a layer: they are two files the operator keeps on the host, named
@@ -739,7 +785,8 @@ next `create`. A machine with none offers no SSH and is left alone, and `adopt`
 says so, because a login that reached the source does not reach it. These are
 public keys, so they belong in the settings; a private key never does.
 
-The release is downloaded with a token of the industry's app, and `tehas
+The release is downloaded with no account where its repository is public, as
+tehas's own is, else with a token of the industry's app, and `tehas
 update --to` inside the factory downloads as the app. So the app's installation
 must reach the release repository while it is private, besides the product.
 
@@ -992,10 +1039,13 @@ slug = "acme-web"
 The slug is the app's name in `https://github.com/apps/<slug>`. It is written
 down because the workshop's chat, which holds no key of the factory's, tells
 the factory's pull requests by it; the batch millwright and the mcp verbs read
-it too. Nothing compares it with the app the key belongs to, so check the
-slug, the ID and the key yourself: `factory create` stops only when the ID or
-the key is the industry app's own, and a key of some other app fails later,
-when the factory asks GitHub for a token with it. `industry factory set acme-web --repo DIR --app-id 77
+it too. `factory create` and `factory upgrade` ask GitHub, with the key in the
+factory's secrets, which app it belongs to, before they change anything. They
+stop when it is another app than the settings name, and name both; when GitHub
+does not take the key for that ID at all; and when the question gets no answer,
+which they say as that. They stop as well when the ID or the key is the industry
+app's own. The question needs the adapter host that this release brings.
+`industry factory set acme-web --repo DIR --app-id 77
 --app-slug acme-web` writes the table, and `--no-app` takes it out. Merge them, then `sudo industry factory create
 acme-web`. Industry's app stays installed on the factory's repositories:
 the millwright and the sign-in still need it there.
@@ -1382,7 +1432,9 @@ programs are the ones this program knows and every other `industry-*` program
 the release carries (not `industry-fleet`, the laptop's, nor the stub
 `industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
 skills the host did not have before are taken away again. It moves to no
-release older than v1.0.0, back or forward. It never touches a factory. When
+release older than v1.0.0, back or forward. On the way back to 2.1, 2.1's own
+`workshop create` installs `gh` in the workshop's container again, and its
+workshop writes the agent's login anew. It never touches a factory. When
 the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
 The same command tells the gateway the certificates of the container. A
@@ -1454,24 +1506,56 @@ where the repository is shown to one, else on the child that holds the one
 files token minted for that repository alone, and the checks still refuse
 before anything on the host changes: a skill named as one of the release's or
 another repository's, a repository the machine cannot read, or a path with no
-skill stops it and names the repository. The skills go into the same directory as
+skill stops it and names the repository. The commit of a public repository's
+tag is asked with the host's `git`, with no account and none of the host's git
+settings; an annotated tag leads to its commit. The skills go into the same directory as
 the release's, with `REPOS` beside them, and are kept and put back with them.
 A change of `[[skills]]` takes effect on the next upgrade, which goes ahead to
 the release in place, without `--force`, when only the skills repositories
-changed. `industry bootstrap` installs the release's skills alone, as the host
-has no settings yet: `init` says when the repositories still wait for an
-upgrade. `industry status` lists each repository with the commit in place. In
-the workshop's container these skills are root's and read only.
-A host on 2.1 that sets a hidden `[[skills]]` repository takes its entries
-out, upgrades, puts them back and upgrades again: the 2.1 program writes
-no row for a hidden `[[skills]]` repository, so no files token can be
-minted for it and the asking has no road to take.
+changed. Name that release: `sudo industry upgrade --version <the tag the host
+runs>`, the tag that `industry version` prints. The same tag is put in place
+again with the skills, its units are restarted, and `workshop create` gives
+them to the workshop's container. Without `--version` the command goes to the
+newest stable release. On a pre-release after it, the command ends with `is
+not newer`, installs no skills and offers `--force`, which would move the host
+down to the stable one.
 
-Known issue: a private `[[skills]]` repository cannot be read yet. The
-gateway gives no token for it until industry v2.2.0-beta.2, so `sudo industry
-upgrade` stops before it changes anything and names the repository. Until then
-take its entry out of `industry.toml` before you upgrade. Put the entry back
-once the host runs industry v2.2.0-beta.2, and upgrade again.
+`industry bootstrap` installs the release's skills alone, as the host has no
+settings yet: `init` says when the repositories still wait for an upgrade.
+`industry status` lists each repository with the commit in place. In the
+workshop's container these skills are root's and read only.
+
+A repository that is not public is read as industry's app, so the app must be
+installed on it. That holds for a `[[skills]]` repository, for the repository
+that `[backend] release_repo` names, and for an annex's. The host has an
+adapter host for each of them, and over it the gateway gives a token that reads
+the files of that one repository. It is held in memory alone and goes with the
+run. `init` makes the adapter host, and so does the pull of the settings within
+five minutes of the merge; `sudo industry init --units-only` does it at once.
+The gateway reads which repositories these are while it runs, again when a
+settings file changed, so a change of them needs no restart: one taken out is
+refused the token. While the settings do not load it gives the token for the
+settings repository alone, and `journalctl -u industry-gateway` says why. It
+gives one such token a minute for each repository. A command that asks for
+another within that minute is refused, and says that the site is down or does
+not answer in time: a run started again, or `industry factory create` or
+`upgrade` of a second factory from the same private `release_repo`. Run it
+again after the minute.
+
+`industry factory upgrade` without `--tag` asks for the newest release with no
+token, so it still needs a public `release_repo`: with a private one, give
+`--tag`.
+
+Two upgrades start from a release that cannot give the token, and stop at a
+private `[[skills]]` repository before they change anything: one from a 2.2
+release before v2.2.0-beta.2, and one from 2.1 that says the new release's own
+program finishes the upgrade. Take the entry out of `industry.toml`, upgrade,
+put it back, and once the settings are pulled run `sudo industry upgrade
+--version <the tag the host runs>`. Any other upgrade from 2.1 reads the
+repository as before. An upgrade from a 2.2 release before v2.2.0-beta.2 stops
+at a public `[[skills]]` repository pinned by a tag too: for that one upgrade
+pin the full commit, or leave the entry out, until the host runs the new
+release.
 
 ## When something goes wrong
 
@@ -1845,9 +1929,10 @@ container gets a new industry release or a changed secret:
 - the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
 - its user `millwright` and the state in `/var/lib/industry-workshop`, kept
   across runs: the chat's database, with which skills commit each shift ran and
-  which skill files it read, transcripts, shift records, gh's token
-  and the clone;
-- the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
+  which skill files it read, transcripts, shift records and the clone.
+  The millwright has no login of the code host there: it reads and writes
+  with the verbs of `industry-millwright`;
+- the tools the skills need (git, jq, sqlite3, ssh) from the image's
   packages; node from nodejs.org and bun from its GitHub releases, each
   checked by its sha256, and pi and pi-rukas, all at the versions the
   vendored tehas release pins in `vendor/tehas/host/versions.env`, without
@@ -1882,10 +1967,20 @@ container gets a new industry release or a changed secret:
   it every five minutes, with a token the workshop keeps fresh, which needs the
   adapter host of tehas v2.2.0-beta.1 or later. The gateway gives the
   workshop that token for the settings repository and nothing else there. It
-  knows that repository by the origin of the host's settings checkout, and
-  each factory by the repository its settings name, and reads both when it
-  starts: run `sudo systemctl restart industry-gateway` when one of them
-  changes, or it refuses the workshop there and names the settings repository;
+  knows that repository by the origin of the host's settings checkout, which it
+  reads when it starts: run `sudo systemctl restart industry-gateway` when the
+  origin changes. It serves the workshop the repositories of the factories
+  that `[workshop] factories` names, and the one that takes the workshop's
+  reports. It looks at the settings files with each request of the workshop
+  and reads them again when one changed, so a factory taken out of the list is
+  refused, and one added to it is served once `sudo industry workshop create`
+  has run. While the settings do not load or name no factory, the gateway gives
+  the workshop the files of the settings repository and nothing else;
+  `journalctl -u industry-gateway` and `sudo industry doctor` say why and what
+  to do. While git writes the checkout the gateway keeps what it read before. A
+  git lock there, `.git/index.lock`, that is more than a minute old counts as
+  settings that do not load once a settings file has changed. The factory's own
+  certificate does not depend on any of this;
 - pi's `models.json`, pointed at the relay for the gateway's `[workshop] pool`.
   pi holds no key: `industry-workshop-relay.service` adds it (spec
   `2026-10-29-millwright-chat.md`, "Models");

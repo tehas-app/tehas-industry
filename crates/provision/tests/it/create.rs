@@ -102,6 +102,8 @@ struct Fake {
     cred_err: RefCell<Option<String>>,
     /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
+    /// What the site says of the key of a factory's own app.
+    own_app: common::OwnApp,
     /// The credential calls the road was asked, in their order: the
     /// laws that demand the App's facts pin the ask here.
     cred_asks: Arc<Mutex<Vec<String>>>,
@@ -254,6 +256,7 @@ impl Default for Fake {
             cred_refusal: RefCell::default(),
             cred_err: RefCell::default(),
             labels: common::Labels::default(),
+            own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -805,6 +808,16 @@ impl Runner for Fake {
             inner: FakeSite::new(&world),
             log: self.cred_asks.clone(),
         }))
+    }
+
+    /// The site, asked as the factory's own app.
+    fn app_port(
+        &self,
+        _l: &provision::layout::Layout,
+        repo: &str,
+        proof: &provision::github::Proof,
+    ) -> Result<Box<dyn Credentials>, String> {
+        self.own_app.port(repo, proof)
     }
 
     /// The site of the labels pass: the factory's own repository, which
@@ -6157,6 +6170,8 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
 /// pair from industry's by key and ID alike.
 const FACTORY_APP_ID: u64 = 77;
 const OWN_APP_KEY: &str = include_str!("../../fixtures/test-app-key-pkcs8.pem");
+/// The login the site knows that app by, the slug of [`with_factory_app`].
+const OWN_APP_LOGIN: &str = "acme-web-app[bot]";
 
 /// Settings whose factory acts as an app of its own at `tag`, its key in
 /// its own layer beside industry's.
@@ -6196,6 +6211,122 @@ fn a_factory_app_without_its_key_names_the_command_that_sets_it() {
         "nothing touched: {:#?}",
         fake.calls()
     );
+}
+
+/// The create of a factory with an app of its own, refused before anything
+/// is touched: the error.
+fn own_app_refused(fake: &Fake, d: &Dirs, s: &settings::Settings) -> String {
+    let e = run_create(fake, d, s).expect_err("the create stops");
+    assert!(fake.calls().is_empty(), "nothing ran: {:#?}", fake.calls());
+    assert!(fake.pushed().is_empty(), "no byte is pushed");
+    for line in OWN_APP_KEY.lines().filter(|l| !l.starts_with("-----")) {
+        assert!(!e.contains(line), "the key stands in the refusal");
+    }
+    e
+}
+
+/// The site is asked, with the key the factory's secrets hold and as the app
+/// its settings name, whose key it is, for the factory's repository, and a
+/// key of another app stops the create before anything is touched, both apps
+/// named (tehas-app/tehas-industry#3125).
+#[test]
+fn a_key_of_another_app_than_the_settings_name_stops_the_create() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.own_app.says.lock().unwrap() = Ok("other-app[bot]".to_owned());
+    let e = own_app_refused(&fake, &d, &s);
+    assert_eq!(
+        e,
+        "acme-web: the key in its secrets is of the app other-app[bot], and its factory.toml \
+         names acme-web-app[bot] (ID 77): put the slug and the key of one app; nothing was touched"
+    );
+    assert_eq!(
+        *fake.own_app.asks.lock().unwrap(),
+        ["acme/web as the app 77"]
+    );
+    assert!(fake.cred_asks().is_empty(), "and nothing is asked after it");
+}
+
+/// The site takes no assertion that another app's key signed, and does not
+/// say whose the key is: the refusal names the app the settings name and
+/// says that the key is not its own. One ID the site does not know is said
+/// as that.
+#[test]
+fn a_key_the_site_does_not_take_for_the_id_stops_the_create() {
+    for (o, why) in [
+        (Outcome::SignedOut, "the key is of another app"),
+        (Outcome::NotFound, "the site knows no app of the ID"),
+    ] {
+        let d = Dirs::new();
+        let s = with_factory_app(&d, "v2.0.0", true);
+        let fake = fresh_release_machine();
+        *fake.own_app.says.lock().unwrap() = Err(o);
+        let e = own_app_refused(&fake, &d, &s);
+        assert!(e.contains(why), "{e}");
+        assert!(e.contains("acme-web-app[bot] (ID 77)"), "{e}");
+        assert!(!e.contains("could not be asked"), "{e}");
+    }
+}
+
+/// A question that got no answer says nothing of the key: it is said as a
+/// question that could not be asked, and stops the create too.
+#[test]
+fn a_key_that_cannot_be_asked_about_stops_the_create_as_that() {
+    let down = Outcome::Unavailable {
+        why: tehas_ports::Passing::Unreachable,
+        sent: tehas_ports::Sent::No,
+    };
+    let refused = [
+        (Err(down), None, "the site could not be reached"),
+        (Err(Outcome::Forbidden), None, "this actor may not do this"),
+        (
+            Ok(OWN_APP_LOGIN.to_owned()),
+            Some("no child host stands here"),
+            "no child host stands here",
+        ),
+    ];
+    for (says, shut, why) in refused {
+        let d = Dirs::new();
+        let s = with_factory_app(&d, "v2.0.0", true);
+        let fake = fresh_release_machine();
+        *fake.own_app.says.lock().unwrap() = says;
+        *fake.own_app.shut.lock().unwrap() = shut.map(str::to_owned);
+        let e = own_app_refused(&fake, &d, &s);
+        assert!(e.contains("could not be asked"), "{e}");
+        assert!(e.contains(why), "{e}");
+        assert!(!e.contains("of another app"), "{e}");
+    }
+}
+
+/// What can be said without the site is said without it: industry's own key
+/// in the factory's secrets, and industry's own app in its settings.
+#[test]
+fn industrys_own_key_or_app_as_the_factorys_own_is_refused_unasked() {
+    let d = Dirs::new();
+    let mut s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    s.factories
+        .get_mut("acme-web")
+        .unwrap()
+        .app
+        .as_mut()
+        .unwrap()
+        .app_id = APP_ID;
+    let e = own_app_refused(&fake, &d, &s);
+    assert!(
+        e.contains(&format!("names industry's app (ID {APP_ID})")),
+        "{e}"
+    );
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let copied = format!("{}INDUSTRY_FACTORY_APP_KEY={}\n", own_layer(), b64(APP_KEY));
+    d.layer("acme-web.env", &copied);
+    let e = own_app_refused(&fake, &d, &s);
+    assert!(
+        e.contains("the key of the factory's app in its secrets is industry's key"),
+        "{e}"
+    );
+    assert!(fake.own_app.asks.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -11230,7 +11361,8 @@ fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
 /// millwright: the own-App arm asks industry's App's facts through the
 /// credential port, after the two offline checks, and the pushed
 /// instance.env names the answered login on the millwright's line beside
-/// the factory's own ID. The ask is the run's only credential call.
+/// the factory's own ID. Before it the site is asked once whose key the
+/// factory holds, over a port of its own; the rows' port is asked this alone.
 #[test]
 fn the_own_app_arm_asks_industrys_app_through_the_port_and_writes_the_millwright_line() {
     let d = Dirs::new();
@@ -11245,6 +11377,11 @@ fn the_own_app_arm_asks_industrys_app_through_the_port_and_writes_the_millwright
     assert!(
         env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
         "industry's app, answered by the port: {env}"
+    );
+    assert_eq!(
+        *fake.own_app.asks.lock().unwrap(),
+        ["acme/web as the app 77"],
+        "whose key it is, once"
     );
     assert_eq!(
         fake.cred_asks(),

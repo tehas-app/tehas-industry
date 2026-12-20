@@ -4,7 +4,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Asked, Host, Script, Tehas, gateway};
+use common::{Asked, Host, Script, Tehas, code_hosts, gateway};
 use industry_host::Never;
 use industry_host::creds::{elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
@@ -12,7 +12,7 @@ use industry_host::{check_run, doctor};
 use provision::layout::Layout;
 use provision::layout::{Answers, save};
 use provision::{
-    Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
+    Call, HostName, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
 };
 
 fn copy(from: &Path, to: &Path) {
@@ -397,16 +397,32 @@ fn check_collects_every_failure() {
     assert!(e.len() >= 3, "{e:#?}");
 }
 
+/// Every origin of the shipped entry is asked, and no host beside them.
 #[test]
-fn check_probes_github_and_the_gateway_from_a_container() {
+fn check_asks_each_host_of_the_code_host_and_the_gateway_from_a_container() {
     let (_r, l, h) = ready();
     let s = settings::load(&l.settings()).unwrap();
     check_run(&h, &l, &s, &mut quiet()).unwrap();
     let calls = h.port().calls();
-    assert!(
-        calls.contains(&Call::Reach(vec![Reach::GitHub, gateway()])),
-        "{calls:?}"
-    );
+    let asked: Vec<&Vec<Reach>> = calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Reach(targets) => Some(targets),
+            _ => None,
+        })
+        .collect();
+    let [targets] = asked.as_slice() else {
+        panic!("one probe: {calls:?}");
+    };
+    let entry = provision::github::vetted_entry().unwrap();
+    let mut want: Vec<Reach> = entry
+        .origins
+        .iter()
+        .map(|o| Reach::CodeHost(HostName::new(&o.host).unwrap()))
+        .collect();
+    want.push(gateway());
+    assert!(want.len() > 2, "{want:?}");
+    assert_eq!(**targets, want);
 }
 
 /// A probe that cannot be made is the check's failure, in the probe's own
@@ -421,18 +437,39 @@ fn check_says_why_the_probe_cannot_be_made() {
     assert_eq!(e, ["refused"], "{e:#?}");
 }
 
+/// The host a credential rides to and the one git clones from fail the check
+/// by name. The others serve files, and a firewall may close one: each is
+/// said, and the check passes.
 #[test]
-fn check_with_a_probe_says_github_is_out_of_reach() {
+fn check_names_each_host_of_the_code_host_that_is_out_of_reach() {
+    let (needed, files) = code_hosts();
     let (_r, l, h) = ready();
-    h.port().reachable(&[gateway()]);
+    h.port()
+        .reachable(&[files.clone(), vec![gateway()]].concat());
     let s = settings::load(&l.settings()).unwrap();
     let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
-        vec!["a container on the bridge cannot reach https://github.com".to_owned()],
+        [
+            "a container on the bridge cannot reach api.github.com",
+            "a container on the bridge cannot reach github.com"
+        ]
     );
     let (_r, l, h) = ready();
-    h.port().reachable(&[Reach::GitHub]);
+    h.port()
+        .reachable(&[needed.clone(), files[1..].to_vec(), vec![gateway()]].concat());
+    let mut said = Vec::new();
+    check_run(&h, &l, &s, &mut |t: &str| said.push(t.to_owned())).unwrap();
+    let of_hosts: Vec<&String> = said.iter().filter(|t| t.contains("cannot reach")).collect();
+    assert_eq!(
+        of_hosts,
+        [
+            "a container on the bridge cannot reach release-assets.githubusercontent.com: \
+          the factories download no file from it"
+        ]
+    );
+    let (_r, l, h) = ready();
+    h.port().reachable(&[needed, files].concat());
     let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
@@ -555,8 +592,186 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// The line for the main server's token, which [`lacks_a_token`] leaves out.
+const TOKEN_NOT_SET: &str = "INDUSTRY_MODEL_TOKEN_MAIN is not set: \
+    printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_MODEL_TOKEN_MAIN";
+
+/// A host like [`ready`] whose layer lacks the main server's token and holds
+/// the App's key under its old spelling.
+fn lacks_a_token() -> (testing::TestDir, Layout, Host) {
+    let (r, l, h) = ready();
+    let layer = "INDUSTRY_GITHUB_APP_KEY=value-of-the-app-key\n\
+        INDUSTRY_MODEL_TOKEN_BACKUP=value-of-the-backup\n\
+        INDUSTRY_GATEWAY_KEY_ACME_WEB=value-of-the-factory\n";
+    h.answer("systemd-creds decrypt", 0, layer);
+    (r, l, h)
+}
+
+#[test]
+fn the_doctor_names_a_secret_not_set_with_its_command() {
+    let (_r, l, h) = lacks_a_token();
+    let s = settings::load(&l.settings()).unwrap();
+    let mut said = Vec::new();
+    let e = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap_err();
+    assert_eq!(e, [TOKEN_NOT_SET]);
+    said.extend(e);
+    assert!(!said.iter().any(|x| x.contains("value-of")), "{said:#?}");
+}
+
+/// A failed check puts the old release back, and a host may have run well
+/// without the secret: the upgrade says it. `init` waits before its check.
+#[test]
+fn the_check_an_upgrade_ends_with_says_a_missing_secret_and_passes() {
+    let (_r, l, h) = lacks_a_token();
+    let s = settings::load(&l.settings()).unwrap();
+    let mut said = Vec::new();
+    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    assert!(said.iter().any(|x| x == TOKEN_NOT_SET), "{said:#?}");
+}
+
+#[test]
+fn the_doctor_tells_an_unreadable_layer_as_that() {
+    let (_r, l, h) = ready();
+    h.answer("systemd-creds decrypt", 1, "");
+    let s = settings::load(&l.settings()).unwrap();
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e.len(), 3, "each layer once: {e:#?}");
+    assert!(e[0].contains("cannot decrypt industry.env"), "{e:#?}");
+}
+
+/// Millwright's layer and that of a factory with no App of its own hold no
+/// secret the doctor asks for by name. One that cannot be read is told all
+/// the same, as the shared one is: the doctor fails and the check that init
+/// ends with says it (#3112).
+#[test]
+fn the_doctor_tells_an_unreadable_layer_that_it_asks_nothing_of() {
+    for layer in ["millwright.env", "acme-web.env"] {
+        let (_r, l, h) = ready();
+        let s = settings::load(&l.settings()).unwrap();
+        doctor(&h, &l, &s, &mut quiet()).unwrap();
+        let at = l.credstore().join(layer);
+        let read = format!("systemd-creds decrypt {}", at.display());
+        h.answer(&read, 1, "");
+        let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+        assert_eq!(e.len(), 1, "{layer}: {e:#?}");
+        let want = format!("cannot decrypt {layer}: ");
+        assert!(e[0].starts_with(&want), "{layer}: {e:#?}");
+        let mut said = Vec::new();
+        check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+        assert!(said.contains(&e[0]), "{layer}: {said:#?}");
+    }
+}
+
+/// Adds `text` at the end of `file` in the host's settings.
+fn add(l: &Layout, file: &str, text: &str) {
+    let at = l.settings().join(file);
+    let had = std::fs::read_to_string(&at).unwrap();
+    std::fs::write(&at, format!("{had}\n{text}")).unwrap();
+}
+
+const WAREHOUSE: &str = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
+    [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
+const ARCHIVE_KEY_NOT_SET: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY is not set: \
+    printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
+const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
+
+/// The archive job reads the key and stops without it; the gateway does not
+/// read it, so its own list does not ask for it (#3112).
+#[test]
+fn the_doctor_names_the_warehouses_key_when_it_is_not_set() {
+    let (_r, l, h) = ready();
+    add(&l, "industry.toml", WAREHOUSE);
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e, [ARCHIVE_KEY_NOT_SET]);
+    let mut said = Vec::new();
+    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    assert!(said.iter().any(|x| x == ARCHIVE_KEY_NOT_SET), "{said:#?}");
+
+    let held = format!("{SECRETS}INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n");
+    h.answer("systemd-creds decrypt", 0, &held);
+    doctor(&h, &l, &s, &mut quiet()).unwrap();
+}
+
+/// The key of a factory's own App is in the factory's layer, and the shared
+/// one does not stand in for it (#3112).
+#[test]
+fn the_doctor_names_a_factorys_own_app_key_when_its_layer_lacks_it() {
+    let (_r, l, h) = ready();
+    add(&l, "factories/acme-web/factory.toml", OWN_APP);
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
+    let own = l.credstore().join("acme-web.env");
+    let own = format!("systemd-creds decrypt {}", own.display());
+    h.answer(&own, 0, "OTHER=value-of-another\n");
+    let shared = format!("{SECRETS}INDUSTRY_FACTORY_APP_KEY=value-of-the-shared\n");
+    h.answer("systemd-creds decrypt", 0, &shared);
+    let not_set = settings::factory_app_key("", "acme-web").unwrap_err();
+    assert!(not_set.contains("INDUSTRY_FACTORY_APP_KEY --factory acme-web"));
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e, [not_set.as_str()]);
+    let mut said = Vec::new();
+    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    assert!(said.contains(&not_set), "{said:#?}");
+    assert!(!said.iter().any(|x| x.contains("value-of")), "{said:#?}");
+
+    h.answer(&own, 0, "INDUSTRY_FACTORY_APP_KEY=value-of-its-own\n");
+    doctor(&h, &l, &s, &mut quiet()).unwrap();
+}
+
+/// A factory's layer that cannot be read is told as that, and a shared one
+/// that cannot be read does not hide what a factory's lacks.
+#[test]
+fn the_doctor_tells_each_unreadable_layer_as_that() {
+    let (_r, l, h) = ready();
+    add(&l, "factories/acme-web/factory.toml", OWN_APP);
+    let s = settings::load(&l.settings()).unwrap();
+    let own = l.credstore().join("acme-web.env");
+    let own = format!("systemd-creds decrypt {}", own.display());
+    h.answer(&own, 1, "");
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert!(e[0].contains("cannot decrypt acme-web.env"), "{e:#?}");
+
+    h.answer(&own, 0, "");
+    h.answer("systemd-creds decrypt", 1, "");
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e.len(), 3, "{e:#?}");
+    assert!(e[0].contains("cannot decrypt industry.env"), "{e:#?}");
+    assert!(e[1].contains("cannot decrypt millwright.env"), "{e:#?}");
+    assert!(e[2].contains("INDUSTRY_FACTORY_APP_KEY"), "{e:#?}");
+}
+
+/// A line that may be a value with no name is told by its layer and number,
+/// in a factory's layer as in the shared one, and fails nothing (#3112).
+#[test]
+fn the_doctor_says_a_line_that_may_have_no_name_and_passes() {
+    let (_r, l, h) = ready();
+    let s = settings::load(&l.settings()).unwrap();
+    let shared = format!("{SECRETS}c2VjcmV0XZhbHVl=\n");
+    h.answer("systemd-creds decrypt", 0, &shared);
+    let own = l.credstore().join("acme-web.env");
+    let own = format!("systemd-creds decrypt {}", own.display());
+    h.answer(&own, 0, "c2VjcmV0XZhbHVl==\nTEHAS_X=\n");
+    let mut said = Vec::new();
+    doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    for at in [
+        "note: industry.env: line 5: has nothing after its name's = but more = or what begins \
+         with = or #,",
+        "note: acme-web.env: line 1: has nothing after its name's = but more = or what begins \
+         with = or #,",
+    ] {
+        let told = said.iter().filter(|x| x.starts_with(at)).count();
+        assert_eq!(told, 1, "{at}: {said:#?}");
+    }
+    assert!(!said.iter().any(|x| x.contains("c2Vj")), "{said:#?}");
+    assert!(!said.iter().any(|x| x.contains("acme-web.env: line 2")));
+}
+
 /// The doctor names a key no developer uses, but never what stands before
-/// the `=` of a refused line, which may be a part of a value.
+/// the `=` of a line told by its number alone, refused or one that may be a
+/// value with no name: it may be a part of a value.
 #[test]
 fn doctor_names_no_refused_line_of_the_secrets_as_a_key() {
     let (_r, l, h) = ready();
@@ -565,7 +780,8 @@ fn doctor_names_no_refused_line_of_the_secrets_as_a_key() {
         "systemd-creds decrypt",
         0,
         &format!(
-            "{SECRETS}INDUSTRY_GATEWAY_KEY_DEV_OLD=a\nINDUSTRY_GATEWAY_KEY_DEV_c2VjcmV0=x$y\n"
+            "{SECRETS}INDUSTRY_GATEWAY_KEY_DEV_OLD=a\nINDUSTRY_GATEWAY_KEY_DEV_c2VjcmV0=x$y\n\
+             INDUSTRY_GATEWAY_KEY_DEV_bmFtZWxlc3M=\n"
         ),
     );
     let mut said = Vec::new();
@@ -576,6 +792,7 @@ fn doctor_names_no_refused_line_of_the_secrets_as_a_key() {
         "{said:#?}"
     );
     assert!(!said.iter().any(|x| x.contains("c2VjcmV0")), "{said:#?}");
+    assert!(!said.iter().any(|x| x.contains("bmFtZWxlc3M")), "{said:#?}");
 }
 
 /// Who runs the workshop's unit is not what the check asks: `doctor` reads

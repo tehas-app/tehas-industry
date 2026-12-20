@@ -15,7 +15,7 @@ use super::*;
 use port_site::entry::{SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD};
 
 /// The signature a store puts on an address it hands out, in part.
-const SIGNED: &str = "sp=r&se=2999-01-01T00%3A00%3A00Z&sig=abc%2Bdef%3D";
+pub(super) const SIGNED: &str = "sp=r&se=2999-01-01T00%3A00%3A00Z&sig=abc%2Bdef%3D";
 
 /// The two reads of a release in `project`: the release by its tag, then
 /// one of its files by its id, which the supplier answers with the signed
@@ -29,7 +29,7 @@ fn release_reads(project: &str) -> [String; 2] {
 }
 
 /// The entry's origin `id`, as the shipped list names it.
-fn host_of(id: &str) -> String {
+pub(super) fn host_of(id: &str) -> String {
     port_site::entry::adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
         .expect("the shipped entry reads")
         .origins
@@ -40,7 +40,7 @@ fn host_of(id: &str) -> String {
 }
 
 /// A download of the `none` class, as the adapter host asks it.
-fn download(target: &str, port: &str) -> String {
+pub(super) fn download(target: &str, port: &str) -> String {
     let port = format!("Tehas-Port-Method: {port}\r\n");
     request_v2("GET", "none", target, &port, "", FAR)
 }

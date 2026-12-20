@@ -109,20 +109,15 @@ fn a_waits_line_names_the_plain_page_on_github_com_alone() {
     assert_eq!(parse_waits(&too_long), None);
 }
 
-/// The owner and the repository are only checked for being there, and the
-/// number for being digits that end the page as the row's own issue; an
-/// owner that starts with `.` or holds a `:` passes the page check and
-/// loses the row on the link's.
+/// The owner and the name follow the rule of the ports' reader, and the
+/// number is the row's own issue with no leading zero; an owner that starts
+/// with `.` passes the page check and loses the row on the link's. No host
+/// runs here: a wait keeps its row while the adapter's host is down.
 #[test]
-fn a_waits_line_takes_any_owner_its_link_reads_today() {
-    for (page, want) in [
-        ("https://github.com/O/R/issues/7", "O/R/issues/7"),
-        ("https://github.com/o%20x/r/pull/7", "o%20x/r/pull/7"),
-        ("https://github.com/o@x/r/pull/7", "o@x/r/pull/7"),
-    ] {
-        let a = parse_waits(&waits_on(7, page)).unwrap_or_else(|| panic!("{page}"));
-        assert_eq!(a.link.as_deref(), Some(want), "{page}");
-    }
+fn a_waits_line_takes_the_owner_the_ports_reader_takes() {
+    let page = "https://github.com/O/R/issues/7";
+    let a = parse_waits(&waits_on(7, page)).expect("a page of the host");
+    assert_eq!(a.link.as_deref(), Some("O/R/issues/7"));
     let long = parse_waits(&waits_on(
         12_345_678_901,
         "https://github.com/o/r/pull/12345678901",
@@ -130,10 +125,11 @@ fn a_waits_line_takes_any_owner_its_link_reads_today() {
     .expect("a number past nine digits");
     assert_eq!(long.issue, Some(12_345_678_901));
     for page in [
+        "https://github.com/o%20x/r/pull/7",
+        "https://github.com/o@x/r/pull/7",
         "https://github.com/../r/pull/7",
         "https://github.com/.o/r/pull/7",
         "https://github.com/o:x/r/pull/7",
-        // a leading zero does not end the page as `/7`
         "https://github.com/o/r/pull/07",
     ] {
         assert_eq!(parse_waits(&waits_on(7, page)), None, "{page}");

@@ -845,3 +845,71 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+/// What the site says of the key a factory's app of its own is asked with:
+/// the port `Runner::app_port` opens, on a child host in production. It
+/// answers the login of the app the key is of, and keeps each ask with its
+/// repository and the ID the assertion was signed for ([`signer`]).
+pub struct OwnApp {
+    /// The login the site knows the key by, or its refusal.
+    pub says: Mutex<Result<String, tehas_ports::Outcome>>,
+    /// Why no child host opens, when none does.
+    pub shut: Mutex<Option<String>>,
+    pub asks: Mutex<Vec<String>>,
+}
+
+impl OwnApp {
+    /// A site that knows every key as the app `login`.
+    pub fn of(login: &str) -> OwnApp {
+        OwnApp {
+            says: Mutex::new(Ok(login.to_owned())),
+            shut: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
+
+    /// The port for `repo`, with `proof` answering for the app.
+    pub fn port(
+        &self,
+        repo: &str,
+        proof: &provision::github::Proof,
+    ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        if let Some(why) = self.shut.lock().unwrap().clone() {
+            return Err(why);
+        }
+        let ask = format!("{repo} as the app {}", signer(proof));
+        self.asks.lock().unwrap().push(ask);
+        let site = match &*self.says.lock().unwrap() {
+            Err(o) => return Ok(Box::new(crate::create::CredRefused { o: o.clone() })),
+            Ok(login) => tehas_ports::fake::World::new()
+                .named(repo)
+                .with_app(login, &[]),
+        };
+        Ok(Box::new(tehas_ports::fake::FakeSite::new(&site)))
+    }
+}
+
+/// The ID `proof` is signed for, its signature held to the key of the
+/// factory's own app in these laws.
+fn signer(proof: &provision::github::Proof) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use tehas_ports::CredentialHolder;
+    let token = proof.assertion().expect("the ask is signed");
+    let (signed, mark) = token.secret.expose().rsplit_once('.').unwrap();
+    let pem = include_str!("../../../fixtures/test-app-key-pkcs8.pem");
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = STANDARD.decode(body).unwrap();
+    let key = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        key.public().as_ref(),
+    )
+    .verify(signed.as_bytes(), &URL_SAFE_NO_PAD.decode(mark).unwrap())
+    .expect("the factory's own key signs");
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    claims["iss"].as_str().unwrap().to_owned()
+}

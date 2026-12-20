@@ -432,7 +432,7 @@ fn core_rules(core: &Core, method: &Method, uri: &Uri, headers: &HeaderMap) -> R
 /// Whether the head says a body comes: a `Content-Length` other than zero,
 /// or a `Transfer-Encoding`. The gate reads no body; these two are all a
 /// body speaks of before it comes.
-fn has_body(headers: &HeaderMap) -> bool {
+pub(super) fn has_body(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_LENGTH)
         .is_some_and(|v| v.as_bytes() != b"0")

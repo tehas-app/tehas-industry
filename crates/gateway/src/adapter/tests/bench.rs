@@ -26,14 +26,14 @@ use settings::view::{Named, Place, Row};
 use tehas_adapter_api::site::Lender;
 use tehas_ports::{
     AccountId, Actor, At, BoardAsk, Body, Bound, ChangeNo, ChangeStates, Credentials, Depth,
-    FileName, Filter, Got as Answered, HappenedKind, Mark, Marker, NewTicket, Outcome, PersonKey,
-    PersonToken, Priority, Refusal, Scope, Secret, SignInCode, Site, State, TagName, TicketKey,
-    Token, WebLink, Window,
+    FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker, NewTicket, Outcome,
+    PersonKey, PersonToken, Priority, Refusal, Scope, Secret, SignInCode, Site, State, TagName,
+    TicketKey, Token, WebLink, Window,
 };
 
 use super::mint_laws::{
     Goes, MINTED, SETTINGS_REPO, USER_TOKEN, as_app, github, mints, of_web, shipped_settings,
-    start_shipped_at, webflow,
+    start_shipped_reading, webflow,
 };
 use super::*;
 
@@ -181,7 +181,7 @@ impl Host {
     /// under `state` as on a machine, and wait until they answer. The unit
     /// names the folders of a machine; where they stand instead, and the
     /// folder systemd loads the credentials into, is said beside them.
-    fn start(state: &Path, listener: SocketAddr, row: &Row) -> Host {
+    fn start(state: &Path, listener: SocketAddr, row: &Row, files: bool) -> Host {
         let home = state.join(row.id.as_str());
         let (sock, creds) = (home.join("sock"), home.join("creds"));
         std::fs::create_dir_all(&sock).unwrap();
@@ -189,8 +189,9 @@ impl Host {
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o750)).unwrap();
         let record = home.join("record");
         std::fs::write(&record, format!("{}\n", home.display())).unwrap();
-        // The settings row's host alone is told so by its unit.
-        let extra = match row.repository == SETTINGS {
+        // The host of a row whose files the settings have read is told so by
+        // its unit.
+        let extra = match files {
             true => "Environment=TEHAS_ADAPTER_FOR=files\n",
             false => "",
         };
@@ -268,15 +269,28 @@ impl Bench {
     }
 
     /// As [`Bench::of`], at a gateway that holds a sign-in client or none.
+    async fn at(place: Place, repo: &'static str, client: bool) -> Bench {
+        Bench::stand(place, repo, client, repo == SETTINGS).await
+    }
+
+    /// As [`Bench::at`], the row's host told that it may ask the files token,
+    /// or not.
     /// The gateway reads the machine's rows file, with the rows its two
     /// writers put there: the host's and the workshop's. The program reads
     /// the file of its own place.
-    async fn at(place: Place, repo: &'static str, client: bool) -> Bench {
+    async fn stand(place: Place, repo: &'static str, client: bool, files: bool) -> Bench {
         let provider = fake("supplier", provider()).await;
         let web_fake = webfake(webflow()).await;
         let root = format!("http://{}", web_fake.addr);
         let web = client.then_some(root.as_str());
-        let gateway = start_shipped_at(provider.addr, web, SHIPPED_LIST, None, &[], None).await;
+        // A row beside the settings repository's is told so where the settings
+        // have the host read its files.
+        let skills: &[&str] = match files && repo != SETTINGS {
+            true => &[repo],
+            false => &[],
+        };
+        let gateway =
+            start_shipped_reading(provider.addr, web, SHIPPED_LIST, None, &[], None, skills).await;
         let mut machines = rows_of(Place::Workshop);
         machines.extend(rows_of(Place::Host));
         let machines = rows_file(gateway.addr, &machines);
@@ -290,7 +304,7 @@ impl Bench {
             .find(|row| row.repository == repo)
             .expect("the settings name the repository");
         let (at, listener) = (state.path().to_owned(), gateway.addr);
-        let host = tokio::task::spawn_blocking(move || Host::start(&at, listener, &row))
+        let host = tokio::task::spawn_blocking(move || Host::start(&at, listener, &row, files))
             .await
             .expect("the host stands");
         let sites = Sites::at(file, state.path()).expect("the rows file reads");
@@ -527,6 +541,19 @@ async fn a_mint_of_scope_files_is_given_to_the_workshops_settings_row() {
     files_are_minted_at(Place::Workshop).await;
 }
 
+/// The one a fetch of skills or of a release asks, over a row of the host
+/// that is no settings repository's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mint_of_scope_files_is_given_to_a_row_whose_files_the_host_reads() {
+    let bench = Bench::stand(Place::Host, FACTORY, true, true).await;
+    let minted = bench
+        .credentials("a token of scope files", |port| port.mint(Scope::Files))
+        .await;
+    assert_eq!(minted.scope, Scope::Files);
+    assert_eq!(minted.project.as_str(), FACTORY);
+    assert_eq!(mints(&bench.provider), [of_web(&[("contents", "read")])]);
+}
+
 /// The settings repository's row at `place` is given its one token.
 async fn files_are_minted_at(place: Place) {
     let bench = Bench::of(place, SETTINGS).await;
@@ -602,6 +629,35 @@ async fn a_persons_press_is_written_as_them() {
     );
 }
 
+/// The mark of a problem filed on Obeya: the workshop's row sets the
+/// project's own label as the App, since the host lets no person set one
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_of_the_workshop_is_set_as_the_app() {
+    let bench = Bench::of(Place::Workshop, FACTORY).await;
+    let bug = || Mark::Project(MarkName::new("bug").unwrap());
+    let site = bench.sites.site(FACTORY).expect("the row is there");
+    let refused = pass::blocking(&site, callers::WORKSHOP_SYNC, move |h| {
+        h.ticket_writes(&person())?.mark(&ticket(42), &bug())
+    })
+    .await;
+    assert!(refused.is_err(), "a person sets a mark");
+    assert!(bench.carried().is_empty(), "and it reached the provider");
+    bench
+        .pass("a mark on a ticket", move |h| {
+            h.ticket_writes(&Actor::Ours(Scope::Full))?
+                .mark(&ticket(42), &bug())
+        })
+        .await;
+    assert_eq!(bench.carried(), [minted()], "one write, as the App");
+    // The recording answers the one path of ticket 42's labels alone; what
+    // was sent there is the mark.
+    let got = bench.provider.got.lock().unwrap();
+    let sent = got.iter().rfind(|g| !as_app(g)).expect("the write");
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body, serde_json::json!({"labels": ["bug"]}));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_is_exchanged() {
     let bench = Bench::of(Place::Host, FACTORY).await;
@@ -670,8 +726,8 @@ async fn a_sign_in_with_no_client_at_the_gateway_is_not_supported() {
     );
 }
 
-/// The host refuses it by itself: its unit does not say it is the settings
-/// row's. What the gateway says to one that asks is the rows' laws'.
+/// The host refuses it by itself: its unit does not say that it may ask.
+/// What the gateway says to one that asks is the rows' laws'.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mint_of_scope_files_is_refused_to_a_factorys_row() {
     let bench = Bench::of(Place::Host, FACTORY).await;
@@ -706,6 +762,33 @@ async fn a_release_file_is_downloaded() {
         Some(&None),
         "the store is read without a credential"
     );
+}
+
+/// A file an issue's text links to, read as the attach program reads it: the
+/// supplier sends the reader on to its store. The file is public, and neither
+/// step carries a credential (tehas-app/tehas-industry#3092).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_file_of_an_issue_is_fetched() {
+    let bench = Bench::of(Place::Host, FACTORY).await;
+    let link = format!(
+        "https://{}/user-attachments/files/4711/notes.txt",
+        release_laws::host_of("web")
+    );
+    let file = bench
+        .pass("a public file of an issue", move |h| {
+            let mut port = h.blueprints(&Actor::Ours(Scope::Read))?;
+            let held = port.attachments_in(&format!("The log: [notes.txt]({link})"))?;
+            let mut into = Vec::new();
+            let file = held.first().expect("the text links one file");
+            port.fetch(&file.id, 1 << 20, &mut into)?;
+            Ok(into)
+        })
+        .await;
+    assert_eq!(file, b"The notes of the bench.\n");
+    assert_eq!(bench.carried(), [None, None], "the link, then its store");
+    assert!(mints(&bench.provider).is_empty(), "nothing is minted");
+    let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
+    assert!(!recorded.contains("bench-signature"), "{recorded}");
 }
 
 impl Bench {

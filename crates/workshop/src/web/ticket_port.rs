@@ -188,20 +188,58 @@ fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>))
 
 /// What a page says of `o`, in a plain sentence.
 pub fn says(o: &Outcome) -> String {
+    says_as(port_site::entry::label(), o)
+}
+
+/// [`says`], with the adapter's name given.
+fn says_as(adapter: &str, o: &Outcome) -> String {
     match o {
-        Outcome::SignedOut => "GitHub no longer takes your sign-in. Sign in again.".to_owned(),
-        Outcome::Forbidden => "GitHub does not allow this here.".to_owned(),
-        Outcome::NotFound => "GitHub has no such ticket.".to_owned(),
+        Outcome::SignedOut => format!("{adapter} no longer takes your sign-in. Sign in again."),
+        Outcome::Forbidden => format!("{adapter} does not allow this here."),
+        Outcome::NotFound => format!("{adapter} has no such ticket."),
         Outcome::Spent { until, .. } => format!(
-            "GitHub's budget for this is spent until {}. Try again then.",
+            "{adapter}'s budget for this is spent until {}. Try again then.",
             chrono::DateTime::from_timestamp(until.secs(), 0)
                 .map_or_else(|| "later".to_owned(), |t| t.format("%H:%M UTC").to_string())
         ),
         Outcome::Unavailable { .. } => {
-            "GitHub could not be reached just now. Look again in a minute.".to_owned()
+            format!("{adapter} could not be reached just now. Look again in a minute.")
         }
         Outcome::Conflict(_) => "The ticket changed meanwhile. Look again.".to_owned(),
-        Outcome::Refused(_) => "GitHub refused it.".to_owned(),
-        Outcome::Unread(_) => "GitHub's answer could not be read.".to_owned(),
+        Outcome::Refused(_) => format!("{adapter} refused it."),
+        Outcome::Unread(_) => format!("{adapter}'s answer could not be read."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
+
+    use super::says_as;
+
+    /// Every refusal names the adapter by the label given, and a ticket
+    /// that changed meanwhile names nobody.
+    #[test]
+    fn a_refusal_is_said_with_the_label_given() {
+        for o in [
+            Outcome::SignedOut,
+            Outcome::Forbidden,
+            Outcome::NotFound,
+            Outcome::Spent {
+                pool: Pool::Writes,
+                until: At::new(1_793_280_030),
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+            Outcome::Refused(Refusal::Invalid),
+            Outcome::Unread(Unread::Malformed),
+        ] {
+            let said = says_as("Forge", &o);
+            assert!(said.starts_with("Forge"), "{o:?}: {said}");
+        }
+        let said = says_as("Forge", &Outcome::Conflict(Lost::Changed));
+        assert_eq!(said, "The ticket changed meanwhile. Look again.");
     }
 }

@@ -17,9 +17,9 @@ use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Credentials,
-    Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing, Realm, Scope, Sent, Site,
-    SitePage, TicketWrites, Tickets, Token, WebLink,
+    Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    Credentials, GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing,
+    ProjectName, Realm, Scope, Sent, Site, SitePage, TicketWrites, Tickets, Token, WebLink,
 };
 
 use crate::entry::Adapter;
@@ -263,6 +263,16 @@ impl Sites {
     /// a factory added later is found without a restart. Err, in plain
     /// words: no row names the repository.
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        self.site_of_passes(repo, PASS)
+    }
+
+    /// [`Self::site`] with the length of its own passes given, so a law
+    /// waits out a short one.
+    pub(crate) fn site_of_passes(
+        &self,
+        repo: &str,
+        pass: Duration,
+    ) -> Result<Arc<dyn Site>, String> {
         let want = repo.trim().to_lowercase();
         let rows = self.inner.rows().map_err(|e| format!("{UNITS}{e}"))?;
         match rows
@@ -273,6 +283,7 @@ impl Sites {
             Some(row) => Ok(Arc::new(RepoSite {
                 inner: Arc::clone(&self.inner),
                 id: row.id.clone(),
+                pass,
                 realms: OnceLock::new(),
             })),
             None => Err(format!("no row names {repo}")),
@@ -428,25 +439,33 @@ impl Inner {
             .map(|l| (l.name, l.addresses))
     }
 
-    /// The site of the row's own questions, connected once and kept.
+    /// The site of the row's own questions, connected once and kept, as
+    /// one question sees it: its deadline is `pass` from now. The kept
+    /// site has none, since a view keeps the earlier of two deadlines: one
+    /// kept with the first question would end every question after it.
     /// None: its host could not be reached.
-    fn ask_site(&self, id: &str) -> Option<Arc<dyn Site>> {
+    fn ask_site(&self, id: &str, pass: Duration) -> Option<Arc<dyn Site>> {
+        let until = ends(pass);
         if let Some(site) = self.asked(id) {
-            return Some(site);
+            return Some(site.until(until));
         }
-        let at = At::new(net::now() + PASS.as_secs() as i64);
-        let site = connect(self, id, Socket::Console, Some(at)).ok()?;
+        let site = connect(self, id, Socket::Console, None).ok()?;
         self.asking
             .lock()
             .expect("the asking")
             .insert(id.to_string(), Arc::clone(&site));
-        Some(site)
+        Some(site.until(until))
     }
 
     /// The row's question site, where one is already connected.
     fn asked(&self, id: &str) -> Option<Arc<dyn Site>> {
         self.asking.lock().expect("the asking").get(id).cloned()
     }
+}
+
+/// When a pass of the length `pass` that starts now ends.
+fn ends(pass: Duration) -> At {
+    At::new(net::now() + pass.as_secs() as i64)
 }
 
 /// One of the row's four pass slots, waiting until `until` for a free
@@ -496,26 +515,27 @@ impl Drop for Slot {
 }
 
 /// The site of one row, holding no connection: a pass is made by `until`,
-/// and a handle asked directly starts one pass of [`PASS`].
+/// and a handle asked directly starts one pass of the length `pass`.
 struct RepoSite {
     inner: Arc<Inner>,
     id: String,
+    /// The length of a pass it starts itself: [`PASS`].
+    pass: Duration,
     /// The realms the host named, once one of its sites is connected.
     realms: OnceLock<Vec<Realm>>,
 }
 
 impl RepoSite {
-    /// A pass of the length `PASS`: a slot of the row, its own
-    /// connections made on first use.
+    /// A pass of the row: a slot of it, its own connections made on
+    /// first use.
     fn start_pass(&self) -> Arc<PassSite> {
-        let at = At::new(net::now() + PASS.as_secs() as i64);
-        PassSite::made(Arc::clone(&self.inner), self.id.clone(), at)
+        PassSite::made(Arc::clone(&self.inner), self.id.clone(), ends(self.pass))
     }
 
     /// The row's site question, asked of the host through the kept site.
     /// None: its host could not be reached.
     fn ask(&self) -> Option<Arc<dyn Site>> {
-        self.inner.ask_site(&self.id)
+        self.inner.ask_site(&self.id, self.pass)
     }
 
     fn through<T>(
@@ -562,9 +582,8 @@ impl Site for RepoSite {
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         self.through(by, caller, |s, b, c| s.board(b, c))
     }
-    // A reading answers anew each time, so it takes a pass of its own: the
-    // kept site serves the words asked once, and its deadline is its first
-    // pass's.
+    // A reading may be long and answers anew each time, so it takes a pass
+    // of its own: the kept site is for the host's short words.
     fn read_names(&self, text: &str) -> Got<Vec<Named>> {
         self.start_pass().read_names(text)
     }
@@ -610,6 +629,12 @@ impl Site for RepoSite {
     }
     fn holds_marker(&self, text: &str) -> bool {
         self.ask().is_none_or(|site| site.holds_marker(text))
+    }
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        self.ask()?.project_of(remote)
+    }
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        self.ask()?.commit_email(who)
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         PassSite::made(Arc::clone(&self.inner), self.id.clone(), until)
@@ -774,6 +799,14 @@ impl Site for PassSite {
     fn holds_marker(&self, text: &str) -> bool {
         self.site_for(&Actor::Ours(Scope::Read))
             .map_or(true, |site| site.holds_marker(text))
+    }
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        let site = self.site_for(&Actor::Ours(Scope::Read)).ok()?;
+        site.project_of(remote)
+    }
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        let site = self.site_for(&Actor::Ours(Scope::Read)).ok()?;
+        site.commit_email(who)
     }
     /// A view of a view keeps the earlier of the two deadlines, and the
     /// pass's own slot and connections.

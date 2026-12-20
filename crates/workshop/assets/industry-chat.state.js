@@ -123,7 +123,7 @@ export const useChat = pageStore("chat", {
             if (f) f.waiting = line.kind === "question";
           }
           d.thinking = thinkingAfter(line, d.thinking);
-          const row = lineView(seq, line, html, d.current, nowMs);
+          const row = lineView(seq, line, html, d.current, nowMs, document.body.dataset.adapter);
           if (!row) return;
           append(d, row);
           // A report is where what waits is said, so the deck shows at once

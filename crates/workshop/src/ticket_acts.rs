@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use port_site::{callers, pass};
+use port_site::{callers, entry, pass};
 use queue::ticket::{self, Ticket};
 use serde_json::{Value, json};
 use site::param;
@@ -369,7 +369,15 @@ pub(crate) fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Rep
     env.sites
         .and_then(|s| s.get(factory))
         .cloned()
-        .ok_or_else(|| fail(503, "the workshop does not reach GitHub for this factory"))
+        .ok_or_else(|| {
+            fail(
+                503,
+                &format!(
+                    "the workshop does not reach {} for this factory",
+                    entry::label()
+                ),
+            )
+        })
 }
 
 /// The key of the person's session, which the sites act for them by. The
@@ -388,22 +396,29 @@ fn person_actor(person: &Person) -> Actor {
 /// sentence and never GitHub's words. A sign-in GitHub no longer takes ends
 /// their sessions.
 fn refused(o: &Outcome, what: &str) -> Reply {
+    let adapter = entry::label();
     match o {
         Outcome::SignedOut => Reply {
             signed_out: true,
-            ..fail(401, "GitHub does not accept your sign-in. Sign in again.")
+            ..fail(
+                401,
+                &format!("{adapter} does not accept your sign-in. Sign in again."),
+            )
         },
-        Outcome::Forbidden => fail(403, &format!("GitHub does not let you {what}")),
-        Outcome::NotFound => fail(404, &format!("GitHub cannot find what you asked to {what}")),
+        Outcome::Forbidden => fail(403, &format!("{adapter} does not let you {what}")),
+        Outcome::NotFound => fail(
+            404,
+            &format!("{adapter} cannot find what you asked to {what}"),
+        ),
         Outcome::Conflict(_) => fail(
             409,
             &format!("the issue changed meanwhile, so it was not asked to {what}. Look again."),
         ),
-        Outcome::Refused(_) => fail(422, &format!("GitHub would not {what}")),
+        Outcome::Refused(_) => fail(422, &format!("{adapter} would not {what}")),
         o => fail(
             502,
             &format!(
-                "GitHub was asked to {what}: {}",
+                "{adapter} was asked to {what}: {}",
                 outcome_clause(o, Speaker::Operator)
             ),
         ),
@@ -818,7 +833,13 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         }
     };
     let Some(number) = workshop_sync::github::number_of(&posted.id) else {
-        return fail(502, "GitHub's answer to the new issue could not be read");
+        return fail(
+            502,
+            &format!(
+                "{}'s answer to the new issue could not be read",
+                entry::label()
+            ),
+        );
     };
     let url = posted.link.as_str();
     let first = Filed::Issue {

@@ -91,6 +91,247 @@ fn the_signing_step_gates_on_the_check_and_not_on_the_match_alone() {
     }
 }
 
+/// When the proofs are passed over: for an alpha and a beta tag alone.
+const PROOFS_IF: &str =
+    "${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') }}";
+/// When the release runs. `!cancelled()` takes the place of the success()
+/// that GitHub puts before a condition without a status function, which
+/// a skipped job does not meet.
+const RELEASE_IF: &str = "${{ !cancelled() && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}";
+
+/// The lines that run the proofs, each whole: every crate named is proved,
+/// with every feature, none is missed without a word, and a red proof is
+/// the end of the step.
+const PROOFS_RUN: [&str; 7] = [
+    "args=(--all-features)",
+    r#"for crate in $KANI_CRATES; do args+=("--package=$crate"); done"#,
+    r##"cargo kani "${args[@]}" list --format json"##,
+    r##"found=$(tr -d '[:space:]' <kani-list.json | grep -oE '"standard-harnesses":[0-9]+' | cut -d: -f2)"##,
+    r##"held=$(grep -rhE '^[[:space:]]*#\[kani::proof' --include='*.rs' crates | wc -l)"##,
+    r##"[ "$held" -gt 0 ] && [ "$found" = "$held" ] ||"##,
+    r##"cargo kani "${args[@]}" --output-format=terse"##,
+];
+
+/// What stands wrong between the jobs `proofs` and `release` of a
+/// workflow: each condition is held whole, since a word more or less in
+/// it releases without proofs, or releases nothing.
+fn gate_faults(flow: &str) -> Vec<String> {
+    let jobs = workflow_jobs(flow);
+    let lines = |name: &str| -> Vec<&str> {
+        jobs.iter()
+            .filter(|(n, _)| n == name)
+            .flat_map(|(_, b)| b.lines())
+            .collect()
+    };
+    let (proofs, release) = (lines("proofs"), lines("release"));
+    let mut faults = Vec::new();
+    if !release.contains(&"    needs: proofs") {
+        faults.push("the release job does not need the proofs job".to_owned());
+    }
+    for (job, body, want) in [
+        ("proofs", &proofs, PROOFS_IF),
+        ("release", &release, RELEASE_IF),
+    ] {
+        let held: Vec<&str> = body
+            .iter()
+            .filter_map(|l| l.strip_prefix("    if: "))
+            .collect();
+        if held != [want] {
+            faults.push(format!(
+                "the {job} job runs when {held:?}, not when {want:?}"
+            ));
+        }
+    }
+    for line in PROOFS_RUN {
+        if !proofs.iter().any(|l| l.trim() == line) {
+            faults.push(format!("the proofs job does not hold the line {line:?}"));
+        }
+    }
+    if proofs
+        .iter()
+        .any(|l| l.trim().starts_with("continue-on-error"))
+    {
+        faults.push("a failed proof does not fail the proofs job".to_owned());
+    }
+    faults
+}
+
+/// std4 repository section 7 releases a candidate and a final only when
+/// every Kani proof passed on that exact commit: the workflow holds a
+/// `proofs` job that `release` needs, `release` runs on the proofs'
+/// success and on their being passed over (an alpha and a beta) alone,
+/// and the job names every crate that holds a `#[kani::proof]` harness.
+/// A crate that gains a proof the job does not run fails here, and so
+/// does a release that no longer needs the job.
+#[test]
+fn the_release_is_gated_on_the_kani_proofs() {
+    let flow = repo_file(".github/workflows/release.yml");
+    let body = |name: &str| {
+        workflow_jobs(&flow)
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("release.yml has no {name} job"))
+            .1
+    };
+    let proofs = body("proofs");
+
+    assert_eq!(gate_faults(&flow), Vec::<String>::new());
+    // Each change that would release a candidate on red or unrun proofs,
+    // or no alpha and beta at all, is told.
+    for (from, to) in [
+        ("    needs: proofs\n", ""),
+        ("--output-format=terse\n", "--output-format=terse || true\n"),
+        ("          cargo kani \"", "          # cargo kani \""),
+        ("!cancelled() && (needs", "(needs"),
+        ("!cancelled() && (needs", "always() || (needs"),
+        (
+            "'success' ||",
+            "'success' || needs.proofs.result == 'failure' ||",
+        ),
+        ("'skipped' && (", "'skipped' || ("),
+        (
+            "    permissions:\n      contents: read",
+            "    continue-on-error: true\n    permissions:\n      contents: read",
+        ),
+        ("[ \"$held\" -gt 0 ] && ", ""),
+        (
+            "    if: PROOFS",
+            "    if: PROOFS && !contains(github.ref_name, '-rc.')",
+        ),
+    ] {
+        let (from, to) = (
+            from.replace("PROOFS", PROOFS_IF),
+            to.replace("PROOFS", PROOFS_IF),
+        );
+        let changed = flow.replacen(&from, &to, 1);
+        assert_ne!(changed, flow, "the workflow no longer holds {from:?}");
+        assert!(
+            !gate_faults(&changed).is_empty(),
+            "not told: {from:?} to {to:?}"
+        );
+    }
+
+    // The job runs the proofs of every crate that holds one.
+    let named: Vec<String> = proofs
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("KANI_CRATES: "))
+        .map(|l| l.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_else(|| panic!("the proofs job names no crates to prove"));
+    assert_eq!(
+        named,
+        crates_with_kani_proofs(),
+        "the proofs job must run the proofs of every crate that holds one"
+    );
+
+    // The form: the tag reaches the job through the environment, never
+    // interpolated into a run line; the checkout keeps no credentials;
+    // the job reads the repository and nothing more; no secret stands in
+    // it; Kani is pinned and its bundle checked before setup takes it.
+    for l in proofs.lines().filter(|l| l.contains("${{")) {
+        let l = l.trim();
+        assert!(
+            l.starts_with("if:") || l.starts_with("TAG:"),
+            "the tag is interpolated where the environment should carry it: {l}"
+        );
+    }
+    assert!(
+        proofs.contains("persist-credentials: false"),
+        "the proofs checkout keeps its credentials"
+    );
+    assert!(
+        proofs.contains("contents: read"),
+        "the proofs job asks for more than reading the repository"
+    );
+    assert!(
+        !proofs.contains("secrets."),
+        "the proofs job names a secret"
+    );
+    assert!(
+        proofs.contains("KANI_VERSION:")
+            && proofs.contains("KANI_BUNDLE_SHA256:")
+            && proofs.contains("sha256sum -c -"),
+        "Kani is not pinned, or its bundle is not checked"
+    );
+    assert!(
+        proofs.contains("-alpha.") && proofs.contains("-beta."),
+        "the proofs job does not name the tags it passes over"
+    );
+}
+
+/// The jobs of a workflow: each job's name and its body, the lines
+/// between its name and the next job at the same indentation.
+fn workflow_jobs(flow: &str) -> Vec<(String, String)> {
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    let mut in_jobs = false;
+    for line in flow.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.is_empty() {
+            break;
+        }
+        if line.starts_with("  ")
+            && !line.starts_with("   ")
+            && line.ends_with(':')
+            && !line[2..].contains(' ')
+        {
+            jobs.push((line.trim_end_matches(':').trim().to_owned(), String::new()));
+        } else if let Some((_, body)) = jobs.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    jobs
+}
+
+/// The workspace crates that hold a `#[kani::proof]` harness, by the name
+/// `--package=` takes: a crate that gains one without joining the
+/// workflow's `KANI_CRATES` shows up here and not there.
+fn crates_with_kani_proofs() -> Vec<String> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("Cargo.toml").is_file() {
+            continue;
+        }
+        if holds_kani_proof(&dir) {
+            let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+            found.push(name);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Whether any Rust file under `dir` carries a `#[kani::proof]` harness.
+fn holds_kani_proof(dir: &Path) -> bool {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            if holds_kani_proof(&path) {
+                return true;
+            }
+        } else if path.extension().is_some_and(|e| e == "rs")
+            // The attribute on a line of its own, as kani takes it: a file
+            // only naming it in prose or in a string is not a harness.
+            && std::fs::read_to_string(&path).is_ok_and(|t| {
+                t.lines().any(|l| l.trim_start().starts_with("#[kani::proof"))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[test]
 fn obeya_files_follow_its_release_names() {
     assert_eq!(
@@ -452,6 +693,131 @@ mod adapter_hosts {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), before, "a repository stands twice");
+    }
+
+    /// The example's settings with a private skills repository, skills in
+    /// the factory's own repository, a release repository of their own and
+    /// Obeya.
+    fn with_files(what: &str) -> (testing::TestDir, std::path::PathBuf, settings::Settings) {
+        let (d, at, _s) = example(what, "v2.2.0");
+        let toml = at.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let text = text
+            .replacen(
+                "[backend]\n",
+                "[backend]\nrelease_repo = \"acme/factories\"\n",
+                1,
+            )
+            .replace(
+                "\nservers = []\n",
+                "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+            );
+        let mut more = String::new();
+        for repo in ["acme/skills", "Example-Org/Acme-Web"] {
+            more.push_str(&format!(
+                "\n[[skills]]\nrepo = \"{repo}\"\nref = \"v1.0.0\"\n"
+            ));
+        }
+        more.push_str(
+            "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+        );
+        std::fs::write(&toml, format!("{text}{more}")).unwrap();
+        // The workshop reads the factory's settings for the chat from it.
+        std::fs::write(at.join("factories/acme-web/millwright.env"), "").unwrap();
+        let s = settings::load(&at).unwrap_or_else(|e| panic!("the settings load: {e}"));
+        (d, at, s)
+    }
+
+    /// The host has a row for each repository whose files alone it reads:
+    /// the skills', the release repository the settings name and the
+    /// annex's. tehas's own release repository is public and has none.
+    #[test]
+    fn the_host_rows_hold_every_repository_whose_files_it_reads() {
+        let annex = settings::view::annex::OBEYA.repo;
+        let (_d, _at, s) = with_files("adapter-file-rows");
+        let host =
+            settings::view::rows(&s, settings::view::Place::Host, &named("acme/settings")).unwrap();
+        let repos: Vec<&str> = host.iter().map(|r| r.repository.as_str()).collect();
+        assert_eq!(
+            repos,
+            [
+                "example-org/acme-web",
+                "acme/skills",
+                "acme/factories",
+                annex,
+                "acme/settings"
+            ],
+            "each once, whatever its spelling"
+        );
+        assert!(host.iter().all(|r| r.files), "{host:?}");
+        // In the workshop the settings repository's alone, the annex's not.
+        let work =
+            settings::view::rows(&s, settings::view::Place::Workshop, &named("acme/settings"))
+                .unwrap();
+        let files: Vec<&str> = work
+            .iter()
+            .filter(|r| r.files)
+            .map(|r| r.repository.as_str())
+            .collect();
+        assert_eq!(files, ["acme/settings"]);
+        // The release repository that no settings name is tehas's own, public.
+        let (_d, _at, plain) = example("adapter-file-rows-none", "v2.2.0");
+        let host =
+            settings::view::rows(&plain, settings::view::Place::Host, &named("acme/settings"))
+                .unwrap();
+        let repos: Vec<(&str, bool)> = host
+            .iter()
+            .map(|r| (r.repository.as_str(), r.files))
+            .collect();
+        assert_eq!(
+            repos,
+            [("example-org/acme-web", false), ("acme/settings", true)]
+        );
+    }
+
+    /// The host of a row may ask the files token where the settings have the
+    /// host read that repository's files, a factory's own among them, and
+    /// nowhere else.
+    #[test]
+    fn the_hosts_that_lend_files_are_the_ones_the_settings_name() {
+        for (what, all) in [("adapter-lends", true), ("adapter-lends-none", false)] {
+            let (d, at, s) = match all {
+                true => with_files(what),
+                false => example(what, "v2.2.0"),
+            };
+            let l = Layout::under(&d);
+            std::fs::create_dir_all(l.settings()).unwrap();
+            copy(&at, &l.settings());
+            let h = common::Host::default();
+            industry_host::adapter::sync(
+                &h,
+                &l,
+                &s,
+                &settings::view::Named {
+                    settings: "Acme/Settings",
+                    backlog: None,
+                    components: &[],
+                },
+                &common::carried_pin(),
+                None,
+                &mut |_| {},
+            )
+            .unwrap();
+            let rows = read_rows(&l).unwrap().unwrap().rows;
+            assert!(rows.len() >= 2, "{rows:?}");
+            for row in rows {
+                let unit = l
+                    .units()
+                    .join(industry_host::adapter::adapter_unit_name(&row.id));
+                let text = std::fs::read_to_string(unit).unwrap();
+                let lends = text.contains("\nEnvironment=TEHAS_ADAPTER_FOR=files\n");
+                let factory = row.repository == "example-org/acme-web";
+                assert_eq!(lends, all || !factory, "{}", row.repository);
+            }
+        }
     }
 
     /// The same repository at two places is two rows with two identifiers.
@@ -1604,6 +1970,23 @@ mod adapter_hosts {
         assert_eq!(workshop_rows(&l), []);
     }
 
+    /// A pull that takes a factory out of `[workshop] factories` takes its
+    /// row's pin from the gateway's file, and the factory's own row of the
+    /// host stands.
+    #[test]
+    fn the_settings_pull_takes_out_the_row_of_a_factory_no_longer_shown() {
+        let (_d, l, mut s, h) = workshop_example("adapter-workshop-shown");
+        let settings = workshop_row("acme/settings", &fake_pin('2'));
+        let both = [workshop_row(WEB, &fake_pin('d')), settings.clone()];
+        create_writes(&l, &s, &both);
+        s.workshop.as_mut().unwrap().factories.clear();
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), [settings]);
+        let rows = read_rows(&l).unwrap().unwrap().rows;
+        let of_the_host = |r: &RowEntry| r.place == "host" && r.repository == WEB;
+        assert!(rows.iter().any(of_the_host), "{rows:#?}");
+    }
+
     /// A pin that becomes the host's after the workshop's row was written:
     /// the host's entry is written, and the row that clashes goes. The
     /// container cannot keep the machine's rows from standing.
@@ -1704,6 +2087,53 @@ mod adapter_hosts {
         synced(&workshop_row(WEB, &fake_pin('d')));
         h.port().exists_as(&WORKSHOP, Ok(false));
         synced(&workshop_row(WEB, &fake_pin('1')));
+    }
+
+    /// The check says when the settings give the workshop no project while
+    /// the gateway's file has a row of it, with the reason and the way out,
+    /// and so it does of git's lock left in the checkout of the settings.
+    #[test]
+    fn the_check_says_when_the_gateway_takes_no_project_for_the_workshop() {
+        let (_d, l, mut s, h) = workshop_example("adapter-workshop-held");
+        let answers = provision::layout::Answers {
+            settings_url: "git@github.com:acme/settings.git".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &answers).unwrap();
+        let about = |s: &settings::Settings| -> Vec<String> {
+            let mut said = Vec::new();
+            let _ = industry_host::check_run(&h, &l, s, &mut |e| said.push(e.to_owned()));
+            said.retain(|e| e.contains("nothing else") || e.contains("takes no change"));
+            said
+        };
+        let shown = s.workshop.clone();
+        s.workshop = None;
+        assert_eq!(about(&s), Vec::<String>::new(), "no row of the workshop");
+        s.workshop = shown;
+        create_writes(&l, &s, &[workshop_row(WEB, &fake_pin('d'))]);
+        assert_eq!(about(&s), Vec::<String>::new(), "a factory is shown");
+        let git = l.settings().join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let lock = std::fs::File::create(git.join("index.lock")).unwrap();
+        assert_eq!(about(&s), Vec::<String>::new(), "a pull under way");
+        lock.set_modified(std::time::UNIX_EPOCH).unwrap();
+        let said = about(&s);
+        assert!(
+            matches!(&said[..], [e] if e.contains(".git/index.lock is more than a minute old")),
+            "{said:#?}"
+        );
+        std::fs::remove_file(git.join("index.lock")).unwrap();
+        s.workshop = None;
+        let said = about(&s);
+        let held = "the settings have no [workshop], so the gateway serves the workshop the files \
+                    of the settings repository and nothing else. If you took [workshop] out on \
+                    purpose, there is nothing to do. If not, put it back there and pull it (sudo \
+                    systemctl start industry-pull.service)";
+        assert!(matches!(&said[..], [e] if e.starts_with(held)), "{said:#?}");
+        let unread = industry_host::workshop_held(&l, "the settings do not load");
+        let held = "nothing else: the settings do not load. Put it right there and pull it";
+        assert!(unread.is_some_and(|e| e.contains(held)));
     }
 
     #[test]

@@ -157,10 +157,11 @@ export function workedText(text) {
  * What line `seq` of the stream draws as, or null for a kind the page does
  * not show. What millwright, the administrator or a sender wrote is
  * Markdown, and the server sends it rendered as `html` (line.rs); the page
- * puts that in place and never renders the text itself.
+ * puts that in place and never renders the text itself. `adapter` is the
+ * name a link to a ticket's own page says.
  * @returns {null | { key: string, seq: number, id: string, cls: string, who: string | null, html: string | null, text: string | null, links: { href: string, text: string }[], stamp: { href: string, text: string } | null }}
  */
-export function lineView(seq, line, html, current, nowMs) {
+export function lineView(seq, line, html, current, nowMs, adapter) {
   const text = String(line.text || "");
   const row = (cls, who, md) => ({
     key: "l" + seq,
@@ -180,7 +181,7 @@ export function lineView(seq, line, html, current, nowMs) {
       const r = row("msg mw ask", "Millwright · needs you", true);
       r.links = (line.links || [])
         .filter((u) => typeof u === "string" && GITHUB.test(u))
-        .map((u) => ({ href: u, text: "Open #" + u.split("/").pop() + " on GitHub ↗" }));
+        .map((u) => ({ href: u, text: "Open #" + u.split("/").pop() + " on " + adapter + " ↗" }));
       return r;
     }
     case "admin":

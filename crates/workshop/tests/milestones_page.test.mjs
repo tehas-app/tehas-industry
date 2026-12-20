@@ -15,10 +15,13 @@ function node() {
     attrs: {},
     kids: [],
     toggled: [],
+    heard: {},
     setAttribute(k, v) {
       this.attrs[k] = v;
     },
-    addEventListener() {},
+    addEventListener(name, heard) {
+      this.heard[name] = heard;
+    },
     append(...k) {
       this.kids.push(...k);
     },
@@ -40,14 +43,16 @@ function node() {
 let cases = 0;
 
 // Load the page fresh (its script runs on load), answer its one read with
-// `answer`, and give back the note the page says its reasons in.
-async function opened(answer) {
+// `answer`, and give back the note the page says its reasons in. `more` holds
+// elements a case wants to read, by the query the page finds each with.
+async function opened(answer, more = {}) {
   cases += 1;
   const note = node();
   const main = node();
   main.dataset = { factory: "acme-web", tickets: "", frame: "" };
-  const parts = { "main.milestones": main, "#ms-target": node() };
+  const parts = { "main.milestones": main, "#ms-target": node(), ...more };
   globalThis.document = {
+    body: { dataset: { adapter: "Forge" } },
     querySelector: (sel) => parts[sel] ?? node(),
     getElementById: (id) => (id === "ms-note" ? note : node()),
     createElement: () => node(),
@@ -83,23 +88,54 @@ test("the older error field is still said", async () => {
   assert.equal(note.textContent, "GitHub has not been read yet");
 });
 
+// A good view with nothing in it, and the fields of `more` in place.
+function view(more = {}) {
+  return {
+    repo: "acme/tehas",
+    target: null,
+    pending: null,
+    latest: "2.1.0",
+    hand: false,
+    own_releases: false,
+    buttons: {},
+    patch_holds: [],
+    current: null,
+    next: null,
+    later: [],
+    backlog: null,
+    epics: [],
+    ...more,
+  };
+}
+
+// Every element under `n`, in the order drawn.
+function under(n) {
+  return (n.kids || []).flatMap((k) => [k, ...under(k)]);
+}
+
 test("a good view still draws, and the note stays hidden", async () => {
-  const note = await opened({
-    view: {
-      repo: "acme/tehas",
-      target: null,
-      pending: null,
-      latest: "2.1.0",
-      hand: false,
-      own_releases: false,
-      buttons: {},
-      patch_holds: [],
-      current: null,
-      next: null,
-      later: [],
-      backlog: null,
-      epics: [],
-    },
-  });
+  const note = await opened({ view: view() });
   assert.equal(note.hidden, true, "a good view said something");
+});
+
+test("milestones kept by hand are said to be on the adapter, by its label", async () => {
+  const pad = node();
+  await opened({ view: view({ hand: true }) }, { "#ms-later .pad": pad });
+  const said = under(pad).map((n) => n.textContent);
+  assert.ok(said.includes("A person keeps these milestones by hand, on Forge."), said.join("|"));
+});
+
+test("a drop asks first, and says where the milestone is closed by the label", async () => {
+  const pad = node();
+  const asked = [];
+  globalThis.confirm = (text) => {
+    asked.push(text);
+    return false;
+  };
+  const empty = { number: 4, title: "2.3", open_issues: 0, closed_issues: 0, epics: [] };
+  await opened({ view: view({ later: [empty] }) }, { "#ms-later .pad": pad });
+  const drop = under(pad).find((n) => n.textContent === "Drop it");
+  assert.ok(drop, "no button to drop an empty milestone");
+  drop.heard.click();
+  assert.deepEqual(asked, ["Drop 2.3? It is closed on Forge."]);
 });

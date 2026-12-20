@@ -19,6 +19,7 @@ use std::io;
 use decision::Seconds;
 use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
+use port_site::entry::web_host;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
@@ -90,12 +91,12 @@ impl Links<'_> {
     pub fn page(&self) -> String {
         match self.domain {
             Some(d) => format!("https://{d}/"),
-            None => format!("https://github.com/{}", self.repo),
+            None => format!("https://{}/{}", web_host(), self.repo),
         }
     }
 
     pub fn issue(&self, issue: u64) -> String {
-        format!("https://github.com/{}/issues/{issue}", self.repo)
+        format!("https://{}/{}/issues/{issue}", web_host(), self.repo)
     }
 }
 

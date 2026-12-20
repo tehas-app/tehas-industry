@@ -355,6 +355,30 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
     assert!(open_ask(&i, 431, &who(), &BTreeSet::new()).is_some());
 }
 
+/// The App's login is read as it stands when the question is asked: an ask
+/// that was nobody's is the millwright's once a sync read the login, in a
+/// setup made before it (tehas-app/tehas-industry#3114).
+#[test]
+fn an_ask_is_the_millwrights_once_the_login_is_read() {
+    let login = workshop_sessions::AppLogin::default();
+    let setup = workshop_sync::ticket_chat::Setup {
+        factory: "acme-web".into(),
+        repo: "acme/acme-web".into(),
+        tickets: settings::Tickets::Managed,
+        markers: ["Jules".to_owned()].into(),
+        machine: Machine {
+            millwright: login.clone(),
+            factory: login.clone(),
+        },
+    };
+    let i = parked(431, vec![asked(431)]);
+    let asks = || open_ask(&i, 431, &setup.machine, &BTreeSet::new()).is_some();
+    assert!(!asks() && !setup.takes_from("acme-bot[bot]") && !setup.takes_from(""));
+    login.learn("acme-bot[bot]");
+    assert!(asks() && setup.takes_from("acme-bot[bot]"));
+    assert!(setup.takes_from("jules") && !setup.takes_from("mona"));
+}
+
 #[test]
 fn a_marker_counts_only_from_the_account_that_writes_it() {
     // The millwright takes a decision only from its own login and a park

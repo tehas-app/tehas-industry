@@ -41,6 +41,7 @@ mod samples;
 mod secrets;
 mod serve;
 mod shell_command;
+mod starts;
 #[allow(dead_code)]
 // the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod support;

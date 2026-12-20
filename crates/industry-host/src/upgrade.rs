@@ -568,8 +568,11 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
 /// 0700, root's alone) is written, only regular files and directories
 /// are ever written, a name that stands already is refused rather than
 /// written through (the walk opens with exclusive create), directories
-/// go in with the host's own mode 0755 and files 0644, and the programs
-/// are made executable later by the swap's `install -m 0755`, as today.
+/// go in with the host's own mode 0755, and a file goes in at
+/// [`unpacked_mode`] of its header's mode: 0755 when the tarball gives it
+/// an execute bit, else 0644. The release's own program runs from here,
+/// for its settings check and for a hand-over, before the swap's
+/// `install -m 0755` puts the programs in place.
 /// `top` is [`provision::layout::top_folder`] of the tag when the
 /// package has its one top folder, None for the flat shape.
 fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), String> {
@@ -626,11 +629,21 @@ fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), S
             };
             std::io::copy(e.bytes, &mut out)
                 .map_err(provision::layout::EntryRefusal::Unreadable)?;
-            out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
-                .map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(unpacked_mode(
+                e.mode,
+            )))
+            .map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
             Ok(())
         },
     )
+}
+
+/// The mode an unpacked file is written at, from the permission bits its
+/// tar header gives: 0755 when any execute bit is set, else 0644. Never
+/// setuid, setgid or sticky, and never written by the group or others,
+/// whatever the tarball says: only the execute bits are carried.
+fn unpacked_mode(given: u32) -> u32 {
+    if given & 0o111 != 0 { 0o755 } else { 0o644 }
 }
 
 /// What standing the pinned adapter program before the fetch added: a
@@ -898,7 +911,17 @@ fn finish<R: HostRunner>(
         // for it alone; the checks refuse the run before anything on
         // this host changes.
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), say, &mut |repo| {
-            r.release_site(repo)
+            r.release_site(repo).map_err(|e| match back {
+                Rollback::Here => e,
+                // The release before this one is still in place, and its
+                // gateway gives no token for a repository that is not public.
+                Rollback::CannotRead => format!(
+                    "{e}\nwhere {repo} is not public, v{current} gives {tag} no token for it: \
+                     take its [[skills]] entry out of industry.toml, upgrade, put it back, and \
+                     once the settings are pulled run sudo industry upgrade --version {tag}, \
+                     which puts {tag} in place again with the skills"
+                ),
+            })
         })
         .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&at.skills)
@@ -1186,8 +1209,9 @@ fn swap(
             "cp",
             vec!["-a".into(), path(&i.package), fresh.clone()],
         ));
-        // The host's own walk leaves every member of the package at 0644:
-        // the folder the units run on may not end unrunnable. Each member
+        // The host's own walk keeps a member's execute bits and no other
+        // special bit, but the folder the units run on may not end
+        // unrunnable whatever the tarball said. Each member
         // that must run takes the executable end the program puts and the
         // pinned folder take, after the copy and before the rename; the
         // data files keep the mode of the road.

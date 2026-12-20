@@ -23,12 +23,16 @@
 //! with 78, and a key missing under both lets it start, saying the
 //! missing key and refusing every token ask with that cause.
 //!
+//! A start that stops with `--secrets` names each secret the settings ask a
+//! person for and it was not given, with the command that sets it.
+//!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
 //! ever returned, without answering, with the step named.
 
 mod adapter;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -82,9 +86,9 @@ fn args() -> Option<Source> {
 }
 
 /// The `owner/name` the settings checkout at `repo` was cloned from, read
-/// as the workshop reads its own: the one repository whose rows may mint
-/// the files reads. None, and said, where the checkout names none: those
-/// mints are refused then, and so is every row of the workshop, since its row
+/// as the workshop reads its own: the repository whose rows may mint the
+/// files reads, wherever they are. None, and said, where the checkout names
+/// none: those rows are refused them then, and so is every row of the workshop, since its row
 /// of that repository cannot be told from the others.
 fn settings_repository(repo: &Path) -> Option<String> {
     let dir = repo.to_string_lossy();
@@ -102,11 +106,34 @@ fn settings_repository(repo: &Path) -> Option<String> {
         });
     if name.is_none() {
         eprintln!(
-            "{}: its origin names no settings repository: no row may mint the files reads, and no row of the workshop is served",
+            "{}: its origin names no settings repository: no row of it may mint the files reads, and no row of the workshop is served",
             repo.display()
         );
     }
     name.map(|name| name.as_str().to_owned())
+}
+
+/// What the gateway says of a secret it does not have: the name and the
+/// command that sets it, never a value.
+fn wants(name: &str) -> String {
+    format!("it wants {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}")
+}
+
+/// The secrets systemd gave the gateway in `dir`. With no file there it says
+/// what it wants, not what is missing: it cannot see what the host holds.
+fn given(dir: &Path, s: &settings::Settings) -> Result<BTreeMap<String, String>, String> {
+    let found = std::fs::metadata(dir.join("industry.env"));
+    if !found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return gateway::config::secrets_file(dir);
+    }
+    let mut lines = vec!["systemd gave the gateway no industry.env".to_owned()];
+    let asked = settings::secrets::unset(s, |_| false);
+    lines.extend(asked.iter().map(|n| wants(n)));
+    if asked.is_empty() {
+        lines.push("sudo industry init makes the keys it needs".to_owned());
+    }
+    lines.push("sudo industry secrets list names those already set; when it names them all, look at systemctl cat industry-gateway.service".to_owned());
+    Err(lines.join("\n"))
 }
 
 #[tokio::main]
@@ -116,6 +143,9 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let env = |var: &str| std::env::var(var).ok();
+    // What the settings ask a person for and the secrets file lacks; nothing
+    // without `--secrets`, where the command would be the wrong one.
+    let mut lacks = Vec::new();
     let (path, plan) = match source {
         Source::Config(path) => {
             let p = std::fs::read_to_string(&path)
@@ -127,13 +157,14 @@ async fn main() -> ExitCode {
                         adapter: None,
                     })
                 });
-            (path, p)
+            (path.display().to_string(), p)
         }
         Source::Repo {
             repo,
             secrets,
             records,
         } => {
+            let mut front = repo.display().to_string();
             let p = settings::load(&repo)
                 .map_err(|p| p.to_string())
                 .and_then(|mut s| {
@@ -141,15 +172,20 @@ async fn main() -> ExitCode {
                         g.records = Some(r);
                     }
                     let vars = secrets
-                        .map(|dir| gateway::config::secrets_file(&dir))
-                        .transpose()?;
+                        .map(|dir| given(&dir, &s))
+                        .transpose()
+                        .inspect_err(|_| front = "the gateway's secrets".to_owned())?;
+                    if let Some(vars) = &vars {
+                        let held = |n: &str| vars.get(n).is_some_and(|v| !v.trim().is_empty());
+                        lacks = settings::secrets::unset(&s, held);
+                    }
                     let secret = |v: &str| match &vars {
                         Some(vars) => vars.get(v).cloned(),
                         None => env(v),
                     };
                     // Every industry has the adapter listener.
                     let setup = adapter::Setup::of(&s, secret)?
-                        .with_settings(settings_repository(&repo));
+                        .with_settings(&repo, settings_repository(&repo));
                     match Config::from_settings(&s, secret) {
                         Ok(c) => Ok(Plan {
                             records: c.records.clone(),
@@ -173,15 +209,17 @@ async fn main() -> ExitCode {
                         Err(e) => Err(e),
                     }
                 });
-            (repo, p)
+            (front, p)
         }
     };
-    let path = path.display();
     let plan = match plan {
         Ok(p) => p,
         Err(e) => {
             for line in e.lines() {
                 eprintln!("{path}: {line}");
+            }
+            for name in &lacks {
+                eprintln!("{path}: {}", wants(name));
             }
             return ExitCode::from(78);
         }
@@ -263,6 +301,9 @@ async fn main() -> ExitCode {
                 eprintln!("adapter listener: {} on {}", a.name, a.listen);
                 if let Some(missing) = a.key_missing {
                     eprintln!("adapter listener: {}", missing.why);
+                    if lacks.iter().any(|n| n == settings::ADAPTER_APP_KEY) {
+                        eprintln!("adapter listener: {}", wants(settings::ADAPTER_APP_KEY));
+                    }
                 }
                 Some((a, l))
             }

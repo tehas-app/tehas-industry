@@ -75,7 +75,8 @@ fn work(l: &Layout) -> std::path::PathBuf {
 /// host's root down to it written by its owner alone (the umask of the
 /// tests may let the group write), the owner standing in for root. What
 /// stands in it the host itself unpacks, through the walk, at 0755 and
-/// 0644 of its own.
+/// 0644 of its own, a file at 0755 when its tar header gives it an
+/// execute bit.
 fn work_of_roots(l: &Layout) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(work(l).join("new")).unwrap();
@@ -1792,6 +1793,46 @@ fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     assert!(work(&l).join("repos/0.tar.gz").is_file());
 }
 
+/// A public skills repository pinned by a tag is read with no account:
+/// git tells the tag's commit, an annotated tag's the one it leads to, and
+/// the tarball is the one of that commit.
+#[test]
+fn a_public_repositorys_tag_is_read_with_no_account() {
+    let (_r, l, h) = host();
+    let commit = skills_commit();
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[skills]]\nrepo = \"acme/open\"\nref = \"v1.0.0\"\n");
+    std::fs::write(&toml, text).unwrap();
+    let world = h.1.world("acme/open");
+    assert_eq!(world.push("main", "skills", "someone").as_str(), commit);
+    // The site answers no ask for a tag without an account.
+    h.1.fail(
+        "acme/open",
+        Op::CodeHost(CodeHostOp::ResolveTag),
+        Fault::SignedOut,
+    );
+    let object = "0123456789abcdef0123456789abcdef01234567";
+    h.answer_containing(
+        "ls-remote",
+        0,
+        &format!("{object}\trefs/tags/v1.0.0\n{commit}\trefs/tags/v1.0.0^{{}}\n"),
+    );
+    let skill = work(&l).join("repos/0/deploy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# deploy\n").unwrap();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let record = std::fs::read_to_string(work(&l).join("REPOS")).unwrap();
+    let put = settings::installed_skill_repos(&record);
+    assert_eq!((put[0].commit.as_str(), put.len()), (commit.as_str(), 1));
+    assert_eq!(h.1.read_as_files("acme/open"), 0, "no token");
+    assert_eq!(
+        h.1.sent_by("acme/open", &Actor::Anonymous),
+        2,
+        "its facts and its tarball"
+    );
+}
+
 fn nothing_changed(h: &Host, l: &Layout) {
     let (_, skills, _) = paths(l);
     let calls = h.calls.borrow();
@@ -1878,16 +1919,34 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
     nothing_changed(&h, &l);
 }
 
+/// The tag the host runs, named, is put in place again with the skills that
+/// wait, a pre-release's too, and its units are restarted.
 #[test]
 fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
+    for current in [CURRENT, "1.2.3-beta.2"] {
+        let (_r, l, h) = host();
+        with_skills_repo(&l, &h);
+        let same = format!("v{current}");
+        released(&h, &same);
+        run(&h, &l, current, Some(&same), false, signed, &mut quiet()).unwrap();
+        let (bin, skills, _) = paths(&l);
+        let repo = work(&l).join("repos/0/skills").display().to_string();
+        assert!(h.ran(&format!("cp -a {repo}/deploy {skills}/deploy")));
+        assert!(h.ran(&format!("{bin}/industry init --units-only")));
+        assert!(h.ran("systemctl try-restart industry-loop.service"));
+    }
+}
+
+/// On a pre-release the newest release is the stable one before it: without
+/// a version the skills that wait are not put in place, and nothing changes.
+#[test]
+fn skills_that_wait_on_a_pre_release_need_its_tag_named() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    let same = format!("v{CURRENT}");
-    run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
-    assert!(
-        work(&l).join("repos/0.tar.gz").is_file(),
-        "the tarball came"
-    );
+    h.2.put("latest", b"v1.0.0\n");
+    let e = run(&h, &l, "1.2.3-beta.2", None, false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("v1.0.0 is not newer"), "{e}");
+    nothing_changed(&h, &l);
 }
 
 #[test]
@@ -2514,6 +2573,36 @@ fn a_carried_on_upgrade_with_a_skills_repository_places_the_program_before_the_f
     )));
 }
 
+/// A handed-over upgrade runs beside the release before it, which gives no
+/// token for a private repository: the refusal says the way round it, and an
+/// upgrade that was not handed over does not.
+#[test]
+fn a_carried_on_upgrade_that_cannot_read_a_skills_repository_says_the_way_round() {
+    let way = "take its [[skills]] entry out of industry.toml, upgrade, put it back";
+    for handed in [true, false] {
+        let (_r, l, h) = host();
+        with_skills_repo(&l, &h);
+        h.1.fail(
+            "acme/skills",
+            Op::CodeHost(CodeHostOp::Facts),
+            Fault::Forbidden,
+        );
+        let e = if handed {
+            stand_unpack(&l, "v9.0.0");
+            carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet())
+        } else {
+            run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+        }
+        .unwrap_err();
+        assert!(e.contains("acme/skills"), "{e}");
+        assert_eq!(e.contains(way), handed, "{e}");
+        let again = "run sudo industry upgrade --version v9.0.0, which puts v9.0.0 in place again";
+        assert_eq!(e.contains(again), handed, "{e}");
+        assert!(e.ends_with("nothing was changed"), "{e}");
+        nothing_changed(&h, &l);
+    }
+}
+
 /// The hex of the SHA-256 of `bytes`: what a pin holds a member to.
 fn sha(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -3123,8 +3212,8 @@ fn a_program_another_user_could_change_is_not_run() {
     mode(&lib, 0o775);
     refused(&l, &h, &lib, "can be written by others than root");
 
-    // The walk writes each member itself at 0644, so the program cannot
-    // stand group-writable on a run of this release; the folder it is
+    // The walk writes each member itself at 0755 or 0644, so the program
+    // cannot stand group-writable on a run of this release; the folder it is
     // put into can, and stands refused: a user who could write the
     // folder could move the program before root runs it.
     let (_r, l, h) = host();
@@ -3212,7 +3301,8 @@ fn the_hand_over_refuses_a_work_folder_holding_neither_shape_by_name() {
 /// The host unpacks a new-shape release through the walk itself: every
 /// member stands on the disk under the one top folder, the programs in
 /// its `bin` and the skill under `skills`, the folders 0755 and the
-/// files 0644 of their own making, no flat `new/industry` beside them.
+/// programs 0755 of their own making, as the tar holds them, so the
+/// release's program can run its check, no flat `new/industry` beside them.
 /// The swap reads the programs from under the top folder.
 #[test]
 fn the_new_shape_stands_its_members_under_the_one_top_folder() {
@@ -3225,7 +3315,7 @@ fn the_new_shape_stands_its_members_under_the_one_top_folder() {
         let at = top.join("bin").join(p);
         let m = std::fs::symlink_metadata(&at).unwrap();
         assert!(m.is_file(), "{at:?} is not a regular file");
-        assert_eq!(m.permissions().mode() & 0o777, 0o644, "{at:?}");
+        assert_eq!(m.permissions().mode() & 0o777, 0o755, "{at:?}");
     }
     assert!(top.join("skills/millwright/SKILL.md").is_file());
     assert!(
@@ -3243,6 +3333,97 @@ fn the_new_shape_stands_its_members_under_the_one_top_folder() {
         h.calls.borrow()
     );
     assert!(h.ran(&format!("cp -a {} {skills}", release_skills_folder(&l))));
+}
+
+/// The release's members with its programs as a script that runs, and
+/// with `extra` files beside its skill, each at the mode its tar header
+/// gives.
+fn runnable_release(tag: &str, extra: &[(&str, u32)]) -> Vec<u8> {
+    let script = b"#!/bin/sh\necho the own check of the release ran\n".to_vec();
+    let mut made: Vec<(String, Vec<u8>, u32)> = release_members(tag)
+        .into_iter()
+        .map(|(n, b, m)| {
+            if m == 0o755 {
+                (n, script.clone(), m)
+            } else {
+                (n, b, m)
+            }
+        })
+        .collect();
+    let top = provision::layout::top_folder(tag);
+    for (name, mode) in extra {
+        made.push((
+            format!("{top}/skills/millwright/{name}"),
+            b"a member".to_vec(),
+            *mode,
+        ));
+    }
+    let members: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    common::release_tar(&members)
+}
+
+/// A release whose program the tarball holds at 0755 has that program
+/// run for its settings check from where the upgrade unpacked it: the
+/// unpack keeps its execute bits, so the very file the upgrade asks runs.
+/// Unpacked at 0644, root's run of it ended in `Permission denied` and
+/// the upgrade, to any release, stopped there.
+#[test]
+fn the_program_the_release_holds_at_0755_runs_its_settings_check_from_the_unpack() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &runnable_release("v9.0.0", &[]));
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let program = unpacked(&l).display().to_string();
+    let asked = h
+        .calls
+        .borrow()
+        .iter()
+        .find(|c| c.starts_with(&format!("{program} settings check")))
+        .cloned()
+        .unwrap_or_else(|| panic!("the check was not asked of {program}: {:#?}", h.calls));
+    let args: Vec<&str> = asked[program.len()..].split_whitespace().collect();
+    let ran = std::process::Command::new(&program)
+        .args(&args)
+        .output()
+        .unwrap_or_else(|e| panic!("{program} did not run: {e}"));
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "the own check of the release ran\n"
+    );
+}
+
+/// An unpacked file keeps the execute bits its header gives and nothing
+/// more: a member at 0644 stays 0644, and one at 4755 or 0777 comes out
+/// 0755, never setuid, setgid or sticky, never written by the group or
+/// others.
+#[test]
+fn an_unpacked_file_keeps_its_execute_bits_and_no_other_bit_it_is_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, l, h) = host();
+    let given = [
+        ("plain", 0o644, 0o644),
+        ("setuid", 0o4755, 0o755),
+        ("open", 0o777, 0o755),
+        ("all", 0o7777, 0o755),
+        ("group-run", 0o654, 0o755),
+    ];
+    let extra: Vec<(&str, u32)> = given.iter().map(|(n, m, _)| (*n, *m)).collect();
+    release_package_bytes(&h, "v9.0.0", &runnable_release("v9.0.0", &extra));
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let skill = work(&l).join("new/tehas-industry-v9.0.0/skills/millwright");
+    for (name, from, to) in given {
+        let m = std::fs::symlink_metadata(skill.join(name)).unwrap();
+        assert_eq!(
+            m.permissions().mode() & 0o7777,
+            to,
+            "{name}, given {from:o} in the tar"
+        );
+    }
+    let m = std::fs::symlink_metadata(unpacked(&l)).unwrap();
+    assert_eq!(m.permissions().mode() & 0o7777, 0o755);
 }
 
 /// The way back to a flat tag walks its release top-less: the programs

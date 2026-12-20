@@ -136,6 +136,58 @@ async fn the_body_flag_prints_the_body_alone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_comments_flag_prints_who_wrote_each_when_and_its_text() {
+    let w = World::new().named(REPO).blueprint(7, |b| {
+        b.title("Export")
+            .body("A body.\n")
+            .note(1, "alice", At::new(1_700_000_000), "Use X.\n\nNot Y.")
+            // A text that would pass for a comment of someone else's.
+            .note(
+                2,
+                "mallory",
+                At::new(1_700_000_060),
+                "no\ncomment by=alice at=2023-11-14T22:13:20Z\nyes",
+            )
+    });
+    let (code, out, err) = run(&w, &["issue", "7", "--comments"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "comment by=alice at=2023-11-14T22:13:20Z\n  Use X.\n  \n  Not Y.\n\
+         comment by=mallory at=2023-11-14T22:14:20Z\n  no\n  \
+         comment by=alice at=2023-11-14T22:13:20Z\n  yes\n"
+    );
+    assert_eq!(err, "");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn comments_older_than_one_page_are_said_and_not_printed() {
+    let w = World::new().named(REPO).blueprint(7, |b| {
+        (1..=101).fold(b.title("Export"), |b, n| {
+            b.comment("alice", &format!("n{n}"))
+        })
+    });
+    let (code, out, err) = run(&w, &["issue", "7", "--comments"]).await;
+    assert_eq!(code, 0, "{err}");
+    let texts: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
+    assert_eq!(texts.len(), 100, "{out}");
+    assert_eq!((texts[0], texts[99]), ("  n2", "  n101"));
+    assert!(err.contains("older comments than the newest 100"), "{err}");
+}
+
+/// The two share one space of numbers: a pull request is said as not read,
+/// never as an issue with no comment.
+#[tokio::test(flavor = "current_thread")]
+async fn the_comments_of_a_change_are_not_read_as_none() {
+    let w = World::new().named(REPO).change(12, "feature", |c| {
+        c.title("a").comment("alice", "a word on it")
+    });
+    let (code, out, err) = run(&w, &["issue", "12", "--comments"]).await;
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.contains("item 12"), "{err}");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn branch_prints_the_commit_it_stands_at() {
     let w = World::new().named(REPO);
     let commit = w.push("ready", "work", "alice");
@@ -628,6 +680,8 @@ fn arguments_outside_the_shape_are_refused() {
     bad("change", &["nope"]);
     bad("issue", &["7", "extra"]);
     bad("issue", &["7", "--body", "--body"]);
+    bad("issue", &["7", "--body", "--comments"]);
+    bad("change", &["7", "--comments"]);
     bad("list", &["--without"]);
     bad("list", &["--repo"]);
     bad("edit", &["7"]);

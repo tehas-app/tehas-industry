@@ -1052,9 +1052,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // block instead of naming its own pair — a key that is industry's
     // key, an app that is industry's app — and a release whose sum,
     // signature or installer is refused all stop the upgrade here, with
-    // `factory.toml` as it was and the factory undrained; whose key a
-    // factory holds beyond that the mint tells, as a wrong token always
-    // did. The pushes take the Apps and the bytes from the
+    // `factory.toml` as it was and the factory undrained, and so does a key
+    // that the site says is of another app than the one `factory.toml`
+    // names. The pushes take the Apps and the bytes from the
     // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
@@ -1184,6 +1184,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         None
     };
+    // An upgrade from a checkout has no such read: its install reads the
+    // Apps itself, after the bump and the drain. Whose key a factory with an
+    // app of its own holds is asked of the site, so it is asked here too, and
+    // the install takes the answer.
+    let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
+        let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
+        Some(create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?)
+    } else {
+        None
+    };
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -1213,7 +1223,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to, pre.as_ref()),
+        (running, to, pre.as_ref(), own.as_ref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -1304,8 +1314,14 @@ async fn move_at<R: Runner, B: Backend>(
     target: Upgrade<'_>,
     // The Apps come from `pre`, read before the bump: both pushes take
     // them from it and ask GitHub nothing. A checkout upgrade carries no
-    // `pre`: its install reads the Apps itself.
-    (running, to, pre): (Option<Option<String>>, &str, Option<&PreBump>),
+    // `pre`: its install takes `own`, the Apps of a factory with an app of
+    // its own, read before the bump too, and else reads the Apps itself.
+    (running, to, pre, own): (
+        Option<Option<String>>,
+        &str,
+        Option<&PreBump>,
+        Option<&create::FactoryApp>,
+    ),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1661,7 +1677,7 @@ async fn move_at<R: Runner, B: Backend>(
             pre.and_then(|p| p.dir.as_deref()),
             // The Apps read before the bump: the install takes them
             // from the run and asks GitHub nothing.
-            pre.map(|p| &p.apps),
+            pre.map(|p| &p.apps).or(own),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;

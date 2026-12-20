@@ -1870,6 +1870,34 @@ github_client::ports::same_title	#2902
 # host's rows alone.
 \bopenable_rows\b	#3113
 
+# pi's login of the code host in the workshop and its keeper, and the host's
+# and the container's gh: the verbs of industry-millwright stand in their
+# place. The check's probe asks each host of the plugin's entry.
+\bkeep_token\b	#2932
+\bpi_want\b	#2932
+\bpi_pass\b	#2932
+\btoken_once\b	#2932
+\bwrite_gh_config\b	#2932
+\bclear_gh_config\b	#2932
+\bholds_pair\b	#2932
+\bgh_config_dir\b	#2932
+GH_CONFIG_DIR	#2932
+githubcli-archive-keyring	#2932
+Reach::GitHub	#2932
+
 # The question whether a factory user's manager runs, which a create asked:
 # it asks for the instance's group, as an upgrade does.
 \bmanager_is_running\b	#3121
+
+# redact's list of the code host's prefixes and its two shapes of them: the
+# prefixes come from the vetted list now (host_prefixes()), under one shape,
+# HostToken.
+\bGITHUB_PREFIXES\b	#2827
+\bGithubToken\b	#2827
+\bGithubFineGrained\b	#2827
+
+# The parsers of an address or a remote that four crates held of their own:
+# port-site's entry reads both, with the host of the shipped entry.
+\bgithub_links\b	#2927
+\bgithub_url\b	#2927
+\brepo_of_url\b	#2927

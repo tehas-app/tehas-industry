@@ -261,9 +261,10 @@ function page(deps) {
     const [posting, setPosting] = createOptimistic(false);
     /** @type {HTMLTextAreaElement} */
     let text;
+    const adapter = document.body.dataset.adapter;
     const note = props.mine
-      ? "It posts to #" + issue + " on GitHub as you."
-      : "These are the assistant's words. Add yours above them or change them: it posts to #" + issue + " on GitHub as you.";
+      ? "It posts to #" + issue + " on " + adapter + " as you."
+      : "These are the assistant's words. Add yours above them or change them: it posts to #" + issue + " on " + adapter + " as you.";
     // True when the comment is posted: the dialog closes then.
     const posted = action(async function* () {
       setPosting(true);

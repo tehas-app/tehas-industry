@@ -713,6 +713,7 @@ flag industry remanufacture sent --state
 flag industry secrets list --factory
 flag industry secrets set --factory
 flag industry secrets unset --factory
+flag industry secrets unset --line
 flag industry settings check --repo
 flag industry settings check --secrets
 flag industry status --json

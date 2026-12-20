@@ -167,11 +167,24 @@ pub fn gateway() -> Reaches {
     Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
 }
 
+/// The hosts of the code host's plugin, as a container on the bridge reaches
+/// them: those no factory works without, then those that serve files alone.
+pub fn code_hosts() -> (Vec<Reaches>, Vec<Reaches>) {
+    let entry = provision::github::vetted_entry().unwrap();
+    let hosts = provision::github::code_hosts(&entry).unwrap();
+    let reach = |needed: bool| {
+        let of = hosts.iter().filter(|h| h.needed == needed);
+        of.map(|h| Reaches::CodeHost(h.name.clone())).collect()
+    };
+    (reach(true), reach(false))
+}
+
 /// A host that is ready for init: Incus 7.7 with its storage, the bridge
 /// at the example's address on the default profile, and a container on it
-/// reaches GitHub and the example's gateway. No machine is made.
+/// reaches the code host and the example's gateway. No machine is made.
 impl Default for Host {
     fn default() -> Host {
+        let (needed, files) = code_hosts();
         let h = Host(
             fake_host::Host::default(),
             Code::default(),
@@ -185,7 +198,7 @@ impl Default for Host {
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
-            .reachable(&[Reaches::GitHub, gateway()]);
+            .reachable(&[needed, files, vec![gateway()]].concat());
         h
     }
 }

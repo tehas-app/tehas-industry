@@ -310,7 +310,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
     std::mem::forget(dir);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused.iter().any(|line| line
             == "cannot tell whether the container concierge is on this host: \
@@ -345,7 +345,7 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     std::mem::forget(dir);
     let f = Fake::default();
     f.concierge(true);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused
             .iter()
@@ -355,11 +355,30 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     // The container gone: the same check no longer names it.
     let f = Fake::default();
     f.concierge(false);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         !refused.iter().any(|line| line.contains("concierge")),
         "{refused:?}"
     );
+    // A line of its secrets that may have no name is said, not refused.
+    f.0.answer("systemd-creds decrypt", 0, "A=1\nc2VjcmV0XZhbHVl==\n");
+    let mut said = Vec::new();
+    let status = "Uid:\t0\t0\t0\t0\n";
+    let after = host_secrets_refused_on(&f, status, &s, &example, &l, &mut |m: &str| {
+        said.push(m.to_owned());
+    });
+    assert!(
+        !after.iter().any(|line| line.contains("line 2")),
+        "{after:?}"
+    );
+    let told = |m: &String| {
+        m.starts_with(
+            "note: industry.env: line 2: has nothing after its name's = but more = or what \
+             begins with = or #,",
+        )
+    };
+    assert!(said.iter().any(told), "{said:?}");
+    assert!(!said.iter().any(|m| m.contains("c2Vj")), "{said:?}");
 }
 
 /// What a root run's `/proc/self/status` looks like, and another user's.

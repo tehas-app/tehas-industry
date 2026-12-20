@@ -23,9 +23,10 @@
 //!   branch that holds one commit of that title over the default branch's
 //!   history is taken over whoever wrote it, once no open pull request
 //!   uses it. Its state is `CodeHost::changes` of its number alone (the
-//!   digest, never its files, reviews or comments), its checks
-//!   `CodeHost::checks`; it is merged with `merge(head, MergeHow::Merge)`,
-//!   closed with `close_change`, and its merge commit tagged with `tag`.
+//!   digest, never its files, reviews or comments), with the default branch
+//!   beside it (`CodeHost::facts`), its checks `CodeHost::checks`; it is
+//!   merged with `merge(head, MergeHow::Merge)`, closed with
+//!   `close_change`, and its merge commit tagged with `tag`.
 //!
 //! Who writes: the factory's account (`Actor::Ours(Scope::Full)`) through
 //! the factory's queue site for the pass, and a person
@@ -502,9 +503,11 @@ impl Reach {
             numbers: vec![n],
             ..ChangeFilter::default()
         };
-        let got = self
+        let (got, default) = self
             .read(&what, move |h| {
-                h.code_host(&READER)?.changes(&filter, one_change())
+                let mut c = h.code_host(&READER)?;
+                let got = c.changes(&filter, one_change())?;
+                Ok((got, c.facts()?.default_branch))
             })
             .await?;
         let d = got
@@ -527,6 +530,9 @@ impl Reach {
             merged,
             merge_sha: commit,
             merged_by: by,
+            branch: d.head.as_str().to_owned(),
+            from_fork: d.from_fork,
+            into_default: d.base == default,
             head: d.head_commit.as_str().to_owned(),
             merge: d.merge_state,
             url: Some(d.link.as_str().to_owned()),
@@ -599,6 +605,13 @@ pub(super) struct BumpState {
     /// holds none.
     pub(super) merge_sha: Option<String>,
     pub(super) merged_by: Option<String>,
+    /// The branch it merges from, by its name alone: one of a fork may have
+    /// the same.
+    pub(super) branch: String,
+    /// Its branch is in another repository.
+    pub(super) from_fork: bool,
+    /// It merges into the default branch.
+    pub(super) into_default: bool,
     /// The head commit, which a merge names so a branch moved since is not
     /// merged.
     pub(super) head: String,

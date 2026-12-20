@@ -4,10 +4,12 @@
 //! no raw token, no version 1, and its own project alone. Client a is the
 //! factory acme-web, b a row of the host and c a row of the workshop.
 
+use super::board_laws::{board_body, persisted_target, released_text};
 use super::mint_laws::{
     CLIENT_ID, CLIENT_SECRET, GOOD_SIGNIN_V2, Goes, MINTED, SETTINGS_REPO, USER_TOKEN, adapter_v2,
-    forwarded, github, holds_no_secret, own_project, request_v2, send_as, shipped_api,
-    shipped_persisted, signin_v2, start_shipped_as, start_signing_at, webflow,
+    add_factory, forwarded, github, have_read, holds_no_secret, industry_toml, mints, of_repo,
+    of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, show, signin_v2,
+    start_shipped_as, start_shipped_reading, start_shipped_saying, start_signing_at, webflow,
 };
 use super::*;
 use port_site::entry::SHIPPED_LIST;
@@ -128,6 +130,75 @@ async fn a_row_of_the_workshop_is_given_no_raw_token() {
     }
 }
 
+/// The agent's word is minted for a row of the workshop, on both roads that
+/// ask by a word, a path of the API and a stored query: the code read and
+/// not written, the tickets and the changes written, on its one repository.
+/// A factory and a row of the host are refused it on both, with nothing
+/// asked of the supplier.
+#[tokio::test]
+async fn agent_is_minted_for_a_row_of_the_workshop_alone() {
+    let path = format!("{}{}/issues", shipped_api(), own_project());
+    let query = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
+    let headers = "Tehas-Scope: agent\r\nContent-Type: application/json\r\n";
+    let roads = [
+        ("a path", adapter_v2(&path, "agent", FAR)),
+        (
+            "a stored query",
+            request_v2("POST", "adapter", &persisted_target(), headers, &query, FAR),
+        ),
+    ];
+    for (road, ask) in &roads {
+        // A supplier of its own each, so no token of the other road is kept.
+        let (sup, run) = start_placed().await;
+        place(&run, &[("b", "host", "0000abcd", "acme/web"), WORKSHOP]);
+        for letter in ["a", "b"] {
+            let got = send_as(&run, letter, ask).await;
+            refused_with(&got, "scope", &format!("{road} of {letter}"));
+        }
+        nothing_left(&sup, road);
+        let got = send_as(&run, "c", ask).await;
+        assert_eq!(status_of(&got), 200, "{road} of the workshop: {got}");
+        assert_eq!(
+            mints(&sup),
+            [of_web(&[
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ])],
+            "{road}"
+        );
+        assert_eq!(forwarded(&sup).len(), 1, "{road}: one request went out");
+    }
+}
+
+/// The agent's token is handed to nobody: the raw mint refuses its word to
+/// a factory, a row of the host, and a row of the workshop, the settings
+/// repository's too.
+#[tokio::test]
+async fn agent_is_never_raw() {
+    let (sup, run) = start_placed().await;
+    for rows in [
+        vec![HOST, WORKSHOP],
+        vec![("c", "workshop", "0000beef", SETTINGS_REPO)],
+        vec![("b", "host", "0000abcd", SETTINGS_REPO)],
+    ] {
+        place(&run, &rows);
+        for letter in rows.iter().map(|r| r.0).chain(["a"]) {
+            let got = send_as(&run, letter, &raw("agent")).await;
+            refused_with(&got, "scope", &format!("{letter} beside {rows:?}"));
+        }
+    }
+    nothing_left(&sup, "a raw ask of the agent's word");
+}
+
 /// A row of the host is handed `read`, which the creation of a factory
 /// asks, and no token that writes; its refusal takes no minute either. The
 /// files reads are not its own where it is no row of the settings repository.
@@ -147,6 +218,35 @@ async fn a_host_row_is_given_read_raw_and_no_more() {
     assert_eq!(status_of(&got), 200, "the factory's session: {got}");
 }
 
+/// The host's row of a repository whose files the settings have the host read
+/// is handed them, though a factory works on that repository too: the code
+/// read, and nothing else, of that one repository. The factory itself, the
+/// workshop's row of the same repository and the host's row of another are
+/// refused, with nothing asked of the supplier.
+#[tokio::test]
+async fn a_host_row_is_given_the_files_reads_the_settings_have_it_read() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let skills = ["Acme/Web"];
+    let run = start_shipped_reading(sup.addr, None, SHIPPED_LIST, None, &[], None, &skills).await;
+    place(&run, &[("b", "host", "0000abcd", "acme/other"), WORKSHOP]);
+    for letter in ["a", "b", "c"] {
+        let got = send_as(&run, letter, &raw("files")).await;
+        refused_with(&got, "scope", letter);
+    }
+    nothing_left(&sup, "the files reads of no row that the settings name");
+    place(&run, &[("b", "host", "0000abcd", "acme/web"), WORKSHOP]);
+    let got = send_as(&run, "b", &raw("files")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert!(got.contains("\"scope\":\"files\""), "{got}");
+    assert!(got.contains("\"name\":\"acme/web\""), "{got}");
+    assert_eq!(mints(&sup), [of_web(&[("contents", "read")])]);
+    assert!(forwarded(&sup).is_empty(), "the mint and nothing else");
+    for scope in ["session", "full"] {
+        let got = send_as(&run, "b", &raw(scope)).await;
+        refused_with(&got, "scope", scope);
+    }
+}
+
 /// The settings repository's row in the workshop is handed the files reads,
 /// which keep its checkout, and no other token.
 #[tokio::test]
@@ -161,6 +261,267 @@ async fn the_settings_row_of_the_workshop_is_given_the_files_reads_alone() {
     let got = send_as(&run, "c", &raw("files")).await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert!(got.contains("\"scope\":\"files\""), "{got}");
+}
+
+/// The gateway serves the workshop the factories that `[workshop] factories`
+/// names. A row of the workshop for another factory is refused each word, on
+/// a path, in a stored query and raw, and a person's request, with nothing
+/// asked of the supplier. That factory's own certificate and the host's row
+/// of its repository are served as those of a factory that is shown.
+#[tokio::test]
+async fn a_row_of_the_workshop_is_served_for_a_factory_it_shows() {
+    let api = shipped_api();
+    let issues = format!("{api}{}/issues", own_project());
+    let query = board_body(
+        "Repository",
+        &released_text("Repository"),
+        r#"{"owner":"acme","name":"web"}"#,
+    );
+    let words = ["full", "session", "read", "agent"];
+    let roads = |word: &str| {
+        let headers = format!("Tehas-Scope: {word}\r\nContent-Type: application/json\r\n");
+        let stored = persisted_target();
+        [
+            adapter_v2(&issues, word, FAR),
+            request_v2("POST", "adapter", &stored, &headers, &query, FAR),
+        ]
+    };
+    let account =
+        format!("Authorization: {PERSON_TOKEN}\r\nTehas-Port-Method: code-host.facts\r\n");
+    let project = format!("{api}{}", own_project());
+    let person = request_v2("GET", "person", &project, &account, "", FAR);
+    for shown in ["acme-web", "beta-web"] {
+        let sup = fake("supplier", github(Goes::Minted)).await;
+        // Two factories, acme-web and beta-web, and the workshop shows one.
+        let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+            add_factory(conf, "beta-web", "beta/web");
+            show(conf, &[shown]);
+        })
+        .await;
+        place(&run, &[("b", "host", "0000abcd", "acme/web"), WORKSHOP]);
+        for word in words.iter().chain(&["files"]) {
+            refused_with(&send_as(&run, "c", &raw(word)).await, "scope", word);
+        }
+        nothing_left(&sup, "a raw ask of the workshop");
+        let asks = words.iter().flat_map(|word| roads(word));
+        for ask in asks.chain([person.clone()]) {
+            let got = send_as(&run, "c", &ask).await;
+            if shown == "acme-web" {
+                assert_eq!(status_of(&got), 200, "{ask}: {got}");
+            } else {
+                refused_with(&got, "scope", &ask);
+            }
+        }
+        if shown == "acme-web" {
+            assert_eq!(mints(&sup).len(), words.len(), "one token for each word");
+        } else {
+            nothing_left(&sup, "a row of a factory that is not shown");
+        }
+        for ask in [raw("session"), raw("read"), cycle_of_the_session()] {
+            let got = send_a(&run, &ask).await;
+            assert_eq!(status_of(&got), 200, "the factory, {shown} shown: {got}");
+        }
+        for (letter, word) in [
+            ("a", "full"),
+            ("a", "session"),
+            ("a", "read"),
+            ("b", "full"),
+        ] {
+            for ask in roads(word) {
+                let got = send_as(&run, letter, &ask).await;
+                assert_eq!(status_of(&got), 200, "{letter}, {shown} shown: {got}");
+            }
+        }
+        let got = send_as(&run, "b", &raw("read")).await;
+        assert_eq!(status_of(&got), 200, "the host's row, {shown} shown: {got}");
+    }
+}
+
+/// One gateway, never started anew, over its settings as they change under
+/// it, with the pins of the workshop's rows in the rows file all the while. A
+/// row of a factory that `[workshop] factories` no longer names is refused
+/// every word. Where the settings do not read, or name no factory, every row
+/// of a project is, the annex's too, and the settings repository's row goes
+/// on. Settings that read again serve what they name, a factory that was not
+/// there at the start among them. A factory's own certificate is served
+/// through all of it.
+#[tokio::test]
+async fn the_workshop_is_served_what_the_settings_show_now() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        add_factory(conf, "acme-shop", "acme/shop");
+        show(conf, &["acme-web", "acme-shop"]);
+    })
+    .await;
+    let conf = run.dir.join("settings");
+    let annex = settings::view::annex::spec(settings::view::annex::NAME).expect("the annex");
+    let (acme, shop) = (WORKSHOP, ("d", "workshop", "0000feed", "acme/shop"));
+    // The settings repository's row takes a new id for each look at it, since
+    // a raw mint comes once a minute for a row.
+    let settings_row = |id: &'static str| ("e", "workshop", id, SETTINGS_REPO);
+    place(&run, &[acme, shop, settings_row("00000001")]);
+    let read = |repo: &str, word: &str| {
+        let own = own_project().replace("acme/web", repo);
+        adapter_v2(&format!("{}{own}/issues", shipped_api()), word, FAR)
+    };
+    let served = async |letter: &str, repo: &str, when: &str| {
+        for word in ["full", "session", "read", "agent"] {
+            let got = send_as(&run, letter, &read(repo, word)).await;
+            assert_eq!(status_of(&got), 200, "{when}: {repo} {word}: {got}");
+        }
+    };
+    let refused = async |letter: &str, repo: &str, when: &str| {
+        let before = sup.got.lock().unwrap().len();
+        for word in ["full", "session", "read", "agent"] {
+            let got = send_as(&run, letter, &read(repo, word)).await;
+            refused_with(&got, "scope", &format!("{when}: {repo} {word}"));
+        }
+        for word in ["full", "session", "read", "agent", "files"] {
+            let got = send_as(&run, letter, &raw(word)).await;
+            refused_with(&got, "scope", &format!("{when}: {repo} raw {word}"));
+        }
+        let after = sup.got.lock().unwrap().len();
+        assert_eq!(after, before, "{when}: {repo}: a request left");
+    };
+    // The factory's own certificate, and its three words.
+    let own = async |when: &str| {
+        for word in ["full", "session", "read"] {
+            let got = send_a(&run, &read("acme/web", word)).await;
+            assert_eq!(status_of(&got), 200, "{when}: the factory {word}: {got}");
+        }
+    };
+    let files = async |when: &str| {
+        let got = send_as(&run, "e", &raw("files")).await;
+        assert_eq!(status_of(&got), 200, "{when}: {got}");
+        refused_with(
+            &send_as(&run, "e", &read(SETTINGS_REPO, "read")).await,
+            "scope",
+            when,
+        );
+    };
+
+    served("c", "acme/web", "both shown").await;
+    served("d", "acme/shop", "both shown").await;
+
+    let when = "acme-web taken out";
+    show(&conf, &["acme-shop"]);
+    refused("c", "acme/web", when).await;
+    served("d", "acme/shop", when).await;
+    own(when).await;
+
+    let when = "the last factory taken out";
+    show(&conf, &[]);
+    settings::load(&conf).expect_err("settings whose workshop names no factory");
+    refused("c", "acme/web", when).await;
+    refused("d", "acme/shop", when).await;
+    own(when).await;
+    files(when).await;
+
+    let when = "both named again";
+    show(&conf, &["acme-web", "acme-shop"]);
+    served("c", "acme/web", when).await;
+    served("d", "acme/shop", when).await;
+
+    let toml = industry_toml(&conf);
+    let whole = std::fs::read_to_string(&toml).unwrap();
+    let of_annex = ("c", "workshop", "0000a22e", annex.repo);
+    let (no_workshop, _) = whole.split_once("\n[workshop]\n").unwrap();
+    let not_toml = format!("{whole}[workshop\n");
+    for (when, text, id) in [
+        ("settings that name no workshop", no_workshop, "00000002"),
+        ("settings that do not read", &not_toml, "00000003"),
+    ] {
+        std::fs::write(&toml, text).unwrap();
+        place(&run, &[acme, shop, settings_row(id)]);
+        refused("c", "acme/web", when).await;
+        refused("d", "acme/shop", when).await;
+        own(when).await;
+        files(when).await;
+        place(&run, &[of_annex, shop]);
+        refused("c", annex.repo, when).await;
+
+        let when = format!("whole again after {when}");
+        std::fs::write(&toml, &whole).unwrap();
+        place(&run, &[acme, shop]);
+        served("c", "acme/web", &when).await;
+        served("d", "acme/shop", &when).await;
+    }
+
+    // `workshop create` writes the new row and its pin.
+    let when = "a factory made while the gateway runs";
+    let depot = ("e", "workshop", "0000cafe", "acme/depot");
+    place(&run, &[acme, shop, depot]);
+    refused("e", "acme/depot", "a pin alone").await;
+    add_factory(&conf, "acme-depot", "acme/depot");
+    show(&conf, &["acme-web", "acme-shop", "acme-depot"]);
+    served("e", "acme/depot", when).await;
+    served("c", "acme/web", when).await;
+    own(when).await;
+}
+
+/// One gateway, never started anew, over its settings as they change under
+/// it, with the pins of the host's rows in the rows file all the while. The
+/// host's row of a repository that the settings have the host read is handed
+/// its files: one named while the gateway runs is, and one taken out is
+/// refused. Where the settings do not read, every such row is, one that only
+/// the broken settings name too, and the settings repository's row goes on.
+/// Settings with no workshop have the host read as any others do.
+#[tokio::test]
+async fn the_host_is_given_the_files_the_settings_have_it_read_now() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let skills = ["acme/shop"];
+    let run = start_shipped_reading(sup.addr, None, SHIPPED_LIST, None, &[], None, &skills).await;
+    let conf = run.dir.join("settings");
+    let (shop, depot) = ("acme/shop", "acme/depot");
+    // Each look is by rows of new ids, since a raw mint comes once a minute
+    // for a row.
+    let ids = std::cell::Cell::new(0);
+    let look = async |when: &str, read: &[&str]| {
+        for repo in [shop, depot, SETTINGS_REPO] {
+            ids.set(ids.get() + 1);
+            let (id, beside) = (format!("{:08x}", ids.get()), format!("f{:07x}", ids.get()));
+            let rows = [("b", "host", &*id, repo), ("c", "workshop", &*beside, repo)];
+            place(&run, &rows);
+            let before = sup.got.lock().unwrap().len();
+            let got = send_as(&run, "b", &raw("files")).await;
+            if repo == SETTINGS_REPO || read.contains(&repo) {
+                assert_eq!(status_of(&got), 200, "{when}: {repo}: {got}");
+                let (_, name) = repo.split_once('/').unwrap();
+                let files = of_repo(name, &[("contents", "read")]);
+                assert_eq!(mints(&sup).pop(), Some(files), "{when}: {repo}");
+            } else {
+                refused_with(&got, "scope", &format!("{when}: {repo}"));
+                let after = sup.got.lock().unwrap().len();
+                assert_eq!(after, before, "{when}: {repo}: a request left");
+            }
+            if repo != SETTINGS_REPO {
+                let got = send_as(&run, "c", &raw("files")).await;
+                refused_with(&got, "scope", &format!("{when}: the workshop's {repo}"));
+            }
+            refused_with(&send_a(&run, &raw("files")).await, "scope", when);
+        }
+    };
+    look("at the start", &[shop]).await;
+    have_read(&conf, &[shop, depot]);
+    look("one more named", &[shop, depot]).await;
+    have_read(&conf, &[depot]);
+    look("the first taken out", &[depot]).await;
+
+    let toml = industry_toml(&conf);
+    have_read(&conf, &[shop, depot]);
+    let both = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{both}[workshop\n")).unwrap();
+    settings::load(&conf).expect_err("settings that do not read");
+    look("settings that do not read", &[]).await;
+    std::fs::write(&toml, &both).unwrap();
+    look("whole again", &[shop, depot]).await;
+
+    let (no_workshop, _) = both.split_once("\n[workshop]\n").unwrap();
+    std::fs::write(&toml, no_workshop).unwrap();
+    have_read(&conf, &[shop]);
+    look("settings that name no workshop", &[shop]).await;
+    have_read(&conf, &[]);
+    look("none named", &[]).await;
 }
 
 /// The annex takes the workshop's reports in a repository of its own, which

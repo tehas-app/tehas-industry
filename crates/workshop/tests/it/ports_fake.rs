@@ -652,6 +652,24 @@ impl PersonSite {
             }));
         }
         {
+            // The World's `set_target` asks no right, so the standing set
+            // here holds the person's writes to it.
+            let standing = Arc::clone(&standing);
+            hooks.ticket_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let inner = site.ticket_writes(by, c)?;
+                let below = standing
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|s| s < tehas_ports::Standing::Triage);
+                if below && matches!(by, Actor::Person(_)) {
+                    return Ok(Box::new(crate::ports_forward::PassWrites::below_triage(
+                        inner,
+                    )));
+                }
+                Ok(inner)
+            }));
+        }
+        {
             let after = Arc::clone(&after);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
                 let inner = site.board(by, c)?;
@@ -678,6 +696,7 @@ impl PersonSite {
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.
+    /// Below triage no mark and no target goes on as a person.
     pub fn set_standing(&self, s: Option<tehas_ports::Standing>) {
         *self.standing.lock().unwrap() = s;
     }

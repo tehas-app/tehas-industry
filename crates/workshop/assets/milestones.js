@@ -14,6 +14,8 @@ import { Kit } from "./kit.js";
   const tickets = main.dataset.tickets || "";
   // In the dashboard's dock: read-only, and links leave the frame.
   const frame = main.dataset.frame === "1";
+  // The adapter's name as the server writes it on the page.
+  const adapter = document.body.dataset.adapter;
   const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
   const read = frame ? "/factory/" + encodeURIComponent(factory) + "/releases.json" : base + ".json";
   const note = document.getElementById("ms-note");
@@ -193,7 +195,7 @@ import { Kit } from "./kit.js";
     const body = document.querySelector("#ms-later .pad");
     body.replaceChildren();
     if (view.hand) {
-      body.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on GitHub." }));
+      body.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on " + adapter + "." }));
     }
     if (!view.later.length && !view.backlog) {
       body.append(el("p", { class: "quiet", text: "No other milestone is open." }));
@@ -211,7 +213,7 @@ import { Kit } from "./kit.js";
         const btn = el("button", { class: "btn", text: "Drop it" });
         btn.type = "button";
         btn.addEventListener("click", () => {
-          if (confirm("Drop " + m.title + "? It is closed on GitHub.")) {
+          if (confirm("Drop " + m.title + "? It is closed on " + adapter + ".")) {
             press({ action: "drop", milestone: m.number }, btn);
           }
         });

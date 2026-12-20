@@ -20,8 +20,11 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use port_site::callers::WORKSHOP_SYNC;
-use port_site::entry::{GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files};
-use port_site::pass::blocking;
+use port_site::entry::{
+    GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files, label,
+    project_of_remote,
+};
+use port_site::pass::{blocking, own_id};
 use port_site::targets::milestone_of;
 use queue::Mark as PullMark;
 use queue::epoch_of;
@@ -38,7 +41,7 @@ use tehas_ports::{
 
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
-use crate::watch::{SiteOf, Want};
+use crate::watch::SiteOf;
 
 use queue::ticket::{EPIC, READY, RUNNING};
 
@@ -131,44 +134,61 @@ impl QueueSite {
     }
 }
 
+/// What takes the App's id and login once a sync read them.
+type Hand = Arc<dyn Fn(u64, &str) + Send + Sync>;
+
 /// Whether a queue's site knows the App's bot account by its id, so an
 /// account is the factory's own (`AccountKind::Ours`) by its type and id.
 /// One the workshop could not read at its start is asked again at the start
 /// of each sync until it reads ([`ask_me`]); until then no account is the
 /// App's, which fails closed.
-#[derive(Clone, Debug)]
-pub struct Me(Arc<std::sync::Mutex<bool>>);
+#[derive(Clone)]
+pub struct Me {
+    known: Arc<std::sync::Mutex<bool>>,
+    hand: Hand,
+}
 
 impl Me {
     /// The site knows it.
     pub fn known() -> Me {
-        Me(Arc::new(std::sync::Mutex::new(true)))
+        Me {
+            known: Arc::new(std::sync::Mutex::new(true)),
+            hand: Arc::new(|_, _| ()),
+        }
     }
 
-    /// The site does not know it yet, and the failure was said.
-    pub fn unread() -> Me {
-        Me(Arc::new(std::sync::Mutex::new(false)))
+    /// The site does not know it yet, and the failure was said. `hand`
+    /// gives the program's sites the id, and each place that holds the
+    /// login the login, once a sync reads them.
+    pub fn unread(hand: impl Fn(u64, &str) + Send + Sync + 'static) -> Me {
+        Me {
+            known: Arc::new(std::sync::Mutex::new(false)),
+            hand: Arc::new(hand),
+        }
     }
 
     /// Whether the site knows it.
     pub fn is_known(&self) -> bool {
         *self
-            .0
+            .known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn set_known(&self) {
+    /// The program is given `id` and `login`, and only then is it known.
+    fn learn(&self, id: u64, login: &str) {
+        (self.hand)(id, login);
         *self
-            .0
+            .known
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
     }
 }
 
 /// At the start of a sync: asks `q`'s site for the App's bot account with
-/// `Identity::me` under `WORKSHOP_SYNC` while it does not know it, so the
-/// site learns its id. Nothing is asked once it is known. A read that fails
+/// `Identity::me` under `WORKSHOP_SYNC` while it does not know it, and gives
+/// the program the id and the login it reads, so each read after it tells
+/// the App by them. Nothing is asked once it is known. A read that fails
 /// again is quiet (the first failure was said at the start); the line to
 /// say once when it reads is the answer.
 pub async fn ask_me(q: &QueueSite) -> Option<String> {
@@ -179,18 +199,10 @@ pub async fn ask_me(q: &QueueSite) -> Option<String> {
         h.identity(&Actor::Ours(tehas_ports::Scope::Read))?.me()
     })
     .await;
-    // The site learns the id from this read; an answer that is not the
-    // factory's own account is no read of it.
-    match me {
-        Ok(a) if a.kind == tehas_ports::AccountKind::Ours => {
-            q.me.set_known();
-            Some(
-                "the App's bot account was read: its own account counts as the App's again"
-                    .to_owned(),
-            )
-        }
-        _ => None,
-    }
+    // An answer that is not the factory's own account is no read of it.
+    let me = me.ok()?;
+    q.me.learn(own_id(&me)?, me.login.as_str());
+    Some("the App's bot account was read: its own account counts as the App's again".to_owned())
 }
 
 impl fmt::Debug for QueueSite {
@@ -230,7 +242,7 @@ pub fn outcome_says(what: &str, o: &Outcome) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speaker {
     /// Industry's own pages, logs and debug output: the code host by its
-    /// product, "GitHub".
+    /// name, the adapter's [`label`].
     Operator,
     /// Obeya's wire, whose words are the tracker's whatever it is: "the
     /// code host", never its product.
@@ -240,16 +252,13 @@ pub enum Speaker {
 impl Speaker {
     fn host(self) -> &'static str {
         match self {
-            Speaker::Operator => "GitHub",
+            Speaker::Operator => label(),
             Speaker::Plain => "the code host",
         }
     }
 
-    fn host_s(self) -> &'static str {
-        match self {
-            Speaker::Operator => "GitHub's",
-            Speaker::Plain => "the code host's",
-        }
+    fn host_s(self) -> String {
+        format!("{}'s", self.host())
     }
 }
 
@@ -258,7 +267,7 @@ impl Speaker {
 pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
     let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => queue::spent_named(speaker.host_s(), until.secs()),
+        Outcome::Spent { until, .. } => queue::spent_named(&speaker.host_s(), until.secs()),
         Outcome::Unavailable { .. } => queue::unreachable_named(host),
         Outcome::SignedOut => format!("{host} no longer takes the App's token"),
         Outcome::Forbidden => format!("{host} does not allow it"),
@@ -945,18 +954,10 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a GitHub remote, as `git remote get-url` prints
-/// it, in every form tehas's ports reader takes: the `https://` and
-/// `git@` forms of github.com, `ssh://git@github.com/`, and the two
-/// `ssh.github.com` forms of SSH over HTTPS. The client's own parser
-/// went with its crate; a trailing slash is refused, as before.
+/// The `owner/name` of a remote of the project's code host, as `git remote
+/// get-url` prints it, in every form [`project_of_remote`] reads.
 pub fn repo_of_remote(url: &str) -> Option<String> {
-    let url = url.trim();
-    if url.ends_with('/') {
-        return None;
-    }
-    tehas_ports::remote_repo(url, "github.com", Some("ssh.github.com"))
-        .map(|repo| repo.as_str().to_owned())
+    project_of_remote(url).map(|repo| repo.as_str().to_owned())
 }
 
 /// What one sync saw and changed.
@@ -1566,33 +1567,6 @@ pub async fn sync(
     })
 }
 
-/// `gh`'s two files, named once for the pair that comes in and the pair that
-/// goes out.
-const GH_FILES: [&str; 2] = ["config.yml", "hosts.yml"];
-
-/// `gh`'s two files for `token`, written here since the client went: an
-/// empty token, or one with a space or a control character, is refused.
-fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("the token is empty or not one word".to_owned());
-    }
-    Ok([
-        (GH_FILES[0], "version: \"1\"\n".to_owned()),
-        (
-            GH_FILES[1],
-            format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
-        ),
-    ])
-}
-
-/// `gh`'s configuration in `dir` (its `GH_CONFIG_DIR`) with `token`. The
-/// pi process's `gh` reads it on each call, so a renewed token reaches it
-/// without a restart. The files are mode 600 and replaced atomically, so
-/// `gh` never reads half of one.
-pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    write_pair(dir, gh_files(token))
-}
-
 /// The pair of a token into `dir`, when the token made one.
 fn write_pair(dir: &Path, files: Result<[(&'static str, String); 2], String>) -> io::Result<()> {
     let files = files.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -1604,19 +1578,8 @@ fn write_pair(dir: &Path, files: Result<[(&'static str, String); 2], String>) ->
     Ok(())
 }
 
-/// Whether `dir` holds the pair a keeper wrote: the standing before the
-/// first write holds nothing, so a keeper can tell a start that never
-/// wrote from a pair taken over from an earlier one.
-pub fn holds_pair(dir: &Path) -> bool {
-    GH_FILES.iter().any(|name| dir.join(name).exists())
-}
-
 /// The pair goes: a keeper that can hold no token leaves no old one lying
 /// about. Files that were never written are the settled state.
-pub fn clear_gh_config(dir: &Path) -> io::Result<()> {
-    clear_pair(dir, GH_FILES)
-}
-
 fn clear_pair(dir: &Path, names: [&str; 2]) -> io::Result<()> {
     for name in names {
         match fs::remove_file(dir.join(name)) {
@@ -1679,8 +1642,8 @@ pub enum PullPass {
     Stands(String),
 }
 
-/// What the pull keeper last said of its `dir`, as the refused keeper's
-/// `Said` remembers for pi: a standing refusal is the shape of the world
+/// What the pull keeper last said of its `dir`: a standing refusal is the
+/// shape of the world
 /// while the port refuses, not a fault to act on, so the queue's `Notice`
 /// says it once while it stands and the working again once after.
 #[derive(Default)]
@@ -1724,13 +1687,10 @@ pub fn pull_pass(
     open: &PortOf,
     dir: &Path,
     scrub: &Known,
-    want: &Want,
+    repo: &str,
     held: Option<(&str, At, i64)>,
     now: i64,
 ) -> PullPass {
-    let Want::Pull { repo } = want else {
-        return PullPass::Stands(crate::watch::refused(want));
-    };
     let stood = |why: String| {
         let _ = clear_pair(dir, GIT_FILES);
         PullPass::Stands(format!("{repo}: the settings pull stands: {why}"))

@@ -1,8 +1,8 @@
 //! What runs beside the sessions: the factory's events handed to its
 //! session, its queue kept in step with GitHub, and industry's status and
-//! token use for the landing page. Both token keepers are loops over the
-//! credential port: pi's agent token over the factories' repositories,
-//! and the settings pull's files token over the settings alone.
+//! token use for the landing page. The token keeper is a loop over the
+//! credential port, for the settings pull's files token over the settings
+//! alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use factory_api::mcp::Event;
 use mcp::{FactoryTool, McpError};
 use queue::{Notice, View};
 use serde_json::Value;
-use tehas_ports::{At, Outcome, Scope, Site};
+use tehas_ports::{At, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
@@ -28,7 +28,7 @@ use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
 use redact::Known;
-use workshop_sessions::{Input, Reading, Sink};
+use workshop_sessions::{AppLogin, Input, Reading, Sink};
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -64,15 +64,15 @@ pub struct Watched {
     pub lanes: u32,
     /// `MW_RESERVED`, expanded.
     pub reserved: BTreeSet<u64>,
-    /// The accounts whose blocked marker tehas counts: its allowed
-    /// labellers and the chat's login.
+    /// The accounts whose blocked marker tehas counts beside `login`: its
+    /// allowed labellers.
     pub markers: BTreeSet<String>,
     /// How its tickets are kept: by labels alone, or managed in the store.
     pub tickets: settings::Tickets,
     /// Who keeps its milestones, which the queue ranks by.
     pub milestones: settings::Milestones,
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
-    pub login: String,
+    pub login: AppLogin,
     pub mcp: Arc<mcp::Client>,
     /// The site its tickets are read and written through (tehas's ports).
     pub queue: github::QueueSite,
@@ -394,6 +394,9 @@ pub async fn keep_milestones(
                 if let Some(r) = refilled {
                     app.refilled(&setup.factory, r);
                 }
+                if let Some(why) = &view.dropped {
+                    app.note(&setup.factory, why);
+                }
                 if let Err(e) = crate::milestones::write_extra(&state, &setup, &view) {
                     eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
@@ -425,7 +428,6 @@ pub async fn keep_milestones(
 /// sent, and the next sync records what this one missed.
 pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pass, String> {
     let order = store.order(&f.name)?;
-    let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory that lacks a feature industry needs is older than industry
     // manages (`factory_api::LOWEST`): its queue waits, it takes no answer,
     // and nothing is written.
@@ -440,19 +442,23 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     app.board().sync_started(&f.name, net::now());
     let refreshes = refreshes_asked(app.board().status().as_ref(), &f.name, net::now());
     let stalls = app.board().stalls(&f.name);
+    // Asked first, so this sync reads the App's login as it stands now.
+    if let Some(said) = github::ask_me(&f.queue).await {
+        eprintln!("industry-workshop: {}: {said}", f.name);
+    }
+    let mut markers = f.markers.clone();
+    markers.extend((!f.login.is_empty()).then(|| f.login.to_string()));
+    let managed = (f.tickets == settings::Tickets::Managed).then_some(&*f.login);
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
-        markers: &f.markers,
+        markers: &markers,
         managed,
         orders: f.ordering.orders(),
         refreshes: &refreshes,
         milestones: f.milestones,
         stalls: &stalls,
     };
-    if let Some(said) = github::ask_me(&f.queue).await {
-        eprintln!("industry-workshop: {}: {said}", f.name);
-    }
     let r = github::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
@@ -572,72 +578,14 @@ pub fn unsure_lines(
 /// The site of a repository (`owner/name`) on tehas's ports, as the program
 /// builds it on its one `Program` (I4 slice 20a). Each keeper reads the row
 /// of the repository it keeps through it and asks the credential port
-/// beside it: [`github::pull_pass`] for the pull, [`pi_pass`] for pi.
+/// beside it ([`github::pull_pass`]).
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
-
-/// A token the watch refuses: the shape of what each `gh` directory of the
-/// workshop used to hold, kept so a refusal can name what it refuses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Want {
-    /// pi's: the agent grant over `home` alone, one token for one
-    /// repository. The `projects` name what the tools of the factories
-    /// serve, not what this token reaches; the port mints it as
-    /// `Scope::Agent` over the home's row.
-    Pi { home: String, projects: Vec<String> },
-    /// The settings pull's: code read over `repo` alone (`Scope::Files`).
-    Pull { repo: String },
-}
-
-/// Keeps pi's `gh` directory `dir` on a fresh agent token over the home's
-/// repository ALONE, one token for one repository: with several factories
-/// the gh of pi reaches the repository of the first only, and the tools
-/// of the factories serve the others. Each
-/// check reads the home's row through `sites` and asks the credential
-/// port of that row the agent token [`Want::Pi`] names, through
-/// [`pi_pass`]. The port opens at the rows of the run, `rows`
-/// ([github::keeper_port], None being the shipped road), so the keeper
-/// asks the same host as every other site of the boot. The rules are
-/// the pull keeper's: the held token is
-/// renewed at half its answered end, a failure that passes keeps pair
-/// and token, and everything else takes the pair away and says why pi
-/// stands, once while it stands ([`github::Stood`]). While the mint is
-/// refused forever, one plain line says the refusal: only a Forbidden
-/// names the App right that is missing ([`refused`]), every other kind
-/// says itself, the Spent with its time, and the clause of reachability
-/// stands with the Unavailable alone; nothing is written by a refusal.
-/// `scrub` is told each token before the files go, and no token stands
-/// in any line.
-pub async fn keep_token(
-    sites: SiteOf,
-    rows: Option<PathBuf>,
-    dir: PathBuf,
-    scrub: Known,
-    repos: Vec<String>,
-    every: Duration,
-) {
-    let want = match pi_want(&repos) {
-        Ok(want) => want,
-        Err(e) => {
-            eprintln!("industry-workshop: {e}");
-            return;
-        }
-    };
-    let keeper = Keeper {
-        open: github::keeper_port(rows),
-        sites,
-        dir,
-        scrub,
-        want,
-    };
-    keep(keeper, every).await;
-}
 
 /// Keeps the settings pull's own folder `dir` on a fresh files token over
 /// `settings_repo` alone: each check reads that repository's row through
-/// `sites` and asks the credential port what its `pull_want` names, opened
-/// at the rows of the run, `rows` ([`github::keeper_port`], None being the
-/// shipped road). A held token is renewed by its TRUE end, from the mint's
-/// answer, while a good part of its life is left; the renewed answer reaches
+/// `sites` and asks the credential port for it, opened at the rows of the
+/// run, `rows` ([`github::keeper_port`], None being the shipped road). A
+/// held token is renewed by its TRUE end, from the mint's answer, while a good part of its life is left; the renewed answer reaches
 /// git's credential helper, which reads the folder at each question, on this
 /// pass or the next. A check that holds no token takes the written pair away
 /// and says why the pull stands, one line through the queue's `Notice` said
@@ -651,33 +599,32 @@ pub async fn keep_pull_token(
     settings_repo: String,
     every: Duration,
 ) {
-    let want = match pull_want(&settings_repo) {
-        Ok(want) => want,
+    let repo = match pull_want(&settings_repo) {
+        Ok(repo) => repo,
         Err(e) => {
             eprintln!("industry-workshop: the settings repository: {e}");
             return;
         }
     };
-    let keeper = Keeper {
+    let keeper = PullKeeper {
         open: github::keeper_port(rows),
         sites,
         dir,
         scrub,
-        want,
+        repo,
     };
     keep(keeper, every).await;
 }
 
-/// One keeper's loop, shared by both arms: the step outside the sleep, the
-/// held state carried from check to check, and the second read at the check
-/// itself, so the step stays the only writer of an ask time. A line the step
+/// The keeper's loop: the step outside the sleep, the held state carried
+/// from check to check, and the second read at the check itself, so the step stays the only writer of an ask time. A line the step
 /// hands back is said once through the keeper's `Stood`.
-async fn keep(keeper: Keeper, every: Duration) {
+async fn keep(keeper: PullKeeper, every: Duration) {
     let mut stood = github::Stood::default();
     let mut held: Option<(String, At, i64)> = None;
     loop {
         let now = net::now();
-        let (next, line) = keeper_step(&keeper, held, now, &mut stood).await;
+        let (next, line) = pull_keeper_step(&keeper, held, now, &mut stood).await;
         held = next;
         if let Some(line) = line {
             eprintln!("industry-workshop: {line}");
@@ -688,50 +635,41 @@ async fn keep(keeper: Keeper, every: Duration) {
 
 /// The keeper's world, fixed for the life of its loop: the port that answers
 /// its asks, the site builder, the folder it keeps, the scrubber each
-/// token is told to before the files go, and the token the keeper wants. The
-/// step takes this beside the held state and the second it runs at, so the
-/// step's word stays small enough for clippy to keep it whole. The pull
-/// keeper taught the shape; the pi keeper shares it.
+/// token is told to before the files go, and the settings repository, whose
+/// files the token reads. The step takes this beside the held state and the
+/// second it runs at.
 #[derive(Clone)]
-pub struct Keeper {
+pub struct PullKeeper {
     pub open: github::PortOf,
     pub sites: SiteOf,
     pub dir: PathBuf,
     pub scrub: Known,
-    pub want: Want,
+    pub repo: String,
 }
 
-/// The pull arm's name for the shared keeper, kept for the export that
-/// grew up on the pull.
-pub type PullKeeper = Keeper;
-
-/// One check of either keeper's loop, outside the sleep: the step takes
+/// One check of the keeper's loop, outside the sleep: the step takes
 /// the keeper, the held state and the second it runs at and gives the next
 /// held state and the line to say out. It is the only writer of an ask time:
 /// the pass carries it, so the loop stores what the step hands back and can
-/// never write a `now` it did not witness. One step serves both wants: the
-/// pull's check is [`github::pull_pass`], pi's is [`pi_pass`], and the want
-/// itself decides the scope and the project the answer must name.
-pub async fn keeper_step(
-    keeper: &Keeper,
+/// never write a `now` it did not witness. The check itself is
+/// [`github::pull_pass`].
+pub async fn pull_keeper_step(
+    keeper: &PullKeeper,
     held: Option<(String, At, i64)>,
     now: i64,
     stood: &mut github::Stood,
 ) -> (Option<(String, At, i64)>, Option<String>) {
-    let (open, sites, dir, scrub, want, last) = (
+    let (open, sites, dir, scrub, repo, last) = (
         keeper.open.clone(),
         keeper.sites.clone(),
         keeper.dir.clone(),
         keeper.scrub.clone(),
-        keeper.want.clone(),
+        keeper.repo.clone(),
         held.clone(),
     );
     let pass = tokio::task::spawn_blocking(move || {
         let last = last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a));
-        match &want {
-            Want::Pull { .. } => github::pull_pass(&sites, &open, &dir, &scrub, &want, last, now),
-            Want::Pi { .. } => pi_pass(&sites, &open, &dir, &scrub, &want, last, now),
-        }
+        github::pull_pass(&sites, &open, &dir, &scrub, &repo, last, now)
     })
     .await
     .unwrap_or_else(|e| github::PullPass::Stands(format!("the keeper died: {e}")));
@@ -744,206 +682,11 @@ pub async fn keeper_step(
     }
 }
 
-/// The pull arm's name for the shared step, kept for the export that grew
-/// up on the pull.
-pub use self::keeper_step as pull_keeper_step;
-
-/// One check of pi's `dir`, at `now`, beside the held state: the answer the
-/// want names is the agent token of the App over the home alone, so the
-/// check reads the home's row through `sites` and asks that row's port
-/// [`tehas_ports::Credentials::mint`] for `Scope::Agent`. It Holds only when
-/// the mint answers the agent scope exactly, names the home as its project
-/// (the same case-insensitive check the pull pass makes) and carries an end
-/// after `now`; anything else stands and takes the written pair away. The
-/// time rules are the pull pass's, taught by it: a held token with at least
-/// half of its answered life left asks nothing; on renewal the new answer's
-/// end decides the next time, never a made time; a failure that passes
-/// ([`tehas_ports::Outcome::Unavailable`], [`tehas_ports::Outcome::Spent`],
-/// [`tehas_ports::Outcome::Unread`]) keeps pair and token while the held
-/// token's true end has not come. The mint's refusal says itself: only a
-/// Forbidden names the App right that is missing ([`refused`]), every
-/// other kind stands in the outcome's own words, the Spent with its time,
-/// and the clause of reachability goes with the Unavailable alone; nothing
-/// stands written by a refusal. A failed open while nothing has ever been written
-/// stands in words that name the port road that does not read and say pi
-/// holds no token; the loop asks again at its own pace. The token goes to
-/// `scrub` before the write, and stands in no line.
-pub fn pi_pass(
-    sites: &SiteOf,
-    open: &github::PortOf,
-    dir: &Path,
-    scrub: &Known,
-    want: &Want,
-    held: Option<(&str, At, i64)>,
-    now: i64,
-) -> github::PullPass {
-    let Want::Pi { home, .. } = want else {
-        return github::PullPass::Stands(refused(want));
-    };
-    let stands = |line: String| {
-        let _ = github::clear_gh_config(dir);
-        github::PullPass::Stands(line)
-    };
-    if let Err(e) = sites(home) {
-        return stands(format!(
-            "{home}: pi stands: the home repository is gone: {e}"
-        ));
-    }
-    if let Some((token, until, asked)) = held
-        && now < until.secs()
-        && 2 * (until.secs() - now) >= until.secs() - asked
-    {
-        return github::PullPass::Holds(token.to_owned(), until, asked);
-    }
-    let held_alive = held.is_some_and(|(_, until, _)| now < until.secs());
-    let passed = |why: String| {
-        if held_alive {
-            github::PullPass::Passes(format!("{home}: pi stands on its held token: {why}"))
-        } else {
-            stands(why)
-        }
-    };
-    let mut port = match open(home) {
-        Ok(port) => port,
-        Err(e) => {
-            if held.is_none() && !github::holds_pair(dir) {
-                // The standing before the first write says why: nothing
-                // of this keeper's was ever written, so the line names
-                // the port road that does not read and says pi holds no
-                // token; the loop asks the port again at its own pace.
-                return github::PullPass::Stands(format!(
-                    "{home}: pi holds no token: the credential port does not open: {e}"
-                ));
-            }
-            return passed(format!("the credential port: {e}"));
-        }
-    };
-    let minted = match port.mint(Scope::Agent) {
-        Ok(minted) => minted,
-        Err(o) => {
-            // The pi leg keeps its own refusal shape: a refusal is said
-            // in the outcome's own words; only while a live token is held
-            // does a failure that passes keep the pair instead.
-            let why = format!("the mint: {o:?}");
-            if held_alive
-                && matches!(
-                    o,
-                    Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::Unread(..)
-                )
-            {
-                return github::PullPass::Passes(format!(
-                    "{home}: pi stands on its held token: {why}"
-                ));
-            }
-            // Each kind says itself, so no line sends a person to the
-            // settings of the App for nothing. Only a Forbidden names the
-            // App right that is missing, and only the Unavailable carries
-            // the host's reachability clause with its own words.
-            let line = if matches!(o, Outcome::Forbidden) {
-                refused(want)
-            } else if matches!(o, Outcome::Unavailable { .. }) {
-                format!(
-                    "{home}: pi holds no token: {why}; the host answers nothing: {}",
-                    queue::UNREACHABLE
-                )
-            } else {
-                format!("{home}: pi holds no token: {why}")
-            };
-            return stands(line);
-        }
-    };
-    if minted.scope != Scope::Agent {
-        return stands(format!(
-            "{home}: pi stands: the mint answered a wider scope: {:?}",
-            minted.scope
-        ));
-    }
-    if !minted.project.as_str().eq_ignore_ascii_case(home) {
-        return stands(format!(
-            "{home}: pi stands: the mint answered another project: {}",
-            minted.project.as_str()
-        ));
-    }
-    if minted.token.until.secs() <= now {
-        return stands(format!(
-            "{home}: pi stands: the answered token is past its end"
-        ));
-    }
-    let token = minted.token.secret.expose();
-    if held.is_some_and(|(old, _, _)| old == token) {
-        return github::PullPass::Holds(token.to_owned(), minted.token.until, now);
-    }
-    scrub.rotate(token);
-    if let Err(e) = github::write_gh_config(dir, token) {
-        let _ = github::clear_gh_config(dir);
-        return stands(format!("{home}: pi stands: {e}"));
-    }
-    github::PullPass::Holds(token.to_owned(), minted.token.until, now)
-}
-
-/// pi's token: the factories' repositories of the first one's owner, whose
-/// installation it is, the first one first.
-pub fn pi_want(repos: &[String]) -> Result<Want, String> {
-    let home = repos
-        .first()
-        .cloned()
-        .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
-    let (owner, _) = queue::split_repo(&home)?;
-    let mut projects = vec![home.clone()];
-    for r in repos {
-        if queue::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
-            projects.push(r.clone());
-        }
-    }
-    Ok(Want::Pi { home, projects })
-}
-
-/// The settings pull's: code read over `settings_repo` alone.
-pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
+/// The repository whose files the pull's token reads: `settings_repo`, when
+/// it is an `owner/name`.
+pub fn pull_want(settings_repo: &str) -> Result<String, String> {
     queue::split_repo(settings_repo)?;
-    Ok(Want::Pull {
-        repo: settings_repo.to_owned(),
-    })
-}
-
-/// One check of the token in `dir` with nothing held, at the second it
-/// runs at: the want's own pass answers it, [`pi_pass`] for pi and
-/// [`github::pull_pass`] for the pull, over `open`'s port. Ok is the
-/// token the directory now holds; Err is the line that says why it
-/// stands. The keepers carry their held state and run [`keeper_step`];
-/// this is the single check for a caller outside a loop.
-pub fn token_once(
-    sites: &SiteOf,
-    open: &github::PortOf,
-    dir: &Path,
-    scrub: &Known,
-    want: &Want,
-) -> Result<String, String> {
-    let now = net::now();
-    let pass = match want {
-        Want::Pull { .. } => github::pull_pass(sites, open, dir, scrub, want, None, now),
-        Want::Pi { .. } => pi_pass(sites, open, dir, scrub, want, None, now),
-    };
-    match pass {
-        github::PullPass::Holds(token, ..) => Ok(token),
-        github::PullPass::Passes(why) | github::PullPass::Stands(why) => Err(why),
-    }
-}
-
-/// The refusal of `want` in its own words. Pi's leg is said by it alone
-/// when the mint answers Forbidden: the one line names the App right that
-/// is missing over the home, so a person reads from it alone what the App
-/// lacks and pi's gh holds. Every other kind is said by the outcome's own
-/// words in [`pi_pass`].
-pub(crate) fn refused(want: &Want) -> String {
-    match want {
-        Want::Pi { home, .. } => format!(
-            "{home}: the App lacks the agent right over the home: the watch mints no agent token; pi's gh holds none"
-        ),
-        Want::Pull { repo } => {
-            format!("{repo}: the watch mints no files token; the settings pull holds none")
-        }
-    }
+    Ok(settings_repo.to_owned())
 }
 
 use factory_api::factory::AnswerAsk;
@@ -1145,7 +888,7 @@ pub async fn keep_live(app: Arc<impl Hub>, gate: Gate) {
 /// else the gate's exit code.
 async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::new(&gate.program)
+    let mut child = tokio::process::Command::from(bounded::program(&gate.program))
         .args(&gate.args)
         .args(gate_client::LIVE.split(' '))
         .stdin(std::process::Stdio::null())

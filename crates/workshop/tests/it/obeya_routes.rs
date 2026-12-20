@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Mileston
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 
+use crate::ports_forward::PassWrites;
 use crate::samples;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
@@ -61,12 +62,22 @@ impl Sink for Heard {
     }
 }
 
+/// What a test does once while a request is under way.
+type Once = Box<dyn FnOnce() + Send>;
+
 /// GitHub as the ticket pages reach it: tehas's fake World, read through a
 /// counting site, the press of each person written there as them. While
 /// `refuse` holds an outcome, every press's handle is refused with it.
 struct Tracker {
     world: World,
     refuse: Arc<Mutex<Option<Outcome>>>,
+    /// While it is set, a person's handle marks nothing, as the adapter
+    /// host refuses a person a mark.
+    no_person_mark: Arc<AtomicBool>,
+    /// While it holds one, the App's handle answers `mark` with it.
+    app_mark_fail: Arc<Mutex<Option<Outcome>>>,
+    /// Runs once as a person's next write begins.
+    as_written: Arc<Mutex<Option<Once>>>,
     /// The site as GitHub answers a person's reads of the repository and
     /// Obeya's filings and edits.
     person: crate::ports_fake::PersonSite,
@@ -104,16 +115,41 @@ impl Tracker {
             world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
         }
         let refuse: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let no_person_mark: Arc<AtomicBool> = Arc::default();
+        let app_mark_fail: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let as_written: Arc<Mutex<Option<Once>>> = Arc::default();
         // A site whose press handles are refused with the outcome `refuse`
         // holds, while it holds one; everything else is the counted
-        // site's.
+        // site's. While `no_person_mark` is set a person's handle marks
+        // nothing, as the adapter host refuses a person a mark; while
+        // `app_mark_fail` holds one the App's handle answers `mark` with
+        // it. What `as_written` holds runs as a person's handle is made.
         let r = Arc::clone(&refuse);
+        let m = Arc::clone(&no_person_mark);
+        let a = Arc::clone(&app_mark_fail);
+        let once = Arc::clone(&as_written);
         let hooks = crate::ports_forward::Hooks {
             ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
                 if let Some(o) = r.lock().unwrap().clone() {
                     return Err(o);
                 }
-                site.ticket_writes(by, c)
+                if matches!(by, Actor::Person(_)) {
+                    let begun = once.lock().unwrap().take();
+                    if let Some(f) = begun {
+                        f();
+                    }
+                }
+                let inner = site.ticket_writes(by, c)?;
+                if matches!(by, Actor::Person(_)) && m.load(Ordering::SeqCst) {
+                    let said = Outcome::Forbidden;
+                    return Ok(Box::new(PassWrites::marking(inner, said)));
+                }
+                if !matches!(by, Actor::Person(_))
+                    && let Some(o) = a.lock().unwrap().clone()
+                {
+                    return Ok(Box::new(PassWrites::marking(inner, o)));
+                }
+                Ok(inner)
             })),
             ..crate::ports_forward::Hooks::default()
         };
@@ -126,6 +162,9 @@ impl Tracker {
         Tracker {
             world,
             refuse,
+            no_person_mark,
+            app_mark_fail,
+            as_written,
             person,
             shaped,
         }
@@ -1188,6 +1227,20 @@ async fn rig_keyed(
     mode: settings::Milestones,
     keys: AnnexKeys,
 ) -> Rig {
+    rig_reporting(read, release, roll, mode, keys, true).await
+}
+
+/// [`rig_keyed`], with Obeya's repository given to the workshop as the
+/// report site only when `report_site` is set: without it the workshop is
+/// one whose settings set up no Obeya annex, which keeps none.
+async fn rig_reporting(
+    read: bool,
+    release: bool,
+    roll: settings::Roll,
+    mode: settings::Milestones,
+    keys: AnnexKeys,
+    report_site: bool,
+) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -1234,7 +1287,9 @@ async fn rig_keyed(
     );
     let report = Report::new();
     report.register(&jules);
-    app.keep_report_site(report.person.site());
+    if report_site {
+        app.keep_report_site(report.person.site());
+    }
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     // A tehas 2.0 factory, as the sync reads its features.
@@ -3809,6 +3864,20 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// The marks put on as the App, as (ticket, label).
+fn marked_by_app(r: &Rig) -> Vec<(u64, String)> {
+    r.tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter(|w| w.by.kind == AccountKind::Ours)
+        .filter_map(|w| match w.what {
+            Write::Mark { ticket, mark } => Some((ticket_no(&ticket), label_of(&mark))),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The issues filed, each as {title, body}, every one as jules.
 fn posted(r: &Rig) -> Vec<Value> {
     r.tracker
@@ -3936,9 +4005,216 @@ async fn a_filing_with_no_epic_goes_to_the_backlog() {
     assert_eq!(body["subs"], json!([]));
     assert_eq!(r.milestone_writes(), [(42, 4)]);
     assert!(sub_links(&r).is_empty());
-    // A problem carries the project's bug mark, put on as the person, so it
-    // is urgent: the label `bug`, as 1.x put it on.
-    assert_eq!(labelled(&r), [(42, "bug".to_owned())]);
+    // A problem carries the project's bug mark, put on as the App since
+    // the adapter host lets no person set a mark, so it is urgent: the
+    // label `bug`, as 1.x put it on (tehas-app/tehas-industry#3115).
+    assert_eq!(marked_by_app(&r), [(42, "bug".to_owned())]);
+    assert!(labelled(&r).is_empty());
+}
+
+/// The adapter host lets no person set a mark: the App puts the `bug`
+/// mark on, so the ticket is urgent and reaches its release all the same
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_problem_filed_where_a_person_may_not_mark_is_marked_by_the_app() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker.no_person_mark.store(true, Ordering::SeqCst);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // The mark is on the ticket, set by the App: nothing of the person's
+    // chose it.
+    assert_eq!(marked_by_app(&r), [(42, "bug".to_owned())]);
+    assert!(labelled(&r).is_empty());
+    // And it is in its release.
+    assert_eq!(r.milestone_writes(), [(42, 4)]);
+}
+
+/// Files a problem whose mark does not go on: it is refused with the words
+/// of a lost mark, nobody marked anything, and the ticket is in its release
+/// all the same.
+async fn refused_mark_yet_placed(r: &Rig, session: &str) {
+    let (status, body) = r
+        .obeya(
+            session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert!(marked_by_app(r).is_empty(), "{:?}", marked_by_app(r));
+    assert!(labelled(r).is_empty(), "{:?}", labelled(r));
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(
+        body["title"],
+        "#42 was filed, but could not be marked as a problem."
+    );
+    assert_eq!(r.milestone_writes(), [(42, 4)]);
+}
+
+/// The App marks for a person who may triage alone, as GitHub held the
+/// person's own write to it. One who may only read gets no release either,
+/// since it is set as them: the one answer says both, and the filed ticket
+/// shows on the next sync (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_person_who_may_not_triage_is_told_of_the_mark_and_the_release() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker.person.set_standing(Some(Standing::Read));
+    let wanted = quiet_sync(&r).await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert_eq!(posted(&r).len(), 1, "it is filed");
+    assert!(marked_by_app(&r).is_empty(), "{:?}", marked_by_app(&r));
+    assert!(labelled(&r).is_empty(), "{:?}", labelled(&r));
+    assert!(r.milestone_writes().is_empty());
+    let said = format!(
+        "#42 was filed, but could not be marked as a problem, and could not be put in {}.",
+        shown(4, 12).title
+    );
+    assert_eq!(
+        (status, body["title"].as_str()),
+        (502, Some(said.as_str())),
+        "{body}"
+    );
+    assert!(sync_woken(&wanted).await, "a sync is asked for");
+}
+
+/// The factory's wake, with no sync asked for yet.
+async fn quiet_sync(r: &Rig) -> Arc<tokio::sync::Notify> {
+    let wanted = r.app.board().sync_wanted(FACTORY).unwrap();
+    // A sync asked for before the filing is not the filing's.
+    let _ = tokio::time::timeout(Duration::from_millis(10), wanted.notified()).await;
+    wanted
+}
+
+/// Whether the next sync was asked for, so that what is filed shows at once.
+async fn sync_woken(wanted: &tokio::sync::Notify) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), wanted.notified())
+        .await
+        .is_ok()
+}
+
+/// Whatever fails after a ticket was filed, the sync is woken, so the ticket
+/// shows: a release that does not take it, a part that is not linked, and a
+/// later ticket of the filing that is not made
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_filing_that_fails_after_its_first_ticket_wakes_the_sync() {
+    let title = shown(4, 12).title;
+    let mut asleep = Vec::new();
+    for (what, epic, subs, says) in [
+        (
+            "the release",
+            json!(null),
+            json!([]),
+            Some(format!("#42 was filed, but could not be put in {title}.")),
+        ),
+        (
+            "the part",
+            json!(405),
+            json!([]),
+            Some("#42 was filed, but could not be made a part of #405.".to_owned()),
+        ),
+        (
+            "the second ticket",
+            json!(null),
+            json!([{"title": "CSV", "body": "As CSV."}]),
+            None,
+        ),
+    ] {
+        let r = rig().await;
+        let session = r.session().await;
+        let wanted = quiet_sync(&r).await;
+        // The first ticket is filed, and every later write is refused.
+        let refuse = Arc::clone(&r.tracker.refuse);
+        *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || {
+            *refuse.lock().unwrap() = Some(Outcome::Forbidden);
+        }));
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "file",
+                Some(
+                    json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "As CSV.",
+                    "epic": epic, "subs": subs}),
+                ),
+            )
+            .await;
+        assert_eq!(posted(&r).len(), 1, "{what}: {body}");
+        assert_ne!(status, 200, "{what}: {body}");
+        if let Some(says) = says {
+            assert_eq!(body["title"], says, "{what}");
+        }
+        if !sync_woken(&wanted).await {
+            asleep.push(what);
+        }
+    }
+    assert!(asleep.is_empty(), "no sync is asked for: {asleep:?}");
+}
+
+/// A standing that cannot be read is no triage: here the factory's
+/// repository leaves what the workshop knows while the ticket is filed
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn where_the_standing_does_not_read_the_app_marks_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    let app = Arc::clone(&r.app);
+    *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || app.set_known(Known::default())));
+    refused_mark_yet_placed(&r, &session).await;
+}
+
+/// A mark the App cannot put on is refused as before, but never keeps the
+/// ticket out of its release and never ends the person's sign-in
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_failing_app_mark_refuses_yet_places_the_ticket_and_keeps_the_sign_in() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The outcome that ends a sign-in where a person's own write meets it.
+    *r.tracker.app_mark_fail.lock().unwrap() = Some(Outcome::SignedOut);
+    let wanted = quiet_sync(&r).await;
+    refused_mark_yet_placed(&r, &session).await;
+    assert!(sync_woken(&wanted).await, "a sync is asked for");
+    // The App's failed write is no person's sign-in failure: the session
+    // still reads.
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "the person is still signed in");
+}
+
+/// Only the one fixed mark goes on, and only on a filing asked as a
+/// problem: a ticket that is no problem gets no mark
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_ticket_that_is_no_problem_gets_no_mark() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "As CSV."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(labelled(&r).is_empty());
+    assert!(marked_by_app(&r).is_empty());
 }
 
 #[tokio::test]
@@ -6840,6 +7116,35 @@ async fn a_person_without_access_cannot_file() {
         )
         .await;
     assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn with_no_obeya_set_up_a_debug_report_is_refused_and_files_nothing() {
+    // A workshop whose settings register no Obeya annex has no row for
+    // Obeya's repository and keeps no report site (main.rs). A filing
+    // pressed there says so, asks GitHub nothing and files nothing.
+    let r = rig_reporting(
+        true,
+        false,
+        settings::Roll::Off,
+        settings::Milestones::Industry,
+        crate::support::obeya_keys(),
+        false,
+    )
+    .await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["title"],
+        "Debug reports cannot be filed on this host: no Obeya is set up here."
+    );
+    assert_eq!(body["title"], workshop::report::NO_OBEYA);
+    assert!(r.report.filed().is_empty());
+    assert_eq!(r.report.world.sent(), 0, "GitHub was asked");
 }
 
 #[tokio::test]

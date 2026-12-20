@@ -3,7 +3,7 @@
 //! ever travels on standard input. The `elevate` lines run a command as
 //! another user with the layers it reads loaded.
 
-use settings::envfile::{problems, sets};
+use settings::envfile::{problems, sets, value_of};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
@@ -96,7 +96,7 @@ pub fn set_value(text: &str, name: &str, value: &str) -> Result<String, String> 
 }
 
 /// `text` without the line that sets `name`, and every other line as it is.
-pub fn without(text: &str, name: &str) -> Result<String, String> {
+fn without(text: &str, name: &str) -> Result<String, String> {
     if sets(&format!("{name}=")) != Some(name) {
         return Err(format!("{name:?} is not a variable name"));
     }
@@ -107,7 +107,18 @@ pub fn without(text: &str, name: &str) -> Result<String, String> {
         .collect())
 }
 
-/// The names a layer sets, in order, never their values.
+/// The layers the settings `s` have a use for: the shared one, industry's
+/// own, and each factory's.
+pub fn layers(s: &settings::Settings) -> Vec<String> {
+    std::iter::once(layer(None))
+        .chain(OWN_LAYERS.iter().map(|o| layer(Some(*o))))
+        .chain(s.factories.keys().map(|f| layer(Some(f))))
+        .collect()
+}
+
+/// The names a layer sets, in order, never their values. They are to look a
+/// name up in, not to show: a line may be a value with no name, and
+/// [`list`] is what a person is shown.
 pub fn names(text: &str) -> Vec<String> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
@@ -116,14 +127,79 @@ pub fn names(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The names of the lines of a layer the grammar takes, in order, never
-/// their values. A refused line is left out: what stands before its `=` may
-/// be a part of a value written by hand with no name.
-pub fn shown_names(text: &str) -> Vec<String> {
+/// Whether the line `l`, which the secrets file's grammar takes, may be a
+/// value written with no name, such as base64 with the `=` it ends in:
+/// nothing follows the name, or only more `=`, or `==` or `=#` follows it
+/// whatever comes after, as when a comment is glued to the key with no blank
+/// before its `#`; and no program names a variable so ([`programs_name`]). An
+/// empty value in quotes is one a person meant.
+fn nameless(l: &str) -> bool {
+    let (Some(name), Some((_, after))) = (sets(l), l.split_once('=')) else {
+        return false;
+    };
+    problems(l).is_empty()
+        && !programs_name(name)
+        && (after.starts_with(['=', '#'])
+            || (!after.starts_with(['\'', '"'])
+                && value_of(l, name).is_some_and(|v| v.bytes().all(|b| b == b'='))))
+}
+
+/// Whether `name` is written as programs name their variables: upper case
+/// with a `_`, as every name industry reads or a setting gives is, or one
+/// of the proxy's, such as `no_proxy`.
+fn programs_name(name: &str) -> bool {
+    let upper = !name.bytes().any(|b| b.is_ascii_lowercase());
+    (upper && name.contains('_')) || name.ends_with("_proxy")
+}
+
+/// Whether a person is told the line `l` by its number alone: it is refused,
+/// or may be a value with no name.
+fn unnamed(l: &str) -> bool {
+    !problems(l).is_empty() || nameless(l)
+}
+
+/// The names of a layer's lines that a person may be shown, in order, never
+/// their values: a line told by its number alone ([`unnamed`]) is left out,
+/// since what stands before its `=` may be a part of a value.
+pub(crate) fn shown_names(text: &str) -> Vec<String> {
     text.split('\n')
-        .filter(|l| problems(l).is_empty())
+        .filter(|l| !unnamed(l))
         .filter_map(sets)
         .map(str::to_owned)
+        .collect()
+}
+
+/// A note for every line of `layer`'s `text` that reads and may be a value
+/// with no name, in order: its number and what can be done, with none of its
+/// text. `at` is what the reader calls the layer: its name on a host, where
+/// the note gives the command, or the path of a file in a directory of them.
+pub fn doubts(at: &str, layer: &str, text: &str) -> Vec<String> {
+    let shared = layer == self::layer(None);
+    let every = if shared {
+        " and goes on to every factory"
+    } else {
+        ""
+    };
+    let of = match layer.strip_suffix(".env") {
+        Some(f) if !shared => format!(" --factory {f}"),
+        _ => String::new(),
+    };
+    let note = |n: usize| {
+        let out = if at == layer {
+            format!("sudo industry secrets unset --line {n}{of} takes it out")
+        } else {
+            "take the line out of the file".to_owned()
+        };
+        format!(
+            "note: {at}: line {n}: has nothing after its name's = but more = or what begins \
+             with = or #, and may be a value with no name. It stays in use{every}. Leave it if \
+             it is a name you set, whatever its value; if not, {out}"
+        )
+    };
+    text.split('\n')
+        .zip(1..)
+        .filter(|(l, _)| nameless(l))
+        .map(|(_, n)| note(n))
         .collect()
 }
 
@@ -319,8 +395,9 @@ pub fn readers(layer: &str) -> &'static [&'static str] {
     }
 }
 
-/// Show the names one layer sets, in order, never their values. A line
-/// that is refused goes to `say` by its number and the reason alone.
+/// Show the names one layer sets, in order, never their values. A line that
+/// is refused, or may be a value with no name, goes to `say` by its number
+/// alone: what stands before its `=` may be a part of a value.
 pub fn list<R: Runner>(
     r: &R,
     l: &Layout,
@@ -334,6 +411,7 @@ pub fn list<R: Runner>(
     for why in problems(&text) {
         say(&format!("{layer}: {why}"));
     }
+    doubts(&layer, &layer, &text).iter().for_each(|d| say(d));
     Ok(())
 }
 
@@ -372,18 +450,11 @@ pub fn unset<R: Runner>(
     names_out: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    if let Some(f) = factory
-        && f != UPGRADE_ONLY_LAYER
-    {
-        project_layer(f)?;
-    }
+    let layer = unset_layer(factory)?;
     if names_out.is_empty() {
         return Err("no name to remove".to_owned());
     }
-    let layer = layer(factory);
-    let before = load(r, l, &layer)?;
-    let existed = before.is_some();
-    let mut text = before.unwrap_or_default();
+    let mut text = read(r, l, &layer)?;
     let there = names(&text);
     let mut problems = Vec::new();
     for (i, name) in names_out.iter().enumerate() {
@@ -401,17 +472,76 @@ pub fn unset<R: Runner>(
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    let kept = replace(r, l, &layer, existed, &text, say)?;
-    for (i, name) in names_out.iter().enumerate() {
-        if !names_out[..i].contains(name) {
-            say(&format!("{name} removed from {layer}"));
+    let mut gone: Vec<&str> = Vec::new();
+    for name in names_out {
+        if !gone.contains(name) {
+            gone.push(name);
         }
     }
-    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))?;
+    take_out(r, l, &layer, &text, &gone, "names", say)
+}
+
+/// Remove line `n` of one layer, as [`unset`] removes a name: for a line that
+/// [`list`] tells by its number. Only the number is said, and it alone is on
+/// the command line, since the line's name may be a part of a value. Only a
+/// line told by its number alone ([`unnamed`]) is taken: one that is refused
+/// or may be a value with no name. Any other line is refused, so a number
+/// read before the layer changed takes out no secret that has a name.
+pub fn unset_line<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    n: usize,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let layer = unset_layer(factory)?;
+    let text = read(r, l, &layer)?;
+    let told = |(line, i): (&str, usize)| i == n && unnamed(line);
+    if !text.split('\n').zip(1..).any(told) {
+        return Err(format!(
+            "line {n} of {layer} is not one that industry secrets list tells by its number"
+        ));
+    }
+    let left: String = text
+        .split_inclusive('\n')
+        .zip(1..)
+        .filter(|(_, i)| *i != n)
+        .map(|(line, _)| line)
+        .collect();
+    let gone = format!("line {n}");
+    take_out(r, l, &layer, &left, &[&gone], "line", say)
+}
+
+/// The layer a removal is from, refused unless something reads it or 1.x did.
+fn unset_layer(factory: Option<&str>) -> Result<String, String> {
+    if let Some(f) = factory
+        && f != UPGRADE_ONLY_LAYER
+    {
+        project_layer(f)?;
+    }
+    Ok(layer(factory))
+}
+
+/// Write the layer, which is there, as `text`, which no longer holds `gone`,
+/// and restart its readers once. `what` is the word for what went.
+fn take_out<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    gone: &[&str],
+    what: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let kept = replace(r, l, layer, true, text, say)?;
+    for g in gone {
+        say(&format!("{g} removed from {layer}"));
+    }
+    restart_readers(r, layer, say).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
     // A name is often removed because it leaked; the copy still holds it.
     if let Some(k) = kept {
         say(&format!(
-            "{k} still holds the removed names; delete it with rm {k} once the units run"
+            "{k} still holds the removed {what}; delete it with rm {k} once the units run"
         ));
     }
     Ok(())

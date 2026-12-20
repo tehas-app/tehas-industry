@@ -18,10 +18,12 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
-use port_site::testing::Hosts;
+use port_site::testing::{ById, Hosts};
 use serde_json::{Value, json};
-use tehas_ports::Site;
-use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::fake::{
+    BoardOp, FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, IdentityOp, Op, World,
+};
+use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
 use testing::{TestDir, free_port, write_exe};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
@@ -37,6 +39,8 @@ const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
 /// The repository every law's factory stands for, on the test host's rows.
 const REPO: &str = "acme/acme-web";
+/// The repository the settings checkout is of, where a law gives it one.
+const SETTINGS_REPO: &str = "acme/industry-settings";
 /// GitHub's sign-in root as the boot is told it: the sign-in words alone,
 /// since the exchange is the credential host's to serve (I-P15a).
 const GITHUB_WEB: &str = "http://github.test";
@@ -247,7 +251,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\nenv -0 >'{log}/env'\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.path().join("log").display(),
             ),
@@ -277,6 +281,49 @@ impl Setup {
                     workshop::report::REPO,
                     ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
                 ),
+            ],
+            self.cred.clone(),
+        ));
+    }
+
+    /// The test host with the factory's row alone and none for Obeya's
+    /// repository, as the settings give a workshop whose settings register
+    /// no Obeya annex (`settings::view::reach`).
+    fn without_obeya_s_row(&self) {
+        let factory =
+            ports_fake::person_keep(&self.world, LOGIN, Arc::new(FakeSite::new(&self.world)));
+        *self.hosts.lock().unwrap() = Some(Hosts::with_credential(
+            &[(REPO, factory)],
+            self.cred.clone(),
+        ));
+    }
+
+    /// Gives the settings checkout an origin, and that repository a row of
+    /// its own, so the settings pull's keeper gets a token.
+    fn settings_of_a_repository(&self) {
+        let origin = format!("https://github.com/{SETTINGS_REPO}.git");
+        for words in [
+            &["init", "--quiet"][..],
+            &["remote", "add", "origin", origin.as_str()],
+        ] {
+            let did = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(words)
+                .status();
+            assert!(did.unwrap().success(), "git {words:?}");
+        }
+        let [factory, report, settings] = [
+            self.world.clone(),
+            World::new().named(workshop::report::REPO),
+            World::new().named(SETTINGS_REPO),
+        ]
+        .map(|w| ports_fake::person_keep(&w, LOGIN, Arc::new(FakeSite::new(&w))));
+        *self.hosts.lock().unwrap() = Some(Hosts::with_credential(
+            &[
+                (REPO, factory),
+                (workshop::report::REPO, report),
+                (SETTINGS_REPO, settings),
             ],
             self.cred.clone(),
         ));
@@ -806,18 +853,168 @@ async fn serves_a_factory_end_to_end() {
     }
     assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
 
-    // pi was told where the server is, and its gh has the App's token.
+    // pi was told where the server is.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
-    // Its own login is the App's, as the site says who the App is: the
-    // word the App's own account answers `Identity::me` with (I-P15b).
+    // Its own login is the App's, kept as `<slug>[bot]`: the site answers
+    // `Identity::me` with the bare slug, and the workshop gives the word
+    // the millwright's verbs take an App by (I-P15b, tehas-app/tehas-industry#3114).
     let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
-    assert_eq!(login.trim(), tehas_ports::fake::FACTORY);
+    assert_eq!(login.trim(), format!("{FACTORY}[bot]"));
     // The factory's bot is the same app.
     let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
-    assert_eq!(factory.trim(), tehas_ports::fake::FACTORY);
-    let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
-    assert!(hosts.contains(TOKEN));
+    assert_eq!(factory.trim(), format!("{FACTORY}[bot]"));
+    // No login of the code host is kept for it.
+    assert!(!s.d.path().join("state/gh").exists());
+}
+
+/// pi runs the verbs of `industry-millwright` bare, as its skills name them,
+/// so what a verb needs is in the environment serve gives pi: here one runs
+/// with exactly that, as pi wrote it down at its start.
+#[tokio::test]
+async fn a_verb_runs_with_the_environment_pi_is_given() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("factories/acme-web/millwright.env"),
+        "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/acme-web docs=acme/docs host=-\"\n",
+    );
+    ports_fake::put(
+        &s.world,
+        &json!({"number": 9, "title": "Fix the map", "state": "OPEN"}),
+    );
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    let log = s.d.path().join("log");
+    for _ in 0..200 {
+        if log.join("pid-1").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let env = std::fs::read_to_string(log.join("env")).expect("pi did not start");
+    let given = |name: &str| {
+        env.split('\0')
+            .filter_map(|v| v.split_once('='))
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_owned())
+    };
+
+    // The verb's own order: the settings, the call, its repository, the site.
+    let settings = millwright::ItemSettings::read(given).expect("the verb stops with 78");
+    let call = millwright::item_parse("issue", &["9".to_owned()]).unwrap();
+    let (repo, _) = call.target(&settings.repo);
+    assert_eq!(repo, REPO);
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&s.world));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = millwright::item_run(&call.verb, &repo, &site, &mut out, &mut err).await;
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(String::from_utf8_lossy(&out), "#9 state=open Fix the map\n");
+    // `--repo` may name the backlog and each component.
+    for named in ["acme/backlog", "acme/docs"] {
+        assert!(settings.allows(named), "{named}");
+    }
+    assert!(!settings.allows("acme/other"));
+}
+
+/// The App's account as a site that names it by its bare slug: `me`
+/// answers the slug with kind Unknown and an id, as the plugin's host
+/// cannot say more of its own account, and the account is known by login
+/// only as `tehas-bot[bot]`, a Bot of that same id, as GitHub's REST
+/// names an App and its bare slug may name a person (slice 14).
+struct SlugApp {
+    inner: Box<dyn tehas_ports::Identity + Send>,
+}
+
+/// The slug such a site answers its own account with.
+const SLUG: &str = "tehas-bot";
+/// The id both of its answers name for it.
+const SLUG_ID: &str = "777";
+
+impl tehas_ports::Reports for SlugApp {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Identity for SlugApp {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        let mut a = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new(SLUG),
+            tehas_ports::AccountKind::Unknown,
+        );
+        a.id = Some(tehas_ports::AccountId::new(SLUG_ID));
+        Ok(a)
+    }
+    fn standing(
+        &mut self,
+        who: &tehas_ports::AccountId,
+    ) -> tehas_ports::Got<tehas_ports::Standing> {
+        self.inner.standing(who)
+    }
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        let l = login.as_str();
+        if queue::login::same_login(l, "tehas-bot[bot]") {
+            // Only the suffixed word names the App here: the bare slug is
+            // no account of this site, as it may name a person.
+            if l.to_ascii_lowercase().ends_with("[bot]") {
+                let mut a = tehas_ports::Account::new(
+                    tehas_ports::Realm::CodeHost,
+                    tehas_ports::Login::new("tehas-bot[bot]"),
+                    tehas_ports::AccountKind::Bot,
+                );
+                a.id = Some(tehas_ports::AccountId::new(SLUG_ID));
+                return Ok(a);
+            }
+            return Err(tehas_ports::Outcome::NotFound);
+        }
+        self.inner.account_by_login(login)
+    }
+    fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        self.inner.assignable(who)
+    }
+}
+
+/// The site answers the App by its bare slug and knows its account by the
+/// suffixed word alone: the word the session hands pi, learned from what
+/// that site says, takes the verb `stuck` to the factory's account, which
+/// does not end with 2 (tehas-app/tehas-industry#3114). The serve rig reads
+/// the App's account on a site of its own, so the word is learned here as
+/// the workshop learns it, by `AppLogin::learn`.
+#[tokio::test]
+async fn a_verb_finds_the_app_the_site_names_by_its_bot_login() {
+    let world = World::new();
+    let inner = ports_fake::person_keep(&world, LOGIN, Arc::new(FakeSite::new(&world)));
+    let hooks = crate::ports_forward::Hooks {
+        identity: Some(Arc::new(|site, by, caller| {
+            Ok(Box::new(SlugApp {
+                inner: site.identity(by, caller)?,
+            }) as Box<dyn tehas_ports::Identity + Send>)
+        })),
+        ..Default::default()
+    };
+    let site: Arc<dyn Site> = Arc::new(crate::ports_forward::PassSite::with(inner, hooks));
+    // What the site says of the App's own account, as the workshop reads it.
+    let (_, read) = port_site::pass::bot_id(&site, port_site::callers::WORKSHOP_TOKENS)
+        .await
+        .unwrap();
+    assert_eq!(read, SLUG, "the site names the App by its bare slug");
+    let told = workshop_sessions::AppLogin::default();
+    told.learn(&read);
+    assert_eq!(&*told, format!("{SLUG}[bot]"), "the login pi is told");
+    // The verb takes that word and finds the factory's account: none
+    // stuck is no line and no failure, where the bare slug names no
+    // account of the App's and the read fails as the verb ends with 2.
+    let said = millwright::Said::default();
+    let found = millwright::stuck_of(&site, &said, &told, 0).await;
+    assert!(found.is_ok(), "stuck with the told login: {found:?}");
+    let bare = millwright::stuck_of(&site, &said, SLUG, 0).await;
+    assert!(bare.is_err(), "the bare slug names no bot: {bare:?}");
 }
 
 /// pi's settings are written under the HOME serve is given, and so never
@@ -889,19 +1086,24 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes_with_own_turn();
+    s.settings_of_a_repository();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_MCP_KEY_ACME_WEB"), MCP_KEY, 0o600);
     let _served = s.serve(&secrets).await;
     s.up().await;
 
-    // pi cannot read a token before it is written, so neither does this.
-    let hosts = s.d.path().join("state/gh/hosts.yml");
+    // The one token serve mints is the settings pull's. pi cannot read it
+    // before it is written, so neither does this.
+    let pulls = s.d.path().join("state/pull-adapter/token");
+    let mut written = String::new();
     for _ in 0..200 {
-        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(TOKEN)) {
+        written = std::fs::read_to_string(&pulls).unwrap_or_default();
+        if !written.is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(written.trim(), TOKEN, "the pull's token is minted");
     let pem = std::fs::read_to_string(secrets.join("INDUSTRY_GITHUB_APP_KEY")).unwrap();
     let gate = std::fs::read_to_string(secrets.join("INDUSTRY_WORKSHOP_GATE_KEY")).unwrap();
     let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", TOKEN);
@@ -1298,15 +1500,20 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
                 };
                 // The honest stand-in of a host that holds the App and its
                 // upstream: the App token these laws wait for, under the
-                // scope it was asked for, over the home repository, with
-                // the id the row's own facts give it.
+                // scope it was asked for, with the id the row's own facts
+                // give it. The files reads are the settings repository's
+                // alone, and every other scope the home repository's.
+                let of = match scope {
+                    tehas_ports::Scope::Files => SETTINGS_REPO,
+                    _ => REPO,
+                };
                 end_mint(&tehas_ports::Minted::new(
                     tehas_ports::Token::new(
                         tehas_ports::Secret::new(TOKEN),
                         tehas_ports::At::new(4_000_000_000),
                     ),
                     scope,
-                    tehas_ports::ProjectName::new(REPO),
+                    tehas_ports::ProjectName::new(of),
                     tehas_ports::ProjectId::new(PROJECT_ID),
                 ))
                 .ok_or(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed))
@@ -1662,6 +1869,82 @@ async fn the_boot_opens_the_door_with_the_new_key_alone() {
         answers[0].0, 200,
         "the new key alone at the door: {}",
         answers[0].1
+    );
+}
+
+#[tokio::test]
+async fn a_workshop_with_no_obeya_starts_with_no_row_for_obeya_s_repository() {
+    // v2.2.0-beta.1 asked for the debug report's site always, and ended 78
+    // where the settings set up no Obeya annex and so give no row for its
+    // repository. Obeya is optional: the workshop starts and serves, keeps
+    // no report site, and a debug report pressed there files nothing.
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.without_obeya_s_row();
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    let (status, body) = s.ask("GET", "/api/factories", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("acme-web"), "{body}");
+    // The press reaches no filing: with no Obeya, its door is shut.
+    let cookie = s.cookie.lock().unwrap().clone().unwrap();
+    let wrote = s.world.wrote().len();
+    let (status, _, body) = s
+        .request(
+            "POST",
+            "industry.tehas",
+            "/annex/obeya/f/acme-web/report",
+            Some(&cookie),
+            Some(json!({"title": "T", "expected": "E", "instead": "", "body": "out"})),
+        )
+        .await;
+    assert!(
+        (400..500).contains(&status),
+        "a debug report was taken: {status} {body}"
+    );
+    assert_eq!(s.world.wrote().len(), wrote, "the press wrote to GitHub");
+    let err = served.stop().await;
+    assert!(!err.contains("the debug report's site"), "{err}");
+    assert!(!err.contains(workshop::report::REPO), "{err}");
+}
+
+#[tokio::test]
+async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
+    // Where the settings register the Obeya annex they give the workshop a
+    // row for Obeya's repository; that row missing is a fault of the
+    // settings, and the start ends 78 naming the debug report's site.
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.without_obeya_s_row();
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    write_mode(
+        &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
+        "annex-key",
+        0o600,
+    );
+    // Bounded: a workshop that started in place of ending is killed when
+    // the wait drops it.
+    let out = tokio::time::timeout(Duration::from_secs(60), s.command(&secrets).output())
+        .await
+        .expect("the workshop started with Obeya set up and no row for its repository")
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains(&format!(
+            "industry-workshop: the debug report's site: no row names {}",
+            workshop::report::REPO
+        )),
+        "{err}"
     );
 }
 
@@ -2042,4 +2325,202 @@ async fn with_an_archive_the_history_is_asked_for() {
             .any(|l| l.ends_with("factory history acme-web")),
         "{asked}"
     );
+}
+
+/// The repository's World with ticket 9 waiting on ticket 8 by a link the
+/// App made, whose marker is gone: the fields pass retracts it once it can
+/// tell the link is the App's own. Its events name the App as `kind`; asked
+/// who it is, the site cannot say the kind, as the plugin cannot. That answer
+/// is written by hand: no recording of the plugin's own `me` is in this
+/// repository.
+fn linked_by_the_app(kind: AccountKind) -> World {
+    let world = World::new()
+        .named(REPO)
+        .with_account(FACTORY, kind, Standing::Write);
+    // Ticket 8 is ready, so the sync has an order to send.
+    for (n, labels) in [(8, json!([{"name": "tehas:ready"}])), (9, json!([]))] {
+        ports_fake::put(
+            &world,
+            &json!({"number": n, "title": format!("chore: part {n}"), "state": "OPEN",
+                    "labels": {"nodes": labels}}),
+        );
+    }
+    FakeSite::new(&world)
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("workshop.test"))
+        .unwrap()
+        .wait_on(&world.key(9), &Item::Ticket(world.key(8)))
+        .unwrap();
+    world.with_account(FACTORY, AccountKind::Unknown, Standing::Write)
+}
+
+/// The App's account not read at the start, and read by a later sync: the
+/// id reaches every site of the workshop, so a link the App made is told as
+/// its own on a host that judges by the id each call names, and is
+/// retracted. The line that says so is true (tehas-app/tehas-industry#3114).
+#[tokio::test]
+async fn an_app_account_read_by_a_later_sync_reaches_the_sites() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "cycles": []}),
+    ));
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("factories/acme-web/factory.toml"),
+        "\n[workshop]\ntickets = \"managed\"\n",
+    );
+    let named = linked_by_the_app(AccountKind::Ours);
+    let unnamed = linked_by_the_app(AccountKind::Bot);
+    let report: Arc<dyn Site> =
+        Arc::new(FakeSite::new(&World::new().named(workshop::report::REPO)));
+    let row = |named: Arc<dyn Site>, unnamed: Arc<dyn Site>| ById {
+        id: FACTORY_ID,
+        named,
+        unnamed,
+    };
+    let failing = Faulty::new(FakeSite::new(&unnamed))
+        .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
+        .times(1);
+    *s.hosts.lock().unwrap() = Some(Hosts::by_id(
+        &[
+            (
+                REPO,
+                row(Arc::new(FakeSite::new(&named)), Arc::new(failing)),
+            ),
+            (workshop::report::REPO, row(report.clone(), report)),
+        ],
+        Some(s.cred.clone()),
+    ));
+    s.fakes();
+    let served = s.serve(&s.secrets()).await;
+    let retracted = || {
+        named.wrote().iter().any(
+            |w| matches!(&w.what, Write::StopWaiting { ticket, .. } if *ticket == named.key(9)),
+        )
+    };
+    for _ in 0..400 {
+        if retracted() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let held = retracted();
+    let said = served.stop().await;
+    assert!(
+        said.contains("the App's bot account could not be read"),
+        "the start's read failed: {said}"
+    );
+    assert!(
+        said.contains("acme-web: the App's bot account was read"),
+        "a sync read it: {said}"
+    );
+    assert!(held, "the App's own link still stands: {said}");
+}
+
+/// The App's login not read at the start, and read by a later sync: each
+/// place that holds it reads it as it stands now, with no restart. The
+/// App's blocked marker holds its ticket, its question is an open ask in
+/// Obeya, and the next pi is started with it (tehas-app/tehas-industry#3114).
+#[tokio::test]
+async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "cycles": []}),
+    ));
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"127.0.0.1:{}\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    let said_by_the_app = |n: u64, labels: Value, body: &str| {
+        ports_fake::put(
+            &s.world,
+            &json!({"number": n, "title": format!("Part {n}"), "state": "OPEN",
+                    "labels": {"nodes": labels},
+                    "comments": {"nodes": [{"author": {"login": FACTORY}, "body": body}]}}),
+        );
+    };
+    // Ticket 8 is ready, so the sync has an order to send.
+    said_by_the_app(8, json!([{"name": "tehas:ready"}]), "Noted.");
+    said_by_the_app(
+        7,
+        json!([{"name": "tehas:ready"}, {"name": "tehas:blocked"}]),
+        "Waits.",
+    );
+    let blocked = Marker::Blocked {
+        by: vec![Ref::Here(s.world.key(8))],
+    };
+    s.world
+        .clone()
+        .ticket(7, |t| t.comment_marked(FACTORY, "", vec![blocked]));
+    said_by_the_app(
+        9,
+        json!([{"name": queue::ticket::NEEDS_PERSON}]),
+        "<!-- tehas:millwright issue=9 action=ask -->\n**The question**\n\n> Which one?",
+    );
+    let failing = Faulty::new(FakeSite::new(&s.world))
+        .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
+        .times(1);
+    s.serve_site(ports_fake::person_keep(&s.world, LOGIN, Arc::new(failing)));
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(
+        &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
+        "annex-key",
+        0o600,
+    );
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    let log = |name: &str| {
+        let text = std::fs::read_to_string(s.d.path().join("log").join(name));
+        text.map(|t| t.trim().to_owned()).ok()
+    };
+    let mut rows = Value::Null;
+    for _ in 0..400 {
+        let path = "/annex/obeya/f/acme-web/tickets";
+        let (status, body) = s.door_ask_at("annex-key", path).await;
+        assert_eq!(status, 200, "{body}");
+        rows = serde_json::from_str::<Value>(&body).unwrap()["tickets"].take();
+        if rows.as_array().is_some_and(|r| !r.is_empty()) && log("starts").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(log("login").as_deref(), Some(""), "pi started before it");
+    // pi stops, and the session starts the next one.
+    let (status, _) = s
+        .ask("POST", "/api/acme-web/say", Some(json!({"text": "die"})))
+        .await;
+    assert_eq!(status, 200);
+    let logins = || [log("login"), log("factory-login")].map(Option::unwrap_or_default);
+    // The workshop keeps the App's login as `<slug>[bot]`, whichever way
+    // the site named it (tehas-app/tehas-industry#3114).
+    let bot = format!("{FACTORY}[bot]");
+    for _ in 0..400 {
+        if logins() == [bot.clone(), bot.clone()] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let logins = logins();
+    let said = served.stop().await;
+    assert!(
+        said.contains("the App's bot account could not be read"),
+        "the start's read failed: {said}"
+    );
+    let row = |n: u64| {
+        let all = rows.as_array().unwrap();
+        all.iter().find(|r| r["issue"] == n).unwrap_or(&Value::Null)
+    };
+    assert_eq!(
+        row(7)["waits"],
+        json!([8]),
+        "the App's marker: {rows} {said}"
+    );
+    assert_eq!(row(9)["asked"], true, "the millwright's question: {rows}");
+    assert_eq!(logins, [bot.clone(), bot], "the next pi's logins: {said}");
 }

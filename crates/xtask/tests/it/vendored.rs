@@ -11,11 +11,12 @@ use queue::milestone::release_tag;
 use testing::TestDir;
 use xtask::{
     ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
-    INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES,
-    TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_pin, front_pin_from, is_world_file, kit_pin_refused,
-    on_branch, pin_refused, pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit,
-    take_commit, untar, verify_release, with_kit, without_kit,
+    INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, REDACT_SHAPES,
+    RELEASE_FILES, TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode,
+    differences, from_release, from_source, front_pin, front_pin_from, is_world_file,
+    kit_pin_refused, on_branch, pin_refused, pull_kit, read_folder, redact_shapes,
+    redact_shapes_refused, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
+    verify_release, with_kit, without_kit, write_pull,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -1100,4 +1101,171 @@ fn the_adapter_pin_and_the_vendored_folder_name_one_world() {
     let mut members = ADAPTER_MEMBERS.to_vec();
     members.sort_unstable();
     assert_eq!(pin.files.keys().collect::<Vec<_>>(), members);
+}
+
+/// The vetted list, from the repository's root.
+const LIST: &str = "vendor/tehas/api/plugins-default";
+
+#[test]
+fn the_redact_table_is_the_vendored_entrys() {
+    assert_eq!(redact_shapes_refused(&root()), None);
+    let dir = TestDir::new("xtask-redact-shapes");
+    for path in [LIST, REDACT_SHAPES] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(root().join(path), dir.join(path)).unwrap();
+    }
+    assert_eq!(redact_shapes_refused(&dir), None);
+    // A table edited by hand is refused, and so is one that is gone.
+    let table = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    let edited = table.replacen(", 16)", ", 17)", 1);
+    assert_ne!(edited, table);
+    std::fs::write(dir.join(REDACT_SHAPES), edited).unwrap();
+    let why = redact_shapes_refused(&dir).expect("an edited table is refused");
+    assert!(why.contains(REDACT_SHAPES), "{why}");
+    std::fs::remove_file(dir.join(REDACT_SHAPES)).unwrap();
+    let why = redact_shapes_refused(&dir).expect("a missing table is refused");
+    assert!(why.contains(REDACT_SHAPES), "{why}");
+    // A list that moves under the table is refused as well.
+    std::fs::write(dir.join(REDACT_SHAPES), &table).unwrap();
+    let list = std::fs::read_to_string(dir.join(LIST)).unwrap();
+    let moved = list.replacen("\"least\": 16", "\"least\": 15", 1);
+    assert_ne!(moved, list);
+    std::fs::write(dir.join(LIST), moved).unwrap();
+    assert!(redact_shapes_refused(&dir).is_some());
+}
+
+/// The files of a pull whose vetted list has these entries: a plugin's name,
+/// its policy, and its `token_shapes` as JSON, or none for no such field.
+fn vetted(entries: &[(&str, &str, Option<&str>)]) -> BTreeMap<String, Vec<u8>> {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|(plugin, policy, shapes)| {
+            let shapes = shapes.map_or(String::new(), |s| format!(r#", "token_shapes": {s}"#));
+            format!(r#"{{"plugin": "{plugin}", "entry": {{"policy": "{policy}"{shapes}}}}}"#)
+        })
+        .collect();
+    let list = format!(r#"{{"api": 1, "entries": [{}]}}"#, entries.join(", "));
+    BTreeMap::from([("api/plugins-default".to_owned(), list.into_bytes())])
+}
+
+/// One row of `token_shapes`.
+fn row(prefix: &str, least: usize) -> String {
+    format!(r#"{{"prefix": "{prefix}", "rest": "alnum", "least": {least}}}"#)
+}
+
+const ADAPTER: &str = "tehas:adapter@3.0.0";
+const PLUGIN: &str = "tehas:plugin@3.0.0";
+
+#[test]
+fn the_shapes_of_every_entry_are_taken_in_the_lists_order() {
+    let sixteen: Vec<String> = (10..26).map(|i| row(&format!("b{i}_"), 10)).collect();
+    let text = redact_shapes(&vetted(&[
+        ("one", ADAPTER, Some(&format!("[{}]", row("a1_", 64)))),
+        ("none", PLUGIN, None),
+        ("null", PLUGIN, Some("null")),
+        ("two", PLUGIN, Some(&format!("[{}]", sixteen.join(", ")))),
+        (
+            "three",
+            ADAPTER,
+            Some(&format!("[{}]", row("Sixteen-Long_16_", 20))),
+        ),
+    ]))
+    .unwrap();
+    let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("    (")).collect();
+    assert_eq!(rows.len(), 18, "{text}");
+    assert_eq!(rows[0], r#"    ("a1_", 64),"#);
+    assert_eq!(rows[1], r#"    ("b10_", 10),"#);
+    assert_eq!(rows[17], r#"    ("Sixteen-Long_16_", 20),"#);
+    assert!(text.contains("HOST: [(&str, usize); 18]"), "{text}");
+}
+
+#[test]
+fn an_entry_whose_shapes_would_blind_the_mask_is_refused() {
+    let seventeen: Vec<String> = (10..27).map(|i| row(&format!("b{i}_"), 16)).collect();
+    let good = format!("[{}]", row("good_", 16));
+    for (what, policy, shapes) in [
+        ("no field", ADAPTER, None),
+        ("null", ADAPTER, Some("null".to_owned())),
+        ("an empty list", ADAPTER, Some("[]".to_owned())),
+        (
+            "17 rows",
+            PLUGIN,
+            Some(format!("[{}]", seventeen.join(", "))),
+        ),
+        (
+            "a prefix of 2",
+            PLUGIN,
+            Some(format!("[{}]", row("a_", 16))),
+        ),
+        (
+            "a prefix of 17",
+            PLUGIN,
+            Some(format!("[{}]", row("seventeen_long_17", 16))),
+        ),
+        (
+            "a prefix with a dot",
+            PLUGIN,
+            Some(format!("[{}]", row("ab.c", 16))),
+        ),
+        (
+            "a prefix of letters alone",
+            PLUGIN,
+            Some(format!("[{}]", row("token", 16))),
+        ),
+        ("a least of 9", PLUGIN, Some(format!("[{}]", row("ab_", 9)))),
+        (
+            "a least of 65",
+            PLUGIN,
+            Some(format!("[{}]", row("ab_", 65))),
+        ),
+        (
+            "one prefix twice in one entry",
+            PLUGIN,
+            Some(format!("[{}, {}]", row("ab_", 16), row("ab_", 20))),
+        ),
+        ("a prefix another entry has", PLUGIN, Some(good.clone())),
+    ] {
+        // The entry before it is good: its shapes do not excuse the bad one.
+        let files = vetted(&[
+            ("fine", ADAPTER, Some(&good)),
+            ("the-bad-one", policy, shapes.as_deref()),
+        ]);
+        let why = redact_shapes(&files).expect_err(what);
+        assert!(why.contains("the-bad-one"), "{what}: {why}");
+    }
+    // No entry with a shape, no list, and one that does not read.
+    assert!(redact_shapes(&vetted(&[("p", PLUGIN, None)])).is_err());
+    assert!(redact_shapes(&BTreeMap::new()).is_err());
+    let broken = BTreeMap::from([("api/plugins-default".to_owned(), b"{".to_vec())]);
+    assert!(redact_shapes(&broken).is_err());
+}
+
+#[test]
+fn a_pull_writes_the_table_beside_the_folder_and_a_refused_one_writes_nothing() {
+    let dir = TestDir::new("xtask-write-pull");
+    std::fs::create_dir_all(dir.join(REDACT_SHAPES).parent().unwrap()).unwrap();
+    let pulled = |shapes: Option<&str>| {
+        let files = vetted(&[("fine", ADAPTER, shapes)]);
+        let manifest = Manifest::of(
+            Pin::Commit {
+                branch: TEHAS_BRANCH.to_owned(),
+            },
+            &commit('c'),
+            &files,
+        );
+        (manifest, files)
+    };
+    let (manifest, files) = pulled(Some(&format!("[{}]", row("good_", 16))));
+    write_pull(&dir, &manifest, &files).unwrap();
+    assert_eq!(check_folder(&dir.join(VENDOR)).unwrap(), manifest);
+    assert_eq!(redact_shapes_refused(&dir), None);
+    let table = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    assert!(table.contains("good_"), "{table}");
+
+    let (refused, files) = pulled(None);
+    let why = write_pull(&dir, &refused, &files).expect_err("an adapter with no shapes");
+    assert!(why.contains("fine"), "{why}");
+    assert_eq!(check_folder(&dir.join(VENDOR)).unwrap(), manifest);
+    let after = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    assert_eq!(after, table);
 }
