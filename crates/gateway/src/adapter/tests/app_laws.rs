@@ -346,7 +346,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
         Bound {
             factory: "delta-web".into(),
             repo: "broken".into(),
-            origins: listed(),
+            origins: Some(listed()),
             own_app: false,
             row: false,
         },

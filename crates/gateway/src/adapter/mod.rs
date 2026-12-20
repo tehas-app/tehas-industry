@@ -1170,10 +1170,11 @@ impl Answer {
     }
 }
 
-/// The word of the `403` a host outside the factory's list gets.
+/// The word of the `403` a host outside the factory's origins gets.
 const DESTINATION: &str = "destination";
 
-/// A host outside the factory's list for its class.
+/// A host outside the factory's origins for its class, be they its own
+/// list or the entry's.
 const OUTSIDE: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     DESTINATION,
@@ -1212,14 +1213,13 @@ const REPOSITORY: Failure = Failure::of(
 /// `credential` is true, `none` one whose `credential` is false, and any
 /// other host is refused. The hosts are the origins of the vetted entry.
 /// A factory whose settings still write the interim `adapter_origins` is
-/// held to that list alone; a row of the rows file has no settings, so
-/// the entry is its only list. Without an entry and without a list
-/// nothing is reached.
+/// held to that list alone, and one that writes it empty reaches nothing;
+/// a row of the rows file has no settings, so the entry is its only list.
+/// Without an entry and without a list nothing is reached.
 fn destination(bound: &Bound, reach: &Reach, class: Class, host: &str) -> bool {
-    let credential = if bound.origins.is_empty() {
-        origin(reach, host).map(|o| o.credential)
-    } else {
-        bound.origins.get(host).copied()
+    let credential = match &bound.origins {
+        None => origin(reach, host).map(|o| o.credential),
+        Some(list) => list.get(host).copied(),
     };
     matches!(
         (class, credential),
@@ -1427,8 +1427,10 @@ fn answer<B>(
                 sink: forward::is_sink(req.headers()),
             };
             match (class, &p.permissions, &p.scope) {
+                // Version 1 asks no row of a factory held to its own list, as
+                // ever; hosts that come from the entry come with its rows.
                 (Class::Person, _, _) | (Class::None, _, _)
-                    if *version == Version::One
+                    if (*version == Version::One && bound.origins.is_some())
                         || adapter_reaches(
                             reach,
                             &ReachAsk {

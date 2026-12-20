@@ -772,10 +772,12 @@ generator's `NOT_PUBLIC` as building.
   routes and the core-only routes, its headers and statuses, and its
   `adapter.jsonl` records. It takes mutual TLS alone, on a socket of its
   own apart from the pool listener, and gates every request. The `none`
-  and `person` classes forward, to the origins of the factory's interim
-  `adapter_origins` list alone (`person` to those whose `credential` is
+  and `person` classes forward, to the origins of the plugin's entry, each
+  request on a row of that entry. A factory whose settings write the interim
+  `adapter_origins` list is held to that list alone, and one that writes it
+  empty reaches nothing (`person` goes to those whose `credential` is
   true, `none` to those whose `credential` is false; any other host is
-  `403`, and so is an `adapter` request to a host not listed with the
+  `403`, and so is an `adapter` request to a host without the
   credential), after 10.3's address checks and with TLS from the webpki
   roots;
   the supplier's answer comes back with its headers by an allow-list, a

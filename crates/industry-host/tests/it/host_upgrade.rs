@@ -897,6 +897,26 @@ fn the_only_copy_of_the_app_key_is_never_unset() {
     }
 }
 
+/// The same question where the new release goes on with an upgrade the old
+/// one began: it makes the same rewrite.
+#[test]
+fn an_upgrade_that_goes_on_never_unsets_the_only_copy_either() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_WORKSHOP_APP_KEY=only-copy\n",
+    );
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY")
+            && e.ends_with("nothing was changed")
+            && !e.contains("only-copy"),
+        "{e}"
+    );
+    assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
+}
+
 /// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
 /// the shared one, industry's own and the factory's.
 const ID_LAYERS: [&str; 4] = [

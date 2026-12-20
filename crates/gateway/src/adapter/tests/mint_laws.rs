@@ -2744,7 +2744,14 @@ async fn start_shipped_held(
         })
         .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
         .collect();
-    start_shipped_as(addr, port_site::entry::SHIPPED_LIST, list, &[], operations).await
+    start_shipped_as(
+        addr,
+        port_site::entry::SHIPPED_LIST,
+        Some(list),
+        &[],
+        operations,
+    )
+    .await
 }
 
 /// As [`start_shipped`], with the entry read from the text `entry`, the
@@ -2753,7 +2760,7 @@ async fn start_shipped_held(
 pub(super) async fn start_shipped_as(
     addr: SocketAddr,
     entry: &str,
-    list: BTreeMap<String, bool>,
+    list: Option<BTreeMap<String, bool>>,
     rows: &[(&str, &str, &str)],
     operations: Option<Arc<BTreeMap<String, String>>>,
 ) -> Running {

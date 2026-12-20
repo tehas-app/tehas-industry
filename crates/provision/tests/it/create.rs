@@ -1031,7 +1031,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         adapter_spki: Vec::new(),
         adapter_client_cert: None,
         adapter_client_key: None,
-        adapter_origins: std::collections::BTreeMap::new(),
+        adapter_origins: None,
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
@@ -1150,7 +1150,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         adapter_spki: Vec::new(),
         adapter_client_cert: None,
         adapter_client_key: None,
-        adapter_origins: std::collections::BTreeMap::new(),
+        adapter_origins: None,
         app: None,
     };
     // The one line industry appends is allowed, and is the whole of what it
@@ -1682,7 +1682,7 @@ impl Dirs {
                 adapter_spki: Vec::new(),
                 adapter_client_cert: None,
                 adapter_client_key: None,
-                adapter_origins: std::collections::BTreeMap::new(),
+                adapter_origins: None,
                 app: None,
             },
         )]);

@@ -48,7 +48,7 @@ fn acme() -> Bound {
     Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
-        origins: listed(),
+        origins: Some(listed()),
         own_app: false,
         row: false,
     }
@@ -106,7 +106,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
             Bound {
                 factory: (*factory).into(),
                 repo: format!("{factory}/web"),
-                origins: listed(),
+                origins: Some(listed()),
                 own_app: false,
                 row: false,
             },
@@ -1458,7 +1458,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         Bound {
             factory: "acme-web".into(),
             repo: "acme/web".into(),
-            origins: origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect(),
+            origins: Some(origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect()),
             own_app: false,
             row: false,
         },
@@ -1602,7 +1602,7 @@ async fn a_none_request_reaches_its_supplier_and_its_answer_comes_back_as_it_cam
 }
 
 #[tokio::test]
-async fn an_empty_or_absent_list_refuses_every_none_and_person_request() {
+async fn an_empty_list_refuses_every_none_and_person_request() {
     let sup = fake("supplier", ok_json()).await;
     let run = start_forwarding(&[], supplier_at(sup.addr)).await;
     for text in [
@@ -3353,7 +3353,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
     let factory = Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
-        origins: listed(),
+        origins: Some(listed()),
         own_app: false,
         row: false,
     };

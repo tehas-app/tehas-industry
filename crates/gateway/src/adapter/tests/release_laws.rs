@@ -52,7 +52,7 @@ fn download(target: &str, port: &str) -> String {
 async fn a_row_reads_a_release_of_its_repository_over_the_hosts_of_the_entry() {
     let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
     let rows = [("c", "0000abcd", "beta/web")];
-    let run = start_shipped_as(sup.addr, SHIPPED_LIST, BTreeMap::new(), &rows, None).await;
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &rows, None).await;
     let theirs = own_project().replace("acme", "beta");
     for target in release_reads(&theirs) {
         let got = send_as(&run, "c", &adapter_v2(&target, "read", FAR)).await;
@@ -80,7 +80,7 @@ async fn a_row_reads_a_release_of_its_repository_over_the_hosts_of_the_entry() {
 #[tokio::test]
 async fn a_factory_without_a_list_of_its_own_reaches_the_hosts_of_the_entry_alone() {
     let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
-    let run = start_shipped_as(sup.addr, SHIPPED_LIST, BTreeMap::new(), &[], None).await;
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &[], None).await;
     let [release, _] = release_reads(&own_project());
     let got = send_a(&run, &adapter_v2(&release, "read", FAR)).await;
     assert_eq!(status_of(&got), 200, "{got}");
@@ -107,12 +107,61 @@ async fn a_factory_without_a_list_of_its_own_reaches_the_hosts_of_the_entry_alon
 async fn a_list_of_the_settings_is_not_widened_by_the_entry() {
     let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
     let list = BTreeMap::from([("files.supplier.test".to_owned(), false)]);
-    let run = start_shipped_as(sup.addr, SHIPPED_LIST, list, &[], None).await;
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, Some(list), &[], None).await;
     let [release, _] = release_reads(&own_project());
     let got = send_a(&run, &adapter_v2(&release, "read", FAR)).await;
     assert_eq!(status_of(&got), 403, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(DESTINATION));
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// A factory closed on purpose stays closed: a list written empty is no
+/// list left out, and reaches no host of the entry in any class or version.
+#[tokio::test]
+async fn a_list_written_empty_reaches_nothing() {
+    let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
+    let list = Some(BTreeMap::new());
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, list, &[], None).await;
+    let [release, _] = release_reads(&own_project());
+    let store = format!("{}/a", host_of("objects"));
+    for text in [
+        adapter_v2(&release, "read", FAR),
+        download(&store, "code-host.download"),
+        request_v2("GET", "person", &release, "", "", FAR),
+        none_get(&store),
+        person_get(&release),
+    ] {
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 403, "{text}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(DESTINATION), "{text}");
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+/// Hosts that come from the entry come with its rows, whatever version a
+/// request is written in: a factory without a list and a row of the rows
+/// file send no path of their own choice by writing version 1.
+#[tokio::test]
+async fn version_one_asks_the_rows_of_the_entry_where_the_hosts_are_the_entrys() {
+    let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
+    let rows = [("c", "0000abcd", "beta/web")];
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &rows, None).await;
+    let api = shipped_api();
+    for who in ["a", "c"] {
+        for text in [
+            person_get(&format!("{api}/of/no/row")),
+            none_get(&format!("{}/of/no/row", host_of("objects"))),
+        ] {
+            let got = send_as(&run, who, &text).await;
+            assert_eq!(status_of(&got), 503, "{who} {text}: {got}");
+            assert_eq!(
+                header_of(&got, UPSTREAM_ERROR),
+                Some(gate::NOT_SERVED),
+                "{who} {text}"
+            );
+        }
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing was sent");
 }
 
 /// A download follows the signed address of a store the entry has a row
@@ -123,7 +172,7 @@ async fn a_list_of_the_settings_is_not_widened_by_the_entry() {
 #[tokio::test]
 async fn a_download_follows_the_signed_address_of_a_store_by_its_row() {
     let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
-    let run = start_shipped_as(sup.addr, SHIPPED_LIST, BTreeMap::new(), &[], None).await;
+    let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &[], None).await;
     let store = host_of("objects");
     let row = port_site::entry::adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
         .expect("the shipped entry reads")
@@ -202,7 +251,7 @@ fn a_release_file_is_read_from_its_store_where_the_entry_has_the_row() {
         ..idle()
     };
     let bound = Bound {
-        origins: BTreeMap::new(),
+        origins: None,
         ..acme()
     };
     let req = Request::builder()

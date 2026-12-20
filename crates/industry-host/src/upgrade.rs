@@ -307,6 +307,18 @@ fn apply_rewrite<R: Runner>(
     Ok(())
 }
 
+/// The rewrite unsets the names 1.x kept the app's key under. Where none
+/// stands under a name this release reads, that would be the only copy, and
+/// GitHub gives a key once: stop while every layer is as it was.
+fn a_key_is_read(tokens: &str) -> Result<(), String> {
+    settings::app_key(tokens).map(drop).map_err(|e| {
+        format!(
+            "{e}: set it first with sudo industry secrets set {}; nothing was changed",
+            settings::ADAPTER_APP_KEY
+        )
+    })
+}
+
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. The tarball is checked against its `.sha256` here
@@ -343,15 +355,7 @@ pub fn run<R: HostRunner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    // The rewrite unsets the names 1.x kept the app's key under. Where none
-    // stands under a name this release reads, that would be the only copy,
-    // and GitHub gives a key once: stop while every layer is as it was.
-    settings::app_key(&tokens).map_err(|e| {
-        format!(
-            "{e}: set it first with sudo industry secrets set {}; nothing was changed",
-            settings::ADAPTER_APP_KEY
-        )
-    })?;
+    a_key_is_read(&tokens)?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded.as_ref().is_ok_and(|s| {
         skill_repos::pending(&s.settings.skills, &skill_repos::installed(&l.skills()))
@@ -793,6 +797,7 @@ pub fn carry_on<R: HostRunner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
+    a_key_is_read(&tokens)?;
     finish(
         r,
         l,
