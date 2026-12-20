@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use super::names::{EnvName, GuestPath, Image, Invalid, NameSuffix, UserName, no_nul};
+use super::names::{EnvName, GuestPath, HostName, Image, Invalid, NameSuffix, UserName, no_nul};
 
 /// A user's numeric ids in a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -505,9 +505,10 @@ pub struct BridgeSpec {
 }
 
 /// What a throwaway machine on the bridge is asked to reach.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reach {
-    GitHub,
+    /// A host of the code host's plugin, on https.
+    CodeHost(HostName),
     Gateway(SocketAddr),
 }
 

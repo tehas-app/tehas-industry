@@ -9,8 +9,7 @@ use std::time::Duration;
 use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
 use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
-    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, UserName,
-    Who,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Run, Size, UserName, Who,
 };
 
 /// The one spelling of the program.
@@ -53,7 +52,17 @@ pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
 const PROBE_IMAGE: &str = "images:alpine/3.22";
-const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+/// Prints each host of `$2` on that answers on port 443, asked side by side
+/// and each again until it answers or `$1` seconds are over: a machine that
+/// has just started has no network for its first seconds. A try takes 3 s at
+/// most, a name that does not resolve too. Only the connect is asked: a host
+/// that serves nothing at `/` is reached all the same.
+const REACHED_SH: &str = "end=$(($(date +%s) + $1)); shift; for h do \
+    (until timeout 3 nc -z -w 3 \"$h\" 443 2>/dev/null; \
+    do [ \"$(date +%s)\" -lt \"$end\" ] || exit; sleep 1; done; echo \"$h\") & done; wait";
+/// `$1` of [`REACHED_SH`]: with its last pause and its last try the line ends
+/// inside the bound on a question, 25 s.
+const REACHED_FOR: &str = "18";
 
 /// How long `timeout` waits after a limit before it kills: on the host for
 /// a pull, as in a machine for a run's `guest_limit` ([`GUEST_KILL_AFTER`]).
@@ -776,14 +785,15 @@ pub(crate) fn probe_refused() -> String {
     format!("cannot start a container from {PROBE_IMAGE} on the bridge")
 }
 
-pub(crate) fn probe_reach(p: &Project, target: Reach) -> Line {
-    match target {
-        Reach::GitHub => root(p, PROBE, &["sh", "-c", GITHUB_LOOP]),
-        Reach::Gateway(at) => {
-            let (ip, port) = gateway(at);
-            root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
-        }
-    }
+/// Asks all of `hosts` in one line, which prints those it reached.
+pub(crate) fn probe_hosts(p: &Project, hosts: &[&str]) -> Line {
+    let ask = ["sh", "-c", REACHED_SH, "sh", REACHED_FOR];
+    root(p, PROBE, &[&ask, hosts].concat())
+}
+
+pub(crate) fn probe_gateway(p: &Project, at: SocketAddr) -> Line {
+    let (ip, port) = gateway(at);
+    root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
 }
 
 fn gateway(at: SocketAddr) -> (String, String) {
@@ -798,6 +808,30 @@ pub(crate) fn probe_delete(p: &Project) -> Line {
 mod tests {
     use super::*;
     use crate::machines::{GuestCommand, HostCommand};
+
+    /// The line names the hosts it reached and no other, also one that
+    /// answers only at a later try, and ends at its time.
+    #[test]
+    fn the_hosts_line_prints_the_hosts_it_reached() {
+        let d = testing::TestDir::new("probe-hosts");
+        testing::write_exe(
+            &d.join("nc"),
+            "#!/bin/sh\n[ \"$1 $2 $3 $5\" = '-z -w 3 443' ] || exit 2\ncase $4 in\n\
+             up.example) exit 0 ;;\n\
+             late.example) [ -e \"$0.late\" ] && exit 0; : >\"$0.late\"; exit 1 ;;\n\
+             *) exit 1 ;;\nesac\n",
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", REACHED_SH, "sh", "3"])
+            .args(["down.example", "up.example", "late.example"])
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let mut reached: Vec<&str> = said.lines().collect();
+        reached.sort_unstable();
+        assert_eq!(reached, ["late.example", "up.example"]);
+    }
 
     #[test]
     fn a_limit_is_whole_seconds_or_none() {

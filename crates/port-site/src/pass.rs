@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tehas_adapter_api::frame::MAX_FRAME;
 use tehas_ports::{
     Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Outcome, Passing, Sent, Site, TicketWrites, Tickets, Unread,
+    Named, Outcome, Passing, Sent, Site, SitePage, TicketWrites, Tickets, Unread, WebLink,
 };
 
 /// The outcome of an answer that names no bot account.
@@ -70,6 +70,18 @@ impl Handles {
     /// (slice 15).
     pub fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.site.blueprint_writes(by, self.caller)
+    }
+
+    /// The items `text` names, as the site reads them. Err: the reading
+    /// failed, which is never "it names nothing".
+    pub fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.site.read_names(text)
+    }
+
+    /// The address of `page`, as the site gives it. Err: the reading
+    /// failed, which is never "it has none".
+    pub fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.site.read_page(page)
     }
 }
 
@@ -160,6 +172,25 @@ pub async fn off_runtime(pass: Box<dyn FnOnce() + Send>) -> bool {
     }
 }
 
+/// The numeric id of the App's own account from a `me` answer: the id when
+/// it is not 0 and `me.kind` is `Ours`, `Bot` or `Unknown`; None for
+/// `Person`, for no id, for an id that is no number and for 0. The question
+/// was asked as the App, so the answer is the App's own account unless the
+/// site says it is a person: a real plugin cannot tell more of its own
+/// account than `Unknown`, and a rule that asks for `Ours` here refuses
+/// the App itself.
+pub fn own_id(me: &tehas_ports::Account) -> Option<u64> {
+    use tehas_ports::AccountKind;
+    match me.kind {
+        AccountKind::Ours | AccountKind::Bot | AccountKind::Unknown => me
+            .id
+            .as_ref()
+            .and_then(|i| i.as_str().parse::<u64>().ok())
+            .filter(|id| *id != 0),
+        AccountKind::Person => None,
+    }
+}
+
 /// The numeric id of the App's bot account, `<slug>[bot]`, and its login,
 /// as `Identity::me` reads it on `site` as the factory's account (one pass
 /// of `blocking` under `caller`): the id is what a program gives its sites
@@ -168,19 +199,16 @@ pub async fn off_runtime(pass: Box<dyn FnOnce() + Send>) -> bool {
 /// GitHub says for the App. `Unread(Malformed)` when the answer names no
 /// bot account of the App's.
 pub async fn bot_id(site: &Arc<dyn Site>, caller: Caller) -> Got<(u64, String)> {
-    use tehas_ports::{AccountKind, Scope};
-    let me = blocking(site, caller, |h| {
-        h.identity(&Actor::Ours(Scope::Read))?.me()
-    })
-    .await?;
-    let id = me
-        .id
-        .as_ref()
-        .and_then(|i| i.as_str().parse::<u64>().ok())
-        .filter(|id| *id != 0);
-    match (me.kind, id) {
-        (AccountKind::Ours, Some(id)) => Ok((id, me.login.as_str().to_owned())),
-        _ => Err(MALFORMED),
+    bot_id_as(site, caller, Actor::Ours(tehas_ports::Scope::Read)).await
+}
+
+/// [`bot_id`], asked as `by`: a program whose passes act under another
+/// scope of the App asks under that one.
+pub async fn bot_id_as(site: &Arc<dyn Site>, caller: Caller, by: Actor) -> Got<(u64, String)> {
+    let me = blocking(site, caller, move |h| h.identity(&by)?.me()).await?;
+    match own_id(&me) {
+        Some(id) => Ok((id, me.login.as_str().to_owned())),
+        None => Err(MALFORMED),
     }
 }
 
@@ -226,10 +254,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
-    use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
-    use tehas_ports::{Actor, Caller, Got, Outcome, Scope};
+    use tehas_ports::fake::{FACTORY, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+    use tehas_ports::{
+        Account, AccountId, AccountKind, Actor, Caller, Got, Login, Outcome, Realm, Scope, Standing,
+    };
 
-    use super::{Handles, bot_id, off_runtime, on_own_runtime};
+    use super::{Handles, bot_id, off_runtime, on_own_runtime, own_id};
     use crate::pass::blocking;
 
     /// The caller the tests count under.
@@ -353,6 +383,46 @@ mod tests {
         assert_eq!(
             bot_id(&site, C).await,
             Ok((asked, me.login.as_str().to_owned()))
+        );
+    }
+
+    /// `own_id` is the id of any account that is not a person: the site
+    /// cannot always say the kind of its own account, and the question was
+    /// asked as the App. None for a person, for no id, for an id that is
+    /// no number and for 0.
+    #[test]
+    fn own_id_is_the_apps_id_whenever_the_account_is_not_a_person() {
+        let account = |kind| {
+            let mut a = Account::new(Realm::CodeHost, Login::new(FACTORY), kind);
+            a.id = Some(AccountId::new("4242"));
+            a
+        };
+        for kind in [AccountKind::Ours, AccountKind::Bot, AccountKind::Unknown] {
+            assert_eq!(own_id(&account(kind)), Some(4242), "{kind:?}");
+        }
+        assert_eq!(own_id(&account(AccountKind::Person)), None, "a person");
+        let mut no_id = account(AccountKind::Ours);
+        no_id.id = None;
+        assert_eq!(own_id(&no_id), None, "no id");
+        let mut zero = account(AccountKind::Unknown);
+        zero.id = Some(AccountId::new("0"));
+        assert_eq!(own_id(&zero), None, "the id 0");
+        let mut word = account(AccountKind::Bot);
+        word.id = Some(AccountId::new("abc"));
+        assert_eq!(own_id(&word), None, "an id that is no number");
+    }
+
+    /// A site whose `me` answers `Unknown` with the App's id and login, as
+    /// the plugin does: the id and login read all the same, since the
+    /// question was asked as the App. The answer is written by hand: no
+    /// recording of the plugin's own `me` is in this repository.
+    #[tokio::test]
+    async fn a_bot_id_of_an_account_whose_kind_the_site_cannot_say_still_reads() {
+        let world = World::new().with_account(FACTORY, AccountKind::Unknown, Standing::Write);
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(FakeSite::new(&world));
+        assert_eq!(
+            bot_id(&site, C).await,
+            Ok((tehas_ports::fake::FACTORY_ID, FACTORY.to_owned()))
         );
     }
 

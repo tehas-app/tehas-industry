@@ -189,6 +189,71 @@ fn settings_check_lists_every_refused_secrets_line() {
     );
 }
 
+/// A line that may be a value with no name is told by its number, in each
+/// layer, and the settings stay good: a file in use stops nothing (#3112).
+#[test]
+fn settings_check_says_a_secrets_line_that_may_have_no_name_and_passes() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-secrets-doubt");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let secrets = d.path().join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    for (file, text) in [
+        ("industry.env", "GH2=x\nc2VjcmV0XZhbHVl=\nGH_PAGER=\n"),
+        ("acme-web.env", "c2VjcmV0XZhbHVl==\n"),
+    ] {
+        let p = secrets.join(file);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(&repo)
+            .arg("--secrets")
+            .arg(&secrets)
+            .output()
+            .unwrap()
+    };
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    for (file, n, kept) in [
+        ("industry.env", 2, "in use and goes on to every factory."),
+        ("acme-web.env", 1, "in use."),
+    ] {
+        let at = secrets.join(file);
+        let want = format!(
+            "note: {}: line {n}: has nothing after its name's = but more = or what begins \
+             with = or #, and may be a value with no name. It stays {kept} Leave it if it is \
+             a name you set, whatever its value; if not, take the line out of the file\n",
+            at.display()
+        );
+        assert!(said.contains(&want), "{want:?} in {said}");
+    }
+    assert!(said.contains("the settings are good"), "{said}");
+    assert!(!said.contains("line 3"), "{said}");
+    assert!(
+        !said.contains("c2Vj"),
+        "no text of the line is said: {said}"
+    );
+
+    // Beside a refused line only the doubt has the mark: an upgrade prints
+    // both under its refusal.
+    std::fs::write(secrets.join("industry.env"), "c2VjcmV0XZhbHVl=\nA=b c\n").unwrap();
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    let at = secrets.join("industry.env");
+    let told = |n| {
+        let at = format!("{}: line {n}: ", at.display());
+        said.lines().find(|l| l.contains(&at)).unwrap()
+    };
+    assert!(told(1).contains("note: "), "{said}");
+    assert!(!told(2).contains("note: "), "{said}");
+}
+
 /// A URL that would send a key over plain http off the network stops the
 /// check with 78, and every one is listed with its fix (#1080, #1179).
 #[test]

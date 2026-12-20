@@ -194,6 +194,7 @@ fn start_given(
         passed,
         shell: None,
         pass_max_age: None,
+        logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(
@@ -260,6 +261,7 @@ async fn new_lines_are_announced() {
         passed: None,
         shell: None,
         pass_max_age: None,
+        logins: Default::default(),
     };
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(
@@ -821,6 +823,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             passed: None,
             shell: None,
             pass_max_age: None,
+            logins: Default::default(),
         };
         sessions.push((
             log,

@@ -422,12 +422,16 @@ pub const INDUSTRY_MEMBER_MAX: u64 = 128 * 1024 * 1024;
 /// bytes still on the stream: `path` is the entry's plain path, with the
 /// top folder inside it when the package has one, `shown` is its header
 /// name for refusals, `dir` says a directory (whose `size` is 0 and whose
-/// `bytes` yield nothing), and `bytes` yields the entry's data, at most
-/// `size` of them, the walk taking the rest when the caller leaves any.
+/// `bytes` yield nothing), `mode` is the permission bits of the header's
+/// mode field as the tarball gives them (setuid, setgid and sticky
+/// included: the caller decides what it keeps), and `bytes` yields the
+/// entry's data, at most `size` of them, the walk taking the rest when
+/// the caller leaves any.
 pub struct ReleaseEntry<'a> {
     pub path: &'a str,
     pub shown: &'a str,
     pub dir: bool,
+    pub mode: u32,
     pub size: u64,
     pub bytes: &'a mut dyn std::io::Read,
 }
@@ -596,9 +600,13 @@ where
         // and a correct checksum spelled in eight octal digits with no
         // room left for its terminator. The walk refuses all of these as
         // the stricter reader.
+        // The mode is the one of these fields the walk hands on: its
+        // permission bits go to the caller, which judges them itself.
+        let Some(mode) = header_number(&block[100..108], 7) else {
+            return Err(numeric_refusal(name, &shown, "mode"));
+        };
         for (at, len, digits_max, field) in [
-            (100usize, 8usize, 7usize, "mode"),
-            (108, 8, 7, "uid"),
+            (108usize, 8usize, 7usize, "uid"),
             (116, 8, 7, "gid"),
             (136, 12, 11, "mtime"),
         ] {
@@ -779,6 +787,7 @@ where
             path: plain,
             shown: &shown,
             dir: kind == b'5',
+            mode: (mode & 0o7777) as u32,
             size,
             bytes: &mut entry,
         });

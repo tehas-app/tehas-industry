@@ -8,6 +8,7 @@
 use crate::line::{Kind, Line};
 use std::path::{Component, Path};
 
+use port_site::entry::{item_of_page, web_host};
 use serde_json::{Value, json};
 
 /// pi-rukas reports the subagent reports it still owes under this key.
@@ -269,7 +270,7 @@ impl Turn {
         if let Some(reply) = self.reply().filter(|r| !is_quiet(r)) {
             let asks = reply.ends_with('?') || reply.to_lowercase().contains("needs you");
             let (kind, links) = if asks {
-                (Kind::Question, github_links(reply))
+                (Kind::Question, item_links(reply))
             } else {
                 (Kind::Millwright, Vec::new())
             };
@@ -341,32 +342,24 @@ fn bare_number(text: &str) -> Option<u64> {
     None
 }
 
-/// Every GitHub issue or pull request URL in the text, in order, once each.
-fn github_links(text: &str) -> Vec<String> {
-    const BASE: &str = "https://github.com/";
-    let name_ok = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
+/// The page of every issue or pull request the text links to, in order, once
+/// each. A link counts by its number, so what follows that, as `/files` or
+/// an anchor, is left out. No host is asked.
+fn item_links(text: &str) -> Vec<String> {
+    let base = format!("https://{}/", web_host());
     let mut links: Vec<String> = Vec::new();
-    for (start, _) in text.match_indices(BASE) {
-        let mut parts = text[start + BASE.len()..].splitn(4, '/');
-        let (Some(owner), Some(repo), Some(kind), Some(tail)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
+    for (start, _) in text.match_indices(&base) {
+        // owner, name and kind, then the digits that open the rest.
+        let path = &text[start + base.len()..];
+        let Some((slash, _)) = path.match_indices('/').nth(2) else {
             continue;
         };
-        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-        if !name_ok(owner)
-            || !name_ok(repo)
-            || !matches!(kind, "issues" | "pull")
-            || digits.is_empty()
-        {
-            continue;
-        }
-        let link = format!("{BASE}{owner}/{repo}/{kind}/{digits}");
-        if !links.contains(&link) {
+        let digits = path[slash + 1..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        let link = format!("{base}{}", &path[..slash + 1 + digits]);
+        if item_of_page(&link).is_some() && !links.contains(&link) {
             links.push(link);
         }
     }

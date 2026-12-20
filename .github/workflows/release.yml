@@ -66,8 +66,86 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
+  proofs:
+    # The Kani proofs beside the code (std4 repository section 7,
+    # tehas-app/tehas-industry#2437): every `#[kani::proof]` harness, on
+    # the tag's own commit, before anything is published. A release
+    # candidate and a final are released only when every proof passed on
+    # that exact commit; an alpha and a beta pass over the job (its
+    # `if:`), and `release` runs for them still. Kani installs from the
+    # network and builds with its own pinned nightly, so scripts/verify.sh
+    # does not run the proofs. The form is the factory's release gate's
+    # proofs job: the same pinned Kani, the same checked bundle, the same
+    # kind of runner. [self-hosted, kani-shard-1] is a runner of its own,
+    # since the proofs are long and heavy on memory; it keeps Kani
+    # between runs. One job runs them all: four harnesses, not shards'.
+    # A crate that gains a `#[kani::proof]` joins KANI_CRATES, and the
+    # test in crates/industry-host/tests/it/host_release.rs fails when the
+    # job runs no proof of a crate that has one, or when `release` no
+    # longer needs this job.
+    if: ${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') }}
+    runs-on: [self-hosted, "kani-shard-1"]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # The tag reaches the shell through the environment, never inside a
+      # run line's interpolation.
+      TAG: ${{ github.ref_name }}
+      KANI_VERSION: 0.68.0
+      # The sha256 of kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz,
+      # as the release lists it. Change both together.
+      KANI_BUNDLE_SHA256: 32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3
+      KANI_CRATES: industry-loop
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Kani at the pinned version
+        run: |
+          # Kept on the runner; installed again only when the pin moves.
+          if ! cargo kani --version 2>/dev/null | grep -qx "Kani Rust Verifier $KANI_VERSION (cargo plugin)"; then
+            cargo install --locked kani-verifier --version "$KANI_VERSION"
+            # The bundle is large and a dropped download is common, so it
+            # is fetched with retries and checked before setup takes it.
+            bundle=$RUNNER_TEMP/kani-$KANI_VERSION.tar.gz
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" \
+              "https://github.com/model-checking/kani/releases/download/kani-$KANI_VERSION/kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$KANI_BUNDLE_SHA256  $bundle" | sha256sum -c -
+            rm -rf "$HOME/.kani"
+            cargo kani setup --use-local-bundle "$bundle"
+          fi
+          cargo kani --version
+      - name: the proofs
+        run: |
+          # The job is passed over for these two; this says it once more.
+          case $TAG in
+            *-alpha.* | *-beta.*) echo "no proofs for $TAG" >&2; exit 1 ;;
+          esac
+          # cargo kani takes no --locked; the build still reads Cargo.lock.
+          # --package=: -p takes several values and would take a later
+          # word as one.
+          # --all-features: a harness not built is a harness not run.
+          args=(--all-features)
+          for crate in $KANI_CRATES; do args+=("--package=$crate"); done
+          # Kani ends with 0 when it finds no harness at all, so the job
+          # shows first that it found every proof the code holds.
+          cargo kani "${args[@]}" list --format json
+          found=$(tr -d '[:space:]' <kani-list.json | grep -oE '"standard-harnesses":[0-9]+' | cut -d: -f2)
+          held=$(grep -rhE '^[[:space:]]*#\[kani::proof' --include='*.rs' crates | wc -l)
+          [ "$held" -gt 0 ] && [ "$found" = "$held" ] ||
+            { echo "Kani found $found of $held proofs" >&2; exit 1; }
+          cargo kani "${args[@]}" --output-format=terse
   release:
     # The org's runner: cargo, bash, git, jq, curl and python3, no sudo.
+    # Runs when the proofs passed, and for an alpha and a beta tag when
+    # the job was passed over. Without `!cancelled()` GitHub puts its own
+    # success() in front, which a skipped job does not meet, and no alpha
+    # or beta would ever be released. A failed or cancelled proof stops
+    # the release: std4 section 7 releases a candidate and a final only
+    # when every proof passed on that exact commit.
+    needs: proofs
+    if: ${{ !cancelled() && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
     runs-on: [self-hosted, tehas]
     environment: release
     timeout-minutes: 60

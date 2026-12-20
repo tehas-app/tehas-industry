@@ -51,7 +51,7 @@ use provision::{
     RowEntry, cert_make, cert_pin, cert_probe, change_rows, is_hex64, is_row_id, pin_of, read_rows,
     workshop_rows,
 };
-use settings::view::Place;
+use settings::view::{Place, row_id};
 use tehas_ports::Scope;
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -59,8 +59,8 @@ use tehas_ports::Scope;
 pub const CONTAINER: &str = settings::WORKSHOP_CONTAINER;
 pub const USER: &str = "millwright";
 pub const HOME: &str = "/home/millwright";
-/// The workshop's state: transcripts, shift records, its database, gh's files and
-/// the clone.
+/// The workshop's state: transcripts, shift records, its database and the
+/// clone.
 pub const STATE: &str = "/var/lib/industry-workshop";
 /// The read-only clone of the settings repository.
 pub const CLONE: &str = "/var/lib/industry-workshop/settings";
@@ -119,8 +119,6 @@ fn sign_in_names() -> Vec<(&'static str, &'static str)> {
     }
     out
 }
-/// pi's gh configuration, which serve keeps the app's agent-scoped token in.
-pub const GH: &str = "/var/lib/industry-workshop/gh";
 /// The settings pull's own folder, with a token that only reads the settings
 /// repository, in the two files that git's credential helper reads
 /// ([`git_files`]). `industry-workshop-pull.service` names the folder.
@@ -236,16 +234,15 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
     }
 }
 
-/// What the workshop and the skills run besides node: git and gh, jq and
+/// What the workshop and the skills run besides node: git, jq and
 /// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
 /// for node and bun. The adapter hosts' certificates are made and read
 /// with openssl, which the image of the release the container launches
 /// from already carries, as a server's own openssl comes with its system.
 // tesseract-ocr reads the text of an image attached in a ticket chat when
 // no vision model is set or it does not answer (#970).
-const PACKAGES: [&str; 10] = [
+const PACKAGES: [&str; 9] = [
     "git",
-    "gh",
     "jq",
     "sqlite3",
     "openssh-client",
@@ -255,7 +252,7 @@ const PACKAGES: [&str; 10] = [
     "unzip",
     "tesseract-ocr",
 ];
-const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
+const TOOLS: &str = "command -v git && command -v jq && command -v sqlite3 \
                      && command -v ssh && command -v curl && command -v xz && command -v unzip \
                      && command -v tesseract";
 
@@ -467,7 +464,6 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         ),
         dir_of(USER, STATE, "0750")?,
         dir(SECRETS, "0700")?,
-        dir(GH, "0700")?,
         dir(PULL_GH, "0700")?,
         dir(SCRATCH, "0700")?,
         dir_of("root", KEYS, "0700")?,
@@ -1201,6 +1197,14 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             "take away the token of 1.x's patrol",
             "-rf",
             &[&format!("{STATE}/patrol-gh")],
+        )?,
+        // After the restart too: until then a workshop of 2.1 writes them
+        // again. The pull's token is in `pull-adapter` now. Delete this once
+        // no 2.1 host remains.
+        user_rm(
+            "take away the gh logins of 2.1's agent and of its settings pull",
+            "-rf",
+            &[&format!("{STATE}/gh"), &format!("{STATE}/pull-gh")],
         )?,
     ]);
     steps.extend(hosts);
@@ -2524,7 +2528,10 @@ fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String
 /// value the container's rows file carries in its listener section; the
 /// row's own client pins stand in its file entry alone. The host of the
 /// settings repository's row, `of_settings`, is told so, as the machine's
-/// own is: it asks the files reads and no other host does.
+/// own is: it asks the files reads and no other host does. Every other row's
+/// host is told the uid of the user whose programs run the agent, and binds
+/// that user a socket in [`agent_dir`]. The settings repository's row has
+/// none: the gateway forwards nothing from it.
 fn container_adapter_unit(
     id: &str,
     repo: &str,
@@ -2539,9 +2546,15 @@ fn container_adapter_unit(
     } else {
         format!("{}:{}", listener.name, listener.port)
     };
-    let extra = match of_settings {
-        true => "Environment=TEHAS_ADAPTER_FOR=files\n",
-        false => "",
+    let (env, paths) = match of_settings {
+        true => (
+            "Environment=TEHAS_ADAPTER_FOR=files\n".to_owned(),
+            String::new(),
+        ),
+        false => (
+            format!("Environment=TEHAS_ADAPTER_AGENT_UID={login_uid}\n"),
+            format!("ReadWritePaths={}\n", agent_dir(id)),
+        ),
     };
     let text = ADAPTER_TEMPLATE
         .replace("@REPO@", repo)
@@ -2552,8 +2565,8 @@ fn container_adapter_unit(
         .replace("@LISTENER@", &host)
         .replace("@PINS@", &listener.spki.join(" "))
         .replace("@LISTENER_ADDRESSES@", address)
-        .replace("@EXTRA_ENV@\n", extra)
-        .replace("@EXTRA_PATHS@\n", "");
+        .replace("@EXTRA_ENV@\n", &env)
+        .replace("@EXTRA_PATHS@\n", &paths);
     vec![
         (adapter_unit_path(id), text),
         (adapter_dropin_path(id), ADAPTER_DROPIN.replace("@ID@", id)),
@@ -2598,11 +2611,22 @@ fn cert_folder(id: &str) -> Built<[Step; 2]> {
     Ok([unless(clear, ON, stands()?), unless(make, ON, stands()?)])
 }
 
+/// The folder of the agent's socket of the row `id`, beside its `sock`: the
+/// host looks for it there by this name.
+fn agent_dir(id: &str) -> String {
+    format!("{TEHAS_HOME}/{id}/agent")
+}
+
 /// The steps that stand the rows' own ground in the container before any
 /// file of theirs is written: the user, the certificates, the folders. The
 /// sockets' group is the container's own user, the one whose programs
 /// reach them, as the machine's group is its industry user.
-fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
+///
+/// Every row but `settings`, the settings repository's, has a folder for the
+/// agent's socket. It is made here because the host may not make it, its
+/// parent being root's, and because a unit that names a folder to write in
+/// that is not there does not start. Others pass through it and list nothing.
+fn adapter_stand_steps(ids: &[String], settings: &str) -> Built<Vec<Step>> {
     let mut steps = vec![
         roots_folder(INDUSTRY_ETC)?,
         roots_folder(ADAPTER_ETC)?,
@@ -2665,14 +2689,17 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
             ),
             machine::dir_of(ON, "root", "root", &format!("{TEHAS_HOME}/{id}"), "0755")?,
             machine::dir_of(ON, &user, USER, &format!("{TEHAS_HOME}/{id}/sock"), "2750")?,
-            machine::dir_of(
-                ON,
-                "root",
-                "root",
-                &format!("{}.d", adapter_unit_path(id)),
-                "0755",
-            )?,
         ]);
+        if id != settings {
+            steps.push(machine::dir_of(ON, &user, &user, &agent_dir(id), "0711")?);
+        }
+        steps.push(machine::dir_of(
+            ON,
+            "root",
+            "root",
+            &format!("{}.d", adapter_unit_path(id)),
+            "0755",
+        )?);
     }
     Ok(steps)
 }
@@ -2747,7 +2774,9 @@ fn stand_adapter_hosts<R: Runner>(
         )));
     }
     let ids: Vec<String> = want.iter().map(|x| x.id.as_str().to_owned()).collect();
-    run_steps(r, &adapter_stand_steps(&ids).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
+    let settings_row = row_id(Place::Workshop, &settings_name);
+    let ground = adapter_stand_steps(&ids, settings_row.as_str()).map_err(Stop::Failed)?;
+    run_steps(r, &ground, say).map_err(Stop::Failed)?;
     let old = old_row_pins(
         machine::read(r, ON, ADAPTER_ROWS)
             .map_err(Stop::Failed)?
@@ -2838,7 +2867,7 @@ fn stand_adapter_hosts<R: Runner>(
         let files = container_adapter_unit(
             id,
             &row.repository,
-            row.repository.eq_ignore_ascii_case(&settings_name),
+            row.id == settings_row,
             &tag,
             login_uid,
             &listener,
@@ -3225,7 +3254,8 @@ mod tests {
     }
 
     /// The host of the settings repository's row is told what it is, in the
-    /// one line the machine's own is told it in, and no other host is.
+    /// one line the machine's own is told it in, and no other host is. Every
+    /// other host is told of the agent, in two lines, and that one is not.
     #[test]
     fn the_settings_row_alone_says_it_is_the_settings_row() {
         let listener = MachineListener {
@@ -3245,12 +3275,19 @@ mod tests {
             );
             service_lines(&files[0].1)
         };
-        let (other, mut own) = (said(false), said(true));
-        let line = "Environment=TEHAS_ADAPTER_FOR=files";
-        assert!(!other.iter().any(|l| l.contains("TEHAS_ADAPTER_FOR")));
-        own.retain(|l| l != line);
-        assert_eq!(own, other, "the one line more");
-        assert_eq!(said(true).len(), other.len() + 1);
+        let agent = [
+            "ReadWritePaths=/var/lib/tehas/1234abcd/agent",
+            "Environment=TEHAS_ADAPTER_AGENT_UID=990",
+        ];
+        let beside = |text: Vec<String>, lines: &[&str]| {
+            let (its, rest): (Vec<_>, Vec<_>) =
+                text.into_iter().partition(|l| lines.contains(&l.as_str()));
+            assert_eq!(its, lines, "each line once");
+            rest
+        };
+        let own = beside(said(true), &["Environment=TEHAS_ADAPTER_FOR=files"]);
+        let other = beside(said(false), &agent);
+        assert_eq!(own, other, "the lines each host is told beside");
     }
 
     /// The container's unit dials by the machine's listener pins: the unit

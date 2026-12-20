@@ -325,7 +325,8 @@ per pi, so a crash shows as a row with no `ended`, and `skill_reads` counts each
 skill file a shift opened with pi's read tool. A file read through the shell does
 not count. See `2026-11-01-skills-evolve.md`.
 
-`why` is `hours` or `context`. `handover` is the text kept, or `null` when there
+`why` is `hours`, `context`, or `login` when pi was started before the App's
+login was read: that shift ends once pi is idle, and the next pi is told it. `handover` is the text kept, or `null` when there
 was none, with the secrets the chat knows taken out before it is cut to its
 limit, so the next pi gets no secret from it either. `peak` is the highest reading of the shift. A `peak` of 0 means the
 model sends no usage, so only the hours can end a shift.

@@ -140,7 +140,7 @@ pub fn secret_names(s: &Settings, f: &Factory) -> Result<Vec<String>, String> {
 /// The value a redacted copy of an env file gives each secret, written as
 /// it is, never quoted: a quoted `'<redacted>'` would read as a real value,
 /// and bash refuses the bare form, so no working env file holds it.
-pub const REDACTED: &str = "<redacted>";
+const REDACTED: &str = "<redacted>";
 
 /// `names` as an env file with every value [`REDACTED`], one `NAME=` line
 /// each: what tehas's `config-check --env` takes for the secrets it may

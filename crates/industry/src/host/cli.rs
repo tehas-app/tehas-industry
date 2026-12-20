@@ -23,6 +23,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry upgrade --continue vX.Y.Z [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
+       industry secrets unset --line N [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
@@ -38,9 +39,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   again. --dump prints the answers it keeps. --units-only
                   writes only the units, from the current settings, and
                   has systemd read them when one changed
-  bootstrap       from a laptop with gh signed in: download the release
-                  for the host, check its signature, copy it over ssh and
-                  run init there, asking here
+  bootstrap       from a laptop: download the release for the host, check
+                  its signature, copy it over ssh and run init there,
+                  asking here
   doctor          the preflight and the check, and each factory's
                   machine against its size, changing nothing
   upgrade         move this host's programs and the workshop's skills to a
@@ -57,7 +58,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
-                  one is not a name or the layer does not set it
+                  one is not a name or the layer does not set it. list
+                  tells a line that is refused, or may be a value with no
+                  name, by its number: unset --line takes that one out
   github setup    make the industry's one app for the adapter from a
                   manifest (one link to open, one code to paste back), or
                   take one with --existing; its key, client ID and secret
@@ -355,8 +358,11 @@ fn skills_waiting(l: &Layout) {
         &loaded.settings.skills,
         &industry_host::installed(&l.skills()),
     ) {
-        say("the skills repositories of the settings are not in place: \
-             sudo industry upgrade fetches them and puts them there");
+        let tag = crate::tag();
+        say(&format!(
+            "the skills repositories of the settings are not in place: sudo industry upgrade \
+             --version {tag} puts {tag} in place again with them"
+        ));
     }
 }
 
@@ -388,7 +394,7 @@ fn doctor(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    Some(doctor_run(project.as_deref()))
+    Some(doctor_run(project.as_deref(), preflight::gather))
 }
 
 /// The arguments of `industry doctor`: Some with the `--project` of the
@@ -432,7 +438,11 @@ fn host_memory_gib() -> Option<u32> {
     u32::try_from(kib / (1024 * 1024)).ok()
 }
 
-fn doctor_run(project: Option<&str>) -> ExitCode {
+/// The doctor's run, which asks `gather` what the host is.
+fn doctor_run(
+    project: Option<&str>,
+    gather: impl FnOnce(&OnProject) -> Result<preflight::Facts, String>,
+) -> ExitCode {
     let l = host();
     // The settings are read before the host is asked: `[backend] project`
     // is what the port carries and what the warning compares against.
@@ -450,7 +460,7 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
         }
     });
     let r = OnProject::new(want.clone());
-    let facts = match preflight::gather(&r) {
+    let facts = match gather(&r) {
         Ok(f) => f,
         Err(e) => {
             say(&e);
@@ -483,7 +493,10 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
                 ),
             }
         }
-        Some(Err(e)) => bad.push(e),
+        Some(Err(e)) => {
+            bad.push(e);
+            bad.extend(industry_host::workshop_held(&l, "the settings do not load"));
+        }
         None => bad.push("init has not run on this host".to_owned()),
     }
     if bad.is_empty() {
@@ -499,16 +512,19 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
     let (sub, rest) = args.split_first()?;
     let (mut name, mut factory) = (None, None);
     let mut unset_names: Vec<String> = Vec::new();
+    let mut line: Option<usize> = None;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--factory" => factory = Some(it.next()?.clone()),
+            "--line" if sub == "unset" && line.is_none() => line = Some(it.next()?.parse().ok()?),
             n if sub == "unset" => unset_names.push(n.to_owned()),
             n if name.is_none() && sub == "set" => name = Some(n.to_owned()),
             _ => return None,
         }
     }
-    if sub == "unset" && unset_names.is_empty() {
+    // Names or one line: the numbers move when a name goes.
+    if sub == "unset" && unset_names.is_empty() == line.is_none() {
         return None;
     }
     if let Err(c) = root() {
@@ -534,7 +550,11 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
         }
         "unset" => {
             let names: Vec<&str> = unset_names.iter().map(String::as_str).collect();
-            match creds::unset(&r, &l, factory.as_deref(), &names, &mut say) {
+            let done = match line {
+                Some(n) => creds::unset_line(&r, &l, factory.as_deref(), n, &mut say),
+                None => creds::unset(&r, &l, factory.as_deref(), &names, &mut say),
+            };
+            match done {
                 Ok(()) => code(0),
                 Err(e) => {
                     say(&e);
@@ -916,7 +936,7 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             // before that set is written.
             refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             refused.extend(match secrets {
-                Some(secrets) => secrets_refused_in(s, dir, secrets),
+                Some(secrets) => secrets_refused_in(s, dir, secrets, &mut say),
                 None => host_secrets_refused(s, dir),
             });
             if !refused.is_empty() {
@@ -940,26 +960,31 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
     }
 }
 
-/// The layers the settings check reads: the shared one, millwright's, and
-/// each factory's own.
-fn checked_layers(s: &settings::Settings) -> Vec<String> {
-    std::iter::once(creds::layer(None))
-        .chain(creds::OWN_LAYERS.iter().map(|o| creds::layer(Some(*o))))
-        .chain(s.factories.keys().map(|f| creds::layer(Some(f))))
-        .collect()
-}
-
 /// What the settings check refuses of the tokens in a directory of them:
-/// every problem of each of [`checked_layers`]. A directory that is not
-/// there is one: the check cannot vouch for files it did not find.
-fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Vec<String> {
+/// every problem of each of [`creds::layers`]. A directory that is not
+/// there is one: the check cannot vouch for files it did not find. A line
+/// that may be a value with no name goes to `say` and refuses nothing.
+fn secrets_refused_in(
+    s: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    say: &mut impl FnMut(&str),
+) -> Vec<String> {
     if !secrets.is_dir() {
         return vec![format!("{}: not a directory of secrets", secrets.display())];
     }
-    checked_layers(s)
-        .iter()
-        .flat_map(|file| provision::create::refused_in(secrets, repo, file))
-        .collect()
+    let mut out = Vec::new();
+    for file in creds::layers(s) {
+        out.extend(provision::create::refused_in(secrets, repo, &file));
+        let at = secrets.join(&file);
+        if at.is_file()
+            && let Ok(text) = std::fs::read_to_string(&at)
+        {
+            let notes = creds::doubts(&at.display().to_string(), &file, &text);
+            notes.iter().for_each(|n| say(n));
+        }
+    }
+    out
 }
 
 /// The same of the host's encrypted secrets, when this runs as root on a
@@ -974,7 +999,7 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    host_secrets_refused_on(&System, &status, s, dir, &Layout::system())
+    host_secrets_refused_on(&System, &status, s, dir, &Layout::system(), &mut say)
 }
 
 /// `host_secrets_refused` with the machine, the process status and the
@@ -987,6 +1012,7 @@ pub fn host_secrets_refused_on<R: Runner>(
     s: &settings::Settings,
     dir: &Path,
     l: &Layout,
+    say: &mut impl FnMut(&str),
 ) -> Vec<String> {
     if !is_root(status) || !matches!(provision::layout::load(l), Ok(Some(_))) {
         return Vec::new();
@@ -995,9 +1021,11 @@ pub fn host_secrets_refused_on<R: Runner>(
         Ok(line) => line.into_iter().collect(),
         Err(e) => vec![e],
     };
-    for layer in checked_layers(s) {
+    for layer in creds::layers(s) {
         match creds::read(r, l, &layer) {
             Ok(text) => {
+                let notes = creds::doubts(&layer, &layer, &text);
+                notes.iter().for_each(|n| say(n));
                 out.extend(
                     settings::envfile::problems(&text)
                         .into_iter()
@@ -1427,6 +1455,25 @@ mod tests {
         stopped_on_the_link(code, &said);
     }
 
+    /// `secrets unset` takes names or one line by its number, not both, and
+    /// what stands where the number should is not repeated.
+    #[test]
+    fn secrets_unset_takes_names_or_one_line_by_its_number() {
+        for bad in [
+            &["unset"][..],
+            &["unset", "--line"],
+            &["unset", "--line", "c2VjcmV0"],
+            &["unset", "--line", "2", "GH_X"],
+            &["unset", "--line", "2", "--line", "3"],
+            &["list", "--line", "2"],
+            &["set", "--line", "2"],
+        ] {
+            let (code, said) = on_linked_host(|_| secrets(&args(bad)));
+            assert!(code.is_none(), "{bad:?}");
+            assert!(said.is_empty(), "{bad:?}: {said:?}");
+        }
+    }
+
     /// doctor, the upgrade's look at the project and init's look at the
     /// skills repositories go on, each in its own words, when the settings
     /// do not load; what they load is this.
@@ -1435,6 +1482,51 @@ mod tests {
         let (got, _) = on_linked_host(host_settings);
         let e = got.expect_err("loaded through the link");
         assert!(e.contains(LINK), "{e}");
+    }
+
+    /// The doctor says what settings that do not load leave the workshop,
+    /// beside why they do not load, on a host whose gateway has a row of it.
+    #[test]
+    fn doctor_says_what_unread_settings_leave_the_workshop() {
+        let facts = preflight::Facts {
+            kernel: (6, 18),
+            systemd: 257,
+            cgroup2: true,
+            apt: true,
+            lxd: false,
+            incus: Some((7, 7)),
+            docker: false,
+            ufw: false,
+            firewalld: false,
+            nets: Vec::new(),
+            project: None,
+        };
+        let (code, said) = on_linked_host(|l| {
+            let file = provision::rows_file(l);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let rows = provision::RowsDoc {
+                listener: provision::Listener {
+                    name: "192.0.2.1".to_owned(),
+                    port: 8481,
+                    addresses: Vec::new(),
+                    spki: Vec::new(),
+                },
+                also: Vec::new(),
+                rows: vec![provision::RowEntry {
+                    id: "0123abcd".to_owned(),
+                    place: "workshop".to_owned(),
+                    repository: "example-org/acme-web".to_owned(),
+                    spki: vec!["a".repeat(64)],
+                }],
+                factories: Vec::new(),
+            };
+            std::fs::write(file, provision::render_rows(&rows)).unwrap();
+            doctor_run(None, |_| Ok(facts))
+        });
+        assert_eq!(code, ExitCode::from(EX_FAILED), "{said:#?}");
+        assert!(said.iter().any(|e| e.contains(LINK)), "{said:#?}");
+        let held = "nothing else: the settings do not load. Put it right there";
+        assert!(said.iter().any(|e| e.contains(held)), "{said:#?}");
     }
 
     /// The check on a copy of Obeya's settings: Obeya registered with its

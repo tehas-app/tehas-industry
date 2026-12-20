@@ -53,6 +53,9 @@
 # loaded stops the load with 78: the server would answer with the caller's
 # name attached.
 #
+# MW_REPO, MW_BACKLOG and MW_COMPONENTS come from the files alone: the chat
+# exports its own factory's, and another factory's load drops them.
+#
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.
 
@@ -164,6 +167,10 @@ mw_load() {
   # Set aside, so what the files set can be told from what was inherited.
   local in_url=${MW_MCP_URL-} in_key=${MW_MCP_KEY_FILE-}
   unset MW_MCP_URL MW_MCP_KEY_FILE
+  # The chat exports its own factory's repositories for the item verbs. A
+  # session loads other factories too, and one that names no backlog must not
+  # file in this one's, so these come from the files alone.
+  unset MW_REPO MW_BACKLOG MW_COMPONENTS
   # Exported, so the adapter sees its own settings too.
   set -a
   # shellcheck disable=SC1090

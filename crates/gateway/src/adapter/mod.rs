@@ -25,8 +25,10 @@
 //! stands for, and a file that does not read keeps the old rows and says
 //! so. A pin the settings and the file both claim stops the start.
 //! A row speaks version 2 alone, and it is given no raw token but the
-//! host's own `read` and the settings repository's files reads
-//! ([`mint::Minter::may_raw`]).
+//! host's own `read`, the settings repository's files reads and, on the
+//! host, those of a repository whose files the settings have it read now
+//! ([`mint::Minter::may_raw`]). A pin alone serves no row of the workshop:
+//! its project must be one the settings show now ([`shown`]).
 //!
 //! A connection carries one request: keep alive is off. Its first line is
 //! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
@@ -41,6 +43,9 @@
 //! and `adapter` reach only an origin whose `credential` is true, `none`
 //! only one whose `credential` is false, and any other host, in every
 //! class, is refused with `403` and `Tehas-Upstream-Error: destination`.
+//! One `adapter` request more passes: the read of a file that is public at
+//! the supplier, on an exact row of the entry ([`public_file`]). It leaves
+//! as a request of `none` does, with no token.
 //! A `none` or `person` request that passes is forwarded ([`forward`]),
 //! and the supplier's answer, or the upstream's own failure, goes back. A
 //! sink call — one whose `Tehas-Port-Method` names `download`, `archive`
@@ -116,6 +121,7 @@ mod mint;
 #[cfg(test)]
 mod open;
 mod person;
+mod shown;
 mod signin;
 mod tls;
 
@@ -129,7 +135,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::{BodyExt, Full};
-use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -146,6 +152,7 @@ use forward::{Failure, Outgoing, Supplier};
 use gate::{Class, Core, Permissions, Route, Version};
 use holder::Holder;
 use mint::{Minted, Minter};
+use shown::Shown;
 use signin::Exchanger;
 use tls::{Bound, LivePins, Pins};
 
@@ -216,15 +223,22 @@ pub(crate) struct Setup {
     /// The reader brings them with the table; a listener without them
     /// serves the persisted document to no one.
     operations: Option<Arc<BTreeMap<String, String>>>,
-    /// The settings repository, `owner/name`: its rows alone may mint the
-    /// files reads. None where its checkout names none.
+    /// The settings repository, `owner/name`: its rows may mint the files
+    /// reads. None where its checkout names none.
     settings_repo: Option<String>,
+    /// The settings folder, which says while the gateway runs which projects
+    /// the workshop's rows are served for, and of which repositories the
+    /// host's rows may mint the files reads too ([`shown`]). None gives
+    /// neither.
+    settings_at: Option<PathBuf>,
 }
 
 impl Setup {
-    /// The same setup, with the settings repository its rows pull from.
-    pub(crate) fn with_settings(self, settings_repo: Option<String>) -> Setup {
+    /// The same setup, with the settings folder it runs with and the
+    /// settings repository its rows pull from.
+    pub(crate) fn with_settings(self, at: &Path, settings_repo: Option<String>) -> Setup {
         Setup {
+            settings_at: Some(at.to_owned()),
             settings_repo,
             ..self
         }
@@ -336,6 +350,7 @@ impl Setup {
             entry_origins: Some(Arc::new(entry_origins)),
             operations: Some(Arc::new(vetted.operations)),
             settings_repo: None,
+            settings_at: None,
         })
     }
 
@@ -346,10 +361,6 @@ impl Setup {
     /// said with its path: a pin two places claim stops the start.
     pub(crate) fn ready(self, records: &Path) -> Result<Ready, String> {
         let (chain, key) = tls::read_identity(&self.cert, &self.key)?;
-        // What the workshop shows, and the annex that takes its reports.
-        let annex = settings::view::annex::spec(settings::view::annex::NAME);
-        let factories = self.by_factory.values().map(|f| f.repo.clone());
-        let projects = factories.chain(annex.map(|a| a.repo.to_owned())).collect();
         let live = Arc::new(LivePins::new(self.pins, self.by_factory, self.rows)?);
         let config = tls::server_config(chain, key, Arc::clone(&live))?;
         if records.file_name().is_some_and(|n| n == RECORDS) {
@@ -375,7 +386,8 @@ impl Setup {
             records,
             supplier: Arc::new(supplier),
             minter: Arc::new(
-                Minter::new(Arc::clone(&holder), api).with_settings(self.settings_repo, projects),
+                Minter::new(Arc::clone(&holder), api)
+                    .with_settings(self.settings_repo, Shown::of(self.settings_at)),
             ),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             key_missing: self.key_missing,
@@ -777,7 +789,7 @@ async fn ask_token(
     (factory, repo): (&str, &str),
     deadline: DateTime<Utc>,
     asks: Asks,
-) -> Result<HeaderValue, mint::Refused> {
+) -> Result<mint::Lent, mint::Refused> {
     match asks {
         Asks::Permissions(permissions) => {
             reach
@@ -834,7 +846,7 @@ async fn handle(
             .await;
             match credential {
                 Ok(credential) => {
-                    out.credential = Some(credential);
+                    out.credential = Some(Box::new(credential));
                     // The mint took its time: the forward's bound starts now.
                     forwarded(&mut held, supplier, out, req.into_body(), Utc::now()).await
                 }
@@ -880,7 +892,7 @@ async fn handle(
                     .await;
                     match credential {
                         Ok(credential) => {
-                            out.credential = Some(credential);
+                            out.credential = Some(Box::new(credential));
                             // The mint took its time: the forward's bound starts now.
                             match forward::forward(supplier, out, Full::new(bytes), Utc::now())
                                 .await
@@ -1164,7 +1176,7 @@ enum Asks {
 
 /// The work of a request beyond the listener.
 enum Work {
-    /// `none` or `person`: forward as it is.
+    /// `none` or `person`, or a public file: forward as it is.
     Forward(Outgoing),
     /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
     Adapter(Outgoing, Asks),
@@ -1367,6 +1379,34 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
         })
 }
 
+/// Whether the request `ask` puts, with `headers`, reads a file that is
+/// public at the supplier: a `GET` with no query and no body, on an exact
+/// row the entry gives the factory's class, on an origin the entry gives no
+/// credential and the factory may reach without one. The adapter host asks
+/// it as the factory, whose token the row names; the gateway sends none
+/// there, so the supplier answers as it answers anyone
+/// (tehas-app/tehas-industry#3092).
+fn public_file(reach: &Reach, ask: &ReachAsk<'_>, headers: &HeaderMap) -> bool {
+    let (Some(table), Some(origin)) = (reach.table.as_ref(), origin(reach, ask.host)) else {
+        return false;
+    };
+    let asked = Asked {
+        origin: origin.id.as_str(),
+        method: ask.method,
+        path: ask.path,
+        query: ask.query,
+    };
+    ask.method == "GET"
+        && ask.query.is_none()
+        && !gate::has_body(headers)
+        && !origin.credential
+        && destination(ask.bound, reach, Class::None, ask.host)
+        && table
+            .filled(&ask.bound.repo, ReachClass::Factory, &asked)
+            .iter()
+            .any(|fit| matches!(fit, ReachFit::Exact(row) if !credentials(row)))
+}
+
 /// The line of a request of `bound` at `now`: its route, as far as it was
 /// read, and its request id.
 fn line_of(
@@ -1467,11 +1507,27 @@ fn answer<B>(
             if *class == Class::Open {
                 return refuse(NOT_SERVED);
             }
-            if !destination(bound, reach, *class, host) {
+            let public = (*version, *class) == (Version::Two, Class::Adapter)
+                && public_file(
+                    reach,
+                    &ReachAsk {
+                        bound,
+                        port_method,
+                        class: ReachClass::Factory,
+                        method: req.method().as_str(),
+                        host: host.as_str(),
+                        path: path.as_str(),
+                        query: query.as_deref(),
+                    },
+                    req.headers(),
+                );
+            if !public && !destination(bound, reach, *class, host) {
                 return refuse(OUTSIDE);
             }
             let out = Outgoing {
-                class: *class,
+                // A public file leaves in the class that carries no
+                // credential, so none can ride it.
+                class: if public { Class::None } else { *class },
                 credential: None,
                 host: host.clone(),
                 path: path.clone(),
@@ -1481,6 +1537,9 @@ fn answer<B>(
                 deadline: p.deadline,
                 sink: forward::is_sink(req.headers()),
             };
+            if public {
+                return Answer::Work(Work::Forward(out), line(0));
+            }
             match (class, &p.permissions, &p.scope) {
                 // Version 1 asks no row of a factory held to its own list, as
                 // ever; hosts that come from the entry come with its rows.
@@ -1534,6 +1593,11 @@ fn answer<B>(
                     } else {
                         refuse(REPOSITORY)
                     }
+                }
+                // Ahead of both roads that mint for a scope word, the stored
+                // query's and the paths'.
+                (Class::Adapter, _, Some(scope)) if !reach.minter.may_ask(bound, scope) => {
+                    refuse(mint::SCOPE)
                 }
                 (Class::Adapter, _, Some(scope))
                     if *version == Version::Two

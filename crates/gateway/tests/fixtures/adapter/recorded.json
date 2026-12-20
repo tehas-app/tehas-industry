@@ -1,5 +1,5 @@
 {
- "from": "The provider's answers to the adapter's calls, taken from the recordings the adapter plugin keeps (tehas-app/tehas-plugin-github, tests/recorded), the project restated to acme/web. The bench of the gateway serves them by method, host and path, and a stored query by its name. The open work and a change's files are written in the form their stored queries ask.",
+ "from": "The provider's answers to the adapter's calls, taken from the recordings the adapter plugin keeps (tehas-app/tehas-plugin-github, tests/recorded), the project restated to acme/web. The two answers for a public file of an issue are written by hand. The bench of the gateway serves them by method, host and path, and a stored query by its name. The open work and a change's files are written in the form their stored queries ask.",
  "answers": [
   {
    "method": "POST",
@@ -256,6 +256,23 @@
   {
    "method": "POST",
    "host": "api.github.com",
+   "path": "/repos/acme/web/issues/42/labels",
+   "status": 200,
+   "body": [
+    {
+     "id": 5318,
+     "node_id": "LA_kwDOFixt0005318",
+     "url": "https://api.github.com/repos/acme/web/labels/bug",
+     "name": "bug",
+     "color": "ededed",
+     "default": false,
+     "description": null
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
    "path": "/repos/acme/web/issues",
    "status": 201,
    "body": {
@@ -452,6 +469,21 @@
    "path": "/github-production-release-asset/212613049/547c02e8-7776-4811-9a41-92b9623dc9dc",
    "status": 200,
    "text": "4d4f5f9b8689cbfaf6a87a352ae3ecdcbd4eaeb4b43ab32af8728d0b72c41388  tehas-v1.1.0-linux-x86_64.tar.gz\n"
+  },
+  {
+   "method": "GET",
+   "host": "github.com",
+   "path": "/user-attachments/files/4711/notes.txt",
+   "status": 302,
+   "location": "https://objects.githubusercontent.com/github-production-repository-file-5c1aeb/212613049/4711?X-Amz-Expires=300&X-Amz-Signature=bench-signature",
+   "body": null
+  },
+  {
+   "method": "GET",
+   "host": "objects.githubusercontent.com",
+   "path": "/github-production-repository-file-5c1aeb/212613049/4711",
+   "status": 200,
+   "text": "The notes of the bench.\n"
   },
   {
    "method": "POST",

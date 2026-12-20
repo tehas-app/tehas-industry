@@ -17,8 +17,6 @@
 use std::io;
 use std::path::Path;
 
-use std::sync::Arc;
-
 use millwright::Said;
 use millwright::facts::Factory;
 use millwright::tickets::Index;
@@ -27,7 +25,6 @@ use port_site::callers;
 use port_site::pass;
 use port_site::sites::Sites;
 use settings::Settings;
-use tehas_ports::Site;
 
 use provision::create;
 use provision::{Backend, Incus, Output};
@@ -51,22 +48,26 @@ pub struct Acts {
 }
 
 /// The App's login, `<slug>[bot]`, read through the adapter as the batch
-/// run's actor (`millwright::BATCH`) on `site`, a factory's site: the App's
-/// bot account `Identity::me` answers (I4 slice 21). The
+/// run's actor (`millwright::BATCH`) on the first factory's site: the App's
+/// bot account `Identity::me` answers (I4 slice 21). Its id is given to
+/// `sites`, so every read of the run after it tells the App's own comments,
+/// which the start limit and the questions asked are counted from. The
 /// `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`; the batch run asks no
 /// mcp verb itself. No token is minted here: the host of the row holds the
 /// tokens and lends them to each pass.
-pub async fn act_as(site: &Arc<dyn Site>, b: &settings::Millwright) -> Result<Acts, Stop> {
-    if b.factories.is_empty() {
-        return Err(Stop::Settings("[millwright] names no factory".into()));
-    }
-    let me = pass::blocking(site, callers::MILLWRIGHT, |h| {
-        h.identity(&millwright::BATCH)?.me()
-    })
-    .await
-    .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+pub async fn act_as(sites: &Sites, b: &settings::Millwright) -> Result<Acts, Stop> {
+    let first = b
+        .factories
+        .values()
+        .next()
+        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
+    let site = sites.site(&first.repo).map_err(Stop::Settings)?;
+    let (id, login) = pass::bot_id_as(&site, callers::MILLWRIGHT, millwright::BATCH)
+        .await
+        .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+    sites.bot(id);
     Ok(Acts {
-        me: queue::login::bot_login(me.login.as_str()),
+        me: queue::login::bot_login(&login),
     })
 }
 
@@ -161,12 +162,7 @@ pub async fn once(
     // and the row's sockets reach it. A file that does not read stops the
     // run before anything is asked (rule 2).
     let sites = Sites::open().map_err(Stop::Settings)?;
-    let first = b
-        .factories
-        .values()
-        .next()
-        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
-    let acts = act_as(&sites.site(&first.repo).map_err(Stop::Settings)?, b).await?;
+    let acts = act_as(&sites, b).await?;
     let mut factories = factories(b, &acts.me);
     // A factory with an app of its own posts as that app, not as millwright.
     for f in &mut factories {

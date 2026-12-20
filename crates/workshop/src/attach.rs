@@ -609,7 +609,7 @@ impl See for Ocr {
     fn see<'a>(&'a self, _mime: &'a str, bytes: &'a [u8]) -> Fut<'a, String> {
         Box::pin(async move {
             use tokio::io::AsyncWriteExt as _;
-            let mut child = tokio::process::Command::new(&self.program)
+            let mut child = tokio::process::Command::from(bounded::program(&self.program))
                 .args(["stdin", "stdout"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

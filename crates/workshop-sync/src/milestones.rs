@@ -304,6 +304,10 @@ pub struct Releases {
     /// a pass moves them on to the new next release.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carry: Vec<u64>,
+    /// The sentence about a pending release that was dropped, until a pass
+    /// that went through hands it to the chat ([`View::dropped`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
 }
 
 /// How far before the last read the next one starts, in seconds: room for
@@ -375,6 +379,10 @@ pub struct View {
     /// The pending bump pull request as the pass read it last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bump: Option<BumpRead>,
+    /// The sentence for the chat about a pending release that was dropped,
+    /// since its pull request is not the bump industry opened.
+    #[serde(skip)]
+    pub dropped: Option<String>,
 }
 
 /// A pending bump pull request as a pass read it: whether it can merge
@@ -741,6 +749,38 @@ fn conflict(s: impl Into<String>) -> Refused {
     Refused::Conflict(s.into())
 }
 
+/// The branch the version bump to `version` is opened from.
+fn bump_branch(version: Version) -> String {
+    format!("release-{}", version.tag())
+}
+
+/// The version of `p`, when its pull request `pull` is that version's own
+/// bump, the one industry opened: from the bump's branch, in the repository
+/// itself, into its default branch. Else the sentence for the chat, which
+/// says why not and what a person can do next.
+fn our_bump(p: &Pending, pull: &BumpState) -> Result<Version, String> {
+    let version = Version::parse(&p.version);
+    let why = match version {
+        None => "its version does not read".to_owned(),
+        Some(_) if pull.from_fork => "it comes from a fork".to_owned(),
+        Some(v) if pull.branch != bump_branch(v) => {
+            format!("its branch is not {}", bump_branch(v))
+        }
+        Some(_) if !pull.into_default => "it does not go into the default branch".to_owned(),
+        Some(v) => return Ok(v),
+    };
+    let release = version.map_or_else(
+        || "The pending release".to_owned(),
+        |v| format!("The pending release {v}"),
+    );
+    Err(format!(
+        "{release} is dropped, and industry merges and tags nothing for it: pull request #{} \
+         is not the version bump that industry opened, because {why}. Tag the release by hand, or \
+         close the pull request and prepare the release again.",
+        p.pull
+    ))
+}
+
 /// One pass over a managed factory: [`keep_with`]'s with no lineup, so
 /// strays and the refill wait. `now` is seconds since the epoch.
 pub async fn keep(sites: &Sites, setup: &Setup, store: &Store, now: i64) -> Result<View, String> {
@@ -749,9 +789,10 @@ pub async fn keep(sites: &Sites, setup: &Setup, store: &Store, now: i64) -> Resu
         .map(|(v, _)| v)
 }
 
-/// One pass over a managed factory: tags a merged release, and gives the
-/// view. When industry keeps the milestones (the same for every such
-/// factory, Obeya on or not), also: the milestones the latest release left
+/// One pass over a managed factory: tags a merged release, or drops one
+/// whose pull request is not the bump industry opened ([`our_bump`],
+/// [`View::dropped`]), and gives the view. When industry keeps the
+/// milestones (the same for every such factory, Obeya on or not), also: the milestones the latest release left
 /// behind closed; after a minor release, the backlog rolled one minor up
 /// under its name and a fresh next made (`queue::release::roll`); current,
 /// next and the backlog made when missing (`queue::milestone::to_make`);
@@ -782,17 +823,26 @@ pub async fn keep_with(
     let mut read = None;
     if let Some(p) = kept.pending.clone() {
         let pull = gh.change(p.pull).await?;
-        if pull.open {
+        let ours = our_bump(&p, &pull);
+        if let Err(why) = &ours {
+            store.update_releases(factory, |r| {
+                if r.pending.as_ref() == Some(&p) {
+                    r.pending = None;
+                    r.dropped = Some(why.clone());
+                }
+                Ok(())
+            })?;
+        } else if pull.open {
             let checks = gh.checks(&pull.head).await.ok();
             read = Some(BumpRead::of(p.pull, &pull, checks));
         }
-        if pull.merged {
+        if let Ok(v) = ours
+            && pull.merged
+        {
             let sha = pull
                 .merge_sha
                 .clone()
                 .ok_or_else(|| format!("pull request #{} is merged without a commit", p.pull))?;
-            let v = Version::parse(&p.version)
-                .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
             gh.tag(&v.tag(), &sha).await?;
             tags.push(v.tag());
             // A ticket that came into an automatic minor after its bump was
@@ -830,7 +880,8 @@ pub async fn keep_with(
                 }
                 Ok(())
             })?;
-        } else if !pull.open
+        } else if ours.is_ok()
+            && !pull.open
             // A Release press that closes a bump holds the lock: its close
             // is no person's decline, so it is left to the press.
             && let Some(_pressing) = store.pressing(factory)
@@ -968,6 +1019,10 @@ pub async fn keep_with(
     if let Some(p) = roll_forward(gh, setup, store, &out, now).await? {
         out.pending = Some(p);
         out.buttons = Buttons::default();
+    }
+    // Last, so a pass that failed on the way leaves it to the next one.
+    if kept.dropped.is_some() {
+        out.dropped = store.update_releases(factory, |r| Ok(r.dropped.take()))?;
     }
     Ok((out, refilled))
 }
@@ -1224,7 +1279,7 @@ async fn open_release(
         .map(|r| format!("- #{} {}\n", r.issue, r.title))
         .collect();
     let bump = Bump {
-        branch: format!("release-{}", version.tag()),
+        branch: bump_branch(version),
         title: format!("release {}", version.tag()),
         body: format!(
             "Release {} of {title}, {}.\n\n\
@@ -2034,8 +2089,11 @@ pub struct Released {
 /// `People` hold under `person` merges the prepared bump of `kind` as
 /// them, read again from GitHub first, its checks among it, so a bump whose
 /// checks have not passed, or whose head moved since it was prepared, is
-/// refused. The pass then tags the merge commit as it does for a merge made
-/// on GitHub, and records who pressed and who merged.
+/// refused. So is a pull request that is not the bump industry opened
+/// ([`our_bump`]), before anything is written: the pass after the press
+/// drops that release and tells the chat. After a merge the pass tags the
+/// merge commit as it does for one made on GitHub, and records who pressed
+/// and who merged.
 pub async fn release_bump(
     sites: &Sites,
     setup: &Setup,
@@ -2054,6 +2112,7 @@ pub async fn release_bump(
         None => return Err(conflict(PREPARE_FIRST)),
     };
     let pull = gh.change(p.pull).await.map_err(failed)?;
+    our_bump(&p, &pull).map_err(conflict)?;
     if pull.merged {
         return Err(conflict("The version bump is merged already."));
     }

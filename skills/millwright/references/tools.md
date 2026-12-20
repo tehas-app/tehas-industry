@@ -51,7 +51,7 @@ settings need not name. None merges, tags, releases or pushes.
 | --- | --- |
 | `industry-millwright change <n>` | One line for a change, its head's checks read with it: `state=`, `merged=`, `draft=`, `conflict=`, `head=`, `reviews=`, `checks=` and the title; a field whose own read failed prints `unread`, and the rest of the line still prints |
 | `industry-millwright changes <branch>` | The changes whose head is that branch, open, merged and closed, oldest filed first, one a line: number, `state=`, `draft=` and the title; nothing on exit 0 means none, while exit 2 means the code host was not read |
-| `industry-millwright issue <n> [--body]` | An item's state and title; with `--body`, its body alone |
+| `industry-millwright issue <n> [--body \| --comments]` | An item's state and title; with `--body`, its body alone; with `--comments`, its comments, oldest first: `comment by=<login> at=<ISO>`, then the text, each line set in by two spaces. Nothing on exit 0 means none; past the newest 100 it says on stderr that there are older. An issue's only: for a pull request it exits 2, and no verb gives its comments or the text of its reviews |
 | `industry-millwright branch <name>` | The commit a branch stands at, alone on a line; exit 1 when there is no such branch |
 | `industry-millwright epics` | The open epics whose approve mark moved, one event a line, oldest epics first: `#<n> approved by=<login> at=<ISO> <title>`, or the same with `set back` |
 | `industry-millwright list [--without <mark>]` | The open items, oldest filed first, one a line: number, marks, title |

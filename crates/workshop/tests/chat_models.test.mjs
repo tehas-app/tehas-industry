@@ -80,7 +80,7 @@ test("a list never reads what the view does not hold as its own", () => {
 });
 
 test("a queue not read yet or paused says so", () => {
-  assert.deepEqual(queueView(null, {}, web).next, [{ text: "Reading the queue from GitHub…" }]);
+  assert.deepEqual(queueView(null, {}, web, "Forge").next, [{ text: "Reading the queue from Forge…" }]);
   const paused = queueView({ paused: "GitHub did not answer." }, {}, web);
   assert.equal(paused.ready, false);
   assert.equal(paused.next[0].text, "The queue is paused: GitHub did not answer.");
@@ -191,8 +191,8 @@ test("each kind of line draws as its own row", () => {
   assert.equal(mw.html, "<p>Hi</p>");
   assert.equal(mw.stamp.href, "#acme-web/4");
   assert.ok(mw.stamp.text.length > 0);
-  const ask = lineView(5, { kind: "question", text: "?", links: ["javascript:x", "https://github.com/a/b/issues/9"], at }, "", "x", now);
-  assert.deepEqual(ask.links, [{ href: "https://github.com/a/b/issues/9", text: "Open #9 on GitHub ↗" }]);
+  const ask = lineView(5, { kind: "question", text: "?", links: ["javascript:x", "https://github.com/a/b/issues/9"], at }, "", "x", now, "Forge");
+  assert.deepEqual(ask.links, [{ href: "https://github.com/a/b/issues/9", text: "Open #9 on Forge ↗" }]);
   assert.equal(lineView(6, { kind: "sender", from: "bot", text: "", at }, "", "x", now).who, "bot · a program, not the administrator");
   const note = lineView(7, { kind: "folded", text: "<b>2 events</b>" }, undefined, "x", now);
   assert.deepEqual([note.cls, note.text, note.html, note.stamp], ["note folded", "<b>2 events</b>", null, null]);

@@ -1105,7 +1105,7 @@ impl BridgeProbe for FakeMachines {
         let w = self.world();
         Ok(targets
             .iter()
-            .map(|t| (*t, w.reachable.contains(t)))
+            .map(|t| (t.clone(), w.reachable.contains(t)))
             .collect())
     }
 }

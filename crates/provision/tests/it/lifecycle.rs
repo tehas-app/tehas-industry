@@ -35,6 +35,7 @@ use crate::create::CredRefused;
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
 const OWN_APP_ID: u64 = 77;
+const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
 
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     Output {
@@ -88,6 +89,8 @@ struct Fake {
     cred_calls: Arc<Mutex<Vec<String>>>,
     /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
+    /// What the site says of the key of a factory's own app.
+    own_app: common::OwnApp,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -123,6 +126,7 @@ impl Default for Fake {
             cred_refusal: Mutex::new(None),
             cred_calls: Arc::new(Mutex::new(Vec::new())),
             labels: common::Labels::default(),
+            own_app: common::OwnApp::of(OWN_APP_LOGIN),
         }
     }
 }
@@ -295,6 +299,16 @@ impl Runner for Fake {
             inner: FakeSite::new(&world),
             log: Arc::clone(&self.cred_calls),
         }))
+    }
+
+    /// The site, asked as the factory's own app.
+    fn app_port(
+        &self,
+        _l: &provision::layout::Layout,
+        repo: &str,
+        proof: &provision::github::Proof,
+    ) -> Result<Box<dyn Credentials>, String> {
+        self.own_app.port(repo, proof)
     }
 
     /// The site of the labels pass: the factory's own repository, as
@@ -4705,6 +4719,109 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
             "the key of the App its settings name rides no other push: {to}"
         );
     }
+}
+
+/// Gives the factory an app of its own, and its secrets `key` as the key.
+fn own_app(d: &mut Dirs, key: &str) {
+    let toml = d.repo.join("factories/a/factory.toml");
+    let named = format!("\n[adapter]\napp_id = {OWN_APP_ID}\nslug = \"acme-a-app\"\n");
+    std::fs::write(&toml, factory_toml(&d.settings.factories["a"].tag) + &named).unwrap();
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+        app_id: OWN_APP_ID,
+        slug: "acme-a-app".to_owned(),
+    });
+    let own = d.secrets.join("a.env");
+    let text = format!("{}INDUSTRY_FACTORY_APP_KEY={key}\n", key_line());
+    std::fs::write(&own, text).unwrap();
+}
+
+/// The upgrade refused with nothing changed: no bump, no drain and no push.
+async fn own_app_stops(f: &Fake, d: &Dirs, tag: Option<&str>) -> String {
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let (r, _) = run_at(f, d, false, tag).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "no bump");
+    let calls = f.calls();
+    let changes = ["drain", "archive", "update", "port push"];
+    assert!(
+        !calls.iter().any(|c| changes.iter().any(|w| c.contains(w))),
+        "nothing is changed: {calls:#?}"
+    );
+    e
+}
+
+/// Whose key the factory holds is asked before the bump and the drain, from
+/// a release and from a checkout alike: a key of another app stops the
+/// upgrade there, both apps named, and so does a question with no answer
+/// (tehas-app/tehas-industry#3125).
+#[tokio::test]
+async fn a_key_of_another_app_stops_the_upgrade_before_the_bump_and_the_drain() {
+    let site_failed = Outcome::Unavailable {
+        why: tehas_ports::Passing::Server,
+        sent: tehas_ports::Sent::No,
+    };
+    let answers = [
+        (
+            Ok("other-app[bot]".to_owned()),
+            "is of the app other-app[bot], and its factory.toml names acme-a-app[bot] (ID 77)",
+        ),
+        (Err(Outcome::SignedOut), "the key is of another app"),
+        (Err(site_failed), "could not be asked"),
+    ];
+    for (says, why) in answers {
+        for mut d in [Dirs::release("v2.30.0"), Dirs::new("v2.30.0")] {
+            own_app(&mut d, &other_key_b64());
+            let f = upgradable("v2.30.0", "v2.31.0");
+            *f.own_app.says.lock().unwrap() = says.clone();
+            let e = own_app_stops(&f, &d, Some("v2.31.0")).await;
+            assert!(e.contains(why), "{e}");
+            assert_eq!(*f.own_app.asks.lock().unwrap(), ["acme/a as the app 77"]);
+        }
+    }
+}
+
+/// The refusals that need no site stand there too: industry's own key, and
+/// industry's own app.
+#[tokio::test]
+async fn industrys_own_key_or_app_stops_the_upgrade_before_the_bump_and_the_drain() {
+    for mut d in [Dirs::release("v2.30.0"), Dirs::new("v2.30.0")] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        own_app(&mut d, &key_b64());
+        let e = own_app_stops(&f, &d, Some("v2.31.0")).await;
+        assert!(e.contains("in its secrets is industry's key"), "{e}");
+        assert!(f.own_app.asks.lock().unwrap().is_empty());
+        let f = upgradable("v2.30.0", "v2.31.0");
+        own_app(&mut d, &other_key_b64());
+        let id = settings::app_id(&d.settings).unwrap();
+        let app = d.settings.factories.get_mut("a").unwrap().app.as_mut();
+        app.unwrap().app_id = id;
+        let e = own_app_stops(&f, &d, Some("v2.31.0")).await;
+        assert!(
+            e.contains(&format!("names industry's app (ID {id})")),
+            "{e}"
+        );
+        assert!(f.own_app.asks.lock().unwrap().is_empty());
+    }
+}
+
+/// An upgrade from a checkout asks before its drain, and its install takes
+/// the answer: the site is asked once, and the machine gets the key.
+#[tokio::test]
+async fn an_upgrade_from_a_checkout_asks_whose_key_it_is_once() {
+    let mut d = Dirs::new("v2.31.0");
+    own_app(&mut d, &other_key_b64());
+    let f = upgradable("v2.30.0", "v2.31.0");
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(*f.own_app.asks.lock().unwrap(), ["acme/a as the app 77"]);
+    assert_eq!(*f.cred_calls.lock().unwrap(), ["app"], "the millwright's");
+    let envs = pushed_envs(&f);
+    assert!(
+        envs.iter()
+            .all(|e| e.contains(&format!("TEHAS_GITHUB_APP_ID={OWN_APP_ID}\n"))),
+        "{envs:#?}"
+    );
 }
 
 /// The upgrade of a factory with an app of its own names industry's app

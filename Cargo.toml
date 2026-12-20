@@ -69,7 +69,8 @@ libc = "0.2"
 minisign-verify = "0.2"
 # The workshop's drop from root: the user's identity and the calls that
 # shed it (setgroups, setgid, setuid) and the one that stops a core dump
-# (set_dumpable); nothing else of nix is used, and no unsafe.
+# (set_dumpable); and the real group that bounded starts a program with
+# (getgid). Nothing else of nix is used, and no unsafe.
 nix = { version = "0.31.3", default-features = false, features = ["user", "process"] }
 pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.

@@ -186,6 +186,28 @@ fn needs_you_is_a_question() {
     );
 }
 
+/// A link counts by its number: what follows it is left out, and one whose
+/// name or number the ports' reader does not take is no link.
+#[test]
+fn a_questions_links_are_the_plain_pages_of_their_items() {
+    let turn = turn_of(vec![FromPi::Text(
+        "Read https://github.com/acme/web/pull/7/files, \
+         https://github.com/acme/web/issues/8#issuecomment-1, \
+         https://github.com/acme/web/pull/7 and https://github.com/acme/web/pull/09, \
+         https://github.com/acme/web/tree/5 or https://github.com/../web/pull/6?"
+            .into(),
+    )]);
+    let lines = turn.lines(3);
+    assert_eq!(lines[0].kind, Kind::Question);
+    assert_eq!(
+        lines[0].links,
+        vec![
+            "https://github.com/acme/web/pull/7",
+            "https://github.com/acme/web/issues/8"
+        ]
+    );
+}
+
 #[test]
 fn a_statement_is_not_a_question() {
     let turn = turn_of(vec![FromPi::Text(

@@ -99,7 +99,8 @@ for them.
     `INDUSTRY_GITHUB_CLIENT_SECRET`, now `INDUSTRY_ADAPTER_` with the same ending
   - the state word `pull-gh` of the settings pull, the folder that its unit
     names, now `pull-adapter`: it held the pull's gh, and holds the two files
-    of git's credential helper
+    of git's credential helper. The folder is industry's own: the next
+    workshop create makes the new one and takes the old one away
   - the flags `--github-api` and `--github-web` of the workshop, which go
     without a new name
 
@@ -779,7 +780,9 @@ generator's `NOT_PUBLIC` as building.
   empty reaches nothing (`person` goes to those whose `credential` is
   true, `none` to those whose `credential` is false; any other host is
   `403`, and so is an `adapter` request to a host without the
-  credential), after 10.3's address checks and with TLS from the webpki
+  credential, but for the read of a public file in version 2: a `GET`
+  with no query and no body on an exact row of the entry for the files
+  of an issue, which goes on with no token), after 10.3's address checks and with TLS from the webpki
   roots;
   the supplier's answer comes back with its headers by an allow-list, a
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
@@ -836,7 +839,10 @@ generator's `NOT_PUBLIC` as building.
   factory's own repository, a search of it alone or the GraphQL endpoint
   written exactly so. A
   token is kept per
-  factory and exact permission set until ten minutes before it expires.
+  factory and exact permission set until ten minutes before it expires,
+  or until GitHub answers a request that carried it with `401`. At most
+  one token a minute is dropped that way for each factory, repository
+  and permission set: until the minute is over the newest one stays.
   `mint/cycle` answers `200` with a JSON object of exactly four keys,
   in this order: `token`, the installation token as GitHub gave it (a
   string of visible ASCII, never empty); `expires_at`, its expiry as
@@ -890,7 +896,8 @@ generator's `NOT_PUBLIC` as building.
   `Tehas-Request-Id`; the record of an exchange cut before GitHub
   answered has no request id. The client secret never appears in an
   answer, and neither the secret, the code nor the token in a record.
-  The fetch route, `adapter` to any host but GitHub's API, `adapter` and
+  The fetch route, `adapter` to any host but GitHub's API (but for the
+  read of a public file in version 2, above), `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
   are answered `503` with `Tehas-Upstream-Error: not-served`. A factory
   with an App of its own (`[adapter]` in its factory.toml) is answered
@@ -901,7 +908,23 @@ generator's `NOT_PUBLIC` as building.
   the settings repository is served `POST /v2/mint/files` alone, for the
   token its checkout is pulled with: all else it asks is `403` with `scope`,
   as is all that a row of the workshop asks while the settings checkout
-  names no repository. Each `400`
+  names no repository, or for a repository that is neither one of a factory
+  in `[workshop] factories` nor the annex's. The gateway reads that list while
+  it runs, again when a settings file changed; while the settings do not load
+  or name no factory, no repository is on it, the annex's neither. While git
+  writes the checkout the list stays as it was read before. A git lock there,
+  `.git/index.lock`, that is more than a minute old counts as settings that do
+  not load once a settings file has changed. A change of the list decides the
+  requests that come after it: one already judged runs on to its end, 120 s at
+  most, or 600 s for a download. A factory's own certificate does not depend
+  on it. The host's row of the settings
+  repository, and of a repository whose files the settings have the host read
+  (a `[[skills]]` entry, `[backend] release_repo`, an annex's), is served
+  `POST /v2/mint/files` for that repository; any other row of the host, and
+  every factory, is answered `403` with `scope`. The gateway reads those
+  repositories from the settings while it runs too, by the same reading and the
+  same lock; while the settings do not load, the settings repository is the
+  only one. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
@@ -2527,13 +2550,13 @@ reads the same. What going through the ports changes:
 | A busy list of comments | behaviour | Operators. The two deltas read one list of comments, by time, from where the last read ended. Comments of the other kind, and one whose address names no item of this project (a renamed or moved repository, said once), are passed over and the mark moves past them, so a busy list never stalls a delta; a list cut by the most pages a read takes says `more`, and a read that gave nothing says no more and reads on next time. A comment edited while the list is read is read where it moved to. The pull requests are read oldest updated first from the page the last read got to, so neither a pull request opened meanwhile nor a history of more than 10,000 fails the delta |
 | The index's pull requests | behaviour | The model. A pull request is kept with its title, its marks and how it ended, not its text: the code host's delta reads digests. Its conversation comments are kept, as before |
 | `millwright-decisions` and `millwright-inbox` | output | The millwright's agent and Obeya's readers of the MCP verbs. A comment's `comment` and `id` are the site's id as a JSON string (`"70"`), where they were a number. A decision's action is the index's `decision` column, the word of millwright's marker; the words a comment shows are its text without markers. An index of schema 1 is refused (`millwright's tickets index of an older schema; its next run reads it again`) until millwright's next run |
-| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, read by `Identity::me` at the start of each factory's run), never by login. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
+| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, which the run reads by `Identity::me` once, on the first factory's site, and names with each call to every factory's site), never by login. A factory whose site does not answer `Identity::me` stops its run after its tickets are read; when the first factory's does not, the whole run stops. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
 | Where a marker stands | behaviour | Operators. The adapter's reader takes a wrapped marker wherever it stands outside a quote and code: millwright's decision on a later line of its own comment counts, a park written inline counts, a quoted one does not, and a marker of millwright's that does not read still makes the comment millwright's. Before, the decision was the first line alone and a park a line of its own. Obeya reads the same way: an ask on a later line is an ask |
 | The escalation's mark | behaviour | Operators. The run sets up `tehas:millwright-escalated` alone first (`TicketWrites::prepare_one`, Decided 127: made, or brought to the colour and text of tehas's labels table), then puts it on by `mark`. A label that cannot be set up never blocks an escalation or a question (the industry lead's ruling on #1708): on any refusal the mark goes on all the same, and stderr says `<repo>#<n>: tehas:millwright-escalated not set up (<outcome>); marked all the same`; only where that setup failed does GitHub make a missing label as the mark goes on, with no colour and no text. Before 2.0 the run made that label with its colour and text first and stopped when it could not |
 | A decision's text holding a marker | behaviour | Operators. A text the model wrote that still holds a marker of tehas's or industry's in any form, after its HTML comments are shown, is refused by the adapter before any request (`Refused(Invalid)`), and the run fails there |
 | Who may answer | behaviour | Operators. A candidate's standing is `Write`, `Maintain` or `Admin`; `Triage` is not. A custom role GitHub gives no evidence for fails the run, as an unknown permission word did |
 | The words of a failure | log line | Operators. `<repo>#<n>: <outcome>` and `the tickets' changes: <outcome>` in our words, never GitHub's text; what each factory's site met is said once at the end of its run, `<factory>: the board: <outcome> (<n> calls)` |
-| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login alone |
+| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login and the id of its bot account, and nothing else |
 | `held`'s login | output | `scripts/reserved` and the sweep. `held #<n> by=<login>` names the login folded, lower case, as the ports fold every account |
 
 No public name of the surface changes; the surface generator reads the
@@ -2714,7 +2737,9 @@ filing is `TicketWrites::file`, a lost press is found with
 one `TicketWrites::apply` of its note and its close, and a change or an
 added point is `TicketWrites::edit` since the revision read. A filing's
 parts are `TicketWrites::add_part` and its problem mark `TicketWrites::mark`
-of the project's `bug`. Who may answer the millwright is read with
+of the project's `bug`, which since 2.2 is not the person's write but the
+App's, under `workshop.sync` (tehas-app/tehas-industry#3115). Who may
+answer the millwright is read with
 `Identity::account_by_login` and `standing`, as the App. The debug output's
 history is the board's `work_item` as the person under `workshop.report`,
 and its report is filed in `tehas-app/tehas-annex-obeya` through a site of that
@@ -2724,7 +2749,7 @@ repository of its own, as the person, never as the App. workshop-sync's
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A change or an added point made while the ticket changed | behaviour, wizard's wire, Obeya's wire | People, the wizard and Obeya. A change (`/wizard/change`, a ticket's `change` on Obeya and the ticket page) and an added point (`/obeya/f/<f>/ticket/<n>/text`) write only if the issue's title and text are still as the press read them (`edit` since that revision). One edited on GitHub between the read and the write is refused with `409` (`the issue changed meanwhile, so it was not asked to change the issue. Look again.`) and nothing is written over it. 1.x wrote with no condition, and lost such an edit. The workshop's own two points pressed at once still wait on each other, as before |
-| A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on, as the person; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent |
+| A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent. Since 2.2 the App puts it on, since the adapter host lets no person set a mark, and only for a person whose standing is triage or above, read and kept as for a withdrawal; 2.1 put it on as the person, and GitHub held them to the same. For anyone else, or where the standing cannot be read, nothing is marked. The standing is kept for five minutes, so a right given or taken counts after that at the latest. The release is set as the person, in 2.2 as before, and GitHub sets it only for triage or above: somebody below triage gets neither the mark nor the release from this press, and it is answered `502` with `#N was filed, but could not be marked as a problem, and could not be put in <title>.` Where the mark alone did not go on, the ticket is put in its release all the same, where 2.1 left it out, and the press is answered `502` with `#N was filed, but could not be marked as a problem.` Whatever of a filing fails once a ticket of it is made, the next sync is woken and shows the ticket (tehas-app/tehas-industry#3115) |
 | Who may triage | behaviour | People. Withdraw and "Change it" on a ticket another person filed are the person's when GitHub's standing for them on the repository is triage or above (`Standing::Triage`), read as the App. 1.x read the person's own `permissions` on the repository; the levels are the same, but a custom role is now never above reading, so it no longer triages, and a standing that cannot be read is no triage (fail closed). Filing, withdrawing and changing one's own ticket need no standing, as before |
 | A lost press found again | behaviour | People. A filing whose answer was lost is looked for among the issues the person filed since the press less a minute (`Tickets::filed_by`, as many as 100), on its title and the wizard's first line. Of two alike, the newest by number is taken, where 1.x took the first of GitHub's newest-first list: two filed in one second share a time, never a number. A press with no time looks for nothing and asks GitHub nothing. A filing GitHub may have made (no answer in time, or a server's failure after the request went out) stays pending and the next press looks first, as before; one GitHub refused made nothing and is forgotten, so the next press files anew |
 | A withdrawal | behaviour | People. Its note and its close are one press, as the ticket page's are; a close that fails after the note was posted is said with the close's words, and the next press finds the note and only closes, as before |
@@ -2806,12 +2831,12 @@ ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository. Known issue: a private one is not read yet, as the gateway gives no token for it until v2.2.0-beta.2, and the upgrade stops before it changes anything. Until then take its entry out of `industry.toml` |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository. In 2.2 that token comes over the repository's row of the host, and the tag of a public one is asked with `git` and no account |
 | A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
 | Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry github check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
 | A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
 | The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
-| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
+| A tag of a skills repository | behaviour | Operators. Industry followed an annotated tag itself, three deep. Where the repository is private, the code host's own read follows it to its commit: two annotated tags deep, a deeper chain refused as an answer that does not read, and a tag of anything but a commit still refused. Where the repository is public, `git` follows it, with no account and to any depth, and nothing checks that what it ends at is a commit |
 | A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
 
 No public name of the surface changes. `provision::github::release_token`,
@@ -3460,7 +3485,7 @@ GitLab's, Slack's and AWS's tokens, a model key's `sk-`, a private key
 block, a JWT, a `Bearer` or `Authorization` value, a password in an
 address and the value of a name that names a secret. Where a person or a
 model wrote the text and can take the value out, the exit refuses it,
-naming the place and the shape (`GithubToken`, `PrivateKey` and so on,
+naming the place and the shape (`HostToken`, `PrivateKey` and so on,
 redact's `Shape`), never the value. Where the text is a log or a model's
 answer, the exit masks it, each match `[hidden]`. What changes:
 
@@ -4137,6 +4162,17 @@ keeps it: the `init --units-only` of an upgrade takes
 | The wizard's command, flags, routes, header, key variable, settings and menu item, removed | `command`, `flag`, `route`, `header`, `secret`, `section`, `setting`, `bridge-menu-item` | Operators of a host that ran the wizard, whose path is `deploy/README.md`, "The ticket wizard from 2.0": take `[wizard]` and `wizard` out of the settings repository, unset `INDUSTRY_WIZARD_KEY` by hand, and stop and delete the `wizard` container. `industry-wizard` of a 2.0 release, the one caller of the routes and the header, which a 2.1 workshop answers as it answers any path it does not serve. tehas's dashboards, which draw the bridge's menu: the "New ticket" item is not offered |
 | `industry wizard create` answers that the wizard was removed and exits 1 | behaviour, deprecated | Operators and scripts of a 2.0 host |
 | A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` loads ignored with a note | behaviour, deprecated | Settings repository authors and `industry settings check` |
+
+### The doctor and the gateway name a secret that is not there
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry doctor` names a secret that is not set, with the command that sets it, and exits 1: the App's key, the sign-in client's ID and secret with `[workshop]`, each model server's `token_env`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` with `[warehouse]`, and `INDUSTRY_FACTORY_APP_KEY` in the layer of a factory with an App of its own. A layer of the secrets that it cannot decrypt, `millwright.env` and each factory's among them, is told as that and exits 1 too. Before, it passed all of this | behaviour, log line | Operators. The check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. No line holds a value (tehas-app/tehas-industry#3112) |
+| A gateway that is given no `industry.env`, or one that lacks a secret it cannot start without, still stops with 78, and now names each secret it wants from a person with the command that sets it. A file that does not read is told as that alone. What it says of a file that is not there or does not read begins with `the gateway's secrets: `, where it began with the path of the settings | log line | Operators reading the gateway's journal. No line holds a value (tehas-app/tehas-industry#3112) |
+| A line of a secrets file that the grammar refuses is told as `line <N>: <why>`, with none of its text: what stands before its `=` may be a part of a value. The line had another form before | log line | Operators, and readers of what `industry settings check`, `industry factory create`, `industry factory upgrade` and the gateway say (tehas-app/tehas-industry#3112) |
+| `industry secrets list` names no line that the grammar refuses, nor one with no value after its name but `=` or a comment glued to it: it tells the first as `<layer>: line <N>: <why>` and the second as `note: <layer>: line <N>: <why>`, on standard error, and exits 0. Such a line stood on standard output before. A name in upper case with a `_`, one that ends in `_proxy`, and one with an empty value in quotes are listed | behaviour, log line | Operators, and scripts that read the list (tehas-app/tehas-industry#3112) |
+| `industry settings check` and `industry doctor` say a line with no value after its name but `=` or a comment glued to it by its layer and number, with `note: ` in front: it may be a value with no name. The note says that the line stays in use, for `industry.env` that it goes on to every factory, and what can be done. The exit status is as it was. Nothing is said of a line that the list names | log line | Operators (tehas-app/tehas-industry#3112) |
+| `industry secrets unset --line <N> [--factory <project>]` takes out one line that `industry secrets list` tells by its number, and says the number alone. The number of any other line is refused with 1, and `--line` beside a name, twice, or with no number with 64. The readers restart and the previous layer is kept as for a name | `flag` | Operators. `flag industry secrets unset --line` joins `api/surface-2.2.txt` (tehas-app/tehas-industry#3112) |
 
 ## Contract changes by date
 

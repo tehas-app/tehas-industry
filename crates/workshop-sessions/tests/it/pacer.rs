@@ -952,6 +952,22 @@ fn a_report_due_at_a_settle_goes_before_the_shift() {
     assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
 }
 
+/// An agent started before the App's login was read ends its shift once it
+/// is idle, whatever its hours and context, and the next one works on.
+#[test]
+fn an_agent_without_the_login_ends_its_shift_once_idle() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("first".into()));
+    p.renew();
+    assert!(p.on(Input::Tick(MIN)).is_empty(), "a turn runs");
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+    let end = p.on(Input::TurnEnd);
+    assert_eq!(end, vec![ended(Why::Login, 1, 0, Some(0))]);
+    assert_eq!(Why::Login.as_str(), "login");
+    p.on(Input::Up);
+    assert!(p.on(Input::Tick(2 * MIN)).is_empty(), "no second change");
+}
+
 #[test]
 fn the_hold_ends_at_the_settle() {
     let mut p = Pacer::new(Schedule::default(), shift());

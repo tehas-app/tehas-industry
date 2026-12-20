@@ -13,8 +13,9 @@ pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
 pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue and the pass over its tickets'
-/// fields. Public because the workshop's sync names its passes with it
-/// (I4 slice 18).
+/// fields, and the mark of a problem filed on Obeya, which goes on as the
+/// App. Public because the workshop's sync names its passes with it (I4
+/// slice 18).
 pub const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
 /// The workshop's read of a factory's closed tickets for the achievements
 /// panel (I4 slice 18).
@@ -33,9 +34,9 @@ pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
 /// The tokens the workshop keeps for pi and the settings pull (slice 20a).
 pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
 /// Obeya's calls as a person: who they are to a factory's repository, a
-/// ticket filed, withdrawn or changed, a filing's parts and its problem
-/// mark, and who may answer the millwright. Public because the workshop's
-/// person acts name it (I4 slice 20b).
+/// ticket filed, withdrawn or changed, a filing's parts, and who may answer
+/// the millwright. Public because the workshop's person acts name it (I4
+/// slice 20b).
 pub const WORKSHOP_PERSON: Caller = Caller::new("workshop.person");
 /// A debug output filed as an issue by a person, in Obeya's repository, and
 /// the ticket history read for it. Public because the workshop's report

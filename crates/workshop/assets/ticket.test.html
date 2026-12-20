@@ -22,7 +22,7 @@
   #report { font: 13px/1.5 monospace; padding: 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
-<body>
+<body data-adapter="Forge">
 <header class="topbar">
   <a class="mark" href="/"><img src="favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="tehas-logotype.svg" alt="tehas" width="92" height="26"><small>acme-web</small></a>
   <nav class="links tk-links"><span class="who">jules</span><form class="signout"><button type="button">Sign out</button></form></nav>
@@ -248,6 +248,7 @@ check("add_to_logbook_posts_the_row", async () => {
   assert(d && d.open, "no dialog");
   const text = d.querySelector("textarea");
   assert(text.value === SAID, "the dialog does not hold the message");
+  assert(d.querySelector(".tk-hint").textContent === "It posts to #398 on Forge as you.", d.querySelector(".tk-hint").textContent);
   d.querySelector("button[type=submit]").click();
   await settle();
   const posts = server.posts(BASE + "/act");
@@ -272,6 +273,7 @@ check("an_answer_is_edited_in_the_dialog_before_it_posts", async () => {
   assert(text.value === MD, "the dialog does not hold the answer as Markdown");
   assert(text.selectionStart === 0 && document.activeElement === text, "the caret is not at the top");
   assert(d.textContent.includes("assistant's words"), "the dialog does not say whose words these are");
+  assert(d.textContent.includes(" on Forge as you."), "the dialog does not say where it posts");
   // A fresh view from the stream does not wipe what the person writes.
   text.value = "Asked what is missing:\n\n" + text.value;
   streams.all[0].view("answers_running");

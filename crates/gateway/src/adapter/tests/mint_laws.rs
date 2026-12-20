@@ -153,10 +153,14 @@ fn is_lookup(g: &Got) -> bool {
     as_app(g) && g.method == "GET"
 }
 
-/// The installation of each repository: acme/web 77, beta/web 88; any
-/// other is not installed.
+/// The installation of each repository: acme/web and the two beside it 77,
+/// beta/web 88; any other is not installed.
 fn fake_installation(target: &str) -> Option<u64> {
-    if target == installation_path("acme/web").unwrap() {
+    let of_acme = ["acme/web", "acme/shop", "acme/depot"];
+    if of_acme
+        .iter()
+        .any(|repo| target == installation_path(repo).unwrap())
+    {
         Some(77)
     } else if target == installation_path("beta/web").unwrap() {
         Some(88)
@@ -539,8 +543,13 @@ pub(super) struct Asked {
 
 /// A mint of `web` alone with `permissions`.
 pub(super) fn of_web(permissions: &[(&str, &str)]) -> Asked {
+    of_repo("web", permissions)
+}
+
+/// A mint of the repository named `name` alone with `permissions`.
+pub(super) fn of_repo(name: &str, permissions: &[(&str, &str)]) -> Asked {
     Asked {
-        repositories: vec!["web".to_owned()],
+        repositories: vec![name.to_owned()],
         permissions: permissions
             .iter()
             .map(|(n, l)| ((*n).to_owned(), (*l).to_owned()))
@@ -635,14 +644,15 @@ async fn start_reaching(
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
     let holder = Arc::new(Holder::new(app, client));
-    let projects = ["acme/web", "beta/web", "solo/web"].map(str::to_owned);
+    let shown = Shown::fixed(&["acme/web", "beta/web", "solo/web"], &[]);
     ready.minter = Arc::new(
         Minter::new(Arc::clone(&holder), API)
-            .with_settings(Some("acme/settings".to_owned()), projects.to_vec()),
+            .with_settings(Some("acme/settings".to_owned()), shown),
     );
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     // The origins map is made before the table moves into the listener.
@@ -1308,6 +1318,7 @@ async fn an_unknown_pin_mints_nothing() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -2887,23 +2898,77 @@ pub(super) fn shipped_settings(conf: &Path) -> settings::Settings {
             .replace("example-org/acme-web", "acme/web"),
     )
     .expect("the instance env stands");
-    let mut s = settings::load(conf).expect("the shipped example settings read for the laws");
-    // A workshop on plain http, as the guide sets one up.
-    s.workshop = Some(settings::Workshop {
-        listen: "0.0.0.0:8490".parse().unwrap(),
-        factories: vec!["acme-web".to_owned()],
-        pass_minutes: 1,
-        shift_hours: 1,
-        shift_context_tokens: 1,
-        model: "a-model".to_owned(),
-        pool: "main".to_owned(),
-        vision_model: None,
-        url: Some("http://industry.tehas".to_owned()),
-        tickets: Default::default(),
-        annexes: Vec::new(),
-        senders: BTreeMap::new(),
+    // A workshop on plain http, as the guide sets one up, and the pool with a
+    // model server that its model is of.
+    let toml = industry_toml(conf);
+    let text = std::fs::read_to_string(&toml).expect("the example settings");
+    let served = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    assert_ne!(served, text, "the example's pool");
+    let workshop = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+                    model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+                    url = \"http://industry.tehas\"\n";
+    std::fs::write(&toml, served + workshop).expect("the settings stand");
+    std::fs::write(
+        conf.join("factories/acme-web/millwright.env"),
+        "MW_FACTORY=acme-web\n",
+    )
+    .expect("the millwright env stands");
+    settings::load(conf).expect("the shipped example settings read for the laws")
+}
+
+/// Industry's own file of the settings in `conf`, the one toml at their top.
+pub(super) fn industry_toml(conf: &Path) -> PathBuf {
+    let files = std::fs::read_dir(conf).expect("the settings' folder");
+    let mut paths = files.map(|file| file.expect("one of its files").path());
+    let toml = paths.find(|path| path.extension().is_some_and(|e| e == "toml"));
+    toml.expect("industry's file")
+}
+
+/// `[workshop] factories` of the settings in `conf` written to name `shown`.
+pub(super) fn show(conf: &Path, shown: &[&str]) {
+    let toml = industry_toml(conf);
+    let text = std::fs::read_to_string(&toml).expect("the settings stand");
+    let (before, rest) = text
+        .split_once("\n[workshop]\n")
+        .expect("the workshop of the laws");
+    let lines = rest.lines().map(|line| match line {
+        l if l.starts_with("factories = ") => format!("factories = {shown:?}\n"),
+        l => format!("{l}\n"),
     });
-    s
+    let text = format!("{before}\n[workshop]\n{}", lines.collect::<String>());
+    std::fs::write(&toml, text).expect("the settings are written");
+}
+
+/// The `[[skills]]` of the settings in `conf` written to name `repos`, and no
+/// other, after all else in the file.
+pub(super) fn have_read(conf: &Path, repos: &[&str]) {
+    let toml = industry_toml(conf);
+    let text = std::fs::read_to_string(&toml).expect("the settings stand");
+    let (before, _) = text.split_once("\n[[skills]]\n").unwrap_or((&text, ""));
+    let skills = repos
+        .iter()
+        .map(|repo| format!("\n[[skills]]\nrepo = {repo:?}\nref = \"v1.0.0\"\n"));
+    let text = format!("{before}{}", skills.collect::<String>());
+    std::fs::write(&toml, text).expect("the settings are written");
+}
+
+/// A factory `name` on `repo` added to the settings in `conf`, made as
+/// acme-web is.
+pub(super) fn add_factory(conf: &Path, name: &str, repo: &str) {
+    let (from, to) = (
+        conf.join("factories/acme-web"),
+        conf.join("factories").join(name),
+    );
+    std::fs::create_dir(&to).expect("the factory's folder");
+    for entry in std::fs::read_dir(from).expect("acme-web's folder") {
+        let entry = entry.expect("one of its files");
+        let text = std::fs::read_to_string(entry.path()).expect("it reads");
+        let text = text.replace("acme/web", repo).replace("acme-web", name);
+        std::fs::write(to.join(entry.file_name()), text).expect("it is written");
+    }
 }
 
 /// As [`start_shipped`], with the entry read from the text `entry`, the
@@ -2930,9 +2995,41 @@ pub(super) async fn start_shipped_at(
     rows: &[(&str, &str, &str)],
     operations: Option<Arc<BTreeMap<String, String>>>,
 ) -> Running {
+    start_shipped_saying(addr, web, entry, list, rows, operations, |_| {}).await
+}
+
+/// As [`start_shipped_at`], with a `[[skills]]` entry in the settings for each
+/// of `skills`: repositories whose files the host reads.
+pub(super) async fn start_shipped_reading(
+    addr: SocketAddr,
+    web: Option<&str>,
+    entry: &str,
+    list: Option<BTreeMap<String, bool>>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+    skills: &[&str],
+) -> Running {
+    let say = |conf: &Path| have_read(conf, skills);
+    start_shipped_saying(addr, web, entry, list, rows, operations, say).await
+}
+
+/// As [`start_shipped_at`], with what `say` changes in the settings' folder
+/// before they are read. The folder is `settings` beside the rows file, and
+/// the listener runs with it.
+pub(super) async fn start_shipped_saying(
+    addr: SocketAddr,
+    web: Option<&str>,
+    entry: &str,
+    list: Option<BTreeMap<String, bool>>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+    say: impl FnOnce(&Path),
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
-    let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
-    let mut settings = shipped_settings(conf.path());
+    let conf = dir.path().join("settings");
+    shipped_settings(&conf);
+    say(&conf);
+    let mut settings = settings::load(&conf).expect("the settings of the law read");
     let gateway = settings.gateway.as_mut().expect("the example gateway");
     gateway.adapter_listen = Some("127.0.0.1:0".parse().unwrap());
     gateway.adapter_cert = Some(fixture("server.pem"));
@@ -2963,7 +3060,7 @@ pub(super) async fn start_shipped_at(
     let client = setup.client.take();
     // The minter is the one the plan makes, of the settings it is given.
     let mut ready = setup
-        .with_settings(Some(SETTINGS_REPO.to_owned()))
+        .with_settings(&conf, Some(SETTINGS_REPO.to_owned()))
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");
     ready.supplier = Arc::new(supplier_at(addr));

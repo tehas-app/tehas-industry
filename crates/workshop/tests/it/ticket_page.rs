@@ -4549,7 +4549,7 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
         .times(1);
     let queue = workshop_sync::github::QueueSite {
         site: Arc::new(faulty),
-        me: workshop_sync::github::Me::unread(),
+        me: workshop_sync::github::Me::unread(|_, _| ()),
     };
     let me = queue.me.clone();
     let (watched, _log, _mcp) = in_process(&s, queue);

@@ -911,6 +911,20 @@ fn with_workshop(l: &Layout) {
     std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
 }
 
+/// What init waits for and what the doctor and the gateway name are one
+/// list, in one order (#3112).
+#[test]
+fn init_waits_for_the_secrets_the_doctor_names() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    assert_eq!(needs.secrets.len(), 5, "{:?}", needs.secrets);
+    assert_eq!(needs.secrets, settings::secrets::unset(&s, |_| false));
+}
+
 /// Every secret the example with a workshop holds, but `without`.
 fn secrets_but(without: &[&str]) -> String {
     [

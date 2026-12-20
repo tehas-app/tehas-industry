@@ -804,6 +804,53 @@ pub fn copy(root: &Path, copy: &Path, rewritten: bool) -> Result<Option<Rewrite>
     Ok(Some(rewrite))
 }
 
+/// The files [`crate::load`] reads under `root` as they stand now: a text that
+/// is another one when one of them changed, came or went, and whether a git
+/// run holds the checkout they are in, which may then be between two commits.
+/// A lock of git's that is older than any pull takes is an error, with the
+/// file and what to do. Nothing is read of a file but its time, inode and
+/// length, so it is cheap enough to ask at each request.
+pub fn files_now(root: &Path) -> (String, Result<bool, String>) {
+    use std::fmt::Write as _;
+    let within = |dir: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect()
+    };
+    let factories = root.join("factories");
+    let mut paths = vec![root.join("industry.toml"), root.join(crate::MODELS)];
+    for dir in within(&factories) {
+        paths.extend(within(&dir));
+        paths.push(dir);
+    }
+    paths.push(factories);
+    paths.sort();
+    let mut stand = String::new();
+    for path in paths {
+        // The change time moves with a file's owner and mode too.
+        let m = path.metadata().ok();
+        let m = m.map(|m| (m.ctime(), m.ctime_nsec(), m.ino(), m.len()));
+        let _ = writeln!(stand, "{path:?} {m:?}");
+    }
+    let git = root.ancestors().map(|at| at.join(".git"));
+    let lock = git.into_iter().find(|git| git.exists());
+    let lock = lock.map(|git| git.join("index.lock"));
+    let made = lock
+        .as_ref()
+        .and_then(|l| l.symlink_metadata().ok()?.modified().ok());
+    let held = match (lock, made) {
+        // A time still to come is no age to wait for.
+        (Some(lock), Some(made)) if !made.elapsed().is_ok_and(|age| age.as_secs() < 60) => {
+            Err(format!(
+                "{} is more than a minute old, so a git run there was cut or is not over; \
+                 remove the file once no git runs there",
+                lock.display()
+            ))
+        }
+        (_, made) => Ok(made.is_some()),
+    };
+    (stand, held)
+}
+
 /// The copy [`copy`] makes, and what it read.
 fn copied(root: &Path, copy: &Path) -> Result<Copied, String> {
     if copy.starts_with(root) {

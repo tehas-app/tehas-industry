@@ -12,7 +12,7 @@ const LINE_MIN: usize = 16;
 
 /// How many of a rotating secret's values are kept. A token ends within the
 /// hour and is renewed sooner, so the last few are all that still work.
-/// pi's token and the settings pull's both rotate here.
+/// The settings pull's token rotates here.
 const ROTATED: usize = 8;
 
 #[derive(Default)]

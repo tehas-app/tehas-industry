@@ -52,7 +52,7 @@ pub use ticket_acts::{
     Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
 };
 pub use ticket_parts::{
-    PARTS, SHAPED_NO_LOG, Sent, chat, github_url, head, logbook, parts, progress,
+    PARTS, SHAPED_NO_LOG, Sent, chat, head, item_url, logbook, parts, progress,
 };
 pub use usage::{
     Panel as UsagePanel, compact, keep_colours, live_of, live_parts, section as usage_section,

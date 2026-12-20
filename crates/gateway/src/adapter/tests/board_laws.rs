@@ -42,7 +42,7 @@ const HOST_VARIABLES: &str = r#"{"owner":"acme","name":"web","q":"repo:acme/web 
 /// the entry's own map holds for that name before a byte of it is sent.
 /// The laws hold no text of GitHub's: the next released table moves them
 /// by itself.
-fn released_text(name: &str) -> String {
+pub(super) fn released_text(name: &str) -> String {
     let released: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixture("board-operations.json"))
             .expect("the released operations stand"),
@@ -83,7 +83,7 @@ fn raw_body(fields: &[(&str, &str)]) -> String {
 
 /// The body of a board request: the three fields the host composes, the
 /// text `query` under the name `name`, and `variables` whole.
-fn board_body(name: &str, query: &str, variables: &str) -> String {
+pub(super) fn board_body(name: &str, query: &str, variables: &str) -> String {
     let vars: serde_json::Value = serde_json::from_str(variables).expect("the variables read");
     serde_json::json!({"query": query, "operationName": name, "variables": vars}).to_string()
 }
@@ -103,7 +103,7 @@ fn board_post(target: &str, body: &str) -> String {
 
 /// The persisted address of the shipped entry, on its api host: every
 /// law aims here and types no path of its own.
-fn persisted_target() -> String {
+pub(super) fn persisted_target() -> String {
     format!("{}{}", shipped_api(), shipped_persisted().path)
 }
 

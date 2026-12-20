@@ -405,7 +405,7 @@ fn steps_in_order() {
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
-    // The pull's own gh directory, named by the verb the carry table
+    // The pull's own directory, named by the verb the carry table
     // carries: the step makes the directory the units name.
     let pull_dir = format!(
         "install -d -m 0700 -- /var/lib/industry-workshop/{}",
@@ -744,6 +744,62 @@ fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
         1,
         "{ran:#?}"
     );
+}
+
+/// Nothing in the container runs gh: no line of a create from nothing and no
+/// file it puts there names it, but for the two lines that take the folders of
+/// older releases away.
+#[test]
+fn no_line_of_a_create_names_gh() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let state = "/var/lib/industry-workshop";
+    let old = [
+        format!("{state}/patrol-gh"),
+        format!("{state}/gh {state}/pull-gh"),
+    ]
+    .map(|d| as_millwright(&format!("rm -rf -- {d}")));
+    let mut texts = f.every_line();
+    texts.retain(|l| !old.contains(l));
+    texts.extend(f.inputs().into_iter().map(|(_, body)| body));
+    assert!(texts.iter().any(|t| t.contains("apt-get install")));
+    for t in &texts {
+        let mut words = t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        assert!(
+            words.all(|w| w != "gh" && w != "hosts.yml" && !w.starts_with("GH_")),
+            "{t}"
+        );
+    }
+}
+
+/// pi has no login of the code host: no run makes a folder for one, and the
+/// one of 2.1 goes after the restart, since until then a workshop of 2.1
+/// writes its token there again. So does the one 2.1 kept for the settings
+/// pull.
+#[test]
+fn the_old_logins_go_after_the_restart() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let gone =
+        as_millwright("rm -rf -- /var/lib/industry-workshop/gh /var/lib/industry-workshop/pull-gh");
+    let restart = position(&ran, "systemctl restart industry-workshop.service");
+    assert!(
+        ran.iter()
+            .position(|l| *l == gone)
+            .is_some_and(|at| restart < at),
+        "{ran:#?}"
+    );
+    let named =
+        |l: &&String| l.split([' ', '/']).any(|w| w == "gh") && l.contains("industry-workshop");
+    let lines = f.every_line();
+    assert_eq!(lines.iter().filter(named).count(), 1, "{lines:#?}");
 }
 
 /// Runs the cleanup's script with stand-ins for every command it calls,
@@ -1748,8 +1804,8 @@ fn the_unit_runs_serve_as_millwright() {
         ),
         "{pull}"
     );
-    // Its own folder, never pi's: pi's token covers the factories only. The
-    // folder is named by the verb the carry table carries, the new spelling:
+    // Its own folder, which no session of pi is pointed at. The folder is
+    // named by the verb the carry table carries, the new spelling:
     // a unit of an older release calls the old verb and the carry answers it
     // with this one.
     assert!(
@@ -3681,6 +3737,117 @@ mod rows {
         }
     }
 
+    /// The host of each project's row is told the uid of the agent, and finds
+    /// the folder it binds the agent's socket in when it starts: its own, that
+    /// others pass through and can not list. The settings repository's row has
+    /// neither.
+    #[test]
+    fn the_rows_of_the_projects_bind_the_agents_socket_and_the_settings_row_does_not() {
+        let w = rows_world();
+        let f = first(&w);
+        // Spelled as the remote of the checkout, whatever its case.
+        origin_is(&f, &w, "https://github.com/Acme/Settings.git");
+        run(&f, &w).unwrap();
+        let ran = f.ran();
+        for (repository, agent) in [(WEB, true), (API, true), (SETTINGS, false)] {
+            let id = id(repository);
+            let unit = format!("industry-adapter@{id}.service");
+            let text = f
+                .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
+                .unwrap();
+            for line in [
+                format!("\nReadWritePaths=/var/lib/tehas/{id}/agent\n"),
+                "\nEnvironment=TEHAS_ADAPTER_AGENT_UID=990\n".to_owned(),
+            ] {
+                assert_eq!(text.contains(&line), agent, "{repository}: {text}");
+            }
+            let user = format!("tehas-ad-{id}");
+            let make = format!(
+                "exec workshop: install -d -m 0711 -o {user} -g {user} /var/lib/tehas/{id}/agent"
+            );
+            let made = ran.iter().position(|l| *l == make);
+            assert_eq!(made.is_some(), agent, "{repository}: {ran:#?}");
+            let start = format!("systemctl enable --now {unit}");
+            let start = ran
+                .iter()
+                .position(|l| l.contains(&start))
+                .expect("a start");
+            assert!(made.is_none_or(|made| made < start), "{repository}");
+        }
+    }
+
+    /// The repositories of the rows of the workshop, as the gateway's file
+    /// has them, each with one pin.
+    fn repositories(w: &World) -> Vec<String> {
+        let mut rows = read_rows(&w.l).unwrap().unwrap().rows;
+        rows.retain(|r| r.place == "workshop");
+        assert!(rows.iter().all(|r| r.spki.len() == 1), "{rows:#?}");
+        rows.into_iter().map(|r| r.repository).collect()
+    }
+
+    /// A row whose setting is gone goes whole: a factory taken out of
+    /// `[workshop] factories` has its pin taken from the gateway's file, and
+    /// its host, unit, certificate and sockets from the container.
+    #[test]
+    fn a_row_goes_with_the_setting_that_names_it() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, API, SETTINGS]);
+        let toml = w.repo.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let both = "factories = [\"acme-web\", \"acme-api\"]";
+        assert!(text.contains(both));
+        std::fs::write(&toml, text.replace(both, "factories = [\"acme-web\"]")).unwrap();
+        let f = next(&before, &w);
+        run(&f, &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, SETTINGS]);
+        let file = String::from_utf8(bytes(&w)).unwrap();
+        assert!(!file.contains(&pin('e')), "the pin was kept");
+        let gone = id(API);
+        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
+        assert!(!inside.unwrap().contains(&gone));
+        let down = format!("systemctl disable --now industry-adapter@{gone}.service");
+        assert_eq!(told(&f), [down]);
+        let ran = f.ran();
+        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        for path in [
+            format!("/etc/systemd/system/industry-adapter@{gone}.service"),
+            format!("/etc/industry/adapter/{gone}"),
+            format!("/var/lib/tehas/{gone}"),
+            format!("/etc/tehas/instances/{gone}"),
+        ] {
+            let held = |l: &String| l.split(' ').any(|word| word == path);
+            assert!(clear.is_some_and(held), "{path}: {ran:#?}");
+        }
+    }
+
+    /// A container whose hosts run on units without the agent's lines: the
+    /// rows that get them are restarted, the settings repository's is not.
+    #[test]
+    fn a_row_that_gets_the_agents_socket_is_restarted() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        let f = next(&before, &w);
+        for repository in [WEB, API, SETTINGS] {
+            let path = format!(
+                "/etc/systemd/system/industry-adapter@{}.service",
+                id(repository)
+            );
+            let text = before.input_of(&format!("put workshop:{path} ")).unwrap();
+            let of_agent = |l: &&str| !l.ends_with("/agent") && !l.contains("AGENT_UID");
+            let text: Vec<&str> = text.lines().filter(of_agent).collect();
+            f.seed(ON, &path, &format!("{}\n", text.join("\n")));
+        }
+        run(&f, &w).unwrap();
+        let restarted = |r: &str| {
+            let line = format!("systemctl restart industry-adapter@{}.service", id(r));
+            told(&f).contains(&line)
+        };
+        assert_eq!([WEB, API, SETTINGS].map(restarted), [true, true, false]);
+    }
+
     /// A row that starts finds its pin with the gateway: a start that fails
     /// comes after the write.
     #[test]
@@ -4204,12 +4371,14 @@ mod rows {
         let lines = made.guest_lines();
         let mut owned = provision::users_folders(&lines);
         let socks = [SETTINGS, WEB, API].map(|r| format!("/var/lib/tehas/{}/sock", id(r)));
+        let agents = [WEB, API].map(|r| format!("/var/lib/tehas/{}/agent", id(r)));
         let mut want = vec![
             HOME.to_owned(),
             STATE.to_owned(),
             "/var/lib/industry-workshop-relay".to_owned(),
         ];
         want.extend(socks);
+        want.extend(agents);
         owned.sort();
         want.sort();
         assert_eq!(owned, want, "the folders that root makes for a user");

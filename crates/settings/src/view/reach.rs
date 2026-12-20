@@ -10,8 +10,8 @@
 //! digits. Two rows with one identifier are a settings error: the answer
 //! says so, and the command that reads it answers with its refusal exit.
 
-use crate::Settings;
 use crate::view::annex::sha256sum_of;
+use crate::{Backend, RELEASE_REPO_DEFAULT, Settings, Source};
 
 /// Where a program that reaches a repository runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +62,11 @@ pub struct Row {
     pub id: RowId,
     pub place: Place,
     pub repository: String,
+    /// Whether the adapter host of the row may ask the token that reads this
+    /// repository's files alone: the settings repository's at either place,
+    /// and on the host also each repository whose files it reads. Any other
+    /// host refuses that ask by itself, with nothing asked of the gateway.
+    pub files: bool,
 }
 
 /// The repositories the settings name outside industry.toml, given by the
@@ -78,11 +83,34 @@ pub struct Named<'a> {
     pub components: &'a [&'a str],
 }
 
+/// The repositories whose files a command on the host reads, beside the
+/// settings repository: every `[[skills]]` repository, the release repository
+/// that `[backend] release_repo` names, and the repository of each annex the
+/// settings hold. Each is read as a stranger where it is public, else with a
+/// token that reads its files alone, minted over its row of the host.
+/// tehas's own release repository is public, so it is not among them. A
+/// repository may stand here twice, or be a factory's too.
+fn file_repos(s: &Settings) -> Vec<&str> {
+    let Backend::Incus { source, .. } = &s.backend;
+    let release = match source {
+        Source::Release { repo } if !repo.eq_ignore_ascii_case(RELEASE_REPO_DEFAULT) => {
+            Some(repo.as_str())
+        }
+        Source::Release { .. } | Source::Checkout { .. } => None,
+    };
+    let annexes = crate::view::annex::REGISTRY
+        .iter()
+        .filter(|spec| crate::view::annex::registered(s, spec.name).is_some())
+        .map(|spec| spec.repo);
+    let skills = s.skills.iter().map(|k| k.repo.as_str());
+    skills.chain(release).chain(annexes).collect()
+}
+
 /// Every repository the settings name that a program at `place` reaches,
 /// each a row, in a stable order and no row twice:
 ///
-/// - the host: every factory's repository, every `[[skills]]` repository
-///   and the settings repository;
+/// - the host: every factory's repository, every repository whose files
+///   alone it reads ([`file_repos`]) and the settings repository;
 /// - the workshop: every factory the workshop shows, the settings
 ///   repository, the annex that takes the debug reports, and the backlog
 ///   and the components `file-issue` names.
@@ -102,10 +130,10 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             for f in s.factories.values() {
                 push(&f.repo);
             }
-            // The lent eye of a skills repository mints through the row
-            // of that repository: a hidden one needs its row to stand.
-            for k in &s.skills {
-                push(&k.repo);
+            // The files token of a repository that is not public is minted
+            // over the row of that repository.
+            for repo in file_repos(s) {
+                push(repo);
             }
             push(named.settings);
         }
@@ -138,9 +166,17 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             return Err(format!("{r:?} is not a repository name of owner/name"));
         }
     }
+    let mut reads = match place {
+        Place::Host => file_repos(s),
+        Place::Workshop => Vec::new(),
+    };
+    reads.push(named.settings);
     let mut out: Vec<Row> = Vec::new();
     for repository in repos {
         let id = row_id(place, &repository);
+        let files = reads
+            .iter()
+            .any(|read| read.eq_ignore_ascii_case(&repository));
         if let Some(other) = out.iter().find(|row| row.id == id) {
             return Err(format!(
                 "two rows share the identifier {}: {:?} and {:?}",
@@ -153,6 +189,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             id,
             place,
             repository,
+            files,
         });
     }
     Ok(out)

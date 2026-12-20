@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use provision::Output;
 use provision::{
-    BridgeProbe, Fault, GuestFile, GuestPath, HostPath, How, IncusMachines, Kind, Line,
+    BridgeProbe, Fault, GuestFile, GuestPath, HostName, HostPath, How, IncusMachines, Kind, Line,
     MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target, Transport,
     times_out,
 };
@@ -205,12 +205,16 @@ fn a_program_s_move_is_cut_at_its_own_bound() {
     asked_within(&m, 2 * 60);
 }
 
+fn git() -> Reach {
+    Reach::CodeHost(HostName::new("git.example").unwrap())
+}
+
 /// The probe's launch keeps its last line, so it is carried that way within
 /// its bound; the probe is removed after, as when it fails.
 #[test]
 fn the_bridge_probe_s_launch_is_cut_at_its_own_bound() {
     let m = Wedged::new(" launch ", 1);
-    let e = m.reach(&[Reach::GitHub]).unwrap_err();
+    let e = m.reach(&[git()]).unwrap_err();
     let bound = Duration::from_secs(5 * 60);
     assert!(
         matches!(&e, Fault::NoAnswer { op: Op::Reach, bound: b, sent: Sent::Maybe, .. }
@@ -237,7 +241,7 @@ fn the_bridge_probe_s_launch_is_cut_at_its_own_bound() {
 #[test]
 fn the_fake_s_reach_names_the_bridge_probe_s_bound() {
     let m = Wedged::new(" launch ", 1);
-    let e = m.reach(&[Reach::GitHub]).unwrap_err();
+    let e = m.reach(&[git()]).unwrap_err();
     let parts = |f: &Fault| match f {
         Fault::NoAnswer {
             op,

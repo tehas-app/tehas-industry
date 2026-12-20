@@ -606,6 +606,169 @@ pub fn adapter_pin_refused(pin: &Path, vendor_dir: &Path) -> Option<String> {
     None
 }
 
+/// The file of crates/redact that holds what the code host's tokens look
+/// like, from the repository's root. A pull writes it beside the vendored
+/// folder, so the two move in one commit.
+pub const REDACT_SHAPES: &str = "crates/redact/src/shapes.rs";
+
+/// The vetted list, as the vendored folder names it.
+const VETTED_LIST: &str = "api/plugins-default";
+
+/// The bounds of the vetted list's own schema: how many shapes one entry may
+/// have, how long a prefix is, and how many characters must follow it.
+const SHAPES_MAX: usize = 16;
+const PREFIX_LEN: std::ops::RangeInclusive<usize> = 3..=16;
+const LEAST: std::ops::RangeInclusive<usize> = 10..=64;
+
+/// The part of the vetted list that says what a token looks like.
+#[derive(serde::Deserialize)]
+struct ShapeList {
+    entries: Vec<ShapeListed>,
+}
+
+#[derive(serde::Deserialize)]
+struct ShapeListed {
+    plugin: String,
+    entry: ShapeEntry,
+}
+
+#[derive(serde::Deserialize)]
+struct ShapeEntry {
+    policy: String,
+    /// Absent or null where an entry has none.
+    #[serde(default)]
+    token_shapes: Option<Vec<TokenShape>>,
+}
+
+impl ShapeEntry {
+    /// Whether the policy, `<who>:<kind>@<version>`, is an adapter's. A
+    /// plugin's entry may say nothing of tokens.
+    fn is_adapter(&self) -> bool {
+        self.policy.split([':', '@']).nth(1) == Some("adapter")
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TokenShape {
+    prefix: String,
+    least: usize,
+}
+
+/// The text of [`REDACT_SHAPES`] from the vendored folder's `files`: the
+/// shapes of every entry of the vetted list, in its order. A list whose
+/// shapes would blind the mask, or make it hide prose, is refused by the
+/// plugin's name: an adapter's entry with none, more than [`SHAPES_MAX`] in
+/// one, a prefix of another length, with other characters or of letters
+/// alone, a least length outside [`LEAST`], and one prefix twice.
+pub fn redact_shapes(files: &BTreeMap<String, Vec<u8>>) -> Result<String, String> {
+    let list = files
+        .get(VETTED_LIST)
+        .ok_or_else(|| format!("the vendored files have no {VETTED_LIST}"))?;
+    let list: ShapeList =
+        serde_json::from_slice(list).map_err(|e| format!("{VETTED_LIST}: {e}"))?;
+    let mut rows: Vec<(String, usize)> = Vec::new();
+    for ShapeListed { plugin, entry } in list.entries {
+        let adapter = entry.is_adapter();
+        let shapes = entry.token_shapes.unwrap_or_default();
+        let refused = |why: String| Err(format!("{VETTED_LIST}: {plugin}: token_shapes: {why}"));
+        if shapes.is_empty() && adapter {
+            return refused(
+                "an adapter says what its tokens look like, and this one does not".into(),
+            );
+        }
+        if shapes.len() > SHAPES_MAX {
+            return refused(format!("{} rows, over {SHAPES_MAX}", shapes.len()));
+        }
+        for TokenShape { prefix, least } in shapes {
+            let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+            if !PREFIX_LEN.contains(&prefix.len()) || !prefix.bytes().all(word) {
+                return refused(format!(
+                    "{prefix:?} is not {} to {} letters, digits, _ and -",
+                    PREFIX_LEN.start(),
+                    PREFIX_LEN.end()
+                ));
+            }
+            if prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return refused(format!(
+                    "{prefix:?} is letters alone, as a word of prose is"
+                ));
+            }
+            if !LEAST.contains(&least) {
+                return refused(format!(
+                    "{prefix:?} asks for {least} characters after it, not {} to {}",
+                    LEAST.start(),
+                    LEAST.end()
+                ));
+            }
+            if rows.iter().any(|(p, _)| *p == prefix) {
+                return refused(format!("{prefix:?} stands in the list twice"));
+            }
+            rows.push((prefix, least));
+        }
+    }
+    if rows.is_empty() {
+        return Err(format!(
+            "{VETTED_LIST}: no entry says what a token looks like"
+        ));
+    }
+    let mut out = format!(
+        "//! What the tokens of the code host start with, and the least that follows.\n\
+         //!\n\
+         //! Written by `cargo xtask tehas pull` from the vetted list in the vendored\n\
+         //! folder, `{VETTED_LIST}`. Never edit this file by hand: the check of\n\
+         //! the vendored folder compares the two. The list also says which characters\n\
+         //! follow a prefix. That is left out on purpose: it is narrower than a word\n\
+         //! as `find` reads one (letters, digits, `_` and `-`), so a token that goes\n\
+         //! on with another character would be missed, or its end would stay readable.\n\
+         \n\
+         /// Each prefix, with how many characters must follow it.\n\
+         #[rustfmt::skip]\n\
+         pub(crate) const HOST: [(&str, usize); {}] = [\n",
+        rows.len()
+    );
+    for (prefix, least) in &rows {
+        let _ = writeln!(out, "    (\"{prefix}\", {least}),");
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+/// Write a pull below `root`: the vendored folder, and [`REDACT_SHAPES`] as
+/// its vetted list gives it. The shapes are made first, so a list that is
+/// refused leaves both as they were.
+pub fn write_pull(
+    root: &Path,
+    manifest: &Manifest,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let shapes = redact_shapes(files)?;
+    write(&root.join(VENDOR), manifest, files)?;
+    let to = root.join(REDACT_SHAPES);
+    std::fs::write(&to, shapes).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// Why the check refuses [`REDACT_SHAPES`] below `root`: the vetted list in
+/// the vendored folder there gives no shapes, or the file is not what a pull
+/// writes from it. None when they agree.
+pub fn redact_shapes_refused(root: &Path) -> Option<String> {
+    let list = root.join(VENDOR).join(VETTED_LIST);
+    let list = match std::fs::read(&list) {
+        Ok(list) => list,
+        Err(e) => return Some(format!("{}: {e}", list.display())),
+    };
+    let want = match redact_shapes(&BTreeMap::from([(VETTED_LIST.to_owned(), list)])) {
+        Ok(want) => want,
+        Err(e) => return Some(e),
+    };
+    match std::fs::read_to_string(root.join(REDACT_SHAPES)) {
+        Ok(have) if have == want => None,
+        Ok(_) => Some(format!(
+            "{REDACT_SHAPES} is not what {VENDOR}/{VETTED_LIST} gives: `cargo xtask tehas pull` writes it"
+        )),
+        Err(e) => Some(format!("{REDACT_SHAPES}: {e}")),
+    }
+}
+
 /// The commit a tag points at, from `git ls-remote` output: the peeled line
 /// of an annotated tag when there is one.
 pub fn tag_commit(ls_remote: &str, tag: &str) -> Result<Commit, String> {

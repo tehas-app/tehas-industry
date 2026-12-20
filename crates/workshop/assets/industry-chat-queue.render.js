@@ -22,7 +22,7 @@ export const mount = view(() => {
   const { state, actions } = useChat();
   const reader = () => isReader(state.presence);
   const factory = () => state.factories.find((f) => f.name === state.current);
-  const m = createMemo(() => queueView(state.q, state.activity, factory()));
+  const m = createMemo(() => queueView(state.q, state.activity, factory(), document.body.dataset.adapter));
   const [moving, setMoving] = createOptimistic(false);
   const [over, setOver] = createSignal(/** @type {string | null} */ (null));
   const blocked = () => reader() || moving();

@@ -44,16 +44,21 @@ pub fn pending(wanted: &[SkillRepo], have: &[InstalledSkillRepo]) -> bool {
             .any(|(w, h)| w.repo != h.repo || w.git_ref != h.git_ref)
 }
 
-/// The commit `repo`'s ref names, read through `site` as `by` by the
-/// reader's rule (`provision::github::resolve_ref`). A full commit is
-/// itself and asks nobody; any other ref must be a tag of the
-/// repository, an annotated one followed to its commit, so a branch
-/// never installs.
-pub fn resolve(site: &Arc<dyn Site>, by: Actor, repo: &SkillRepo) -> Result<String, String> {
+/// The commit `repo`'s ref names, read as `by` by the reader's rule
+/// (`provision::github::commit_of`): through `site`, and as a stranger by
+/// git. A full commit is itself and asks nobody; any other ref must be a
+/// tag of the repository, an annotated one followed to its commit, so a
+/// branch never installs.
+pub fn resolve<R: Runner>(
+    r: &R,
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &SkillRepo,
+) -> Result<String, String> {
     if repo.pinned_by_commit() {
         return Ok(repo.git_ref.clone());
     }
-    let found = provision::github::resolve_ref(site, by, &repo.repo, &repo.git_ref)
+    let found = provision::github::commit_of(r, site, by, &repo.repo, &repo.git_ref)
         .map_err(|e| format!("skills {}: {e}", repo.repo))?;
     if settings::is_commit(&found) {
         return Ok(found);
@@ -83,7 +88,7 @@ pub fn fetch<R: Runner>(
     for (i, repo) in repos.iter().enumerate() {
         let (site, shown) = read(&repo.repo)?;
         let by = provision::github::files_actor(shown);
-        let commit = resolve(&site, by.clone(), repo)?;
+        let commit = resolve(r, &site, by.clone(), repo)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
         let tarball = work.join(format!("{i}.tar.gz"));
         let unpacked = work.join(i.to_string());
@@ -307,6 +312,10 @@ mod tests {
     struct Swap {
         /// Every line the fetch asked, as it asked it, in order.
         asked: std::cell::RefCell<Vec<String>>,
+        /// What git says of a public repository's tag.
+        git: String,
+        /// How often git was asked.
+        told: std::cell::Cell<usize>,
     }
     impl Runner for Swap {
         fn machines(&self) -> impl provision::Machines + '_ {
@@ -329,6 +338,22 @@ mod tests {
         fn run(&self, p: &str, a: &[String]) -> std::io::Result<provision::Output> {
             self.ask(p, a)
         }
+        /// git alone is run with an environment, and it asks no network here.
+        fn ask_env(
+            &self,
+            p: &str,
+            a: &[String],
+            _: &[(String, String)],
+        ) -> std::io::Result<provision::Output> {
+            assert_eq!(p, argv_owners::GIT_PROGRAM, "{a:?}");
+            self.told.set(self.told.get() + 1);
+            Ok(provision::Output {
+                status: Some(0),
+                stdout: self.git.clone().into_bytes(),
+                stderr: String::new(),
+                stderr_bytes: 0,
+            })
+        }
     }
     fn world(private: bool) -> (World, String) {
         let mut w = World::new().named("acme/skills");
@@ -345,15 +370,21 @@ mod tests {
     /// One repository through `fetch`: the eye hands back this site and
     /// says whether it is shown; the actor of every read follows.
     fn fetch_one(w: &World, shown: bool, path: Option<&str>) -> Result<Vec<Fetched>, String> {
+        fetch_over(&Swap::default(), w, shown, path)
+    }
+    fn fetch_over(
+        r: &Swap,
+        w: &World,
+        shown: bool,
+        path: Option<&str>,
+    ) -> Result<Vec<Fetched>, String> {
         let s = site(w);
         let mut eye = |_: &str| Ok((s.clone(), shown));
-        fetch(
-            &Swap::default(),
-            &[acme(path)],
-            &scratch(),
-            &mut |_| {},
-            &mut eye,
-        )
+        fetch(r, &[acme(path)], &scratch(), &mut |_| {}, &mut eye)
+    }
+    /// What the files token of `w`'s repository is told of `repo`'s ref.
+    fn asked(w: &World, repo: &SkillRepo) -> Result<String, String> {
+        resolve(&Swap::default(), &site(w), FILES, repo)
     }
     fn scratch() -> testing::TestDir {
         testing::TestDir::new("skill-repos")
@@ -385,14 +416,14 @@ mod tests {
     #[test]
     fn a_tag_resolves_to_its_commit() {
         let (w, c) = world(true);
-        assert_eq!(resolve(&site(&w), FILES, &acme(None)).unwrap(), c);
+        assert_eq!(asked(&w, &acme(None)).unwrap(), c);
     }
     #[test]
     fn a_full_commit_is_its_own_commit_and_asks_github_nothing() {
         let (w, c) = world(true);
         let mut r = acme(None);
         r.git_ref = c.clone();
-        assert_eq!(resolve(&site(&w), FILES, &r).unwrap(), c);
+        assert_eq!(asked(&w, &r).unwrap(), c);
         assert_eq!(w.sent(), 0);
     }
     #[test]
@@ -400,7 +431,7 @@ mod tests {
         let (w, _) = world(true);
         let mut r = acme(None);
         r.git_ref = "release-branch".into();
-        let e = resolve(&site(&w), FILES, &r).unwrap_err();
+        let e = asked(&w, &r).unwrap_err();
         assert!(e.contains("skills acme/skills"), "{e}");
         assert!(e.contains("\"release-branch\""), "{e}");
     }
@@ -432,10 +463,19 @@ mod tests {
         let (w, _) = world(true);
         fetch_one(&w, false, SKILLS).unwrap();
         assert_eq!(w.sent_by(&FILES), 2, "the tag and the tarball");
-        let (w, _) = world(false);
-        fetch_one(&w, true, SKILLS).unwrap();
+        // A stranger is told the tag by git, and the site is asked for the
+        // tarball at that commit.
+        let (w, c) = world(false);
+        let r = Swap {
+            git: format!("{c}\trefs/tags/v1.0.0\n"),
+            ..Swap::default()
+        };
+        let got = fetch_over(&r, &w, true, SKILLS).unwrap();
+        assert_eq!(got[0].installed.commit, c);
         assert_eq!(w.sent_by(&FILES), 0);
-        assert_eq!(w.sent_by(&Actor::Anonymous), 2, "the tag and the tarball");
+        assert_eq!(r.told.get(), 1, "the tag");
+        assert_eq!(w.sent_by(&Actor::Anonymous), 1, "the tarball");
+        assert_eq!(w.sent(), 1);
     }
     #[test]
     fn a_repository_this_machine_cannot_read_names_it() {

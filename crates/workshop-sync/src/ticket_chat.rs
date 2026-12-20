@@ -140,8 +140,8 @@ pub struct Setup {
     pub factory: String,
     pub repo: String,
     pub tickets: settings::Tickets,
-    /// The accounts tehas takes work from: its allowed labellers and the
-    /// chat's login.
+    /// The accounts tehas takes work from beside the App's: its allowed
+    /// labellers.
     pub markers: BTreeSet<String>,
     /// The millwright's login and the factory's, whose marked comments are
     /// the machine's: whose ask is open, and whose park ends it.
@@ -153,12 +153,14 @@ impl Setup {
         self.tickets == settings::Tickets::Managed
     }
 
-    /// Whether tehas takes work from `login`: one of `markers`, in any
-    /// case. A person's login is the identity port's, folded to lower
+    /// Whether tehas takes work from `login`: one of `markers` or the App's
+    /// own, in any case. A person's login is the identity port's, folded to lower
     /// case, while `TEHAS_ALLOWED_LABELERS` keeps the spelling it was
     /// written in, as GitHub's own labels are matched to it.
     pub fn takes_from(&self, login: &str) -> bool {
-        self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
+        let app = &*self.machine.millwright;
+        let mut takes = self.markers.iter().map(String::as_str).chain([app]);
+        !login.is_empty() && takes.any(|m| m.eq_ignore_ascii_case(login))
     }
 }
 

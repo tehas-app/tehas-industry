@@ -24,6 +24,8 @@ pub struct Shift {
 pub enum Why {
     Hours,
     Context,
+    /// The agent started before the App's login was read.
+    Login,
 }
 
 impl Why {
@@ -31,6 +33,7 @@ impl Why {
         match self {
             Why::Hours => "hours",
             Why::Context => "context",
+            Why::Login => "login",
         }
     }
 }

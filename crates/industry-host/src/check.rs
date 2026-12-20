@@ -1,24 +1,27 @@
 //! The health check `init`, `doctor` and `upgrade` end with: the units run,
 //! millwright's unit loads the layers the settings name, a container on the
-//! bridge reaches GitHub and the gateway, and the loop has written what it
-//! decided. Millwright's last run fails only `doctor`: `init` and `upgrade`
-//! say it, since that run came before them and a failed upgrade check puts
-//! the old release back.
+//! bridge reaches the code host and the gateway, and the loop has written what it
+//! decided. Millwright's last run and a secret that is asked for and not set
+//! fail only `doctor`: `init` and `upgrade` say them, since they were so
+//! before them and a failed upgrade check puts the old release back.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::path::Path;
 
 use settings::Settings;
 
 use provision::create::{self, Runner};
+use provision::github::EntryHost;
 use provision::layout::Layout;
 use provision::layout::{ENABLE, units};
 use provision::{
-    BridgeProbe, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status, Target,
+    BridgeProbe, GuestPath, HostName, MachineName, MachineState, Machines, Reach, Service, Status,
+    Target,
 };
 
 use super::HostRunner;
-use super::front;
+use super::{creds, front};
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
@@ -28,26 +31,45 @@ fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
     r.ask(program, args).is_ok_and(|o| o.ok())
 }
 
-/// From a throwaway container on the bridge: GitHub, and the gateway when
-/// there is one. A container that cannot be started gives its own reason:
-/// a broken host is not a broken network.
-fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
-    let mut targets = vec![Reach::GitHub];
-    if let Some(g) = &s.gateway {
-        targets.push(Reach::Gateway(g.listen));
-    }
-    match probe.reach(&targets) {
-        Ok(reached) => failed.extend(reached.into_iter().filter(|(_, ok)| !ok).map(
-            |(t, _)| match t {
-                Reach::GitHub => {
-                    "a container on the bridge cannot reach https://github.com".to_owned()
-                }
-                Reach::Gateway(at) => {
-                    format!("a container on the bridge cannot reach the gateway at {at}")
-                }
-            },
-        )),
-        Err(e) => failed.push(e.to_string()),
+/// From a throwaway container on the bridge: each host of the code host's
+/// plugin, and the gateway when there is one. A host no factory works without
+/// fails the check, and the others are said. With `hosts` unread none is
+/// asked, and that is said. A container that cannot be started gives its own
+/// reason: a broken host is not a broken network.
+fn reach(
+    probe: &impl BridgeProbe,
+    gateway: Option<SocketAddr>,
+    hosts: Result<Vec<EntryHost>, String>,
+    failed: &mut Vec<String>,
+    say: &mut impl FnMut(&str),
+) {
+    let hosts = hosts.unwrap_or_else(|e| {
+        say(&format!(
+            "whether a container on the bridge reaches the code host is not checked: {e}"
+        ));
+        Vec::new()
+    });
+    let needed = |name: &HostName| hosts.iter().any(|h| h.needed && h.name == *name);
+    let code_hosts = hosts.iter().map(|h| Reach::CodeHost(h.name.clone()));
+    let targets: Vec<Reach> = code_hosts.chain(gateway.map(Reach::Gateway)).collect();
+    let reached = match probe.reach(&targets) {
+        Ok(reached) => reached,
+        Err(e) => return failed.push(e.to_string()),
+    };
+    for (target, _) in reached.iter().filter(|(_, ok)| !ok) {
+        match target {
+            Reach::CodeHost(h) if needed(h) => failed.push(format!(
+                "a container on the bridge cannot reach {}",
+                h.as_str()
+            )),
+            Reach::CodeHost(h) => say(&format!(
+                "a container on the bridge cannot reach {}: the factories download no file from it",
+                h.as_str()
+            )),
+            Reach::Gateway(at) => failed.push(format!(
+                "a container on the bridge cannot reach the gateway at {at}"
+            )),
+        }
     }
 }
 
@@ -107,14 +129,59 @@ fn credentials(unit: &str) -> BTreeSet<&str> {
 }
 
 /// What the check does with millwright's last run, which systemd keeps
-/// until the timer starts the service again.
+/// until the timer starts the service again, and with a secret not set.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LastRun {
-    /// `doctor`: a failed run fails the check.
+    /// `doctor`: a failed run or a missing secret fails the check.
     Fails,
-    /// `init` and `upgrade`: a failed run is said. It came before the
-    /// change they made, so it says nothing of the change.
+    /// `init` and `upgrade`: it is said. It came before the change they
+    /// made, so it says nothing of the change.
     Said,
+}
+
+/// The text of the shared layer, None when it cannot be read. Each secret
+/// the settings ask a person for and it lacks is told with the command that
+/// sets it, the warehouse's key among them, and so is the key of a factory's
+/// own App that the factory's layer lacks. Those two stand here and not in
+/// [`settings::secrets::unset`], since the gateway reads neither. Any layer
+/// that cannot be read is told as that, whatever it is asked for.
+fn secrets<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    mut tell: impl FnMut(String),
+) -> Option<String> {
+    let text = creds::read(r, l, &creds::layer(None))
+        .map_err(&mut tell)
+        .ok();
+    if let Some(have) = text.as_deref().map(creds::names) {
+        let has = |n: &str| have.iter().any(|h| h == n);
+        let mut lacks = settings::secrets::unset(s, has);
+        let archive = settings::view::WAREHOUSE_ARCHIVE_KEY;
+        if s.warehouse.is_some() && !has(archive) {
+            lacks.push(archive.to_owned());
+        }
+        for n in lacks {
+            tell(format!(
+                "{n} is not set: printf '%s' \"$VALUE\" | sudo industry secrets set {n}"
+            ));
+        }
+    }
+    // The other layers: each must read, and a factory's with an App of its
+    // own must hold the key.
+    for layer in creds::layers(s).into_iter().skip(1) {
+        let mut apps = s.factories.iter().filter(|(_, f)| f.app.is_some());
+        let app = apps.find(|(n, _)| creds::layer(Some(n)) == layer);
+        let own = creds::read(r, l, &layer);
+        let lacks = own.and_then(|t| match app {
+            Some((name, _)) => settings::factory_app_key(&t, name).map(drop),
+            None => Ok(()),
+        });
+        if let Err(e) = lacks {
+            tell(e);
+        }
+    }
+    text
 }
 
 /// Millwright's unit against the settings: the credential lines it has and
@@ -183,16 +250,20 @@ fn millwright<R: Runner>(
 /// What a person needs to reach the gateway, said and not failed: the
 /// factories run without it. A person with no key yet, a key no person
 /// names any more, and a host whose gateway has no name on the tailnet.
-fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut impl FnMut(&str)) {
+/// `text` is the shared layer, None when it does not read. A key no person
+/// names is told by its name only where a person may be shown that name: a
+/// line told by its number alone is left out, since what stands before its
+/// `=` may be a part of a value.
+fn developers(s: &Settings, text: Option<String>, named: bool, say: &mut impl FnMut(&str)) {
     if !s.developers.is_empty() && !named {
         say(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",
         );
     }
-    let Ok(text) = super::creds::read(r, l, &super::creds::layer(None)) else {
+    let Some(text) = text else {
         return;
     };
-    let have = super::creds::names(&text);
+    let have = creds::names(&text);
     for d in s.developers.keys() {
         let key = settings::developer_key_env(d);
         if !have.contains(&key) {
@@ -202,7 +273,7 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
         }
     }
     let prefix = format!("{}DEV_", settings::GATEWAY_KEY_PREFIX);
-    let shown = super::creds::shown_names(&text);
+    let shown = creds::shown_names(&text);
     for name in shown.iter().filter(|n| n.starts_with(&prefix)) {
         // A factory called dev-something has a key of this shape too.
         let used = s
@@ -292,9 +363,30 @@ fn adapter_hosts<R: HostRunner>(
     }
 }
 
+/// What `doctor` says while the settings give the workshop no project, for
+/// `why`. None where the gateway's file holds no row of the workshop.
+pub fn workshop_held(l: &Layout, why: &str) -> Option<String> {
+    workshop_row(l).then(|| {
+        format!(
+            "the gateway serves the workshop the files of the settings repository and nothing \
+             else: {why}. Put it right there and pull it (sudo systemctl start \
+             industry-pull.service); the gateway needs no restart"
+        )
+    })
+}
+
+/// Whether the gateway's file holds a row of the workshop.
+fn workshop_row(l: &Layout) -> bool {
+    let workshop = settings::view::Place::Workshop.word();
+    let rows = super::adapter::read_rows(l).ok().flatten();
+    rows.is_some_and(|d| d.rows.iter().any(|row| row.place == workshop))
+}
+
 /// Says each repository the workshop's container has a row for while the
 /// rows file has no pin of it: the gateway takes a client by its pin alone,
-/// so nothing that row sends gets through.
+/// so nothing that row sends gets through. Before them it says when the
+/// settings name the workshop no factory, and when git's lock was left in
+/// their checkout.
 fn workshop_pins<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -304,9 +396,29 @@ fn workshop_pins<R: HostRunner>(
 ) {
     // With no answers on the host the settings repository has no name here,
     // and then no row of it is asked for either.
-    let settings_repo = provision::layout::load(l)
-        .ok()
-        .flatten()
+    let answers = provision::layout::load(l).ok().flatten();
+    let held = match provision::workshop_rows(s, "") {
+        // Settings that load with no factory for it have no [workshop].
+        Ok(shown) if shown.is_empty() => workshop_row(l).then(|| {
+            "the settings have no [workshop], so the gateway serves the workshop the files of the \
+             settings repository and nothing else. If you took [workshop] out on purpose, there is \
+             nothing to do. If not, put it back there and pull it (sudo systemctl start \
+             industry-pull.service); the gateway needs no restart"
+                .to_owned()
+        }),
+        Ok(_) => answers.as_ref().and_then(|a| {
+            let left = settings::files_now(&super::settings_dir(l, a)).1.err()?;
+            Some(format!(
+                "no pull of the settings gets through, and the gateway takes no change of them \
+                 for the workshop: {left}"
+            ))
+        }),
+        Err(why) => workshop_held(l, &why),
+    };
+    if let Some(line) = held {
+        say(&line);
+    }
+    let settings_repo = answers
         .and_then(|a| super::adapter::settings_repo(&a.settings_url).ok())
         .unwrap_or_default();
     let mut unknown = provision::workshop_rows(s, &settings_repo).unwrap_or_default();
@@ -429,7 +541,8 @@ pub fn fits(s: &Settings, cpus: u32, memory_gib: u32) -> Vec<String> {
 }
 
 /// Every failure, each on a line; none when the host is well. The check
-/// `init` and `upgrade` end with: millwright's last run is said.
+/// `init` and `upgrade` end with: millwright's last run and a secret not set
+/// are said.
 pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -439,8 +552,10 @@ pub fn run<R: HostRunner>(
     check(r, l, s, LastRun::Said, say)
 }
 
-/// The check `doctor` runs: as `run`, and millwright's last run fails it.
-/// It also names each extra milestone ([`extra_milestones`]).
+/// The check `doctor` runs: as `run`, and millwright's last run and a secret
+/// not set fail it.
+/// It also names each extra milestone ([`extra_milestones`]) and each line
+/// of the secrets that may be a value with no name ([`creds::doubts`]).
 pub fn doctor<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -448,7 +563,20 @@ pub fn doctor<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     extra_milestones(r, s, say);
+    doubts(r, l, s, say);
     check(r, l, s, LastRun::Fails, say)
+}
+
+/// Says each line of the host's secrets that may be a value with no name, by
+/// its layer and number. A note, not a failure: the line may be meant, and
+/// what reads the layer takes it. A layer that cannot be read is told by
+/// [`secrets`].
+fn doubts<R: Runner>(r: &R, l: &Layout, s: &Settings, say: &mut impl FnMut(&str)) {
+    for layer in creds::layers(s) {
+        let text = creds::read(r, l, &layer).unwrap_or_default();
+        let notes = creds::doubts(&layer, &layer, &text);
+        notes.iter().for_each(|n| say(n));
+    }
 }
 
 /// Says each open industry milestone between a factory's next and its
@@ -492,6 +620,11 @@ fn check<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
+    // First, so a cause stands before the unit that does not run for it.
+    let shared = secrets(r, l, s, |line| match last {
+        LastRun::Fails => failed.push(line),
+        LastRun::Said => say(&line),
+    });
     for u in running(s) {
         let active = argv_owners::systemd_argv("is-active", &["--quiet"], u);
         if !ok(r, active[0], &v(&active[1..])) {
@@ -499,7 +632,9 @@ fn check<R: HostRunner>(
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    reach(&r.host(), s, &mut failed);
+    let hosts = provision::github::vetted_entry().and_then(|e| provision::github::code_hosts(&e));
+    let gateway = s.gateway.as_ref().map(|g| g.listen);
+    reach(&r.host(), gateway, hosts, &mut failed, say);
     let status = format!(
         "for i in $(seq 30); do {} status --state {} >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1",
         l.bin().join("industry").display(),
@@ -524,12 +659,43 @@ fn check<R: HostRunner>(
         }
         Err(e) => say(&e),
     }
-    developers(r, l, s, names.is_some(), say);
+    developers(s, shared, names.is_some(), say);
     adapter_hosts(r, l, s, &mut failed, say);
     if failed.is_empty() {
         say("the check passed");
         Ok(())
     } else {
         Err(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use provision::{Call, FakeMachines};
+
+    use super::*;
+
+    /// With no host to ask, the probe asks the gateway alone, the check says
+    /// what it did not look at, and nothing fails for it.
+    #[test]
+    fn a_code_host_that_does_not_read_is_said_and_the_gateway_still_asked() {
+        let at: SocketAddr = "192.0.2.1:8480".parse().unwrap();
+        let gateway = Reach::Gateway(at);
+        let (mut failed, mut said) = (Vec::new(), Vec::new());
+        let port = FakeMachines::new();
+        port.reachable(std::slice::from_ref(&gateway));
+        let unread = Err("the vetted list does not read".to_owned());
+        reach(&port, Some(at), unread, &mut failed, &mut |t: &str| {
+            said.push(t.to_owned());
+        });
+        assert_eq!(port.calls(), [Call::Reach(vec![gateway])]);
+        assert_eq!(failed, Vec::<String>::new());
+        assert_eq!(
+            said,
+            [
+                "whether a container on the bridge reaches the code host is not checked: \
+              the vetted list does not read"
+            ]
+        );
     }
 }

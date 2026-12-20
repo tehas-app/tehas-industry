@@ -36,7 +36,7 @@ mod skill_repos;
 pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
-pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
+pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
 pub use github_setup::{
     Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,

@@ -2,9 +2,9 @@
 //! digits, and since October 2026 the App's id and a JWT, with two dots.
 //! Either goes whole, wherever it stands, and the text around it stays.
 
-use redact::{GITHUB_PREFIXES, HIDDEN, Shape, find, holds_secret, inside_words, mask};
+use redact::{HIDDEN, Shape, find, holds_secret, host_prefixes, inside_words, mask};
 
-const APP: &str = GITHUB_PREFIXES[3];
+const APP: &str = "ghs_";
 
 /// The three parts of a made-up token in the newer form. The middle part is
 /// letters alone, so no test leans on a digit in it.
@@ -49,7 +49,7 @@ fn it_goes_whole_wherever_it_stands() {
         ] {
             let text = around.replace("{}", &token);
             assert_eq!(mask(&text), around.replace("{}", HIDDEN), "{around}");
-            assert_eq!(holds_secret(&text), Some(Shape::GithubToken), "{around}");
+            assert_eq!(holds_secret(&text), Some(Shape::HostToken), "{around}");
         }
     }
 }
@@ -59,8 +59,8 @@ fn its_span_is_the_token_and_no_more() {
     let token = newer();
     let text = format!("with {token}.");
     let whole = 5..5 + token.len();
-    assert_eq!(find(&text), [(Shape::GithubToken, whole.clone())]);
-    assert_eq!(inside_words(&text), [(Shape::GithubToken, whole)]);
+    assert_eq!(find(&text), [(Shape::HostToken, whole.clone())]);
+    assert_eq!(inside_words(&text), [(Shape::HostToken, whole)]);
 }
 
 /// Cut off by a length limit anywhere after the least length, with the mark
@@ -112,10 +112,10 @@ fn a_jwt_head_of_the_older_length_is_not_the_older_form() {
     assert_eq!(mask(&format!("{APP}{head}.eyJtYWRl.c2ln")), HIDDEN);
 }
 
-/// GitHub's own pattern counts the dots: 36 or more of letters, digits,
+/// The code host's own pattern counts the dots: 36 or more of letters, digits,
 /// `.`, `-` and `_` are a token though the first dot comes early.
 #[test]
-fn all_that_github_s_pattern_takes_is_taken() {
+fn all_that_the_host_s_pattern_takes_is_taken() {
     let long = format!("{APP}1.{}", "Ab1-".repeat(9));
     assert_eq!(mask(&long[..APP.len() + 36]), HIDDEN);
     let short = &long[..APP.len() + 35];
@@ -130,14 +130,15 @@ fn inside_a_word_the_gate_s_span_is_the_whole_token() {
     let start = text.find(APP).unwrap();
     assert_eq!(
         inside_words(&text),
-        [(Shape::GithubToken, start..start + token.len())]
+        [(Shape::HostToken, start..start + token.len())]
     );
 }
 
-/// GitHub's other tokens kept their form: a dot ends each of them.
+/// The host's other tokens kept their form: a dot ends each of them.
 #[test]
 fn the_other_prefixes_take_no_dot() {
-    for prefix in GITHUB_PREFIXES.into_iter().filter(|p| *p != APP) {
+    assert!(host_prefixes().any(|p| p == APP));
+    for prefix in host_prefixes().filter(|p| *p != APP) {
         let token = format!("{prefix}{}", "MadeUp0Tok3n_".repeat(4));
         let text = format!("{token}.example.com and {token}.txt");
         let want = format!("{HIDDEN}.example.com and {HIDDEN}.txt");

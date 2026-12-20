@@ -332,6 +332,21 @@ pub trait Runner {
         let _ = env;
         self.ask(program, args)
     }
+    /// `ask_env` for a git that is lent no account: no `GIT_` variable of
+    /// this process reaches it, only those of `env`, since one of them can
+    /// carry configuration and so a header. It is read as
+    /// [`Runner::ask_capped`] reads, so the reader of the answer checks
+    /// `cap`. A fake that runs no git keeps `ask_env`.
+    fn ask_git(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        cap: usize,
+    ) -> io::Result<Output> {
+        let _ = cap;
+        self.ask_env(program, args, env)
+    }
     /// Run quietly with `stdin` on its standard input, the way a secret
     /// reaches a command, and return what it printed.
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -513,6 +528,16 @@ impl Runner for OnProject {
         System.ask_env(program, args, env)
     }
 
+    fn ask_git(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        cap: usize,
+    ) -> io::Result<Output> {
+        System.ask_git(program, args, env, cap)
+    }
+
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         System.input(program, args, stdin)
     }
@@ -628,6 +653,24 @@ impl Runner for System {
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         asked(program, command, None, ASK_BOUND)
+    }
+
+    fn ask_git(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        cap: usize,
+    ) -> io::Result<Output> {
+        let mut command = Command::new(program);
+        command.args(args);
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"GIT_") {
+                command.env_remove(name);
+            }
+        }
+        command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        asked_capped(program, command, None, ASK_BOUND, cap)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -1896,9 +1939,11 @@ impl FactoryApp {
     /// run here, before anything is touched, as it did in 2.1. The road's
     /// App facts are asked by [`crate::github::road_gate`] at the create
     /// and the upgrade, not here, and on the direct path the factory's
-    /// own setup asks them itself. The own-App arm asks industry's App's
-    /// facts through the credential port, the millwright's login, after
-    /// the offline checks below: a refusal stops the run where the old
+    /// own setup asks them itself. The own-App arm asks two things, after
+    /// the offline checks below: the site, as the factory's own App,
+    /// whether the key is that App's ([`crate::github::key_is_of_its_app`]),
+    /// and then industry's App's facts through the credential port, the
+    /// millwright's login. A refusal of either stops the run where the old
     /// direct ask stopped it. The key travels to the factory by the same
     /// push it took in 2.1, staged as a file of mode 0600, and never
     /// stands in an argument, a log or an error. The gateway road needs
@@ -1948,19 +1993,14 @@ impl FactoryApp {
             id,
             pem: pem_of_base64(&settings::app_key(tokens)?)?,
         };
+        let key = settings::factory_app_key(tokens, &f.name)?;
         let app = App {
             id: settings::view::acting_app_id(s, f)?,
-            pem: pem_of_base64(&settings::factory_app_key(tokens, &f.name)?)?,
+            pem: pem_of_base64(&key)?,
         };
-        // Whose key a factory's secrets hold was settled by asking GitHub
-        // to answer as it and comparing the login: the ask is cut, and no
-        // offline source records which key belongs to which app. What can
-        // be said without GitHub is said here, before the bump and the
-        // drain, so a factory that copied a block instead of naming its
-        // own pair still stops where the ask stopped it: a key that is
-        // industry's key, or an app that is industry's app, answers no
-        // mint. A key of some other app cannot be told apart here; it
-        // fails at the mint, as a wrong token always has.
+        // What can be said without GitHub is said first: a factory that
+        // copied a block instead of naming its own pair holds industry's
+        // key or names industry's app.
         if app.pem == industry.pem {
             return Err(format!(
                 "{}: the key of the factory's app in its secrets is industry's key: put the \
@@ -1976,6 +2016,9 @@ impl FactoryApp {
                 f.name, app.id
             ));
         }
+        // Any other key is told apart by the site alone: it is asked as the
+        // app the settings name, with the key the secrets hold.
+        crate::github::key_is_of_its_app(r, f, &key)?;
         // The millwright's login: industry's App's own account, asked of
         // the credential port of the factory's repository, as the built-in
         // client's direct ask answered it. The answer is due exactly when
@@ -5088,7 +5131,9 @@ pub fn install<R: Runner>(
     checked: Option<&Path>,
     // The Apps the upgrade read before its bump: the pushes take them
     // from it and ask GitHub nothing. `None` is the create's own: it
-    // reads the Apps here, before anything is touched.
+    // reads the Apps here, before anything is touched. An upgrade from a
+    // checkout passes it too where the factory acts as industry's app: no
+    // one is asked then whose key it holds.
     apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {

@@ -123,7 +123,10 @@ Read only, apart from labels and one comment per item on the backlog itself.
    Then:
    - Is it still true? Check the default branch and the merged pull requests
      of its component. Read the code the item names; run it when the claim
-     is about behaviour.
+     is about behaviour. The chat has no login that reads files: it clones a
+     public component without one, and cannot read a private one's code. An
+     item that only that code settles gets the verdict `owner`, with what to
+     look up.
    - Is it already filed? `file-issue search <words>` across the backlog and
      every component's tracker.
    - What do the passes know? `mw-mem recall <topic>`; a case or lesson may

@@ -17,7 +17,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -109,6 +109,9 @@ pub struct Spec {
     /// pi's environment beside the [`KeptEnv`] given to `Session::start`. No
     /// secret goes here or in `args`: pi's tools read both.
     pub env: Vec<(String, String)>,
+    /// The millwright's login and the factory's bot's, which each pi is told
+    /// as they stand at its start ([`app_logins`]).
+    pub logins: [AppLogin; 2],
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
     /// written here, and pi's scratch is `tmp/<factory>` in it.
     pub state: PathBuf,
@@ -154,16 +157,56 @@ pub fn pi_args(state: &Path, model: &str) -> Vec<String> {
     ]
 }
 
-/// Where a factory's pi reaches the factory and GitHub. It reaches the
-/// models through the relay its `models.json` names, with no key.
+/// Where a factory's pi reaches the factory. It reaches the models through
+/// the relay its `models.json` names, with no key, and the code host through
+/// the verbs of `industry-millwright`, with no login: those act on the
+/// repositories named here, and on no other.
 #[derive(Debug, Clone)]
 pub struct Reach {
     /// The factory's MCP server.
     pub mcp_url: String,
     /// Its key, a file of mode 600; the skill's adapter reads it.
     pub mcp_key_file: PathBuf,
-    /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
-    pub gh_config_dir: PathBuf,
+    /// The factory's repository, `owner/name`.
+    pub repo: String,
+    /// The backlog's repository, where the factory's settings name one.
+    pub backlog: Option<String>,
+    /// The components, as `MW_COMPONENTS` lists them, where they are set.
+    pub components: Option<String>,
+}
+
+/// The App's login as the workshop knows it now: empty until it is read, and
+/// from then on the same in every copy, so who holds one reads it when it
+/// asks and not as it stood at the start. It holds the login as
+/// `<slug>[bot]`: a site may answer `Identity::me` with the bare slug, and
+/// the millwright's verbs read an App's pull requests by the suffixed word
+/// alone, a bare one as a person's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppLogin(Arc<OnceLock<String>>);
+
+impl AppLogin {
+    /// Keeps `login` as the one read, as `<slug>[bot]`: whether the site
+    /// said the suffix or not, the word is the same and never doubled. The
+    /// first read stands; an empty login is not learned.
+    pub fn learn(&self, login: &str) {
+        let slug = queue::login::login_slug(login);
+        if !slug.is_empty() {
+            let _ = self.0.set(queue::login::bot_login(slug));
+        }
+    }
+}
+
+impl std::ops::Deref for AppLogin {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.0.get().map_or("", String::as_str)
+    }
+}
+
+impl From<&str> for AppLogin {
+    fn from(login: &str) -> AppLogin {
+        AppLogin(Arc::new(OnceLock::from(login.to_owned())))
+    }
 }
 
 /// The logins pi is told once the workshop knows the app's (`GET /app`):
@@ -197,7 +240,7 @@ fn pi_agent_dir(home: &Path) -> PathBuf {
 /// names the files that hold secrets and holds none: anything here can be
 /// printed by pi's tools.
 pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         // The chat keeps the watch, so the skill's `factory follow` stops.
@@ -207,11 +250,17 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
             "MW_MCP_KEY_FILE".to_string(),
             reach.mcp_key_file.display().to_string(),
         ),
-        (
-            "GH_CONFIG_DIR".to_string(),
-            reach.gh_config_dir.display().to_string(),
-        ),
-    ]
+        // pi runs the item verbs bare, with no script that loads settings
+        // first, and they read these three from their environment alone.
+        ("MW_REPO".to_string(), reach.repo.clone()),
+    ];
+    for (name, value) in [
+        ("MW_BACKLOG", &reach.backlog),
+        ("MW_COMPONENTS", &reach.components),
+    ] {
+        env.extend(value.iter().map(|v| (name.to_string(), v.clone())));
+    }
+    env
 }
 
 /// What a session keeps: its lines and the answers to senders, the waits
@@ -347,6 +396,7 @@ impl Session {
             beat_written: None,
             turn_refused: false,
             mark: None,
+            named: false,
             run_since: None,
             run_ended: false,
         };
@@ -469,6 +519,8 @@ struct Keeper {
     turn_refused: bool,
     /// The mark the current pi and all it starts carry (`leftovers`).
     mark: Option<String>,
+    /// The current pi was told the App's login.
+    named: bool,
     /// When the run going now was prompted, if one is.
     run_since: Option<i64>,
     /// That run was told to end for its age.
@@ -537,6 +589,9 @@ impl Keeper {
                         }
                         if let Input::Tick(at) = &i {
                             self.end_old_run(*at).await;
+                            if !self.named && !self.spec.logins[0].is_empty() {
+                                self.pacer.renew();
+                            }
                         }
                         self.feed(i).await;
                     }
@@ -648,12 +703,15 @@ impl Keeper {
             .map(|t| shift::skill_repos(&t))
             .unwrap_or_default();
         let mark = leftovers::mark(&self.spec.factory);
-        let mut command = Command::new(&self.spec.program);
+        let [millwright, factory] = &self.spec.logins;
+        self.named = !millwright.is_empty();
+        let mut command = Command::from(bounded::program(&self.spec.program));
         command
             .args(&self.spec.args)
             .env_clear()
             .envs(self.kept_env.0.iter().map(|(k, v)| (k, v)))
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
+            .envs(app_logins(millwright, factory))
             .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
             .env(leftovers::MARK_ENV, &mark)

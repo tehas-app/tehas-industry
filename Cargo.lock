@@ -263,6 +263,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 name = "bounded"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "testing",
 ]
 
@@ -650,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.2.0-beta.1"
+version = "2.2.0-beta.2"
 dependencies = [
  "chrono",
  "serde",
@@ -802,6 +803,7 @@ dependencies = [
 name = "gate-client"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "factory-api",
  "serde",
  "serde_json",
@@ -1064,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.2.0-beta.1"
+version = "2.2.0-beta.2"
 dependencies = [
  "base64",
  "chrono",
@@ -1131,6 +1133,7 @@ dependencies = [
  "factory-api",
  "futures-util",
  "gateway",
+ "port-site",
  "queue",
  "rusqlite",
  "serde",
@@ -1610,6 +1613,7 @@ dependencies = [
  "tehas-adapter-api",
  "tehas-ports",
  "tokio",
+ "wire",
 ]
 
 [[package]]
@@ -1814,6 +1818,7 @@ dependencies = [
  "argv-owners",
  "bounded",
  "chrono",
+ "port-site",
  "queue",
  "serde",
  "serde_json",
@@ -2807,6 +2812,7 @@ dependencies = [
  "askama",
  "axum",
  "base64",
+ "bounded",
  "bytes",
  "calamine",
  "chrono",
@@ -2861,17 +2867,20 @@ dependencies = [
 name = "workshop-sessions"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "bytes",
  "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
  "net",
+ "port-site",
  "queue",
  "redact",
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
  "wire",
@@ -2881,6 +2890,7 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
  "gate-client",

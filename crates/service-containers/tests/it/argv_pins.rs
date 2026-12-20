@@ -479,9 +479,6 @@ exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
-say make /var/lib/industry-workshop/gh
-exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
 say make /var/lib/industry-workshop/pull-adapter
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
@@ -515,12 +512,12 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
@@ -689,6 +686,8 @@ say take away what 1.x's patrol left in the container
 exec workshop: sh -c rm -rf -- /etc/sudoers.d/industry-patrol /etc/sudoers.d/.industry-patrol.new /usr/local/bin/industry-patrol /var/lib/industry-patrol /var/lib/patrol-scan && if id -u patrol-scan >/dev/null 2>&1; then userdel patrol-scan; fi && if getent group patrol-scan >/dev/null; then groupdel patrol-scan; fi [stream, within 1800s, limit 1710s]
 say take away the token of 1.x's patrol
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/patrol-gh [stream, within 1800s, limit 1710s]
+say take away the gh logins of 2.1's agent and of its settings pull
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/gh /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
 say write /var/lib/industry-workshop.applied
 put workshop:/var/lib/industry-workshop.applied root:root 0600 <<< "d1\n"
 say write /var/lib/industry-workshop/applied
@@ -771,9 +770,6 @@ exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
-say make /var/lib/industry-workshop/gh
-exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
 say make /var/lib/industry-workshop/pull-adapter
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
@@ -807,12 +803,12 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]

@@ -826,15 +826,32 @@ impl<T: Transport> IncusMachines<T> {
                 ));
             }
         }
-        targets
+        let hosts: Vec<&str> = targets
             .iter()
-            .map(|r| {
-                let line = argv::probe_reach(&self.project, *r);
-                let ok = self
-                    .ask(Op::Reach, &What::none(), &line)
-                    .is_ok_and(|o| o.ok());
-                Ok((*r, ok))
+            .filter_map(|r| match r {
+                Reach::CodeHost(h) => Some(h.as_str()),
+                Reach::Gateway(_) => None,
             })
-            .collect()
+            .collect();
+        // First, since it waits for the network of a machine just started.
+        // What it does not print was not reached, whatever ended it.
+        let mut reached = String::new();
+        if !hosts.is_empty() {
+            let line = argv::probe_hosts(&self.project, &hosts);
+            if let Ok(o) = self.ask(Op::Reach, &What::none(), &line) {
+                reached = String::from_utf8_lossy(&o.stdout).into_owned();
+            }
+        }
+        let answers = |r: &Reach| match r {
+            Reach::CodeHost(h) => reached.lines().any(|l| l.trim() == h.as_str()),
+            Reach::Gateway(at) => self
+                .ask(
+                    Op::Reach,
+                    &What::none(),
+                    &argv::probe_gateway(&self.project, *at),
+                )
+                .is_ok_and(|o| o.ok()),
+        };
+        Ok(targets.iter().map(|r| (r.clone(), answers(r))).collect())
     }
 }

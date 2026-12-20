@@ -28,7 +28,8 @@
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
 //!   filed there with their own token, `{"url", "number", "repo",
-//!   "private"}`.
+//!   "private"}`. A workshop with no Obeya set up keeps no site of
+//!   `report::REPO`, and refuses with `report::NO_OBEYA`.
 //!
 //! The reads go through tehas's ports on the factory's site as the App. A
 //! filing of the report is a press as the person, whose token the
@@ -65,8 +66,15 @@ const REPORTERS_KEEP: i64 = 10 * 60;
 const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
 const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
-const UNASKED: &str = "GitHub could not say whether your account can open issues there.";
 const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
+
+/// What a person is told when nobody could say whether they may file.
+fn unasked() -> String {
+    format!(
+        "{} could not say whether your account can open issues there.",
+        port_site::entry::label()
+    )
+}
 
 impl App {
     /// `GET .../ticket/<n>/debug`: what the forge, industry's store and the
@@ -205,7 +213,7 @@ impl App {
                     report::REPO,
                     workshop_sync::github::outcome_clause(&o, Speaker::Operator)
                 );
-                return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
+                return Err(refuse(StatusCode::BAD_GATEWAY, &unasked()));
             }
         };
         lock(&self.reporters).insert(key, (at, got));
@@ -256,6 +264,11 @@ impl App {
             Ok(r) => r,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
+        // A workshop with no Obeya set up keeps no report site: the person
+        // is told so, and nothing is asked or filed.
+        if self.report_site.get().is_none() {
+            return error(StatusCode::FORBIDDEN, report::NO_OBEYA);
+        }
         let private = match self.reporter(person, true).await {
             Ok(Some(p)) => p,
             Ok(None) => return error(StatusCode::FORBIDDEN, &report::cannot_file()),

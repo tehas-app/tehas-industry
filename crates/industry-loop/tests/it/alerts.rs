@@ -290,6 +290,20 @@ fn a_queue_that_did_not_read_keeps_the_last_count() {
     assert_eq!(r.lines.len(), 1);
 }
 
+/// An alert is the same one by its kind and link, and the loop saves both:
+/// a link that differs by one byte from the one 2.1.3 saved would end the
+/// alert and raise it anew. No host is asked for it.
+#[test]
+fn an_alerts_links_are_the_ones_of_2_1_3() {
+    assert_eq!(LINKS.page(), "https://web.example.org/");
+    let bare = Links {
+        domain: None,
+        ..LINKS
+    };
+    assert_eq!(bare.page(), "https://github.com/acme/web");
+    assert_eq!(bare.issue(7), "https://github.com/acme/web/issues/7");
+}
+
 #[test]
 fn held_by_one_when_an_issue_starts_three_times_in_six_hours() {
     let mut r = Run::new(defaults());

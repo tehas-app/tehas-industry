@@ -12,9 +12,9 @@ use provision::Output;
 use provision::create::Runner;
 use provision::github::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
-    child_credentials_of, download_release, download_release_as, files_actor, label_rows,
-    label_rows_at, mint_of, release_files_as, release_files_if_any, resolve_ref, shown_to_stranger,
-    stranger_site,
+    child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
+    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
+    resolve_ref, shown_to_stranger, stranger_site,
 };
 use provision::layout::Layout;
 use sha2::Digest;
@@ -355,6 +355,36 @@ fn table_pin() -> provision::github::Pin {
     }
 }
 
+/// The check asks a container for each origin of the entry. No factory works
+/// without the ones a credential rides to and the one git clones from.
+#[test]
+fn the_hosts_to_reach_are_the_entrys_origins() {
+    let entry = provision::github::vetted_entry().unwrap();
+    let hosts = code_hosts(&entry).unwrap();
+    let names: Vec<&str> = hosts.iter().map(|h| h.name.as_str()).collect();
+    let origins: Vec<&str> = entry.origins.iter().map(|o| o.host.as_str()).collect();
+    assert_eq!(names, origins);
+    let needed: Vec<&str> = hosts
+        .iter()
+        .filter(|h| h.needed)
+        .map(|h| h.name.as_str())
+        .collect();
+    assert_eq!(needed, ["api.github.com", "github.com"]);
+}
+
+/// A host of an entry goes into a command of a machine: one with a shell's
+/// sign is refused with the plugin's name, and none of the others is given.
+#[test]
+fn an_entrys_host_with_a_shell_sign_is_refused() {
+    let shipped = provision::github::vetted_entry().unwrap();
+    for bad in ["$(id).example", "a;b", "`id`", "-z"] {
+        let mut entry = shipped.clone();
+        entry.origins[1].host = bad.to_owned();
+        let e = code_hosts(&entry).unwrap_err();
+        assert!(e.starts_with(&entry.name) && e.contains(bad), "{e}");
+    }
+}
+
 /// The line an unreadable table ends the open on: the lender a folder
 /// of the laws' own should not give when its table does not read.
 fn lender_words(dir: &std::path::Path, pin: &provision::github::Pin) -> String {
@@ -625,4 +655,95 @@ fn a_leg_that_dies_leaves_no_part_file_behind() {
     let site = faulty(CodeHostOp::Archive, Fault::Unreachable, &world);
     pull(&site, commit.as_str(), &dir.join("s.tgz")).unwrap_err();
     assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
+}
+
+/// Where the git of [`told_by`] writes the `GIT_` variables it was given.
+const SAW: &str = "INDUSTRY_TEST_GIT_SAW";
+const TAGGED: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+/// The child of [`told_by`]: the commands' own runner asks git for a tag.
+#[test]
+fn a_stranger_asks_git() {
+    if std::env::var_os(SAW).is_none() {
+        return;
+    }
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new().named("acme/w")));
+    let r = provision::create::OnProject::new(None);
+    let got = commit_of(&r, &site, Actor::Anonymous, "acme/w", "v1.0.0");
+    println!("\nanswer: {got:?}");
+}
+
+/// What the commands' own runner answers for the tag `v1.0.0` of `acme/w`
+/// where git is the shell lines `git` and this process has the variables
+/// `env`, and the `GIT_` variables that git had. A process has one
+/// environment, so the question is asked in a child.
+fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("a-strangers-git");
+    let (at, saw) = (d.path().join("git"), d.path().join("saw"));
+    std::fs::write(
+        &at,
+        format!("#!/bin/sh\nenv | grep '^GIT_' | sort > \"${SAW}\"\n{git}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = d.path().as_os_str().to_owned();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "github::a_stranger_asks_git", "--nocapture"])
+        .env("PATH", path)
+        .env(SAW, &saw)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let answer = said
+        .lines()
+        .find_map(|l| l.strip_prefix("answer: "))
+        .unwrap_or_else(|| panic!("{said}"));
+    let saw = std::fs::read_to_string(saw).unwrap();
+    (answer.to_owned(), saw.lines().map(str::to_owned).collect())
+}
+
+/// The git that tells a stranger a tag has the `GIT_` variables industry
+/// gives it and none of the caller's, which could lend it a header.
+#[test]
+fn no_git_variable_of_the_caller_reaches_a_strangers_git() {
+    let (answer, saw) = told_by(
+        &format!("printf '{TAGGED}\\trefs/tags/v1.0.0\\n'"),
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.extraHeader"),
+            ("GIT_CONFIG_VALUE_0", "X-Lent: yes"),
+            ("GIT_CONFIG_PARAMETERS", "'http.extraheader'='X-Lent: yes'"),
+            ("GIT_CONFIG_GLOBAL", "/root/.gitconfig"),
+        ],
+    );
+    assert_eq!(answer, format!("Ok({TAGGED:?})"));
+    assert_eq!(
+        saw,
+        [
+            "GIT_ASKPASS=/bin/false",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "GIT_TERMINAL_PROMPT=0",
+        ]
+    );
+}
+
+/// An answer past the bound is refused, though the tag stands in it.
+#[test]
+fn a_long_answer_of_a_strangers_git_is_refused() {
+    let (answer, _) = told_by(
+        &format!(
+            "printf '{TAGGED}\\trefs/tags/v1.0.0\\n'\n\
+             yes '{TAGGED}\trefs/heads/refs/tags/v1.0.0' | head -n 2000"
+        ),
+        &[],
+    );
+    assert!(
+        answer.contains("git's answer is longer than 65536 bytes"),
+        "{answer}"
+    );
 }

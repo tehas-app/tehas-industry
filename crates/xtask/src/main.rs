@@ -20,6 +20,10 @@
 //! release the same way, in `vendor/tehas-adapter.pin`; every check refuses
 //! a pin whose shapes line is not the hash of the vendored world files, so
 //! the folder and the pin move together.
+//! A pull also writes `crates/redact/src/shapes.rs`, what the code host's
+//! tokens look like, from the vetted list it took, and refuses a list whose
+//! shapes would blind the mask before it writes anything. Every check
+//! refuses that file when the list gives another. Commit the two together.
 //! `cargo xtask web` writes the `assets.rs` of the workshop,
 //! naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
@@ -82,7 +86,8 @@ mod api_versions;
 use xtask::{
     ADAPTER_PIN, Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, adapter_pin_refused,
     check_folder, check_mode, differences, kit_pin_refused, pin_refused, pull, pull_adapter,
-    pull_commit, pull_front, pull_kit, read_folder, root, with_kit, without_kit, write,
+    pull_commit, pull_front, pull_kit, read_folder, redact_shapes_refused, root, with_kit,
+    without_kit, write, write_pull,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
@@ -206,7 +211,7 @@ fn trusted_key(key: Option<&str>) -> Result<String, String> {
 fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
     let key = trusted_key(key)?;
     let (manifest, files) = pull(tag, &key)?;
-    write(&root().join(VENDOR), &manifest, &files)?;
+    write_pull(&root(), &manifest, &files)?;
     println!(
         "{VENDOR}: {} files from tehas {tag} (commit {})",
         files.len(),
@@ -219,7 +224,7 @@ fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
     let commit = Commit::parse(commit)?;
     let key = trusted_key(key)?;
     let (manifest, files) = pull_commit(&commit, &key)?;
-    write(&root().join(VENDOR), &manifest, &files)?;
+    write_pull(&root(), &manifest, &files)?;
     println!(
         "{VENDOR}: {} files from tehas's {} at {commit}, unsigned, NOT A RELEASE",
         files.len(),
@@ -262,6 +267,15 @@ fn adapter_pin_ok() -> Result<(), String> {
     }
 }
 
+/// The law that holds redact's table of the code host's tokens to the
+/// vendored list, run by every check beside [`adapter_pin_ok`].
+fn redact_shapes_ok() -> Result<(), String> {
+    match redact_shapes_refused(&root()) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
 fn kit_to_vendor(checkout: &str, at: Option<&str>) -> Result<(), String> {
     let dir = root().join(VENDOR);
     let have =
@@ -281,6 +295,7 @@ fn check() -> Result<(), String> {
     let mut have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
     adapter_pin_ok()?;
+    redact_shapes_ok()?;
     let Pin::Tag { tag, release, .. } = have.pin.clone() else {
         return Err(pin_refused(&have, false).unwrap_or_default());
     };
@@ -319,6 +334,7 @@ fn check_branch(again: bool) -> Result<(), String> {
         return Err(why);
     }
     adapter_pin_ok()?;
+    redact_shapes_ok()?;
     let name = have.name();
     if again {
         let key = trusted_key(None)?;

@@ -52,8 +52,7 @@ fn is_name(s: &str) -> bool {
 }
 
 /// What one line is, or why it is refused. The reason holds no text of the
-/// line: a value written by hand with no name may hold an `=`, and what
-/// stands before it is then a part of the value.
+/// line.
 pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
     if l.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return Err(if l.ends_with('\r') {

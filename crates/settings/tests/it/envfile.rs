@@ -118,9 +118,8 @@ fn a_line_the_shell_reads_otherwise_is_refused() {
     }
 }
 
-/// A value written by hand with no name may hold an `=`, and what stands
-/// before it reads as a name: the line is told by its number, and nothing of
-/// it is said (#3112).
+/// A line that is a value with no name is told by its number, also where the
+/// value holds an `=`, and nothing of it is said (#3112).
 #[test]
 fn a_bare_value_with_an_equals_sign_is_told_by_its_number_alone() {
     let part = "c2VjcmV0LXZhbHVl";

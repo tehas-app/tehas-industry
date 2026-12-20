@@ -129,6 +129,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -493,6 +494,7 @@ async fn early_data_is_never_taken() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -547,6 +549,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -1100,6 +1103,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1485,6 +1489,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -3387,6 +3392,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -3424,6 +3430,7 @@ fn a_pin_in_two_places_is_refused_at_start() {
         entry_origins: None,
         operations: None,
         settings_repo: None,
+        settings_at: None,
     };
     // The row claims the pin the settings gave to acme-web.
     let mut pins = Pins::new();
@@ -3634,5 +3641,8 @@ mod board_laws;
 mod mint_laws;
 mod open_changes_laws;
 mod person_laws;
+mod public_files_laws;
 mod release_laws;
 mod rows_laws;
+mod shown_laws;
+mod turned_away_laws;

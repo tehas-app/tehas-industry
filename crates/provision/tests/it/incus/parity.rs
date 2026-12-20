@@ -15,8 +15,9 @@ use provision::create::{self, Machine, Runner};
 use provision::lifecycle;
 use provision::{
     Bound, Bridge, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath,
-    HostPath, Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState, Machines,
-    NameSuffix, Nic, Note, Reach, Run, Service, Size, Status, Target, UserName, Who, over_runner,
+    HostName, HostPath, Image, Keep, Kind, MachineHost, MachineName, MachineSpec, MachineState,
+    Machines, NameSuffix, Nic, Note, Reach, Run, Service, Size, Status, Target, UserName, Who,
+    over_runner,
 };
 
 /// One call of the runner: which method, the line, and its input.
@@ -1111,7 +1112,11 @@ profiles:
       type: disk
 ";
 
-const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+/// The one line that asks the hosts of the code host, and which of them it
+/// reached: before #2932 it asked the home page of one of them with wget.
+const REACHED_SH: &str = "end=$(($(date +%s) + $1)); shift; for h do \
+    (until timeout 3 nc -z -w 3 \"$h\" 443 2>/dev/null; \
+    do [ \"$(date +%s)\" -lt \"$end\" ] || exit; sleep 1; done; echo \"$h\") & done; wait";
 
 fn suffix() -> NameSuffix {
     NameSuffix::new("tehas").unwrap()
@@ -1209,26 +1214,36 @@ fn gateway() -> Reach {
     Reach::Gateway("192.0.2.1:8480".parse().unwrap())
 }
 
+fn code_host(name: &str) -> Reach {
+    Reach::CodeHost(HostName::new(name).unwrap())
+}
+
+/// The hosts are asked in one line, and each has its own answer: what the
+/// line printed, however it ended.
 #[test]
-fn the_probe_asks_as_the_check_did() {
+fn the_probe_asks_all_hosts_in_one_line_and_tells_them_apart() {
     let nc = "incus exec industry-check -- nc -z -w 3 192.0.2.1 8480";
-    let sh = format!("incus exec industry-check -- sh -c {GITHUB_LOOP}");
+    let one = format!("incus exec industry-check -- sh -c {REACHED_SH} sh 18 git.example");
+    let sh = format!("{one} files.example");
     let delete = "incus delete --force industry-check";
-    // There already, and everything in reach.
-    let r = Rec::default();
-    let reached = over_runner(&r).reach(&[Reach::GitHub, gateway()]).unwrap();
-    assert_eq!(reached, vec![(Reach::GitHub, true), (gateway(), true)]);
+    let (git, files) = (code_host("git.example"), code_host("files.example"));
+    // There already. The gateway is asked after the hosts, wherever it stands.
+    let r = Rec::answering(&[(&sh, 0, "files.example\n")]);
+    let reached = over_runner(&r)
+        .reach(&[gateway(), git.clone(), files.clone()])
+        .unwrap();
+    assert_eq!(
+        reached,
+        vec![(gateway(), true), (git.clone(), false), (files, true)]
+    );
     assert_eq!(
         r.take(),
         asked(&["incus info industry-check", &sh, nc, delete])
     );
-    // Launched for the check, and GitHub out of reach.
-    let r = Rec::answering(&[
-        ("incus info industry-check", 1, ""),
-        ("incus exec industry-check -- sh", 1, ""),
-    ]);
-    let reached = over_runner(&r).reach(&[Reach::GitHub]).unwrap();
-    assert_eq!(reached, vec![(Reach::GitHub, false)]);
+    // Launched for the check, and the host out of reach.
+    let r = Rec::answering(&[("incus info industry-check", 1, ""), (&one, 1, "")]);
+    let reached = over_runner(&r).reach(std::slice::from_ref(&git)).unwrap();
+    assert_eq!(reached, vec![(git.clone(), false)]);
     assert_eq!(
         r.take(),
         by(&[
@@ -1237,10 +1252,49 @@ fn the_probe_asks_as_the_check_did() {
                 "run_last_error_within 300s",
                 "incus launch images:alpine/3.22 industry-check --ephemeral --quiet"
             ),
-            ("ask", &sh),
+            ("ask", &one),
             ("ask", delete),
         ])
     );
+    // A line that got no answer reached nothing, and the probe still goes.
+    let r = Rec::default().failing(&one, io::ErrorKind::TimedOut, "incus: no answer in 25s");
+    let reached = over_runner(&r).reach(std::slice::from_ref(&git)).unwrap();
+    assert_eq!(reached, vec![(git, false)]);
+    assert_eq!(
+        r.take(),
+        asked(&["incus info industry-check", &one, delete])
+    );
+    // With no host to ask, only the gateway is.
+    let r = Rec::default();
+    over_runner(&r).reach(&[gateway()]).unwrap();
+    assert_eq!(r.take(), asked(&["incus info industry-check", nc, delete]));
+}
+
+/// A name goes into a command of the machine, so it is a host's name and
+/// nothing else: no sign a shell reads, no flag, no second word.
+#[test]
+fn a_host_with_a_shell_sign_is_no_host_to_ask() {
+    for good in ["github.com", "a-1.b2.example", "localhost"] {
+        assert_eq!(HostName::new(good).unwrap().as_str(), good);
+    }
+    for bad in [
+        "",
+        "$(id).example",
+        "a;b",
+        "a b",
+        "a\nb",
+        "-z",
+        "a.example/x",
+        "a.example:443",
+        "A.example",
+        "a..b",
+        "`id`",
+        "a\"b",
+        "a'b",
+        "*",
+    ] {
+        assert!(HostName::new(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -1252,7 +1306,9 @@ fn a_probe_that_cannot_launch_fails_as_the_check_did() {
         "",
         "Error: Failed instance creation: no storage pool",
     );
-    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    let e = over_runner(&r)
+        .reach(&[code_host("git.example")])
+        .unwrap_err();
     assert_eq!(
         e.to_string(),
         format!("{start}: exit 1: Error: Failed instance creation: no storage pool")
@@ -1273,7 +1329,9 @@ fn a_probe_that_cannot_launch_fails_as_the_check_did() {
         io::ErrorKind::NotFound,
         "incus: No such file or directory",
     );
-    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    let e = over_runner(&r)
+        .reach(&[code_host("git.example")])
+        .unwrap_err();
     assert_eq!(
         e.to_string(),
         format!("{start}: incus: No such file or directory")
@@ -1362,7 +1420,7 @@ fn a_probe_that_cannot_be_asked_about_is_launched() {
         io::ErrorKind::TimedOut,
         "incus: no answer in 25s",
     );
-    over_runner(&r).reach(&[Reach::GitHub]).unwrap();
+    over_runner(&r).reach(&[code_host("git.example")]).unwrap();
     let asked: Vec<String> = r.take().into_iter().map(|(_, l, _)| l).collect();
     assert_eq!(
         asked[1],
@@ -1377,7 +1435,9 @@ fn a_long_launch_failure_is_kept_behind_the_check_s_words() {
     let long = format!("Error: {}", "x".repeat(240));
     let r =
         Rec::answering(&[("incus info industry-check", 1, "")]).with("incus launch", 1, "", &long);
-    let e = over_runner(&r).reach(&[Reach::GitHub]).unwrap_err();
+    let e = over_runner(&r)
+        .reach(&[code_host("git.example")])
+        .unwrap_err();
     assert_eq!(
         e.to_string(),
         format!("cannot start a container from images:alpine/3.22 on the bridge: exit 1: {long}")

@@ -43,7 +43,7 @@ const USAGE: &str =
   serve   run a millwright per factory of [workshop], and the web server
           of the chat and the landing page
           --repo     the settings repository
-          --state    where the workshop keeps the chat's lines, transcripts and gh's token
+          --state    where the workshop keeps the chat's lines and transcripts
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
                      each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, each sender's
@@ -460,6 +460,10 @@ struct Ready {
     /// the secret of the pair is the gateway's to hold.
     client_id: String,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
+    /// Whether the settings register the Obeya annex: only then do they
+    /// give the workshop a row for `workshop::report::REPO`
+    /// (`settings::view::reach`), where debug reports are filed.
+    obeya_annex: bool,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
     /// The annexes the view-list poll asks, from the registry (#2262).
@@ -482,7 +486,7 @@ const PULL_GH: &str = "pull-adapter";
 fn settings_repo(repo: &Path) -> Result<String, String> {
     let dir = repo.to_string_lossy();
     let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
-    let out = std::process::Command::new(words[0])
+    let out = bounded::program(words[0])
         .args(&words[1..])
         .stdin(std::process::Stdio::null())
         .output()
@@ -663,7 +667,9 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
-            gh_config_dir: s.state.join("gh"),
+            repo: c.repo.clone(),
+            backlog: c.backlog.clone(),
+            components: c.components.clone(),
         };
         lines.insert(
             name.clone(),
@@ -693,6 +699,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
             passed: Some(passed_tx.clone()),
             shell: shell.clone(),
             pass_max_age: Some(fresh_for),
+            logins: Default::default(),
         };
         factories.push(ReadyFactory {
             c,
@@ -719,6 +726,8 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         sites,
         client_id: client_id.unwrap_or_default(),
         obeya,
+        obeya_annex: settings::view::annex::registered(&settings, settings::view::annex::NAME)
+            .is_some(),
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
         shift,
@@ -797,29 +806,31 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // every site, so the factory's own account is told by GitHub's type
     // and that id, never by a login. Not read, no account is ours
     // (fail closed): the queues' sites ask again at the start of each sync
-    // until one reads it (`github::ask_me`).
-    let (bot, login) = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await
-    {
-        Ok((id, login)) => {
-            // Held for every connection the seam's sites make after it, so
-            // an account is the App's own by its id.
+    // until one reads it and gives it to every site (`github::ask_me`).
+    // Its login goes with it, to each place that holds `login`.
+    let login = workshop_sessions::AppLogin::default();
+    let hand = {
+        let (sites, login) = (sites.clone(), login.clone());
+        move |id: u64, read: &str| {
             sites.bot(id);
-            (Some(id), login)
-        }
-        Err(e) => {
-            eprintln!(
-                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
-            );
-            (None, String::new())
+            login.learn(read);
         }
     };
     // One flag for every queue: once one sync reads the App's account, no
     // other queue asks again, since every site of a row answers from the
     // same host.
-    let me = if bot.is_some() {
-        workshop_sync::github::Me::known()
-    } else {
-        workshop_sync::github::Me::unread()
+    let home = r.factories.first().map(|f| f.c.repo.as_str());
+    let me = match bot_id(&sites_of, home).await {
+        Ok((id, read)) => {
+            hand(id, &read);
+            workshop_sync::github::Me::known()
+        }
+        Err(e) => {
+            eprintln!(
+                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
+            );
+            workshop_sync::github::Me::unread(hand)
+        }
     };
     // Each queue reads and writes through the seam's site of its
     // repository. The seam keeps no reads, so a sync asks its own.
@@ -843,16 +854,9 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             }
         }
     }
-    tokio::spawn(workshop_sync::keep_token(
-        Arc::clone(&sites_of),
-        s.rows.clone(),
-        s.state.join("gh"),
-        r.scrub.clone(),
-        r.factories.iter().map(|f| f.c.repo.clone()).collect(),
-        workshop_sync::TOKEN_EVERY,
-    ));
     // The settings pull has a folder and a token of its own, which only
-    // reads the settings repository: pi's token covers the factories alone.
+    // reads the settings repository. No other token is written to a file, and
+    // pi is given none.
     match settings_repo(&s.repo) {
         Ok(repo) => {
             tokio::spawn(workshop_sync::keep_pull_token(
@@ -889,7 +893,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
-            mut c,
+            c,
             mut spec,
             schedule,
             mcp_key,
@@ -901,15 +905,15 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         // The App's own touches do not keep a ticket from going stale, and
         // the factory's bot is the same app unless it has one of its own,
         // whose touches do not either.
-        spec.env.extend(workshop_sessions::app_logins(
-            &login,
-            own_login.as_deref().unwrap_or(&login),
-        ));
+        let factory = own_login
+            .as_deref()
+            .map_or_else(|| login.clone(), Into::into);
+        spec.logins = [login.clone(), factory.clone()];
         machines.insert(
             c.name.clone(),
             workshop_sync::obeya::Machine {
                 millwright: login.clone(),
-                factory: own_login.clone().unwrap_or_else(|| login.clone()),
+                factory,
             },
         );
         // tehas counts a blocked marker from its allowed labellers and from
@@ -918,7 +922,6 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         // given it as TEHAS_MILLWRIGHT_APP, which takes the place of the
         // factory's own login. So a marker the factory's own app wrote holds
         // nothing in tehas, and the queue does not count it either (#1195).
-        c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
             kept_env.clone(),
@@ -1033,12 +1036,19 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         })
         .collect();
     // Obeya's debug output is filed in its repository, on the seam's site
-    // of that repository, as the person who presses.
-    match sites_of(workshop::report::REPO) {
-        Ok(site) => app.keep_report_site(site),
-        Err(e) => {
-            eprintln!("industry-workshop: the debug report's site: {e}");
-            return ExitCode::from(78);
+    // of that repository, as the person who presses. The settings give the
+    // workshop a row for it only when they register the Obeya annex, which
+    // the guide makes optional. With the annex, that site missing is a fault
+    // of the settings and stops the start (78). Without it, the workshop
+    // keeps no report site and starts: a debug report pressed is refused
+    // with words that say no Obeya is set up here (fail closed).
+    if r.obeya_annex {
+        match sites_of(workshop::report::REPO) {
+            Ok(site) => app.keep_report_site(site),
+            Err(e) => {
+                eprintln!("industry-workshop: the debug report's site: {e}");
+                return ExitCode::from(78);
+            }
         }
     }
     app.keep_tickets(

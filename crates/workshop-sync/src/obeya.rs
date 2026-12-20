@@ -27,6 +27,7 @@ use crate::github;
 use crate::milestones;
 use crate::ticket_chat;
 use workshop_auth::Served;
+use workshop_sessions::AppLogin;
 
 /// What an annex's grants must hold for each route under its door.
 mod grants;
@@ -81,8 +82,8 @@ const BUSY: [tehas_ports::Mark; 5] = [
 /// or `<slug>`, as `queue::login::same_login` compares them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
-    pub millwright: String,
-    pub factory: String,
+    pub millwright: AppLogin,
+    pub factory: AppLogin,
 }
 
 /// An open ask of the millwright on a ticket: its question and choices.

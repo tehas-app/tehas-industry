@@ -101,6 +101,47 @@ fn said(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// The chat exports its own factory's repositories. A load of another factory
+/// takes none of them: that factory's files alone name its repositories, and a
+/// file with no `MW_REPO` is refused.
+#[test]
+fn mw_load_takes_no_repository_from_the_environment() {
+    let dir = TestDir::new("mw-env-repos");
+    let file = dir.join("factory.env");
+    let load = |lines: &str| {
+        std::fs::write(
+            &file,
+            format!("MW_INDUSTRY=i\nMW_FACTORY=f\nMW_ADAPTER=tehas\n{lines}"),
+        )
+        .unwrap();
+        sourced(
+            &dir,
+            "mw_load && env | grep -E '^MW_(REPO|BACKLOG|COMPONENTS)=' | sort",
+            &[
+                ("MW_FACTORY_FILE", file.to_str().unwrap()),
+                ("MW_REPO", "chat/r"),
+                ("MW_BACKLOG", "chat/backlog"),
+                ("MW_COMPONENTS", "a=chat/a"),
+            ],
+        )
+    };
+    let o = load("MW_REPO=o/r\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "MW_REPO=o/r\n",
+        "{}",
+        said(&o)
+    );
+    let o = load("MW_REPO=o/r\nMW_BACKLOG=o/b\nMW_COMPONENTS=a=o/a\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "MW_BACKLOG=o/b\nMW_COMPONENTS=a=o/a\nMW_REPO=o/r\n"
+    );
+    let o = load("");
+    assert_eq!(o.status.code(), Some(78), "{}", said(&o));
+    assert!(said(&o).contains("does not set MW_REPO"), "{}", said(&o));
+}
+
 #[test]
 fn mw_load_takes_the_stale_hours_stale_hours_ok_takes() {
     let dir = TestDir::new("mw-env-stale");

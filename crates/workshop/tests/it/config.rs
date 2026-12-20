@@ -37,6 +37,22 @@ fn factory_config_from_the_settings() {
         BTreeSet::from(["alice".to_string(), "bob".to_string(),])
     );
     assert_eq!(c.mcp_url, "http://acme-web.example.org/mcp");
+    assert_eq!((c.backlog, c.components), (None, None));
+}
+
+#[test]
+fn the_backlog_and_the_components_are_taken_where_they_are_set() {
+    let c = factory_config(
+        "acme-web",
+        INSTANCE,
+        "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/acme-web host=-\"\n",
+        1,
+    )
+    .unwrap();
+    assert_eq!(c.backlog.as_deref(), Some("acme/backlog"));
+    assert_eq!(c.components.as_deref(), Some("web=acme/acme-web host=-"));
+    let c = factory_config("acme-web", INSTANCE, "MW_BACKLOG=\n", 1).unwrap();
+    assert_eq!(c.backlog, None);
 }
 
 #[test]

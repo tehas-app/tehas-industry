@@ -32,6 +32,7 @@ use tehas_ports::{
 
 use crate::create::Runner;
 use crate::layout::Layout;
+use crate::machines::HostName;
 
 /// The user agent GitHub requires.
 pub const AGENT: &str = "industry";
@@ -131,6 +132,58 @@ pub fn industry_login<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, S
     port.app()
         .map(|facts| facts.account.login.as_str().to_owned())
         .map_err(|o| road_words(&format!("the App of {repo}"), &o))
+}
+
+/// Whether `key`, the key the secrets of the factory `f` hold, is the key of
+/// the app of its own that `f` names: the site is asked who it is as that
+/// app, signed with that key, over a child host
+/// ([`crate::create::Runner::app_port`]), since no row speaks for such an
+/// app. The slug matters as much as the ID, for the workshop knows the
+/// factory's pull requests by it. Err, with nothing touched: the key is of
+/// another app, which is named where the site says which one; or the question
+/// got no answer, which says nothing of the key and stops the run too
+/// (AGENTS.md rule 2). Nothing is asked for a factory with no app of its own.
+pub(crate) fn key_is_of_its_app<R: Runner + ?Sized>(
+    r: &R,
+    f: &settings::Factory,
+    key: &str,
+) -> Result<(), String> {
+    let Some(own) = &f.app else {
+        return Ok(());
+    };
+    let (name, login, id) = (&f.name, own.login(), own.app_id);
+    let unasked = |why: &str| {
+        format!(
+            "{name}: the site could not be asked whether the key in its secrets is of the app \
+             its factory.toml names, {login} (ID {id}): {why}; nothing was touched"
+        )
+    };
+    let proof = Proof::default();
+    proof.sign(id, key).map_err(|e| unasked(&e))?;
+    let mut port = r
+        .app_port(&Layout::system(), &f.repo, &proof)
+        .map_err(|e| unasked(&e))?;
+    match port.app() {
+        Ok(facts) if facts.account.login.as_str() == login => Ok(()),
+        Ok(facts) => Err(format!(
+            "{name}: the key in its secrets is of the app {}, and its factory.toml names {login} \
+             (ID {id}): put the slug and the key of one app; nothing was touched",
+            facts.account.login.as_str()
+        )),
+        // The site answers so for a key that is not one of the ID's, and
+        // does not say whose it is.
+        Err(Outcome::SignedOut) => Err(format!(
+            "{name}: the site does not take the key in its secrets as a key of the app its \
+             factory.toml names, {login} (ID {id}): the key is of another app or was deleted \
+             there, or this machine's clock is off. Put the ID, the slug and the key of one app; \
+             nothing was touched"
+        )),
+        Err(Outcome::NotFound) => Err(format!(
+            "{name}: the site knows no app of the ID its factory.toml names, {login} (ID {id}): \
+             put the ID, the slug and the key of one app; nothing was touched"
+        )),
+        Err(o) => Err(unasked(o.line())),
+    }
 }
 
 /// The minting's words when no row speaks for the repository: the row and
@@ -401,9 +454,32 @@ pub fn files_site_eyes<R: Runner + ?Sized>(
         repo,
         || stranger_site(l, repo),
         |site| shown_to_stranger(site, repo),
-        || mint_of(r, repo, Scope::Files).map(|m| m.token),
+        || files_token(r, repo),
         |token| lent_site(l, repo, token),
     )
+}
+
+/// The token that reads the files of `repo` and of no other, minted over the
+/// host's row of it. An answer for another project or another scope is not
+/// used: the child would carry it to a repository it is not for.
+fn files_token<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Token, String> {
+    let minted = mint_of(r, repo, Scope::Files).map_err(|e| {
+        format!(
+            "{e}. A repository that is not public is read as industry's app, which must be \
+             installed on it, and the gateway gives its token while the settings pulled on this \
+             host load and name it (journalctl -u industry-gateway says where they do not). It \
+             gives one a minute for each repository: where another command asked for this one \
+             less than a minute ago, run this again after the minute"
+        )
+    })?;
+    if minted.scope != Scope::Files || !minted.project.as_str().eq_ignore_ascii_case(repo) {
+        return Err(format!(
+            "the token asked to read its files came for {} with the scope {:?}, and is not used",
+            minted.project.as_str(),
+            minted.scope
+        ));
+    }
+    Ok(minted.token)
 }
 
 /// The actor every call on the site of the asking must be made as: the
@@ -510,6 +586,29 @@ pub fn vetted_entry() -> Result<port_site::entry::Adapter, String> {
         port_site::entry::SHIPPED_PIN,
         port_site::entry::SHIPPED_WORLD,
     )
+}
+
+/// A host that `entry` lets a request reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryHost {
+    pub name: HostName,
+    /// No factory works without it: a credential rides there, or git clones
+    /// from it. The others serve files.
+    pub needed: bool,
+}
+
+/// The hosts of `entry`, in its order. One whose name is no host's name is
+/// refused, and then no host is given.
+pub fn code_hosts(entry: &port_site::entry::Adapter) -> Result<Vec<EntryHost>, String> {
+    let git = entry.git_origin().map(|(host, _)| host);
+    let host = |o: &port_site::entry::Origin| {
+        let name = o.host.to_lowercase();
+        Ok(EntryHost {
+            needed: o.credential || git == Some(name.as_str()),
+            name: HostName::new(&name).map_err(|e| format!("{}: {e}", entry.name))?,
+        })
+    };
+    entry.origins.iter().map(host).collect()
 }
 
 /// The App's assertion for the calls of [`child_credentials`]: what the
@@ -1115,6 +1214,119 @@ pub fn resolve_ref(
         }
     })?;
     found.ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// The commit `git_ref` names in `repo`, for the eye that answered the
+/// asking: what a fetch of skills asks. A full commit is itself and asks
+/// nobody. The lent eye asks the port ([`resolve_ref`]). A stranger asks git
+/// ([`stranger_tag`]), since the port's ask for a tag goes by a query that
+/// the site answers to no one without an account.
+pub fn commit_of<R: Runner + ?Sized>(
+    r: &R,
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    git_ref: &str,
+) -> Result<String, String> {
+    if settings::is_commit(git_ref) || by != Actor::Anonymous {
+        return resolve_ref(site, by, repo, git_ref);
+    }
+    stranger_tag(r, repo, git_ref)
+}
+
+/// The most of git's answer about one tag that is read. It is two lines, and
+/// one more for each other ref whose name ends in the tag's.
+const TOLD_MAX: usize = 64 * 1024;
+
+/// The commit the tag `tag` of the public `repo` names, as git is told it
+/// over https with no account. Nothing on this machine lends git one: it
+/// reads no configuration file, no home folder and no credential helper, gets
+/// no `GIT_` variable of this process ([`Runner::ask_git`]), asks nobody, and
+/// speaks https alone. The answer is read up to [`TOLD_MAX`], by
+/// [`told_of_tag`].
+fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<String, String> {
+    let what = format!("the ref {tag:?} of {repo}");
+    let name = tag_of(tag)?;
+    let repo = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
+    let entry = vetted_entry().map_err(|e| format!("{what}: {e}"))?;
+    let (_, origin) = entry
+        .git_origin()
+        .ok_or_else(|| format!("{what}: the vetted entry names no address for git"))?;
+    let url = format!("{origin}/{}.git", repo.as_str());
+    let full = format!("refs/tags/{}", name.as_str());
+    let peeled = format!("{full}^{{}}");
+    let words = argv_owners::git_argv(&[
+        // No folder of a repository, so none lends its configuration.
+        "-C",
+        "/",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "ls-remote",
+        "--",
+        &url,
+        &full,
+        &peeled,
+    ]);
+    let args: Vec<String> = words[1..].iter().map(|w| (*w).to_owned()).collect();
+    let env = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", "/bin/false"),
+        // Where a .netrc would stand.
+        ("HOME", "/nonexistent"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let out = r
+        .ask_git(words[0], &args, &env, TOLD_MAX)
+        .map_err(|e| format!("{what}: git: {e}"))?;
+    // Before the exit: a git that tells more is ended at the bound.
+    if out.stdout.len() > TOLD_MAX {
+        return Err(format!(
+            "{what}: git's answer is longer than {TOLD_MAX} bytes"
+        ));
+    }
+    if !out.ok() {
+        return Err(format!("{what}: git could not ask it: {}", out.failure()));
+    }
+    let said = std::str::from_utf8(&out.stdout)
+        .map_err(|_| format!("{what}: git's answer is not text"))?;
+    told_of_tag(said, &full, &peeled)
+        .map_err(|e| format!("{what}: {e}"))?
+        .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// What the lines `said` of `git ls-remote` say the tag `full` names: the
+/// commit an annotated tag leads to (`peeled`), else the tag's own. None:
+/// the repository has no such tag. git also tells refs that only end in the
+/// asked name, and those are passed over. Err: a line that does not read, an
+/// id that is no full commit, or two answers for one name.
+fn told_of_tag(said: &str, full: &str, peeled: &str) -> Result<Option<String>, String> {
+    let (mut own, mut led) = (None, None);
+    for line in said.lines() {
+        let (id, name) = line.split_once('\t').ok_or("git's answer does not read")?;
+        let at = if name == full {
+            &mut own
+        } else if name == peeled {
+            &mut led
+        } else {
+            continue;
+        };
+        if !settings::is_commit(id) {
+            return Err("git's answer names no full commit".to_owned());
+        }
+        if at.replace(id.to_owned()).is_some() {
+            return Err("git's answer names it twice".to_owned());
+        }
+    }
+    match (own, led) {
+        (None, Some(_)) => Err("git's answer does not read".to_owned()),
+        (own, led) => Ok(led.or(own)),
+    }
 }
 
 /// The source of `repo` at the commit `commit`, fetched into `path` in
@@ -1784,7 +1996,7 @@ mod tests {
             "acme/w",
             || Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>),
             |site| shown_to_stranger(site, "acme/w"),
-            || super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token),
+            || super::files_token(&minter, "acme/w"),
             |token| {
                 *lent_saw_in.borrow_mut() = Some(token.secret.expose().to_owned());
                 Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>)
@@ -1926,6 +2138,281 @@ mod tests {
         assert_eq!(e, units_refusal(), "the create reads the prefix whole");
     }
 
+    /// A credential port whose mint answers `scope` for `project`, whatever
+    /// is asked.
+    struct Other(Scope, &'static str);
+
+    impl crate::create::Runner for Other {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<crate::Output> {
+            panic!("{program} ran")
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn credentials(&self, _repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+            Ok(Box::new(OtherPort(self.0, self.1)))
+        }
+    }
+
+    struct OtherPort(Scope, &'static str);
+
+    impl tehas_ports::Reports for OtherPort {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl tehas_ports::Credentials for OtherPort {
+        fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn is_group(&mut self, _: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn mint(&mut self, _: Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+            Ok(tehas_ports::Minted::new(
+                a_lent_token(),
+                self.0,
+                tehas_ports::ProjectName::new(self.1),
+                tehas_ports::ProjectId::new("77"),
+            ))
+        }
+
+        fn signed_in(
+            &mut self,
+            _: &tehas_ports::SignInCode,
+            _: &tehas_ports::WebLink,
+        ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn app_made(
+            &mut self,
+            _: &tehas_ports::SetupCode,
+        ) -> tehas_ports::Got<tehas_ports::AppMade> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+    }
+
+    /// The token of a read is for its repository and its files alone: an
+    /// answer for another is not used, and the refusal does not say it.
+    #[test]
+    fn a_token_of_another_repository_or_scope_is_not_used() {
+        assert!(super::files_token(&Other(Scope::Files, "Acme/W"), "acme/w").is_ok());
+        for (scope, project) in [
+            (Scope::Files, "acme/other"),
+            (Scope::Read, "acme/w"),
+            (Scope::Full, "acme/w"),
+        ] {
+            let e = super::files_token(&Other(scope, project), "acme/w").unwrap_err();
+            assert!(e.contains(project) && e.contains("is not used"), "{e}");
+            assert!(!e.contains(a_lent_token().secret.expose()), "{e}");
+        }
+    }
+
+    /// One call of a program: its name, its arguments and the environment it
+    /// was given.
+    type Ran = (String, Vec<String>, Vec<(String, String)>);
+
+    /// git as a host has it, its answer the law's.
+    struct Git {
+        answer: Result<&'static str, (i32, &'static str)>,
+        ran: std::cell::RefCell<Vec<Ran>>,
+    }
+
+    impl Git {
+        fn says(answer: Result<&'static str, (i32, &'static str)>) -> Git {
+            Git {
+                answer,
+                ran: Default::default(),
+            }
+        }
+    }
+
+    impl crate::create::Runner for Git {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<crate::Output> {
+            panic!("{program} ran with this machine's own environment")
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn ask_env(
+            &self,
+            program: &str,
+            args: &[String],
+            env: &[(String, String)],
+        ) -> std::io::Result<crate::Output> {
+            self.ran
+                .borrow_mut()
+                .push((program.to_owned(), args.to_vec(), env.to_vec()));
+            let (status, stdout, stderr) = match self.answer {
+                Ok(said) => (0, said, ""),
+                Err((status, why)) => (status, "", why),
+            };
+            Ok(crate::Output {
+                status: Some(status),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: stderr.to_owned(),
+                stderr_bytes: 0,
+            })
+        }
+    }
+
+    const TAGGED: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+    const OBJECT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// What a stranger is told of the tag `v1.0.0` of `acme/w`, the site
+    /// beside it answering no ask for a tag, as the code host does one
+    /// without an account.
+    fn strangers_tag(git: &Git) -> Result<String, String> {
+        let world = World::new().named("acme/w");
+        let site: Arc<dyn Site> =
+            Arc::new(tehas_ports::fake::Faulty::new(FakeSite::new(&world)).on(
+                tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::ResolveTag),
+                tehas_ports::fake::Fault::SignedOut,
+            ));
+        super::commit_of(git, &site, Actor::Anonymous, "acme/w", "v1.0.0")
+    }
+
+    /// A tag of a public repository is read with no account: git is asked,
+    /// at the address the vetted entry names, with nothing of this machine's
+    /// that could lend it one.
+    #[test]
+    fn a_stranger_is_told_a_tag_by_git_and_no_account_is_asked_for() {
+        let git = Git::says(Ok(
+            "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0\n",
+        ));
+        assert_eq!(strangers_tag(&git).unwrap(), TAGGED);
+        let ran = git.ran.borrow();
+        let [(program, args, env)] = ran.as_slice() else {
+            panic!("git is asked once: {ran:?}");
+        };
+        assert_eq!(program, argv_owners::GIT_PROGRAM);
+        let entry = super::vetted_entry().unwrap();
+        let url = format!("{}/acme/w.git", entry.git_origin().unwrap().1);
+        assert!(
+            args.ends_with(&[
+                "ls-remote".to_owned(),
+                "--".to_owned(),
+                url,
+                "refs/tags/v1.0.0".to_owned(),
+                "refs/tags/v1.0.0^{}".to_owned(),
+            ]),
+            "{args:?}"
+        );
+        for config in [
+            "credential.helper=",
+            "protocol.allow=never",
+            "protocol.https.allow=always",
+        ] {
+            assert!(args.iter().any(|a| a == config), "{config}: {args:?}");
+        }
+        for (name, value) in [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_ASKPASS", "/bin/false"),
+            ("HOME", "/nonexistent"),
+        ] {
+            assert!(
+                env.contains(&(name.to_owned(), value.to_owned())),
+                "{name}: {env:?}"
+            );
+        }
+    }
+
+    /// An annotated tag leads to its commit, whichever line comes first.
+    #[test]
+    fn an_annotated_tag_leads_a_stranger_to_its_commit() {
+        for said in [
+            "0123456789abcdef0123456789abcdef01234567\trefs/tags/v1.0.0\n\
+             3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0^{}\n",
+            "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0^{}\n\
+             0123456789abcdef0123456789abcdef01234567\trefs/tags/v1.0.0\n",
+        ] {
+            let got = strangers_tag(&Git::says(Ok(said))).unwrap();
+            assert_eq!(got, TAGGED, "{said}");
+            assert_ne!(got, OBJECT);
+        }
+    }
+
+    /// What git answers is checked before it is used: the asked name and no
+    /// other, a full commit, and one answer.
+    #[test]
+    fn an_answer_that_names_no_commit_of_the_tag_is_refused() {
+        for (said, why) in [
+            ("", "neither a full commit nor a tag of it"),
+            // A branch of that name, and refs that only end in the tag's.
+            (
+                "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/heads/v1.0.0\n\
+                 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/heads/refs/tags/v1.0.0\n\
+                 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0-rc.1\n",
+                "neither a full commit nor a tag of it",
+            ),
+            ("3f2a9c1\trefs/tags/v1.0.0\n", "no full commit"),
+            ("../../x\trefs/tags/v1.0.0\n", "no full commit"),
+            ("refs/tags/v1.0.0\n", "does not read"),
+            (
+                "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0^{}\n",
+                "does not read",
+            ),
+            (
+                "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b\trefs/tags/v1.0.0\n\
+                 0123456789abcdef0123456789abcdef01234567\trefs/tags/v1.0.0\n",
+                "twice",
+            ),
+        ] {
+            let e = strangers_tag(&Git::says(Ok(said))).unwrap_err();
+            assert!(e.contains(why), "{said:?}: {e}");
+            assert!(e.contains("\"v1.0.0\" of acme/w"), "{e}");
+        }
+        let e = strangers_tag(&Git::says(Err((128, "fatal: no answer")))).unwrap_err();
+        assert!(e.contains("fatal: no answer"), "{e}");
+    }
+
+    /// A full commit asks nobody, and the lent eye asks the port as before:
+    /// git is a stranger's road alone.
+    #[test]
+    fn git_is_asked_for_a_strangers_tag_alone() {
+        let world = World::new().named("acme/w").private();
+        let commit = world.push("main", "skills", "someone");
+        let _ = world.clone().tag("v1.0.0", &commit);
+        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+        let git = Git::says(Err((1, "git is not asked")));
+        let files = Actor::Ours(Scope::Files);
+        for (by, git_ref, want) in [
+            (files, "v1.0.0", commit.as_str()),
+            (Actor::Anonymous, TAGGED, TAGGED),
+        ] {
+            let got = super::commit_of(&git, &site, by, "acme/w", git_ref).unwrap();
+            assert_eq!(got, want);
+        }
+        assert!(git.ran.borrow().is_empty());
+        assert_eq!(world.sent_by(&Actor::Anonymous), 0);
+    }
+
     /// A repository shown to a stranger is read with no minted token at
     /// all: the stranger's view answers, the minting is never reached.
     #[test]
@@ -1947,7 +2434,7 @@ mod tests {
             |site| shown_to_stranger(site, "acme/w"),
             || {
                 minted_in.set(true);
-                super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token)
+                super::files_token(&minter, "acme/w")
             },
             |_| unreachable!("a shown repository stands no lent child"),
         )

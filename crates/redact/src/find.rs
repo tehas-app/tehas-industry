@@ -7,20 +7,26 @@
 //! A gate that refuses ([`holds_secret`]) asks for less and more than the
 //! mask. Less: a name's value, a `Bearer` word and an `Authorization` value
 //! are refused only when they look like a credential, so prose such as "the
-//! primary key: id" passes. More: millwright's filing refused `gh[pousr]_`,
-//! `github_pat_` and `sk-` inside a word with 20 or more after them, and the
+//! primary key: id" passes. More: millwright's filing refused the prefix of a
+//! host's token and `sk-` inside a word with 20 or more after them, and the
 //! gate keeps that, so nothing it refused passes now. The mask does not take
 //! a prefix inside a word: it would hide the tail of a long hyphenated word
-//! a person reads. The audit's any-length, any-case GitHub prefix stays the
-//! audit's own: it reads a clone's git configuration, where any trace of a
-//! token is one too many. github-client's replay takes [`GITHUB_PREFIXES`]
-//! since S4 and keeps its own rule after them.
+//! a person reads. The audit's match of a host's prefix in any case and with
+//! anything after it stays the audit's own: it reads a clone's git
+//! configuration, where any trace of a token is one too many.
+//!
+//! The prefixes of the code host's tokens come from the vetted list
+//! ([`HOST`]); the shapes of everybody else's are written here.
 //!
 //! An App's installation token has two forms: `ghs_` and 36 letters and
 //! digits, and since October 2026 `ghs_<app id>_<JWT>`, with the JWT's two
 //! dots in it. So a `ghs_` token alone runs on over dots ([`token_len`]).
-//! GitHub's other tokens kept their form, and a dot after one ends it: what
-//! stands there is a file's ending or the next sentence.
+//! The host's other tokens kept their form, and a dot after one ends it:
+//! what stands there is a file's ending or the next sentence.
+//!
+//! Where a `ghs_` token ends is written here and not read from the list.
+//! The list calls what follows the prefix `alnum`, which describes the older
+//! form only: the newer one also holds `_`, `-` and two dots.
 //!
 //! Text that a program wrote, such as raw JSON, a debug line or an address,
 //! holds escapes, and some end in a letter or a digit: `\n`, `%3D`, a colour
@@ -30,16 +36,16 @@
 
 use std::ops::Range;
 
-use crate::{GITHUB_PREFIXES, HIDDEN};
+use crate::HIDDEN;
+use crate::shapes::HOST;
 
 /// A shape of secret, for a refusal that says which kind without the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
-    /// `ghp_`, `gho_`, `ghu_`, `ghs_` or `ghr_` and 16 or more after it. An
-    /// App's `ghs_` token may hold a JWT, and its dots are the token's.
-    GithubToken,
-    /// `github_pat_` and 16 or more after it.
-    GithubFineGrained,
+    /// A token of the code host: a prefix of the vetted list and as many
+    /// after it as the list says, or more. An App's `ghs_` token may hold a
+    /// JWT, and its dots are the token's.
+    HostToken,
     /// `glpat-` and 16 or more after it.
     GitlabToken,
     /// `xoxb-` or `xoxp-` and 10 or more after it.
@@ -66,9 +72,8 @@ pub enum Shape {
 
 impl Shape {
     /// Every shape, once.
-    pub const ALL: [Shape; 12] = [
-        Shape::GithubToken,
-        Shape::GithubFineGrained,
+    pub const ALL: [Shape; 11] = [
+        Shape::HostToken,
         Shape::GitlabToken,
         Shape::SlackToken,
         Shape::ModelKey,
@@ -82,15 +87,9 @@ impl Shape {
     ];
 }
 
-/// The prefixes of known token shapes, how long the rest must be to count as
-/// one, and the shape.
-const TOKENS: [(&str, usize, Shape); 11] = [
-    (GITHUB_PREFIXES[5], 16, Shape::GithubFineGrained),
-    (GITHUB_PREFIXES[0], 16, Shape::GithubToken),
-    (GITHUB_PREFIXES[1], 16, Shape::GithubToken),
-    (GITHUB_PREFIXES[2], 16, Shape::GithubToken),
-    (GITHUB_PREFIXES[3], 16, Shape::GithubToken),
-    (GITHUB_PREFIXES[4], 16, Shape::GithubToken),
+/// The prefixes of the token shapes that are not the code host's, how long
+/// the rest must be to count as one, and the shape.
+const TOKENS: [(&str, usize, Shape); 5] = [
     ("glpat-", 16, Shape::GitlabToken),
     ("xoxb-", 10, Shape::SlackToken),
     ("xoxp-", 10, Shape::SlackToken),
@@ -98,12 +97,20 @@ const TOKENS: [(&str, usize, Shape); 11] = [
     ("AKIA", 16, Shape::AwsKeyId),
 ];
 
-/// The prefix of an App's installation token, the one GitHub token that may
-/// hold dots.
-const APP_TOKEN: &str = GITHUB_PREFIXES[3];
+/// Every known prefix, the code host's first, as [`TOKENS`] writes a row.
+fn prefixes() -> impl Iterator<Item = (&'static str, usize, Shape)> {
+    HOST.iter()
+        .map(|(prefix, least)| (*prefix, *least, Shape::HostToken))
+        .chain(TOKENS)
+}
+
+/// The prefix of an App's installation token, the one token of the code host
+/// that may hold dots. It stands in [`HOST`] too, which says how many must
+/// follow it; that its rest may hold dots the list does not say.
+const APP_TOKEN: &str = "ghs_";
 
 /// How many letters and digits follow [`APP_TOKEN`] in its older form. It is
-/// also the least length GitHub's own pattern asks of either form, with the
+/// also the least length the host's own pattern asks of either form, with the
 /// dots counted: `ghs_[A-Za-z0-9\.\-_]{36,}`.
 const APP_TOKEN_LEN: usize = 36;
 
@@ -259,7 +266,7 @@ fn quoted_value(text: &str, start: usize) -> bool {
     text[..start].ends_with(['"', '\''])
 }
 
-/// Each GitHub token's or model key's prefix anywhere, inside a word too,
+/// Each host token's or model key's prefix anywhere, inside a word too,
 /// with 20 or more word characters after it: the shape and the span from
 /// the prefix to the end of the token ([`token_len`]). This is what
 /// [`holds_secret`] takes beyond [`find`], for a check that refuses and needs
@@ -267,11 +274,8 @@ fn quoted_value(text: &str, start: usize) -> bool {
 /// a span.
 pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
     let mut out = Vec::new();
-    for (prefix, _, shape) in TOKENS {
-        if !matches!(
-            shape,
-            Shape::GithubToken | Shape::GithubFineGrained | Shape::ModelKey
-        ) {
+    for (prefix, _, shape) in prefixes() {
+        if !matches!(shape, Shape::HostToken | Shape::ModelKey) {
             continue;
         }
         for (i, _) in text.match_indices(prefix) {
@@ -583,7 +587,7 @@ const SSH_SECURITY_KEY: &str = "sk-";
 /// over dots to the last character that is none, so a JWT in it goes whole,
 /// also one cut off in any of its parts, and the full stop after it stays.
 /// It counts too when its first word is short and all of it is as long as
-/// GitHub's pattern asks. In the older form, which holds no dot, it ends at
+/// the host's pattern asks. In the older form, which holds no dot, it ends at
 /// its word: `.txt` after it is text. A word that holds `eyJ`, how a JWT
 /// starts, is not read as that form, whatever its length.
 fn token_len(prefix: &str, rest: &str, min: usize) -> Option<usize> {
@@ -610,13 +614,25 @@ fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
                 && line[r.end..].starts_with(SSH_KEY_TYPE))
         })
         .filter_map(|r| {
-            TOKENS.iter().find_map(|(prefix, min, shape)| {
-                let rest = line[r.start..].strip_prefix(prefix)?;
-                let len = token_len(prefix, rest, *min)?;
-                Some((*shape, r.start..r.start + prefix.len() + len))
-            })
+            let (shape, len) = token_at(&line[r.start..], prefixes())?;
+            Some((shape, r.start..r.start + len))
         })
         .collect()
+}
+
+/// The token `text` starts with, by the `rows` of prefixes, and its length.
+/// The longest reading counts and not the first row's: a list may come to
+/// name another prefix that an App's token starts with too, such as a longer
+/// one, and that row reads a dot as the token's end.
+fn token_at(
+    text: &str,
+    rows: impl Iterator<Item = (&'static str, usize, Shape)>,
+) -> Option<(Shape, usize)> {
+    rows.filter_map(|(prefix, min, shape)| {
+        let len = token_len(prefix, text.strip_prefix(prefix)?, min)?;
+        Some((shape, prefix.len() + len))
+    })
+    .reduce(|best, next| if next.1 > best.1 { next } else { best })
 }
 
 /// JSON web tokens, whole: three or more parts of base64url with dots
@@ -767,4 +783,27 @@ fn base64_run(s: &str) -> usize {
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_TOKEN, Shape, prefixes, token_at};
+
+    /// A later list may name more prefixes, before or after the App's own. A
+    /// shorter or a longer one that an App's token starts with too never
+    /// brings back an end at the token's first dot.
+    #[test]
+    fn no_other_row_of_a_list_cuts_an_app_token_at_its_first_dot() {
+        let token = format!(
+            "{APP_TOKEN}1234567_eyJ{0}.eyJ{0}.{0}",
+            "MadeUp0Part".repeat(4)
+        );
+        for other in ["gh", "ghs", "ghs_1", "ghs_1234567_", "ghs_1234567_eyJ"] {
+            let row = || std::iter::once((other, 16, Shape::HostToken));
+            let whole = Some((Shape::HostToken, token.len()));
+            let text = format!("{token} and more");
+            assert_eq!(token_at(&text, row().chain(prefixes())), whole, "{other}");
+            assert_eq!(token_at(&text, prefixes().chain(row())), whole, "{other}");
+        }
+    }
 }

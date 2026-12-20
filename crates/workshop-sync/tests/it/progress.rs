@@ -1132,20 +1132,16 @@ fn a_pull_request_from_the_history_is_its_plain_page_alone() {
     }
 }
 
-/// The number is one to nine digits with no leading zero, and an owner or
-/// repository of `.` or `..` passes the name rule, where the remote readers
-/// refuse both and the deck and the ticket page take any digits.
+/// The number is one to nine digits with no leading zero, and the names
+/// follow the rule of the ports' reader, which takes none of dots alone.
 #[test]
-fn a_pull_request_number_and_name_follow_their_own_rule_today() {
-    for (url, number) in [
-        ("https://github.com/acme/widget/pull/999999999", 999_999_999),
-        ("https://github.com/../widget/pull/9", 9),
-        ("https://github.com/acme/./pull/9", 9),
-    ] {
-        let pr = workshop_sync::pr_of_url(url).unwrap_or_else(|| panic!("{url}"));
-        assert_eq!((pr.number(), pr.url()), (number, url));
-    }
+fn a_pull_request_number_is_at_most_nine_digits_and_its_names_are_names() {
+    let url = "https://github.com/acme/widget/pull/999999999";
+    let pr = workshop_sync::pr_of_url(url).expect("nine digits");
+    assert_eq!((pr.number(), pr.url()), (999_999_999, url));
     for bad in [
+        "https://github.com/../widget/pull/9",
+        "https://github.com/acme/./pull/9",
         "https://github.com/acme/widget/pull/0",
         "https://github.com/acme/widget/pull/007",
         "https://github.com/acme/widget/pull/1000000000",
