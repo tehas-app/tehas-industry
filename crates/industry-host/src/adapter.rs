@@ -529,6 +529,15 @@ pub fn sync<R: Runner>(
     // The program's folder first: every unit names it.
     let placed = place_program(l, &pin, src, own_tag, say)?;
     out.changed |= placed;
+    // The sweep the upgrade may not make, made by the one who knows both
+    // folders: once the folder of the pin stands, answers the pin and
+    // ends its members runnable, the installer folder of the running
+    // release's own tag has served its turn, its bytes having stood the
+    // pin's folder. Where the two are one folder, or where the pin's does
+    // not answer, the helper takes nothing away.
+    if let Some(tag) = own_tag {
+        out.changed |= take_installer_folder_away(l, tag, &pin);
+    }
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
     let (name, port, address) = listener_of(s);
     // The address a host is told to reach: the name, and the port when it

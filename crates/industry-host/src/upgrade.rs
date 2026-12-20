@@ -969,13 +969,11 @@ fn finish<R: HostRunner>(
             // at the end of its sync. The upgrade keeps nothing but the
             // removal of its `.prev`, the copy the swap made of a folder
             // that stood before it.
-            if let Some(i) = installer.as_ref() {
-                if i.stood {
-                    let _ = r.ask(
-                        "rm",
-                        &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
-                    );
-                }
+            if let Some(i) = installer.as_ref().filter(|i| i.stood) {
+                let _ = r.ask(
+                    "rm",
+                    &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
+                );
             }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
@@ -1149,6 +1147,21 @@ fn swap(
                 ],
             ));
         }
+        // The adapter folders stand under one parent a host that never
+        // saw the new shape never made: the steps make that parent first,
+        // as the skills make their own. Without it the copy below cannot
+        // create its destination, and an upgrade to a new-shape package
+        // dies in the swap on a host that never installed one.
+        put.push(Step::new(
+            "a directory for the adapter folders",
+            "install",
+            vec![
+                "-d".into(),
+                "-m".into(),
+                "0755".into(),
+                path(i.installed.parent().unwrap_or(&i.installed)),
+            ],
+        ));
         put.push(Step::new(
             "clear the adapter folder left from before",
             "rm",
@@ -1159,6 +1172,27 @@ fn swap(
             "cp",
             vec!["-a".into(), path(&i.package), fresh.clone()],
         ));
+        // The host's own walk leaves every member of the package at 0644:
+        // the folder the units run on may not end unrunnable. Each member
+        // that must run takes the executable end the program puts and the
+        // pinned folder take, after the copy and before the rename; the
+        // data files keep the mode of the road.
+        for member in adapter_members(&i.package) {
+            let name = member.display().to_string();
+            if name.ends_with(".wasm") || name.ends_with(".json") {
+                continue;
+            }
+            put.push(Step::new(
+                &format!("end {name} of {tag}'s adapter runnable"),
+                "install",
+                vec![
+                    "-m".into(),
+                    "0755".into(),
+                    path(&i.package.join(&member)),
+                    path(&std::path::Path::new(&fresh).join(&member)),
+                ],
+            ));
+        }
         put.push(Step::new(
             &format!("put {tag}'s adapter folder in place"),
             "mv",
@@ -1166,6 +1200,30 @@ fn swap(
         ));
     }
     (keep, put)
+}
+
+/// The members a package's adapter folder holds, by path beside it, in
+/// one order: the swap reads them at step time to end its runnable ones
+/// runnable. A folder that is not there holds nothing, and the copy
+/// below says so when it runs.
+fn adapter_members(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dir) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// What was kept as `.prev` put back in place, and what the host did not
