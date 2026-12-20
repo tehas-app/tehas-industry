@@ -1872,3 +1872,9 @@ github_client::ports::holds_marker	#2902
 github_client::ports::milestone_of	#2902
 github_client::ports::target_of	#2902
 github_client::ports::same_title	#2902
+
+# The not-served hands and the one-key-per-login rule of the cut sign-in,
+# gone with the sign-in's return at I-P15b.
+\bPERSON_NOT_SERVED\b	#2926
+\bSIGN_IN_NOT_SERVED\b	#2926
+\bperson_key\b	#2926

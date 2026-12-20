@@ -1,9 +1,10 @@
 # Workshop, in its container: a millwright per factory of [workshop], the
 # queue's sync and the web server of the chat and the landing page. Its
 # secrets are files of mode 600 in its own state, which industry workshop
-# create writes, save the App's sign-in: its key, client id and client
-# secret are root's files of mode 600 in @KEYS@, which serve reads as root
-# before it becomes millwright. For that it starts as root and drops
+# create writes, save the App's sign-in: its key and client id are root's
+# files of mode 600 in @KEYS@, which serve reads as root before it becomes
+# millwright. The workshop asks no client secret and holds none: the
+# exchange is the gateway's. For that it starts as root and drops
 # itself, carrying the user's name in an Environment= line. It stops with 78
 # on a missing or malformed setting and is started again, so a fix that
 # arrives with the settings pull is picked up. pi reaches the models through

@@ -197,7 +197,7 @@ impl App {
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
             (&Method::GET, ["ticket", n]) => self.obeya_ticket(f, n, &person).await,
             (&Method::GET, ["ticket", n, "entry", id]) => self.obeya_entry(f, n, id).await,
-            (&Method::GET, ["ticket", n, "debug"]) => self.obeya_debug(f, n, &person).await,
+            (&Method::GET, ["ticket", n, "debug"]) => self.obeya_debug(f, n).await,
             (&Method::GET, ["report"]) => self.obeya_report_can(&person).await,
             (&Method::POST, ["report"]) => self.obeya_report(&person, req).await,
             (&Method::GET, ["ticket", n, "session"]) => {
@@ -275,6 +275,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -1194,6 +1195,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -1819,12 +1821,13 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
-        let r = ticket_acts::append(&env, &setup.factory, number, &point).await;
+        let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
             if r.signed_out {
                 auth.end_login(&person.login);
@@ -2043,6 +2046,7 @@ impl App {
         }
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: o,
@@ -2076,7 +2080,7 @@ impl App {
                 "title": t,
                 "body": b,
             });
-            let mut r = ticket_acts::file(&env, &one).await;
+            let mut r = ticket_acts::file(&env, &one, person).await;
             if r.status != 200 {
                 if r.signed_out {
                     auth.end_login(&person.login);

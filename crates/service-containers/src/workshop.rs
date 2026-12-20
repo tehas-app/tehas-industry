@@ -82,17 +82,17 @@ pub const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
 pub const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
-/// The App's sign-in: its key, client id and client secret, as files of
-/// mode 600 owned by root under [`KEYS`], a folder of mode 700 owned by
-/// root. `industry-workshop serve` starts as root, reads these three, and
-/// becomes [`USER`] before anything else runs. Every other secret is the
-/// user's own file in [`SECRETS`].
+/// The App's sign-in: its key and client id, as files of mode 600 owned
+/// by root under [`KEYS`], a folder of mode 700 owned by root. The
+/// workshop asks no client secret and holds none: the exchange is the
+/// gateway's (I-P15b). `industry-workshop serve` starts as root, reads
+/// these two, and becomes [`USER`] before anything else runs. Every other
+/// secret is the user's own file in [`SECRETS`].
 pub const KEYS: &str = "/var/lib/industry-workshop-keys";
-/// The three files of [`KEYS`], each with what a step calls it.
-const SIGN_IN: [(&str, &str); 3] = [
+/// The two files of [`KEYS`], each with what a step calls it.
+const SIGN_IN: [(&str, &str); 2] = [
     ("key", settings::GITHUB_APP_KEY),
     ("client id", settings::GITHUB_CLIENT_ID),
-    ("client secret", settings::GITHUB_CLIENT_SECRET),
 ];
 
 /// Each [`SIGN_IN`] name once under each spelling its owner-held pair holds,
@@ -1311,24 +1311,20 @@ fn workshop_secrets(
         Some(k) => out.push((gateway, k)),
     }
     // Nothing of the workshop is served without a GitHub sign-in, which needs
-    // the App's client id and secret and the url GitHub sends people back to.
-    // Both spellings of each owner-held pair are read, the new one winning:
-    // where the old one speaks it goes on with its notice, and a host with
-    // neither is a fresh one, refused under the new name alone, the one 2.3
-    // keeps.
-    for secret in [
-        settings::AppSecret::ClientId,
-        settings::AppSecret::ClientSecret,
-    ] {
-        let [new, old] = secret.names();
-        match value_of(tokens, new)
-            .map(|v| (new, v))
-            .or_else(|| value_of(tokens, old).map(|v| (old, v)))
-        {
-            None => problems.push(missing(new)),
-            Some((name, v)) if !word(&v) => problems.push(format!("{name}: not one word")),
-            Some((name, v)) => out.push((name.to_owned(), v)),
-        }
+    // the App's client id and the url GitHub sends people back to. The secret
+    // of the pair is the gateway's to hold: the workshop asks none and holds
+    // none (I-P15b). Both spellings of the owner-held pair are read, the new
+    // one winning: where the old one speaks it goes on with its notice, and a
+    // host with neither is a fresh one, refused under the new name alone, the
+    // one 2.3 keeps.
+    let [new, old] = settings::AppSecret::ClientId.names();
+    match value_of(tokens, new)
+        .map(|v| (new, v))
+        .or_else(|| value_of(tokens, old).map(|v| (old, v)))
+    {
+        None => problems.push(missing(new)),
+        Some((name, v)) if !word(&v) => problems.push(format!("{name}: not one word")),
+        Some((name, v)) => out.push((name.to_owned(), v)),
     }
     if chat.url.is_none() {
         problems.push(
@@ -1399,7 +1395,7 @@ fn puts(
             let (path, owner) = if name == gateway_key {
                 (RELAY_KEY.to_owned(), RELAY_USER)
             } else if is_sign_in(&name) {
-                // Root's, in their one folder: serve reads these three as
+                // Root's, in their one folder: serve reads these two as
                 // root and becomes the user before anything else runs.
                 (format!("{KEYS}/{name}"), "root")
             } else {

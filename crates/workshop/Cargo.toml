@@ -58,6 +58,8 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+# The Lender the adapter hosts ask for a person's token (web/lender.rs).
+tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
 # The route table is called as a tower service (web.rs).

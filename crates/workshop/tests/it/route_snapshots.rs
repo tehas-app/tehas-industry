@@ -38,7 +38,7 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{App, Sender, person_key};
+use workshop::web::{App, Sender};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
@@ -202,9 +202,10 @@ impl Rig {
             1_762_000_000,
         )
         .unwrap();
+        let person = Person::new(PERSON.into(), "gho_secret".into());
         let world = tehas_ports::fake::World::new()
             .private()
-            .person(person_key(PERSON).as_str(), PERSON);
+            .person(person.key(), PERSON);
         world.clone().ticket(1, |t| t.title("Add the snapshot"));
         world.clone().ticket(42, |t| t.title("The host's ticket"));
         app.keep_tickets(
@@ -223,9 +224,7 @@ impl Rig {
         // The sign-in is cut (I-P15a): the sign-in arms answer 503 in our
         // words, so the recorded sign-in redirects stand red until the
         // credential host brings the sign-in back.
-        let id = auth
-            .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
-            .unwrap();
+        let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{SESSION}={id}");
         let out_cookie = format!(
             "{SESSION}={}",
@@ -914,19 +913,14 @@ fn recorded() -> Vec<Record> {
 /// again is red too, so it leaves this list in the head that cures it.
 /// Each row names the issue that brings its answer back.
 const CUT_CASES: &[(&str, &str)] = &[
-    // The sign-in is not served yet: its roads answer 503 and the gate
-    // answers sign-in first, so no one can be the person these answers
-    // were recorded for (tehas-app/tehas-industry#2926).
+    // The sign-in's roads answer again, but the link is the port's own
+    // now: it comes from the shipped reach table (github.com, https),
+    // not the settings' GitHub web, so these three answers hold their
+    // records until the table's word is recorded again
+    // (tehas-app/tehas-industry#2926).
     ("chat signin", "tehas-app/tehas-industry#2926"),
     ("landing signin", "tehas-app/tehas-industry#2926"),
     ("landing signin get", "tehas-app/tehas-industry#2926"),
-    ("landing callback bad", "tehas-app/tehas-industry#2926"),
-    // The press needs a person's credential, which is not served yet
-    // (tehas-app/tehas-industry#2926).
-    (
-        "obeya f POST ticket/1/withdraw",
-        "tehas-app/tehas-industry#2926",
-    ),
     // The releases view, its JSON and their gates follow their
     // repository since the owner's ruling on tehas-app/tehas-industry#2943:
     // a public repository opens them on GitHub's own word, and the rig

@@ -126,11 +126,9 @@ impl Default for Fake {
             ("teammate", tehas_ports::Standing::Write),
             ("reader", tehas_ports::Standing::Read),
         ] {
-            let world =
-                world
-                    .clone()
-                    .with_account(login, tehas_ports::AccountKind::Person, standing);
-            world.person(workshop::web::person_key(login).as_str(), login);
+            world
+                .clone()
+                .with_account(login, tehas_ports::AccountKind::Person, standing);
         }
         Fake {
             site: ports_fake::Counted::new(&world),
@@ -145,6 +143,14 @@ impl Default for Fake {
 }
 
 impl Fake {
+    /// `person` is known to the World by the key of their own session.
+    fn sign_in(&self, person: &Person) {
+        self.site
+            .world()
+            .clone()
+            .person(person.key(), person.login.as_str());
+    }
+
     fn world(&self) -> &tehas_ports::fake::World {
         self.site.world()
     }
@@ -395,6 +401,8 @@ struct Server {
     reader: String,
     /// Signed in, with a token GitHub no longer takes.
     ghost: String,
+    /// The key the ghost's session holds, for what the World was sent.
+    ghost_key: String,
 }
 
 async fn server() -> Server {
@@ -449,20 +457,22 @@ async fn server_read(
         .with_host_sites(host_sites),
     );
     let at = seconds();
-    let jules = auth
-        .open_session(Person::new("jules".into(), "tok-jules".into()), at)
-        .unwrap();
-    let mate = auth
-        .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
-        .unwrap();
-    let reader = auth
-        .open_session(Person::new("reader".into(), "tok-reader".into()), at)
-        .unwrap();
-    let ghost = auth
-        .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
-        .unwrap();
+    let jules = Person::new("jules".into(), "tok-jules".into());
+    let mate = Person::new("teammate".into(), "tok-mate".into());
+    let reader = Person::new("reader".into(), "tok-reader".into());
+    let ghost = Person::new("ghost".into(), "tok-ghost".into());
+    let jules_id = auth.open_session(jules.clone(), at).unwrap();
+    let mate_id = auth.open_session(mate.clone(), at).unwrap();
+    let reader_id = auth.open_session(reader.clone(), at).unwrap();
+    let ghost_id = auth.open_session(ghost.clone(), at).unwrap();
     app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
+    // The World knows each by the key of their own session. `ghost` is
+    // signed in to the workshop, and GitHub no longer takes their token:
+    // the World holds no key of theirs.
+    for p in [&jules, &mate, &reader] {
+        fake.sign_in(p);
+    }
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
@@ -510,10 +520,11 @@ async fn server_read(
         addr,
         store,
         fake,
-        jules,
-        mate,
-        reader,
-        ghost,
+        jules: jules_id,
+        mate: mate_id,
+        reader: reader_id,
+        ghost: ghost_id,
+        ghost_key: ghost.key().to_owned(),
     }
 }
 
@@ -714,7 +725,7 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
 #[tokio::test]
 async fn a_signed_out_press_ends_the_sessions_once() {
     let s = server().await;
-    let ghost = tehas_ports::Actor::Person(workshop::web::person_key("ghost"));
+    let ghost = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(s.ghost_key.clone()));
     let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
     let (status, why) = s
         .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
