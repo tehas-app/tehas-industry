@@ -2219,8 +2219,8 @@ impl CredPort {
 }
 
 impl tehas_ports::Reports for CredPort {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+        Err(tehas_ports::Outcome::Forbidden)
     }
 }
 

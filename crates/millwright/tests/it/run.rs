@@ -948,11 +948,14 @@ impl Site for Standings {
             seen: Arc::clone(&self.seen),
         })
     }
-    fn read_names(&self, _text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
-        panic!("Standings: read_names is never asked of this fake")
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.site.read_names(text)
     }
-    fn read_page(&self, _page: &tehas_ports::SitePage) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
-        panic!("Standings: read_page is never asked of this fake")
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.site.read_page(page)
     }
 }
 
@@ -963,7 +966,7 @@ struct StandingSeen {
 }
 
 impl tehas_ports::Reports for StandingSeen {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }

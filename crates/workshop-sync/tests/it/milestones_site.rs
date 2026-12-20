@@ -17,9 +17,8 @@ use tehas_ports::{
     Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow,
     Named, NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
     SitePage, Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest,
-    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
-    WithCloser, Within, Write,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
+    Window, WithCloser, Within, Write,
 };
 use workshop_sync::github::QueueSite;
 use workshop_sync::milestones::Sites;
@@ -205,11 +204,11 @@ impl Site for Numbered {
             hooks: Arc::clone(&self.hooks),
         })
     }
-    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
-        panic!("Numbered: read_names is never asked of this fake")
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.inner.read_names(text)
     }
-    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
-        panic!("Numbered: read_page is never asked of this fake")
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.inner.read_page(page)
     }
 }
 
@@ -221,7 +220,7 @@ struct Since {
 }
 
 impl Reports for Since {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -284,7 +283,7 @@ struct Writes {
 }
 
 impl Reports for Writes {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }

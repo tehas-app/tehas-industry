@@ -293,8 +293,8 @@ pub(crate) struct CredRefused {
 }
 
 impl Reports for CredRefused {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        Err(self.o.clone())
     }
 }
 
@@ -328,7 +328,7 @@ struct CredLogged {
 }
 
 impl Reports for CredLogged {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }

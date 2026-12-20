@@ -506,6 +506,12 @@ macro_rules! forward {
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)
         }
+        fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+            self.inner.read_page(page)
+        }
     };
 }
 
@@ -522,12 +528,6 @@ impl Site for Racing {
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         self.inner.code_host(by, caller)
     }
-    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
-        panic!("Racing: read_names is never asked of this fake")
-    }
-    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
-        panic!("Racing: read_page is never asked of this fake")
-    }
 }
 
 impl Site for Between {
@@ -542,12 +542,6 @@ impl Site for Between {
             (self.then)();
         }
         self.inner.code_host(by, caller)
-    }
-    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
-        panic!("Between: read_names is never asked of this fake")
-    }
-    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
-        panic!("Between: read_page is never asked of this fake")
     }
 }
 

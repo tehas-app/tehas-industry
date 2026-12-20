@@ -552,11 +552,11 @@ impl Site for LostPass {
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.0.until(until)
     }
-    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
-        panic!("LostPass: read_names is never asked of this fake")
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
     }
-    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
-        panic!("LostPass: read_page is never asked of this fake")
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
     }
 }
 

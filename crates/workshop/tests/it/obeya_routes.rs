@@ -409,7 +409,7 @@ struct Host<T: ?Sized> {
 }
 
 impl<T: ?Sized + CodeHost> tehas_ports::Reports for Host<T> {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }

@@ -716,7 +716,7 @@ struct PersonIdentity {
 }
 
 impl Reports for PersonIdentity {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
