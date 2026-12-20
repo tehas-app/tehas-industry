@@ -842,6 +842,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     let login = String::new();
     tokio::spawn(workshop_sync::keep_token(
         Arc::clone(&sites_of),
+        s.rows.clone(),
         s.state.join("gh"),
         r.scrub.clone(),
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
@@ -853,6 +854,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         Ok(repo) => {
             tokio::spawn(workshop_sync::keep_pull_token(
                 Arc::clone(&sites_of),
+                s.rows.clone(),
                 s.state.join(PULL_GH),
                 r.scrub.clone(),
                 repo,

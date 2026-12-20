@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+### Changes
+
+- pi's `gh` holds one token for one repository: it reaches the home repository of the factories alone, and the other factories are served by the tools of the factories themselves. A refused token is now told as what it is: only a refusal of the right names the App right that is missing, and a host that answers nothing says so in its own words (tehas-app/tehas-industry#2904)
+
 ## v2.2.0-alpha.11 (2026-12-19)
 
 The eleventh alpha of the 2.2 line, on the factory files of tehas v2.2.0-alpha.14. Much of the way back to creating and upgrading a factory is in, but not yet all of it, see below. For test hosts only: interfaces may still change between alphas.

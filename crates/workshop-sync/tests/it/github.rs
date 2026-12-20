@@ -2455,3 +2455,37 @@ fn repo_of_remote_refuses_a_trailing_slash_today() {
         assert_eq!(github::repo_of_remote(remote), None, "{remote}");
     }
 }
+
+/// The keeper opens its credential port at the rows of the run: over a
+/// rows file of the law's own folder the port answers from that file's
+/// rows, and a rows file that does not read names its own path; with no
+/// rows named the port is still the shipped road, and its line names the
+/// shipped rows file. No secret stands in any line.
+#[test]
+fn the_keeper_opens_its_port_at_the_rows_of_the_run() {
+    let d = testing::TestDir::new("keeper-rows");
+    let rows = d.path().join("rows.json");
+    std::fs::write(
+        &rows,
+        r#"{"api":1,"rows":[{"id":"000000ab","place":"host","repository":"acme/elsewhere"}]}"#,
+    )
+    .unwrap();
+    let e = (github::keeper_port(Some(rows)))(REPO).err().unwrap();
+    assert!(
+        e.contains("no row names"),
+        "the port answers from the file it is given: {e}"
+    );
+    let e = (github::keeper_port(Some(d.path().join("no-rows.json"))))(REPO)
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("no-rows.json"),
+        "the line names the rows file of the run: {e}"
+    );
+    let e = (github::keeper_port(None))(REPO).err().unwrap();
+    assert!(
+        e.contains(port_site::rows::ROWS),
+        "the None road is the shipped one: {e}"
+    );
+    assert!(!e.contains("ghs_"), "no secret stands in a line: {e}");
+}

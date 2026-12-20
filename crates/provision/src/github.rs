@@ -1,8 +1,8 @@
-//! GitHub as industry asks it from the laptop and from the gateway road:
-//! the token `gh` is signed in with here, read by nothing else; and the
-//! two credential calls of the road, `app` and `mint`, on the vendored
-//! port whose answerer on a host is the adapter host of the release the
-//! pin names.
+//! GitHub as industry asks it from the gateway road: the credential
+//! calls, `app` and `mint`, on the vendored port whose answerer on a
+//! host is the adapter host of the release the pin names. The direct
+//! `gh` asks are gone: no program of provision reads a token signed in
+//! on this machine.
 //!
 //! A tehas release is read as a stranger through the child host
 //! (I-P17b): the pinned adapter program of the industry-host's own folder
@@ -36,23 +36,6 @@ pub const AGENT: &str = "industry";
 /// How long one pass of a host command may take: a release's download,
 /// the longest, had fifteen minutes in 1.x.
 pub const PASS: Duration = Duration::from_secs(15 * 60);
-
-/// How long `gh auth token` may take to say this machine's token.
-const AMBIENT_BOUND: Duration = Duration::from_secs(20);
-
-/// The token `gh` is signed in with on this machine, for a program run as
-/// the operator: it travels in a request's header like any other, never on
-/// a command line. None when `gh` has no sign-in, so the reads go as a
-/// stranger's, which a public repository answers.
-pub fn ambient_token<R: Runner + ?Sized>(r: &R) -> Option<String> {
-    let args = ["auth".to_owned(), "token".to_owned()];
-    let out = r.ask_within("gh", &args, AMBIENT_BOUND).ok()?;
-    if !out.ok() {
-        return None;
-    }
-    let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!token.is_empty()).then_some(token)
-}
 
 /// The kit word that says the factory's tehas loads the fifth line of
 /// the adapter upstream's block beside its four; the login is the App's,
@@ -130,6 +113,18 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
     let mut port = r.credentials(repo)?;
     port.app()
         .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
+}
+
+/// The login of industry's App, the millwright a factory with an App of
+/// its own trusts: the App's own account, as the built-in client's direct
+/// ask answered it. The port of `repo` answers its App's facts and signs
+/// from its own holder; no program of provision opens the App key. A
+/// refusal names the kind of the answer, and nothing is touched.
+pub fn industry_login<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String> {
+    let mut port = r.credentials(repo).map_err(rowless_words)?;
+    port.app()
+        .map(|facts| facts.account.login.as_str().to_owned())
+        .map_err(|o| road_words(&format!("the App of {repo}"), &o))
 }
 
 /// The minting's words when no row speaks for the repository: the row and

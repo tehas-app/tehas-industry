@@ -1858,10 +1858,11 @@ fn key_pair(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
     }
 }
 
-/// The app a factory acts as and industry's app. The millwright's login,
-/// which the factory with an app of its own trusts as industry's app, was
-/// looked up as an App fact through the built-in client: the lookup is cut,
-/// so the field is set by no path until the credential port answers it.
+/// The app a factory acts as and industry's app, and the millwright's
+/// login: the login of industry's App, which the factory with an app of
+/// its own trusts as industry's app. The credential port answers it, as
+/// the built-in client used to; the road's arms and the arm that runs as
+/// industry keep it None.
 pub struct FactoryApp {
     pub app: App,
     pub industry: App,
@@ -1874,19 +1875,19 @@ impl FactoryApp {
     /// the host's tokens as the settings read them, [`settings::app_key`]
     /// and [`settings::factory_app_key`], decoded and checked as
     /// [`pem_of_base64`] checks them: a key of the wrong shape stops the
-    /// run here, before anything is touched, as it did in 2.1. No App
-    /// fact is asked of GitHub here: [`crate::github::road_gate`]
-    /// asks them, and on the direct path the factory's own setup asks
-    /// them itself. The key travels to the factory by the same push it
-    /// took in 2.1, staged as a file of mode 0600, and never stands in an
-    /// argument, a log or an error. The gateway road needs no key of
-    /// provision's: a factory paired to the upstream is handed none
-    /// ([`app_key_removal`]), a factory with an App of its own stays on
-    /// the direct path and its key, and one off the road is handed its
-    /// key by the push. The millwright's login stays None
-    /// where the port does not give it: no de-duplication of App touches
-    /// by login runs while it is None, and `tehas setup` answers the
-    /// facts of its own App on the direct path.
+    /// run here, before anything is touched, as it did in 2.1. The road's
+    /// App facts are asked by [`crate::github::road_gate`] at the create
+    /// and the upgrade, not here, and on the direct path the factory's
+    /// own setup asks them itself. The own-App arm asks industry's App's
+    /// facts through the credential port, the millwright's login, after
+    /// the offline checks below: a refusal stops the run where the old
+    /// direct ask stopped it. The key travels to the factory by the same
+    /// push it took in 2.1, staged as a file of mode 0600, and never
+    /// stands in an argument, a log or an error. The gateway road needs
+    /// no key of provision's: a factory paired to the upstream is handed
+    /// none ([`app_key_removal`]), a factory with an App of its own stays
+    /// on the direct path and its key, and one off the road is handed its
+    /// key by the push.
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1957,10 +1958,15 @@ impl FactoryApp {
                 f.name, app.id
             ));
         }
+        // The millwright's login: industry's App's own account, asked of
+        // the credential port of the factory's repository, as the built-in
+        // client's direct ask answered it. The answer is due exactly when
+        // the factory has an app of its own ([`settings::view::Pushed::millwright`]).
+        let millwright = crate::github::industry_login(r, &f.repo)?;
         Ok(FactoryApp {
             app,
             industry,
-            millwright: None,
+            millwright: Some(millwright),
         })
     }
 }
@@ -4199,8 +4205,8 @@ pub fn takes_login(release: &str) -> bool {
 /// the factory asked, and everything below stands, refused by name when a
 /// part is missing. A factory that names neither is given None whatever
 /// the words and the release, and keeps the App key path as on 2.0: the
-/// path is still being built, the GitHub plugin cannot yet serve the reads
-/// a factory makes to poll, and a factory that has to work names neither.
+/// crossing road is still being built, the gateway forwards the reads a
+/// factory makes to poll, and a factory that has to work names neither.
 /// None while the words lack
 /// [`factory_api::ADAPTER_UPSTREAM`], as the kits of the closed days do:
 /// the factory keeps the App key path. The vendored kit lists the word, so
