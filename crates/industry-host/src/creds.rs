@@ -3,7 +3,7 @@
 //! ever travels on standard input. The `elevate` lines run a command as
 //! another user with the layers it reads loaded.
 
-use settings::envfile::sets;
+use settings::envfile::{problems, sets};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
@@ -111,6 +111,17 @@ pub fn without(text: &str, name: &str) -> Result<String, String> {
 pub fn names(text: &str) -> Vec<String> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(sets)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The names of the lines of a layer the grammar takes, in order, never
+/// their values. A refused line is left out: what stands before its `=` may
+/// be a part of a value written by hand with no name.
+pub fn shown_names(text: &str) -> Vec<String> {
+    text.split('\n')
+        .filter(|l| problems(l).is_empty())
         .filter_map(sets)
         .map(str::to_owned)
         .collect()
@@ -251,6 +262,33 @@ pub fn write<R: Runner>(
     replace(r, l, layer, existed, text, say).map(|_| ())
 }
 
+/// Whether [`write`] can write the layer, found out before something that
+/// is given once is asked for: a harmless text is encrypted into a file
+/// beside the layer and taken away, and a layer that is there must take a
+/// write itself.
+pub fn probe_write<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<(), String> {
+    let at = path(l, layer);
+    if exists(r, &at)? {
+        let out = r
+            .ask("test", &["-w".to_owned(), at.clone()])
+            .map_err(|e| format!("cannot tell whether {at} can be written: {e}"))?;
+        if !out.ok() {
+            return Err(format!("{at} cannot be written"));
+        }
+    }
+    let probe = format!("{layer}.probe");
+    let tried = encrypt(r, l, &probe, "probe\n");
+    let gone = r
+        .ask("rm", &["-f".to_owned(), "--".to_owned(), path(l, &probe)])
+        .is_ok_and(|o| o.ok());
+    tried?;
+    if gone {
+        Ok(())
+    } else {
+        Err(format!("cannot take {} away again", path(l, &probe)))
+    }
+}
+
 /// Encrypt `text` as the layer, named so that a unit's
 /// `LoadCredentialEncrypted=<layer>` finds it.
 fn encrypt<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
@@ -279,6 +317,24 @@ pub fn readers(layer: &str) -> &'static [&'static str] {
         "industry.env" => &["industry-gateway.service", "industry-loop.service"],
         _ => &[],
     }
+}
+
+/// Show the names one layer sets, in order, never their values. A line
+/// that is refused goes to `say` by its number and the reason alone.
+pub fn list<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    show: &mut impl FnMut(&str),
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let layer = layer(factory);
+    let text = read(r, l, &layer)?;
+    shown_names(&text).iter().for_each(|n| show(n));
+    for why in problems(&text) {
+        say(&format!("{layer}: {why}"));
+    }
+    Ok(())
 }
 
 /// Set one name in one layer, then restart the units that read it.

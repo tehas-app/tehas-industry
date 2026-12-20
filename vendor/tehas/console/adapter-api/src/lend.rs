@@ -902,6 +902,7 @@ impl Keys for Desk {
     }
 
     fn longest_secret(&self) -> usize {
+        let now = now_secs();
         let live = lock(&self.inner.live)
             .as_ref()
             .map(|l| l.token.secret.expose().len());
@@ -911,7 +912,12 @@ impl Keys for Desk {
         let watch = lock(&self.inner.watch);
         live.into_iter()
             .chain(person)
-            .chain(watch.iter().map(|t| t.secret.expose().len()))
+            .chain(
+                watch
+                    .iter()
+                    .filter(|t| t.until.secs() > now)
+                    .map(|t| t.secret.expose().len()),
+            )
             .max()
             .unwrap_or(0)
     }
@@ -1347,5 +1353,19 @@ mod tests {
         for text in [&b"a"[..], b"tok-", b"ghs_012345678", b"tok_1"] {
             assert!(!desk.secret_in(text), "{text:?}");
         }
+    }
+
+    /// An expired watch token is no secret to `secret_in`, so it may not
+    /// rule the longest over a live one: the two counts agree.
+    #[test]
+    fn the_longest_secret_skips_watch_tokens_whose_time_has_passed() {
+        let desk = Desk::new(Duration::from_secs(540));
+        let short = "prson-shrt";
+        desk.open(1, None, None, None, Stamp::default(), Some(token(short)));
+        let long = "x".repeat(200);
+        let stale = Token::new(Secret::new(long.as_str()), At::new(now_secs() - 10));
+        assert!(desk.watch(&stale));
+        assert!(!desk.secret_in(long.as_bytes()), "past is no secret");
+        assert_eq!(desk.longest_secret(), short.len(), "the counts agree");
     }
 }

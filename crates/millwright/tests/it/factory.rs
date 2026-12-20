@@ -406,7 +406,7 @@ fn the_factory_s_stderr_comes_on_with_no_secret() {
         f.put("tehas.err", &s.text);
         let o = f.run(&["status", "--json"]);
         assert_eq!((o.code, o.lines()), (0, r#"{"api":1}"#.to_owned()));
-        assert!(!o.err.contains(&s.value), "{:?}: {}", s.shape, o.err);
+        assert!(!s.shows_in(&o.err), "{:?}: {}", s.shape, o.err);
         assert!(o.err.contains(redact::HIDDEN), "{:?}: {}", s.shape, o.err);
     }
     let plain = format!("{}\n", redact::plain_lines().join("\n"));
@@ -423,7 +423,7 @@ fn the_factory_s_stderr_comes_on_with_no_secret() {
 fn the_factory_s_status_comes_on_with_no_secret() {
     let f = F::new();
     let hidden = |o: &Out, s: &redact::Sample, what: &str| {
-        assert!(!o.out.contains(&s.value), "{what} {:?}: {}", s.shape, o.out);
+        assert!(!s.shows_in(&o.out), "{what} {:?}: {}", s.shape, o.out);
         assert!(
             o.out.contains(redact::HIDDEN),
             "{what} {:?}: {}",

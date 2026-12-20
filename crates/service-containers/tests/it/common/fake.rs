@@ -14,19 +14,28 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use provision::Output;
 use provision::create::Runner;
 use provision::{
-    Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,
-    Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
+    Call, Ended, FakeMachines, Files, GuestPath, How, IncusMachines, Keep, Line as Sent,
+    MachineState, Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport,
+    Who,
 };
 use tehas_ports::fake::World as CodeWorld;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op as SiteOp};
-use tehas_ports::{Actor, Caller, Outcome, Scope, Site};
+use tehas_ports::{
+    Actor, AppFacts, AppMade, Caller, Credentials, Got, Login, Minted, Outcome, Report, Reports,
+    Scope, SetupCode, SignInCode, SignedIn, Site, WebLink,
+};
 
 /// A line in the order asked: whether it was a question, and its text.
 pub type Line = (bool, String);
 
+/// The parts of a line, and how it exits, what it prints and what it says.
+type Answer = (Vec<String>, i32, String, String);
+
 #[derive(Default)]
 struct Shared {
-    answers: Vec<(Vec<String>, i32, String, String)>,
+    answers: Vec<Answer>,
+    /// Each answer that stands once a step whose line holds the part ran.
+    after: Vec<(String, Answer)>,
     fails: Vec<String>,
     unstarted: Vec<String>,
     seeds: Vec<(Target, GuestPath, Vec<u8>)>,
@@ -46,25 +55,40 @@ struct Shared {
 }
 
 impl Shared {
-    fn reply(&self, line: &str) -> (i32, String, String) {
+    fn reply(&self, line: &str) -> Option<(i32, String, String)> {
         let best = self
             .answers
             .iter()
             .filter(|(parts, ..)| parts.iter().all(|p| line.contains(p.as_str())))
             .max_by_key(|(parts, ..)| parts.iter().map(String::len).sum::<usize>());
-        match best {
-            Some((_, status, out, err)) => (*status, out.clone(), err.clone()),
-            None => (0, String::new(), String::new()),
-        }
+        best.map(|(_, status, out, err)| (*status, out.clone(), err.clone()))
     }
 
-    fn run(&self, line: &str) -> (i32, String, String) {
+    fn run(&mut self, line: &str) -> (i32, String, String) {
         if self.fails.iter().any(|f| line.contains(f.as_str())) {
-            (1, String::new(), "failed".to_owned())
-        } else {
-            (0, String::new(), String::new())
+            return (1, String::new(), "failed".to_owned());
         }
+        let now = self.after.iter().filter(|(part, _)| line.contains(part));
+        self.answers.extend(now.map(|(_, a)| a.clone()));
+        (0, String::new(), String::new())
     }
+}
+
+/// Where a release before 2.2.0-beta.1 keeps the digest it has applied.
+pub const APPLIED_BEFORE: &str = "/var/lib/industry-workshop/applied";
+
+/// What the question whether [`APPLIED_BEFORE`] is one line gets from `files`.
+/// Nothing for any other run.
+fn is_line(run: &Run, files: &Files) -> String {
+    let [_, _, _, at, word] = run.cmd.args() else {
+        return String::new();
+    };
+    if at != APPLIED_BEFORE {
+        return String::new();
+    }
+    let at = GuestPath::new(at).unwrap();
+    let alike = files.get(&at).map(Vec::as_slice) == Some(format!("{word}\n").as_bytes());
+    if alike { "yes\n" } else { "no\n" }.to_owned()
 }
 
 /// The fake host and its machines.
@@ -73,11 +97,27 @@ pub struct Fake {
     port: FakeMachines,
     /// The one repository the run reads from the code host, and its world.
     code: Option<(&'static str, CodeWorld)>,
+    /// The world the App's tokens are minted in: the settings repository's
+    /// alone, until a test puts another in its place.
+    pub app: RefCell<CodeWorld>,
+    /// The scope a mint answers in place of the one asked.
+    pub other_scope: RefCell<Option<Scope>>,
     /// Who each site was made to act as.
     pub reaches: RefCell<Vec<&'static str>>,
     /// The containers there before the run: a launch of one is refused,
     /// and changes nothing.
     there: RefCell<BTreeSet<Target>>,
+}
+
+/// The settings repository of these tests' hosts.
+pub const SETTINGS_REPO: &str = "acme/settings";
+
+/// A world whose App is installed on `repo`.
+pub fn installed(repo: &str) -> CodeWorld {
+    CodeWorld::new()
+        .named(repo)
+        .with_app("acme-industry[bot]", &[("contents", "read")])
+        .install(repo, "77")
 }
 
 impl Default for Fake {
@@ -105,7 +145,9 @@ impl Fake {
                     .push((line.clone(), String::from_utf8_lossy(stdin).into_owned()));
             }
             let (status, stdout, said) = if run.keep == Keep::FirstLine {
-                let (status, out, err) = s.reply(&line);
+                let (status, out, err) = s
+                    .reply(&line)
+                    .unwrap_or_else(|| (0, is_line(run, files), String::new()));
                 let said = if status != 0 && err.is_empty() {
                     "failed".to_owned()
                 } else {
@@ -125,6 +167,8 @@ impl Fake {
             shared,
             port,
             code,
+            app: RefCell::new(installed(SETTINGS_REPO)),
+            other_scope: RefCell::default(),
             reaches: RefCell::default(),
             there: RefCell::default(),
         }
@@ -148,6 +192,14 @@ impl Fake {
             stdout.to_owned(),
             stderr.to_owned(),
         ));
+    }
+
+    /// Once a step whose line holds `ran` ran, a line holding every one of
+    /// `parts` prints `stdout`, whatever it answered before.
+    pub fn answer_after(&self, ran: &str, parts: &[&str], stdout: &str) {
+        let parts = parts.iter().map(|p| (*p).to_owned()).collect();
+        let answer = (parts, 0, stdout.to_owned(), String::new());
+        self.shared().after.push((ran.to_owned(), answer));
     }
 
     /// A step whose line holds `part` fails when it runs.
@@ -316,6 +368,11 @@ impl Fake {
         adapter.transport().0.borrow().clone()
     }
 
+    /// The words alone of [`Fake::adapter_lines`].
+    pub fn guest_lines(&self) -> Vec<Vec<String>> {
+        self.adapter_lines().into_iter().map(|(l, _)| l).collect()
+    }
+
     /// The code host's world.
     pub fn code(&self) -> &CodeWorld {
         &self.code.as_ref().expect("this host has no code host").1
@@ -392,7 +449,7 @@ impl Runner for Fake {
         if s.unstarted.iter().any(|u| l.starts_with(u.as_str())) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
         }
-        Ok(Fake::out(s.reply(&l)))
+        Ok(Fake::out(s.reply(&l).unwrap_or_default()))
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -416,6 +473,15 @@ impl Runner for Fake {
         s.inputs
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
         Ok(Fake::out(s.run(&l)))
+    }
+
+    /// The credential port of every repository, over [`Fake::app`].
+    fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
+        let site = FakeSite::new(&self.app.borrow());
+        Ok(match *self.other_scope.borrow() {
+            None => Box::new(site),
+            Some(scope) => Box::new(OtherScope(site, scope)),
+        })
     }
 
     /// The asking the release legs make, answered from the world this host
@@ -453,6 +519,33 @@ impl Runner for Fake {
             return Ok((Arc::new(refused), false));
         }
         Ok((Arc::new(asked), false))
+    }
+}
+
+/// A credential port that mints another scope than it is asked.
+struct OtherScope(FakeSite, Scope);
+
+impl Reports for OtherScope {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl Credentials for OtherScope {
+    fn app(&mut self) -> Got<AppFacts> {
+        Credentials::app(&mut self.0)
+    }
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.0.is_group(name)
+    }
+    fn mint(&mut self, _scope: Scope) -> Got<Minted> {
+        self.0.mint(self.1)
+    }
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.0.signed_in(code, back)
+    }
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.0.app_made(code)
     }
 }
 
@@ -547,8 +640,12 @@ pub fn told(c: &Call) -> String {
         Call::Nic(t) => format!("nic {}", t.name()),
         Call::SetNic(t, nic) => format!("set nic {} {}", t.name(), nic_text(nic)),
         Call::Push(t, from, to, tree) => format!(
-            "push{} {} {}:{}",
+            "push{}{} {} {}:{}",
             if *tree { " tree" } else { "" },
+            match &to.owner {
+                Some(Owner::User(u)) => format!(" as {}", u.as_str()),
+                _ => String::new(),
+            },
             from.as_str(),
             t.name(),
             to.path.as_str()
@@ -558,7 +655,6 @@ pub fn told(c: &Call) -> String {
                 Owner::Root => "root:root".to_owned(),
                 Owner::User(u) => format!("{0}:{0}", u.as_str()),
                 Owner::Group(g) => format!("root:{}", g.as_str()),
-                Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
             };
             format!(
                 "put {}:{} {owner} {:04o}",

@@ -202,7 +202,8 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
         }
     }
     let prefix = format!("{}DEV_", settings::GATEWAY_KEY_PREFIX);
-    for name in have.iter().filter(|n| n.starts_with(&prefix)) {
+    let shown = super::creds::shown_names(&text);
+    for name in shown.iter().filter(|n| n.starts_with(&prefix)) {
         // A factory called dev-something has a key of this shape too.
         let used = s
             .developers
@@ -218,10 +219,13 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
     }
 }
 
-/// The adapter hosts, as the check opens them: every row the rows file
-/// names answers on its socket, and a factory of 2.2 or later that runs on
-/// the pair industry made has left its machine's copy of the App's key
-/// behind. The credential host is gone and is knocked no more, nor said.
+/// The adapter hosts, as the check opens them: every row of the host that
+/// the rows file names answers on its socket, every row of the workshop's
+/// container has its pin there, and a factory of the 2.2 line on the gateway
+/// holds no App key on its machine. Off the gateway a create and an upgrade
+/// give it that key themselves, so nothing is said of it: a failed check
+/// rolls `industry upgrade` back. The credential host is gone and is knocked
+/// no more, nor said.
 /// No rows file says nothing: `init` has not stood the hosts up yet.
 fn adapter_hosts<R: HostRunner>(
     r: &R,
@@ -240,6 +244,7 @@ fn adapter_hosts<R: HostRunner>(
     };
     // A row that does not answer is said, not failed: the check names it
     // and a person decides, as with millwright's last run in `init`.
+    let host = settings::view::Place::Host.word();
     let mut knock = |id: &str, who: &str| {
         let at = super::adapter::sock_dir(l, id).join("console.sock");
         if !super::adapter::answers(&at) {
@@ -250,32 +255,90 @@ fn adapter_hosts<R: HostRunner>(
             ));
         }
     };
-    for row in &rows.rows {
+    // The workshop's rows have their sockets in its container.
+    for row in rows.rows.iter().filter(|row| row.place == host) {
         knock(&row.id, &row.repository);
     }
+    workshop_pins(r, l, s, &rows, say);
     let settings::Backend::Incus { user, .. } = &s.backend;
     for (name, f) in &s.factories {
-        if !super::adapter::crosses_2_2(&f.tag)
-            || f.app.is_some()
-            || f.adapter_client_cert.is_some()
-        {
+        // The question a create and an upgrade ask before they give the key.
+        let pair = create::upstream_push(s, f, &r.kit_words(), &f.tag);
+        if !create::crosses_2_2(&f.tag) || matches!(pair, Ok(None)) {
             continue;
         }
-        let path = provision::create::app_key_on_machine(user);
-        let Ok(guest) = GuestPath::new(&path) else {
-            continue;
-        };
-        let Ok(machine) = MachineName::new(name) else {
-            continue;
-        };
-        match r.machines().read(&Target::Factory(machine), &guest) {
-            Ok(Some(_)) => failed.push(format!(
-                "{name}: its machine still holds the App's key at {path}, which it no longer uses; the host reaches the gateway on the pair industry made (sudo industry factory upgrade {name})"
+        match found(r, name) {
+            Ok(Found::Running) => {}
+            Ok(Found::Missing) => continue,
+            Ok(Found::Stopped | Found::Other(_)) => {
+                say(&format!(
+                    "{name}: the machine is not running; whether it still holds the App's key is not checked"
+                ));
+                continue;
+            }
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        }
+        let path = create::app_key_on_machine(user);
+        match keeps_key(r, name, user, &path) {
+            Ok(true) => failed.push(format!(
+                "{name}: its machine still holds the App's key at {path}, which it no longer uses: it reaches GitHub through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)"
             )),
-            Ok(None) => {}
+            Ok(false) => {}
             Err(e) => failed.push(format!("{name}: the App's key on its machine cannot be read: {e}")),
         }
     }
+}
+
+/// Says each repository the workshop's container has a row for while the
+/// rows file has no pin of it: the gateway takes a client by its pin alone,
+/// so nothing that row sends gets through.
+fn workshop_pins<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    rows: &super::adapter::RowsDoc,
+    say: &mut impl FnMut(&str),
+) {
+    // With no answers on the host the settings repository has no name here,
+    // and then no row of it is asked for either.
+    let settings_repo = provision::layout::load(l)
+        .ok()
+        .flatten()
+        .and_then(|a| super::adapter::settings_repo(&a.settings_url).ok())
+        .unwrap_or_default();
+    let mut unknown = provision::workshop_rows(s, &settings_repo).unwrap_or_default();
+    unknown.retain(|want| {
+        !rows
+            .rows
+            .iter()
+            .any(|row| row.id == want.id.as_str() && !row.spki.is_empty())
+    });
+    if unknown.is_empty() || !matches!(service_containers::workshop::has_container(r), Ok(true)) {
+        return;
+    }
+    for row in unknown {
+        say(&format!(
+            "the gateway does not know the workshop's certificate for {}: sudo industry workshop create",
+            row.repository
+        ));
+    }
+}
+
+/// Whether factory `name`'s machine runs on the gateway and holds the App's
+/// key at `path` all the same. Settings that name a pair only ask for the
+/// gateway, and no upgrade moves a running factory there: the machine is on
+/// it once an install has put the client certificate in root's folder.
+fn keeps_key<R: Runner>(r: &R, name: &str, user: &str, path: &str) -> Result<bool, String> {
+    let machine = Target::Factory(MachineName::new(name).map_err(|e| e.to_string())?);
+    let holds = |path: &str| {
+        let guest = GuestPath::new(path).map_err(|e| e.to_string())?;
+        let read = r.machines().read(&machine, &guest);
+        read.map(|b| b.is_some()).map_err(|e| e.to_string())
+    };
+    Ok(holds(&create::client_cert_on_machine(user))? && holds(path)?)
 }
 
 /// Each factory machine whose limits or tehas.slice differ from its size,

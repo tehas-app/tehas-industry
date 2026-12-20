@@ -347,7 +347,13 @@ fn why_names_where_a_reservation_comes_from() {
     // A GitHub whose read of the hold fails stops `why` too.
     let _down = serve(&w, &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)]);
     seam::point(&dir.join("bin"), &_down);
-    assert_eq!(code(&run(&dir, &["why", "7"])), 2);
+    let o = run(&dir, &["why", "7"]);
+    assert_eq!(code(&o), 2);
+    assert!(
+        err(&o).contains("the hold of #7 was not read"),
+        "the faulted hold read names itself, the line only the fault can give: {}",
+        err(&o)
+    );
 }
 
 #[test]

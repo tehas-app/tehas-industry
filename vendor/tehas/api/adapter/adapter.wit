@@ -2980,9 +2980,10 @@ interface site {
     attachments: func(no: blueprint-no) -> result<whole-attachment, outcome>;
     /// The files a text links to on the site's own store, by the same
     /// rule, in the order the text links them, each once: the text of an
-    /// approval record or an accepted reply, not the current body. Pure,
-    /// no request: the ids are those `attachments` gives for a blueprint
-    /// of this text, and a name or size the text does not hold is None.
+    /// approval record or an accepted reply, not the current body. The
+    /// ids are those `attachments` gives for a blueprint of this text:
+    /// the site is asked for their files, as for a blueprint, and a name
+    /// or size the text does not hold is None.
     attachments-in: func(text: string) -> list<attachment>;
     /// One attachment into `into`, at most `limit` bytes.
     ///

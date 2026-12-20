@@ -367,6 +367,7 @@ impl Sites {
             }
         }
         let lender: Arc<dyn Lender> = Arc::new(Resolved {
+            socket: Socket::Console,
             listener: self.inner.listener(),
             people: self.inner.person.get().cloned(),
         });
@@ -607,6 +608,9 @@ impl Site for RepoSite {
         }
         word
     }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.ask().is_none_or(|site| site.holds_marker(text))
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         PassSite::made(Arc::clone(&self.inner), self.id.clone(), until)
     }
@@ -767,6 +771,10 @@ impl Site for PassSite {
         }
         word
     }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site_for(&Actor::Ours(Scope::Read))
+            .map_or(true, |site| site.holds_marker(text))
+    }
     /// A view of a view keeps the earlier of the two deadlines, and the
     /// pass's own slot and connections.
     fn until(&self, until: At) -> Arc<dyn Site> {
@@ -793,8 +801,10 @@ fn socket_of(by: &Actor) -> Socket {
 
 /// The seam's own lender: it lends no token and holds no permission
 /// table, and gives the listener's name and the addresses the rows hold
-/// so the host needs no name lookup (DS2, 3.10).
+/// so the host needs no name lookup (DS2, 3.10). It names the scope of the
+/// socket its calls go in on: the host sends nothing that names none.
 struct Resolved {
+    socket: Socket,
     listener: Option<(String, Vec<IpAddr>)>,
     /// The workshop's lender of persons, where the program gave one.
     people: Option<Arc<dyn Lender>>,
@@ -806,6 +816,14 @@ impl Lender for Resolved {
     }
     fn person(&self, key: &tehas_ports::PersonKey) -> Option<tehas_ports::PersonToken> {
         self.people.as_ref().and_then(|l| l.person(key))
+    }
+    /// The reads' socket carries the reads and no more; the console, which
+    /// every write goes through, the whole of what the App may do.
+    fn scope(&self) -> Option<Scope> {
+        Some(match self.socket {
+            Socket::Mcp => Scope::Read,
+            _ => Scope::Full,
+        })
     }
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         self.listener.clone().map(|l| vec![l]).unwrap_or_default()
@@ -828,6 +846,7 @@ fn connect(
         id => Some(id),
     };
     let lender: Arc<dyn Lender> = Arc::new(Resolved {
+        socket,
         listener: inner.listener(),
         people: inner.person.get().cloned(),
     });
@@ -1016,6 +1035,31 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(e, "no row names acme/api");
+    }
+
+    /// The machine's file names the workshop's rows for the gateway: a
+    /// program of the host hears at once that no row names such a
+    /// repository, and is not left to wait on the container's sockets.
+    #[test]
+    fn a_repository_of_the_workshop_alone_has_no_site_on_the_host() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        std::fs::write(
+            folder.rows_path(),
+            r#"{"api": 1, "rows": [
+                {"id": "1234abcd", "place": "host", "repository": "acme/web"},
+                {"id": "deadbeef", "place": "workshop", "repository": "acme/api"},
+                {"id": "beefdead", "place": "workshop", "repository": "acme/web"}]}"#,
+        )
+        .expect("the rows file");
+        let sites = folder.sites();
+        assert!(sites.site("acme/web").is_ok());
+        let e = match sites.site("acme/api") {
+            Ok(_) => panic!("a row of the workshop was given to the host"),
+            Err(e) => e,
+        };
+        assert_eq!(e, "no row names acme/api");
+        let e = refusal(&sites, "acme/api", &shipped());
+        assert!(e.contains("no row names acme/api"), "{e}");
     }
 
     /// The repositories are the rows' names, in the file's order.

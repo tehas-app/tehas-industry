@@ -7,9 +7,11 @@
 //! `<dir>/history/<project>/cycles`, where the copies land: the cursor names
 //! what the factory has already given and is written only after the copy of
 //! those cycles is in place. A run that fails halfway copies them again next
-//! time rather than losing them. [`cycles_dir`] and [`cursor_path`] are what
-//! name that layout, so a reader of the archive (the timer of #244 part 3,
-//! the analytics copy of #58) goes through them rather than re-deriving it.
+//! time rather than losing them. A copy arrives in a folder of its run's own
+//! and moves into `cycles` once it is looked at ([`arrival`]). [`cycles_dir`]
+//! and [`cursor_path`] are what name that layout, so a reader of the archive
+//! (the timer of #244 part 3, the analytics copy of #58) goes through them
+//! rather than re-deriving it.
 //!
 //! `tehas export` writes an export nowhere but the directory it is given —
 //! tehas's `console/src/export.rs`, which is also where `cursor_shaped`, the
@@ -21,9 +23,9 @@
 //! The export and `mktemp` are asked quietly, because what matters is their
 //! answer and not their progress; the copy and the cleanup are said.
 
-use std::fs::Permissions;
+use std::fs::{File, Permissions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -32,7 +34,11 @@ use factory_api::factory::quote;
 use crate::analytics;
 use crate::bounds::STEP_BOUND;
 use crate::create::{Ids, Machine, Runner, ask_as_user, ids, streamed};
-use crate::machines::{Ended, GuestPath, HostPath, Machines};
+use crate::machines::{Ended, GuestPath, HostPath, MachineHost, Machines, Version};
+
+mod arrival;
+
+use arrival::{Arrival, Kind};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
 /// yet: tehas's own start, the `0-1-1` its `cursor_shaped` in
@@ -54,6 +60,10 @@ pub const CURSOR: &str = "cursor";
 /// same discipline as millwright's lock). `main.rs` takes it for the run, and
 /// the test here holds it to show what a second run meets.
 pub const LOCK: &str = "archive.lock";
+
+/// The lowest Incus client that copies a factory's history. It is the copy's
+/// own: the lowest Incus of a host is init's question.
+const COPIES_FROM: Version = Version { major: 7, minor: 7 };
 
 /// How long a cursor is allowed to be on its line: a cursor is three groups
 /// of digits, so this is room to spare. The file is the operator's to read,
@@ -170,6 +180,59 @@ pub fn read_cursor_at(path: &Path) -> Result<Cursor, String> {
     }
 }
 
+/// The user and the group that a file belongs to, by their numbers.
+pub(crate) type Owner = (u32, u32);
+
+/// Who owns the folder `at`.
+pub(crate) fn owner(at: &Path) -> Result<Owner, String> {
+    std::fs::metadata(at)
+        .map(|m| (m.uid(), m.gid()))
+        .map_err(|e| format!("{}: {e}", at.display()))
+}
+
+/// Give `at` to `owner`: what a run of root's leaves in the archive is then
+/// the user's whose timer works there next. Any other user may give nothing
+/// away, and what it made stays its own.
+pub(crate) fn give(at: &Path, owner: Owner) -> Result<(), String> {
+    match lchown(at, Some(owner.0), Some(owner.1)) {
+        Err(e) if e.kind() != io::ErrorKind::PermissionDenied => {
+            Err(format!("{}: {e}", at.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The folder `at` and those above it, each one made here given to the owner
+/// of the folder it stands in.
+pub(crate) fn make_folder(at: &Path) -> Result<(), String> {
+    if at.is_dir() {
+        return Ok(());
+    }
+    let up = at.parent().unwrap_or(at);
+    if up != at {
+        make_folder(up)?;
+    }
+    match std::fs::create_dir(at) {
+        Ok(()) => give(at, owner(up)?),
+        Err(_) if at.is_dir() => Ok(()),
+        Err(e) => Err(format!("{}: {e}", at.display())),
+    }
+}
+
+/// Replace the file `name` of `folder` whole at mode 600, the file its
+/// folder's owner's as [`give`] has it.
+pub(crate) fn write_in(folder: &Path, name: &str, text: &[u8]) -> Result<(), String> {
+    let path = folder.join(name);
+    let mode = 0o600;
+    match files::write_atomic_owned(&path, text, mode, owner(folder)?) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            settings::write_atomic(&path, text, mode)
+        }
+        done => done,
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Write `project`'s cursor in `dir`: a file of this process alone at mode
 /// 600, then a rename onto the name. A reader sees the old line or the new
 /// one, never half of either, and two runs of one project never stage into
@@ -184,11 +247,9 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String
 /// [`HISTORY_DIR_MODE`], the file replaced whole at mode 600. A reader sees
 /// the old line or the new one, never half of either.
 pub fn write_cursor_at(history: &Path, name: &str, cursor: &Cursor) -> Result<(), String> {
-    std::fs::create_dir_all(history).map_err(|e| format!("{}: {e}", history.display()))?;
+    make_folder(history)?;
     set_mode(history, HISTORY_DIR_MODE)?;
-    let path = history.join(name);
-    settings::write_atomic(&path, cursor.text().as_bytes(), 0o600)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    write_in(history, name, cursor.text().as_bytes())
 }
 
 /// The mode of `path`, said rather than failed: an archive on a filesystem
@@ -196,6 +257,13 @@ pub fn write_cursor_at(history: &Path, name: &str, cursor: &Cursor) -> Result<()
 pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, Permissions::from_mode(mode))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Flush `path`, a file or a folder, to the device. An archive on a
+/// filesystem that cannot take a sync is answered as any other failure of the
+/// write is.
+pub(crate) fn sync(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
 }
 
 /// The `next` of the export's answer (`stdout`, read by factory-api's
@@ -337,8 +405,12 @@ fn copy_down<R: Runner>(
 }
 
 /// The copy down, once the export has arrived in `tmp`: one pull of the
-/// whole export, so a copy that fails costs the batch again rather than
-/// resuming. The cursor is written after it and never before.
+/// whole export into the run's own folder ([`Arrival`]), then its move into
+/// `history`'s cycles, which are in one folder first
+/// ([`arrival::one_layout`]). A copy that fails costs the batch again rather
+/// than resuming. The cursor is written after the move and never before, and
+/// the copy is on the disk by then: one sync for each file and folder of this
+/// run's copy, and one for each folder of the history that took one.
 fn copy_cycles<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -346,15 +418,13 @@ fn copy_cycles<R: Runner>(
     history: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    copy_down(
-        runner,
-        m,
-        &format!("copy the cycles to {}", history.display()),
-        &format!("{tmp}/{CYCLES}"),
-        &history.join(CYCLES),
-        true,
-        say,
-    )
+    let what = format!("copy the cycles to {}", history.display());
+    let failed = |e: String| format!("{what}: {e}");
+    arrival::one_layout(history, say).map_err(failed)?;
+    let fresh = Arrival::new(history, say).map_err(failed)?;
+    let on_machine = format!("{tmp}/{CYCLES}");
+    copy_down(runner, m, &what, &on_machine, &fresh.target(), true, say)?;
+    fresh.put_in(history).map_err(failed)
 }
 
 /// The file the analytics copy writes, in the run's own directory.
@@ -366,8 +436,8 @@ const ANALYTICS_FILE: &str = "analytics.db";
 /// [`analytics::SETTINGS`] with [`analytics::SAYS_OFF`] on standard error),
 /// is skipped and said. Anything else that keeps the copy from arriving is
 /// an error, another 78 among them: `upgrade` stops on it. The copy lands
-/// under a partial name and is renamed only once whole, so a post never
-/// sends half a file.
+/// under a partial name and is renamed only once whole and a plain file, so a
+/// post never sends half a file.
 fn fetch_analytics<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -438,7 +508,10 @@ fn fetch_analytics<R: Runner>(
     let part = pending.join(format!("{name}.part"));
     let whole = pending.join(&name);
     let what = format!("copy the analytics to {}", whole.display());
-    if let Err(e) = copy_down(runner, m, &what, &on_machine, &part, false, say) {
+    let copied = copy_down(runner, m, &what, &on_machine, &part, false, say)
+        .and_then(|()| arrival::arrived(&part, Kind::File).map_err(|e| format!("{what}: {e}")))
+        .and_then(|()| give(&part, owner(&pending)?));
+    if let Err(e) = copied {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -455,10 +528,10 @@ fn fetch_analytics<R: Runner>(
 /// down, so a caller that writes it cannot move past cycles it does not hold.
 /// None when the export gave back `cursor`, having copied nothing.
 ///
-/// What a failed pull leaves under `cycles` is not claimed to be whole:
-/// a pull has no resume and this does not check completeness
-/// after it, so the guarantee is that a failure asks for the same cycles
-/// again, not that a partial tree never appears.
+/// What a failed pull brought goes with the run's folder: a pull has no
+/// resume, so a failure asks for the same cycles again. A run cut during the
+/// move leaves the cycles moved so far, and the next run copies them again
+/// over those.
 fn export_and_copy<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -475,10 +548,41 @@ fn export_and_copy<R: Runner>(
     Ok((next != *cursor).then_some(next))
 }
 
+/// Refuse a host whose Incus client is older than [`COPIES_FROM`], or does
+/// not say its version. [`archive`] asks this first, and `upgrade` asks it
+/// before its first write as well.
+pub(crate) fn copies_here<R: Runner>(runner: &R) -> Result<(), String> {
+    let (stands, then) = match runner.machine_host().version() {
+        Ok(Some(v)) if v >= COPIES_FROM => return Ok(()),
+        Ok(Some(v)) => (
+            format!("Incus is {}.{}", v.major, v.minor),
+            "Upgrade Incus, then run this again: on Debian or Ubuntu, with Zabbly's stable \
+             packages, sudo apt-get update && sudo apt-get install --only-upgrade incus",
+        ),
+        Ok(None) | Err(_) => (
+            "the version of Incus could not be read".to_owned(),
+            "Run incus --version and see what it says, then run this again",
+        ),
+    };
+    Err(format!(
+        "{stands}; industry needs {}.{} or newer to copy a factory's history. {then}; \
+         \"Upgrading Incus\" in deploy/README.md has the rest",
+        COPIES_FROM.major, COPIES_FROM.minor
+    ))
+}
+
+/// Refuse a history of `project` in `dir` that takes no copy, with nothing
+/// changed: `upgrade` asks it beside [`copies_here`], and [`archive`] asks it
+/// again before its copy comes down. A history not there yet takes one.
+pub(crate) fn takes_copies(dir: &Path, project: &str) -> Result<(), String> {
+    arrival::takes_copies(&history_dir(dir, project)).map(|_| ())
+}
+
 /// Copy one factory's history into the archive `dir` and keep its cursor,
 /// then fetch its analytics and send the waiting copies to the warehouse
 /// (`post`, None without `[warehouse]`). `dir` is `[archive] dir`, and
-/// [`check_dir`] has said it is there. `now` names the analytics copy.
+/// [`check_dir`] has said it is there. `now` names the analytics copy. A host
+/// whose Incus does not copy a history is refused first ([`copies_here`]).
 ///
 /// The export and the copy are one step of the run, and the temporary
 /// directory comes off the machine whichever way they went: the name is this
@@ -495,6 +599,7 @@ pub fn archive<R: Runner>(
     post: Option<&analytics::Post<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    copies_here(runner)?;
     let project = m.name;
     // The machine's ids first: with none of them no step below would run,
     // and a factory whose machine is not up is said before its archive is
@@ -502,7 +607,7 @@ pub fn archive<R: Runner>(
     let ids = ids(runner, m).map_err(|e| format!("no running machine: {e}"))?;
     let cursor = read_cursor(dir, project)?;
     let history = history_dir(dir, project);
-    std::fs::create_dir_all(&history).map_err(|e| format!("{}: {e}", history.display()))?;
+    make_folder(&history)?;
     set_mode(&history, HISTORY_DIR_MODE)?;
     let tmp = make_tmp(runner, m, ids)?;
     let done = export_and_copy(runner, m, ids, &tmp, &cursor, &history, say);
@@ -543,13 +648,18 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
 
 /// Take the lock one run of `project` holds, making its history directory
 /// first: on a factory never archived the directory is not there yet, and
-/// the lock is the first thing a run writes.
+/// the lock is the first thing a run writes. Both belong to the owner of the
+/// folder they stand in.
 pub fn lock(dir: &Path, project: &str) -> Result<settings::Held, settings::Locked> {
     let history = history_dir(dir, project);
-    std::fs::create_dir_all(&history)
-        .map_err(|e| settings::Locked::Failed(format!("{}: {e}", history.display())))?;
-    set_mode(&history, HISTORY_DIR_MODE).map_err(settings::Locked::Failed)?;
-    settings::lock_as(&history, LOCK)
+    make_folder(&history)
+        .and_then(|()| set_mode(&history, HISTORY_DIR_MODE))
+        .map_err(settings::Locked::Failed)?;
+    let held = settings::lock_as(&history, LOCK)?;
+    owner(&history)
+        .and_then(|owner| give(&history.join(LOCK), owner))
+        .map_err(settings::Locked::Failed)?;
+    Ok(held)
 }
 
 /// What a run of the archive job needs besides the machine: `[archive]

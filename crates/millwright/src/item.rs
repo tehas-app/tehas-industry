@@ -42,6 +42,8 @@ pub const NOT_READ: u8 = 2;
 /// The most items one list read takes: past it the read fails, never a
 /// short answer.
 const LIST_MAX: u32 = 200;
+/// The hits one search asks for, the most the site gives in one answer.
+const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(100).unwrap();
 /// The events one epic's history read takes.
 const EVENTS_MAX: u32 = 200;
 /// The files, reviews and comments one change read takes.
@@ -747,14 +749,13 @@ async fn run_on(
         }
         Verb::Search { words, .. } => {
             let asked = words.clone();
-            let first = NonZeroU32::new(LIST_MAX).unwrap_or(NonZeroU32::MIN);
             let took = site::pass(site, said, move |h| {
                 let mut reports = Vec::new();
                 let mut ts = match h.tickets(&OPERATOR) {
                     Ok(ts) => ts,
                     Err(o) => return (Err(o), reports),
                 };
-                let got = ts.search(&asked, Within::Everything, None, first);
+                let got = ts.search(&asked, Within::Everything, None, SEARCH_FIRST);
                 reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
@@ -782,6 +783,12 @@ async fn run_on(
                                 "closed"
                             },
                             d.title,
+                        );
+                    }
+                    if took.more {
+                        let _ = writeln!(
+                            err,
+                            "millwright: {repo}: the search for {words:?}: more items hold these words than the first {SEARCH_FIRST}, search with more words"
                         );
                     }
                     0

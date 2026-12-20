@@ -13,14 +13,14 @@ use provision::layout::Layout;
 use provision::layout::{Answers, parse};
 use provision::{Bridge, BridgeSpec, Call, NameSuffix, Op, Times, times_out};
 
-fn facts() -> Facts {
+pub fn facts() -> Facts {
     Facts {
         kernel: (6, 18),
         systemd: 257,
         cgroup2: true,
         apt: true,
         lxd: false,
-        incus: Some((7, 2)),
+        incus: Some((7, 7)),
         docker: false,
         ufw: false,
         firewalld: false,

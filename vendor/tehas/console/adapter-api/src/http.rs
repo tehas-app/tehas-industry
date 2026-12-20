@@ -82,7 +82,7 @@ pub mod wire;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::reach::edge::{Proof, Taken, Values};
 use tehas_ports::{Authored, Reach, Search, Sent, Token};
@@ -289,13 +289,15 @@ const EDIT_COMMENT: &str = "blueprint-writes.edit_comment";
 /// operation's name and its typed variables, read before any route's cap.
 const ADAPTER_BODY: usize = 4096;
 
-/// The most one sink call takes, in seconds. A served call of the
-/// adapter's own bound has 29 s (`shim::SERVED_CALL_CAP`); a sink stands
-/// the longer time in its place, so a release file can stream while the
-/// port's own `limit` bounds its bytes. The call's deadline still
-/// holds: a sink runs to the earlier of the two, and a hop that sees no
-/// byte for a while ends by the wire's silence rule.
-pub const SINK_CALL_CAP: Duration = Duration::from_secs(600);
+/// The status of the plain denial the gate answers for a refusal of the
+/// site: the standing denial word of the route's own status reading.
+const DENIED: u16 = 403;
+
+/// The most one sink call takes: it stands in place of a request's own
+/// bound. The call's deadline still holds: a sink runs to the earlier of
+/// the two, and a hop that sees no byte for a while ends by the wire's
+/// silence rule.
+pub use crate::caller::SINK_CALL_CAP;
 
 /// The most bytes of the encoded query a hop carries on keys its route
 /// does not list, of the store's signed address (tehas-app/tehas-factory#5526).
@@ -518,7 +520,7 @@ fn operation_body<'a>(
                     .map(|v| typed(v, *ty))
                     .collect::<Result<_, _>>()?,
             ),
-            Var::Intent(_) => return Err(Rule::Body),
+            Var::Intent(..) => return Err(Rule::Body),
             Var::Adapter(ty) | Var::Adapters(ty) => {
                 let list = matches!(v, Var::Adapters(_));
                 match given.get(k.as_str()) {
@@ -786,14 +788,14 @@ fn order_holds(search: &Search, key: &str, v: &str) -> bool {
 fn route_vars_are_the_rows(route: &Route, row: &tehas_ports::Exact) -> bool {
     let source = |v: &Var| match v {
         Var::Instance(_) => tehas_ports::Source::Instance,
-        Var::Intent(_) => tehas_ports::Source::Intent,
+        Var::Intent(..) => tehas_ports::Source::Intent,
         Var::Adapter(_) | Var::Adapters(_) => tehas_ports::Source::Adapter,
         Var::Argument(..) | Var::Arguments(..) => tehas_ports::Source::Argument,
     };
     let kind = |v: &Var| {
         let ty = match v {
             Var::Adapter(t) | Var::Adapters(t) | Var::Argument(t, _) | Var::Arguments(t, _) => *t,
-            Var::Instance(_) | Var::Intent(_) => return None,
+            Var::Instance(_) | Var::Intent(..) => return None,
         };
         Some(match ty {
             Type::Number => "number".to_string(),
@@ -1154,7 +1156,18 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             Body::None => 0,
             Body::Bounded(n) => n,
         };
-        let cap = |r: &Route| r.body.map(|n| n.min(origin_cap).min(self.limits.body));
+        // The bound of the proposal call alone: the table armed its two
+        // body rows from the files the caller gave the host, so for
+        // THIS call the armed figure is the bound and the origin's
+        // standing cap does not cut it; every other call, and every
+        // other row, is cut as before (tehas-app/tehas-factory#5609).
+        let armed = f.call.method == "code-host-writes.propose";
+        let cap = |r: &Route| {
+            r.body.map(|n| {
+                n.min(if armed { origin_cap.max(n) } else { origin_cap })
+                    .min(self.limits.body)
+            })
+        };
         // A graphql path is named by the call's graphql routes alone
         // (`Call::check`): the operation the body names picks the route.
         let (route, body) = match &route.persisted {
@@ -1216,7 +1229,22 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let Ok(path) = rules::fill(&route.path, &route.vars, &req.args) else {
             return refused(Rule::Path);
         };
-        if !rules::path_ok(&path) {
+        // The mark of a proposal carries the slash of a project's own
+        // name encoded inside its one segment: the label's encoder held
+        // every part to the segment rules before it wrote the percent
+        // form, so the wall of the encoded slash stands for every other
+        // byte of the path and for every route without a mark of that
+        // kind (tehas-app/tehas-factory#5609).
+        let marks = route
+            .vars
+            .iter()
+            .any(|(_, v)| matches!(v, Var::Adapter(Type::Label)));
+        let wall = if marks {
+            path.replace("%2F", "").replace("%2f", "")
+        } else {
+            path.clone()
+        };
+        if !rules::path_ok(&wall) {
             return refused(Rule::Path);
         }
         // The reach's exact rows: a write row holds its body whole, and
@@ -1858,7 +1886,27 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 None => {}
                 Some(Fault::Upstream(s, c)) => {
                     self.keys.failed(c);
-                    return Err(Error::Unavailable(after(s, hops)));
+                    // The site's two refusals are refusals, not
+                    // failures of the way out: the record above keeps
+                    // which it was, its bytes are the wire's own, and
+                    // the call is answered with a plain denial, an
+                    // empty json object under no headers, so the
+                    // route's own status reading ends it as the
+                    // standing denial, in the word an older caller
+                    // already knows. A denial carries no limit word and
+                    // no budget header, the sink road alike: what
+                    // streamed stays written, and the plugin never
+                    // waits on a denial.
+                    if matches!(c, Cause::NotInstalled | Cause::NotAllowed) {
+                        incoming = wire::Incoming {
+                            status: DENIED,
+                            headers: Vec::new(),
+                            body: b"{}".to_vec(),
+                            peer: incoming.peer,
+                        };
+                    } else {
+                        return Err(Error::Unavailable(after(s, hops)));
+                    }
                 }
                 Some(Fault::Timeout(s)) => return Err(Error::Timeout(after(s, hops))),
                 Some(Fault::Unavailable(s)) => return Err(Error::Unavailable(after(s, hops))),
@@ -2396,9 +2444,13 @@ fn secs() -> i64 {
 /// of the upstream: the request reached it, so it is never `Sent::No`.
 fn answered(cause: Cause) -> bool {
     match cause {
-        Cause::Destination | Cause::NotServed | Cause::Busy | Cause::Supplier | Cause::Other => {
-            true
-        }
+        Cause::Destination
+        | Cause::NotInstalled
+        | Cause::NotAllowed
+        | Cause::NotServed
+        | Cause::Busy
+        | Cause::Supplier
+        | Cause::Other => true,
         Cause::KeyMismatch
         | Cause::CertificateMissing
         | Cause::CertificateExpired
@@ -2502,6 +2554,9 @@ mod tests {
         }
         fn secret_in(&self, _: &[u8]) -> bool {
             false
+        }
+        fn longest_secret(&self) -> usize {
+            0
         }
     }
 

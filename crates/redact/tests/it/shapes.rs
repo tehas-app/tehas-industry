@@ -31,7 +31,7 @@ fn holds(shape: Shape) {
         );
         let masked = mask(&s.text);
         assert!(masked.contains(HIDDEN), "{masked}");
-        assert!(!masked.contains(&s.value), "{shape:?}: {masked}");
+        assert!(!s.shows_in(&masked), "{shape:?}: {masked}");
     }
 }
 
@@ -196,7 +196,7 @@ fn spans_are_in_order_and_apart() {
     }
     let masked = mask(&text);
     for s in secret_samples() {
-        assert!(!masked.contains(&s.value), "{:?} in {masked}", s.shape);
+        assert!(!s.shows_in(&masked), "{:?} in {masked}", s.shape);
     }
 }
 

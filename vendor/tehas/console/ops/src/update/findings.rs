@@ -22,7 +22,8 @@
 //!    Dockerfile's bytes are built into the image every cycle runs, so a file
 //!    another account can write is refused before it is sourced.
 //! 2. The settings load (tehas_load), and every setting an instance has to set
-//!    itself is set and valid (tehas_require_instance_settings). As the load
+//!    itself is set and valid, and the pi-rukas it follows is one this release
+//!    can run (tehas_require_instance_settings). As the load
 //!    does, every line of instance.env and ~/.config/tehas/env that sets a
 //!    setting tehas 1.0 renamed or removed is listed (settings::refused), each
 //!    with its new key or why it went, so a 0.30 instance is put right in one
@@ -42,7 +43,6 @@ use std::path::Path;
 use serde_json::Value;
 use tehas_core::models;
 use tehas_core::settings::load::Vars;
-use tehas_core::settings::INSTANCE_SETTINGS;
 
 use super::{say, tell};
 use crate::{account, settings};
@@ -58,6 +58,17 @@ pub(crate) struct Me {
     pub name: String,
 }
 
+impl Me {
+    /// The account of this run.
+    pub fn this_account() -> Me {
+        Me {
+            uid: account::uid(),
+            gid: account::gid(),
+            name: account::name(),
+        }
+    }
+}
+
 pub fn verb(given: &[String]) -> u8 {
     let (uid, bash) = match given {
         [uid] => (uid.as_str(), "bash"),
@@ -67,11 +78,7 @@ pub fn verb(given: &[String]) -> u8 {
             return 64;
         }
     };
-    let me = Me {
-        uid: account::uid(),
-        gid: account::gid(),
-        name: account::name(),
-    };
+    let me = Me::this_account();
     let mut warned = Vec::new();
     let found = findings(settings::this_environment(), &me, bash, |vars| {
         settings::load_keeping_warnings(vars, uid, bash, &mut warned)
@@ -126,7 +133,7 @@ pub(crate) fn settings_findings(
     if let Err(line) = load(&mut vars) {
         return settings::refused(line, &dir, &config, &vars, bash);
     }
-    if let Some(line) = settings::refusal(&INSTANCE_SETTINGS, &vars) {
+    if let Some(line) = settings::instance_refusal(&vars) {
         return vec![line];
     }
     model_findings(&dir, &vars)
@@ -134,7 +141,7 @@ pub(crate) fn settings_findings(
 
 /// Why another account could write `file`, or None. A file that is not there
 /// is not judged.
-fn not_ours(file: &str, me: &Me) -> Option<String> {
+pub(crate) fn not_ours(file: &str, me: &Me) -> Option<String> {
     fs::symlink_metadata(file).ok()?;
     // A symlink is judged by the file it points at; one that points nowhere
     // has no owner that is this account.
@@ -495,6 +502,24 @@ mod tests {
             said[0].starts_with("tehas: TEHAS_REPO is not set (see "),
             "{said:?}"
         );
+    }
+
+    #[test]
+    fn a_pi_rukas_this_release_cannot_build_on_is_the_one_finding() {
+        for (follow, stops) in [
+            ("release", true),
+            ("release:1", true),
+            ("release:2", true),
+            ("release:0.16", true),
+            ("release:1.0", false),
+            ("branch:main", false),
+        ] {
+            let (_d, vars) = instance(&[("models.json", MODELS)]);
+            let said = findings(vars, &me(), "bash", loads(&[("PI_RUKAS_FOLLOW", follow)]));
+            assert_eq!(said.len(), usize::from(stops), "{follow}: {said:?}");
+            let line = format!("tehas: PI_RUKAS_FOLLOW={follow} follows ");
+            assert!(said.iter().all(|l| l.starts_with(&line)), "{said:?}");
+        }
     }
 
     #[test]

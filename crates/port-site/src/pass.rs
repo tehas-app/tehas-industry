@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use tehas_adapter_api::frame::MAX_FRAME;
 use tehas_ports::{
     Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
     Outcome, Passing, Sent, Site, TicketWrites, Tickets, Unread,
@@ -183,6 +184,42 @@ pub async fn bot_id(site: &Arc<dyn Site>, caller: Caller) -> Got<(u64, String)> 
     }
 }
 
+/// The longest text, in bytes, a site can be asked about: one frame to its
+/// host, less room for the words around the text. A longer one never
+/// reaches the host, whose silence would read as a marker.
+pub const ASKABLE: usize = MAX_FRAME - 1024;
+
+/// What a site says of a text that is about to be written out: the site
+/// alone knows which words make a marker, so a program that files a text of
+/// others asks it first (tehas-app/tehas-industry#2920).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marked {
+    /// It holds no marker.
+    No,
+    /// It holds one of tehas's or industry's: never written out.
+    Yes,
+    /// The site cannot tell: not written out either (rule 2), and the text
+    /// may be a plain one.
+    Untold,
+}
+
+/// What `site` says of `text`. The port answers true for a marker and for
+/// an answer that was lost alike; false is only ever a real answer. An empty
+/// text holds no marker, so a site that answers true for it too cannot tell.
+/// One that answers false can tell now, and may have lost its first answer:
+/// it is asked about `text` once more.
+pub fn marked(site: &dyn Site, text: &str) -> Marked {
+    if !site.holds_marker(text) {
+        Marked::No
+    } else if site.holds_marker("") {
+        Marked::Untold
+    } else if site.holds_marker(text) {
+        Marked::Yes
+    } else {
+        Marked::No
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -335,5 +372,24 @@ mod tests {
                 sent: tehas_ports::Sent::No,
             })
         );
+    }
+
+    /// Each answer over a host's own sockets: a marker, a plain text, the
+    /// longest text that may be asked about, and a host that is gone.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_marker_a_plain_text_and_a_host_that_is_gone_are_told_apart() {
+        let hosts =
+            crate::testing::Hosts::of(&[("acme/web", Arc::new(FakeSite::new(&World::new())))]);
+        let site = hosts.sites().site("acme/web").expect("the row is there");
+        assert_eq!(super::marked(&site, "a note, Park(7)"), super::Marked::Yes);
+        assert_eq!(super::marked(&site, "a plain note"), super::Marked::No);
+        assert_eq!(
+            super::marked(&site, &"a".repeat(super::ASKABLE)),
+            super::Marked::No
+        );
+        let gone = hosts.sites().site("acme/web").expect("the row is there");
+        drop(hosts);
+        assert_eq!(super::marked(&gone, "a plain note"), super::Marked::Untold);
     }
 }

@@ -118,6 +118,29 @@ fn a_line_the_shell_reads_otherwise_is_refused() {
     }
 }
 
+/// A value written by hand with no name may hold an `=`, and what stands
+/// before it reads as a name: the line is told by its number, and nothing of
+/// it is said (#3112).
+#[test]
+fn a_bare_value_with_an_equals_sign_is_told_by_its_number_alone() {
+    let part = "c2VjcmV0LXZhbHVl";
+    for line in [
+        format!("{part}=x$y"),
+        format!("{part}=x y"),
+        format!("{part}='x"),
+        format!("{part}=\"a$b\""),
+        format!("export {part}=x;y"),
+        format!("{part} =x"),
+        format!("{part}+/{part}==$"),
+        format!("{part}=x\r"),
+    ] {
+        let text = format!("A=1\n{line}\n");
+        let e = envfile::checked("/s/industry.env", &text).unwrap_err();
+        assert!(e.starts_with("/s/industry.env: line 2: "), "{e}");
+        assert!(!e.contains(part), "a part of the value is said: {e}");
+    }
+}
+
 #[test]
 fn every_refused_line_is_listed_by_its_number() {
     let text = format!(
@@ -126,7 +149,10 @@ fn every_refused_line_is_listed_by_its_number() {
     let problems = envfile::problems(&text);
     assert_eq!(problems.len(), 3, "{problems:#?}");
     assert!(problems[0].starts_with("line 3: "), "{problems:#?}");
-    assert!(problems[1].starts_with("line 5: BAR: "), "{problems:#?}");
+    assert!(
+        problems[1].starts_with("line 5: more after the value"),
+        "{problems:#?}"
+    );
     assert!(problems[2].starts_with("line 7: "), "{problems:#?}");
     assert!(problems.iter().all(|p| !p.contains(SECRET)));
 
@@ -172,7 +198,7 @@ fn refused_secrets_lists_every_problem_not_the_first() {
     let refused = settings::refused_secrets(&text);
     assert_eq!(refused.len(), 3, "{refused:#?}");
     assert!(refused[0].starts_with("industry's secrets, line 2: "));
-    assert!(refused[1].starts_with("industry's secrets, line 3: BAR: "));
+    assert!(refused[1].starts_with("industry's secrets, line 3: more after the value"));
     assert!(refused[2].starts_with("GH_TOKEN is refused"));
     assert!(refused.iter().all(|r| !r.contains(SECRET)));
     assert!(settings::refused_secrets("A=1\nexport B='x y'\n").is_empty());

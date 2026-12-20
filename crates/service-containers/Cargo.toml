@@ -17,6 +17,8 @@ base64.workspace = true
 # Obeya's release tarball, with tar: read in-process, so each entry is
 # checked before its one file is written.
 flate2.workspace = true
+# The two files of git's credential helper.
+port-site = { path = "../port-site" }
 # Each container's steps are provision's (`create::Step`, `Runner`), and the
 # host's layout and release names.
 provision = { path = "../provision" }
@@ -28,6 +30,9 @@ serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
 tar.workspace = true
+# The scope of the token that the settings are fetched with, and the one
+# reader of a checkout's address.
+tehas-ports.workspace = true
 
 [dev-dependencies]
 # The machine port's fake world.
@@ -37,8 +42,6 @@ provision = { path = "../provision", features = ["fakes"] }
 # blake2b-512 of the file: the prehash mode every release is signed in.
 blake2.workspace = true
 ring.workspace = true
-# The tests' fake ports.
-tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

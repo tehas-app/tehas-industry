@@ -17,7 +17,7 @@ fn good() -> Facts {
         cgroup2: true,
         apt: true,
         lxd: false,
-        incus: Some((7, 2)),
+        incus: Some((7, 7)),
         docker: false,
         ufw: false,
         firewalld: false,
@@ -204,16 +204,18 @@ fn lxd_stops_with_the_reason() {
 
 #[test]
 fn old_incus_is_a_problem() {
-    let f = Facts {
-        incus: Some((6, 0)),
-        ..good()
-    };
-    assert!(
-        check(&f, BRIDGE, None)
-            .problems
-            .iter()
-            .any(|p| p.contains("7.2"))
-    );
+    for (major, minor) in [(6, 0), (7, 6)] {
+        let f = Facts {
+            incus: Some((major, minor)),
+            ..good()
+        };
+        assert_eq!(
+            check(&f, BRIDGE, None).problems,
+            [format!(
+                "Incus is {major}.{minor}; industry needs 7.7 or newer"
+            )]
+        );
+    }
 }
 
 #[test]

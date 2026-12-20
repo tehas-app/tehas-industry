@@ -41,6 +41,7 @@ use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tehas_core::events::pause_holds_marks;
 use tehas_core::file::Temp;
@@ -85,10 +86,36 @@ pub(crate) fn pause_door<R>(
         }
     }
     let lock = format!("{}.lock", file.display());
-    let f = File::create(&lock).map_err(|e| format!("{lock}: {e}"))?;
+    let f = open_lock(&lock)?;
     let _held = tehas_core::lock::Held::take(f).map_err(|e| format!("{lock}: {e}"))?;
     let current = read_flag(file);
     act(&current, is_update_hold(&current))
+}
+
+/// The lock file of the flag's name, opened for the door. It is opened,
+/// not made anew: a lock left behind by another maker, a pause run as
+/// root for instance, must still open for the service user, who needs
+/// it only to hold, and its bytes belong to whoever put them there.
+/// Made new, and readable to the other makers, only when it is not
+/// there; one made between the reading and the making is opened like
+/// any other. The lock is empty and only held: it hides nothing, and
+/// holding needs no write.
+fn open_lock(lock: &str) -> Result<File, String> {
+    match File::open(lock) {
+        Ok(f) => Ok(f),
+        Err(e) if e.kind() == ErrorKind::NotFound => match File::create_new(lock) {
+            Ok(f) => {
+                fs::set_permissions(lock, fs::Permissions::from_mode(0o644))
+                    .map_err(|e| format!("{lock}: {e}"))?;
+                Ok(f)
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                File::open(lock).map_err(|e| format!("{lock}: {e}"))
+            }
+            Err(e) => Err(format!("{lock}: {e}")),
+        },
+        Err(e) => Err(format!("{lock}: {e}")),
+    }
 }
 
 /// Why the carry holds, from the reads of the control issue.
@@ -519,13 +546,73 @@ fn remove_old_token_dirs(home: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{judge, remove_old_token_dirs, setting_line, TOKEN_DIRS};
+    use super::{judge, pause_door, remove_old_token_dirs, setting_line, TOKEN_DIRS};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use tehas_core::carry;
     use tehas_core::github_fails;
     use tehas_core::home::{Home, State};
     use tehas_core::settings::load::{load, Host, Sourced, Vars};
 
     const NAME: &str = "TEHAS_CONTROL_ISSUE";
+
+    /// A fresh directory for one door test. The name carries the test's
+    /// word, and an old home of the same name is gone before the case.
+    fn door_home(word: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tehas-carry-door-{word}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_door_opens_a_lock_it_cannot_write() {
+        // #5117: a pause run as root leaves the lock of the flag's name
+        // owned by root, at the mode the making gives it. The service
+        // user's own pause must still take that lock: opening it read-
+        // only is enough to hold it, and its bytes belong to whoever put
+        // them there.
+        let dir = door_home("read-only");
+        let flag = dir.join("pause");
+        let lock = dir.join("pause.lock");
+        fs::write(&lock, b"marker bytes").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+        let got = pause_door(&flag, |_current, _own| Ok(()));
+        assert!(
+            got.is_ok(),
+            "the door takes a lock it cannot write: {got:?}"
+        );
+        assert_eq!(
+            fs::read(&lock).unwrap(),
+            b"marker bytes",
+            "the door keeps the bytes of the lock it found",
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_door_makes_a_readable_lock_when_none_is_there() {
+        // No lock yet: the door makes one. The lock of the flag's name
+        // is empty and only held, so the other accounts that knock on
+        // the door must be able to open it too: a first pause run as
+        // root may not lock the service user out of its own pause.
+        let dir = door_home("new");
+        let flag = dir.join("pause");
+        let got = pause_door(&flag, |_current, _own| Ok(()));
+        assert!(got.is_ok(), "the door makes its lock: {got:?}");
+        let mode = fs::metadata(dir.join("pause.lock"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode & 0o044,
+            0o044,
+            "the lock the door made is readable by the other makers: {mode:o}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_line_reads_as_its_shell_would() {

@@ -23,6 +23,7 @@ use tehas_ports::{At, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
 const PERSON: &str = "person-token-bytes";
+const OWN: &[u8] = b"the-keys-own-secret-0123456789";
 
 /// One request as the wire saw it.
 #[derive(Debug, Clone)]
@@ -377,7 +378,7 @@ fn label_route() -> Route {
         vars: vec![
             (s("space"), Var::Instance(s("acme"))),
             (s("project"), Var::Instance(s("widgets"))),
-            (s("item"), Var::Intent(s("7"))),
+            (s("item"), Var::Intent(Type::Number, s("7"))),
             (s("mark"), Var::Adapter(Type::Label)),
         ],
         query: vec![],
@@ -757,6 +758,206 @@ fn the_instance_and_the_intent_fill_what_is_theirs() {
     );
 }
 
+fn propose_ref_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("PATCH"),
+        path: s("/repos/{owner}/{repo}/git/refs/{ref}"),
+        vars: vec![
+            (s("owner"), Var::Instance(s("acme"))),
+            (s("repo"), Var::Instance(s("widgets"))),
+            (s("ref"), Var::Intent(Type::Ref, s("heads/feat/x"))),
+        ],
+        query: vec![],
+        body: Some(1024),
+        write: true,
+        idempotent: false,
+        persisted: None,
+    }
+}
+
+#[test]
+fn the_branch_of_the_call_goes_out_whole_and_no_other_moves_the_ref() {
+    // The proposal moves its own branch: the word of the call goes out
+    // as the last segments, each part encoded as it stands; a second
+    // branch the plugin gives, or main, is refused and nothing leaves
+    // (tehas-app/tehas-factory#5609).
+    let mut g = gate();
+    g.begin(
+        Call {
+            method: s("code-host-writes.propose"),
+            credential: Credential::Factory,
+            routes: vec![propose_ref_route()],
+            writes: 1,
+        },
+        soon(),
+        None,
+    )
+    .unwrap();
+    let moved = |word: &str| Outbound {
+        origin: s("api"),
+        method: s("PATCH"),
+        path: s("/repos/{owner}/{repo}/git/refs/{ref}"),
+        args: vec![(s("ref"), s(word))],
+        query: vec![],
+        headers: vec![],
+        body: None,
+    };
+    g.request(moved("heads/feat/x")).unwrap();
+    assert_eq!(
+        g.wire().seen[0].url,
+        "https://api.example.com/repos/acme/widgets/git/refs/heads/feat/x"
+    );
+    for other in ["main", "refs/heads/feat/x", "feat/x"] {
+        assert_eq!(refused(g.request(moved(other))), Rule::Path, "{other}");
+    }
+    assert_eq!(g.wire().seen.len(), 1, "no second word left");
+}
+
+#[test]
+fn the_component_never_moves_a_branch_the_call_does_not_carry() {
+    // Law 3, higher up: through the gate, a component that asks to move
+    // main while the call in flight carries its own branch is refused,
+    // and nothing of it goes on the wire (tehas-app/tehas-factory#5609).
+    let mut g = gate();
+    g.begin(
+        Call {
+            method: s("code-host-writes.propose"),
+            credential: Credential::Factory,
+            routes: vec![Route {
+                origin: s("api"),
+                method: s("PATCH"),
+                path: s("/repos/{owner}/{repo}/git/refs/{ref}"),
+                vars: vec![
+                    (s("owner"), Var::Instance(s("acme"))),
+                    (s("repo"), Var::Instance(s("widgets"))),
+                    (s("ref"), Var::Intent(Type::Ref, s("issue-5/a-b"))),
+                ],
+                query: vec![],
+                body: Some(1024),
+                write: true,
+                idempotent: false,
+                persisted: None,
+            }],
+            writes: 2,
+        },
+        soon(),
+        None,
+    )
+    .unwrap();
+    let moved = |word: &str| Outbound {
+        origin: s("api"),
+        method: s("PATCH"),
+        path: s("/repos/{owner}/{repo}/git/refs/{ref}"),
+        args: vec![(s("ref"), s(word))],
+        query: vec![],
+        headers: vec![],
+        body: None,
+    };
+    assert_eq!(
+        refused(g.request(moved("main"))),
+        Rule::Path,
+        "main is no word of this call"
+    );
+    assert_eq!(
+        refused(g.request(moved("issue-9/z-y"))),
+        Rule::Path,
+        "nor a second branch"
+    );
+    assert!(g.wire().seen.is_empty(), "nothing of a refused word left");
+    g.request(moved("issue-5/a-b")).unwrap();
+    assert_eq!(g.wire().seen.len(), 1, "its own branch goes once");
+    assert!(
+        g.wire().seen[0]
+            .url
+            .ends_with("/repos/acme/widgets/git/refs/issue-5/a-b"),
+        "{:?}",
+        g.wire().seen[0].url
+    );
+}
+
+#[test]
+fn a_mark_of_a_proposal_goes_out_encoded_and_a_bad_one_never_leaves() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.request(label("kind/bug")).unwrap();
+    assert!(
+        g.wire().seen[0]
+            .url
+            .ends_with("/spaces/acme/widgets/items/7/marks/kind%2Fbug"),
+        "{:?}",
+        g.wire().seen[0].url
+    );
+    for mark in ["/x", "x/", "a//b", "a/./b", "a/../b"] {
+        assert_eq!(refused(g.request(label(mark))), Rule::Path, "{mark:?}");
+    }
+    assert_eq!(g.wire().seen.len(), 1, "the bad marks never left");
+}
+
+#[test]
+fn the_proposal_call_carries_the_bound_of_the_files_it_was_given() {
+    // The host armed this one call's body row from the files the caller
+    // gave it; the bound of the origin does not cut it, and no other
+    // call carries the big body (tehas-app/tehas-factory#5609).
+    let blob = Route {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/repos/acme/widgets/git/blobs"),
+        vars: vec![],
+        query: vec![],
+        body: Some(8192),
+        write: true,
+        idempotent: false,
+        persisted: None,
+    };
+    let big = || Outbound {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/repos/acme/widgets/git/blobs"),
+        args: vec![],
+        query: vec![],
+        headers: vec![],
+        body: Some(vec![b'a'; 8192]),
+    };
+    let mut g = gate();
+    g.begin(
+        Call {
+            method: s("code-host-writes.propose"),
+            credential: Credential::Factory,
+            routes: vec![blob.clone()],
+            writes: 1,
+        },
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.request(big()).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+    let mut g = gate();
+    g.begin(
+        Call {
+            method: s("code-host.delta"),
+            credential: Credential::Factory,
+            routes: vec![blob],
+            writes: 1,
+        },
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        refused(g.request(big())),
+        Rule::Body,
+        "the next call is back"
+    );
+    assert!(g.wire().seen.is_empty());
+}
+
 #[test]
 fn a_segment_value_outside_its_rules_is_refused() {
     let mut g = gate();
@@ -770,13 +971,16 @@ fn a_segment_value_outside_its_rules_is_refused() {
         "",
         ".",
         "..",
-        "a/b",
         "a%2Fb",
         "kind%3Abug",
         "a\u{1}",
         "a\0",
-        "a b",
         &"a".repeat(51),
+        "/x",
+        "x/",
+        "a//b",
+        "a/./b",
+        "a/../b",
     ] {
         assert_eq!(refused(g.request(label(mark))), Rule::Path, "{mark:?}");
     }
@@ -2336,7 +2540,7 @@ fn a_redirect_is_held_to_the_fill_rules_and_the_routes_query() {
     // The intent's value holds a redirect as it holds a request.
     let mine = Route {
         path: s("/items/{item}"),
-        vars: vec![(s("item"), Var::Intent(s("7")))],
+        vars: vec![(s("item"), Var::Intent(Type::Number, s("7")))],
         query: vec![],
         ..read_route()
     };
@@ -2875,8 +3079,8 @@ fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
                 "mirror",
                 "https://mirror.example.net",
                 false,
-                &["GET"],
-                Body::None,
+                &["GET", "PATCH"],
+                Body::Bounded(1024),
             )
             .expect("the origin is exact"),
         ],
@@ -3289,6 +3493,75 @@ fn an_own_answer_from_an_uncredentialed_origin_records_nothing() {
             ["GET"],
             "the write of an uncredentialed read never leaves"
         );
+        assert_eq!(last(&g), Decision::Refused(Rule::Route));
+    }
+}
+
+#[test]
+fn a_comment_write_names_the_origin_its_read_went_to() {
+    // The read goes out under the credential on the api origin and its
+    // answer names the factory's own bot: the PATCH of that comment on
+    // the same plain path of the second granted origin is refused as a
+    // route, nothing of it on the wire, while the same PATCH toward the
+    // origin the read went to goes. The write is held to where the read
+    // went, not to where the path stands in words.
+    for upstream in [false, true] {
+        let mut g = comment_gate_second(upstream);
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            &mut g,
+            "blueprint-writes.edit_comment",
+            vec![
+                comment_route("GET", &t),
+                comment_route("PATCH", &t),
+                comment_route_on("mirror", "PATCH", &t),
+            ],
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(
+            refused(g.request(comment_ask_on("mirror", "PATCH", &t, "9"))),
+            Rule::Route
+        );
+        assert_eq!(
+            sent(&g),
+            ["GET"],
+            "the write toward the other origin sends nothing"
+        );
+        assert_eq!(last(&g), Decision::Refused(Rule::Route));
+        g.request(comment_ask("PATCH", &t, "9")).unwrap();
+        assert_eq!(
+            sent(&g),
+            ["GET", "PATCH"],
+            "the same write toward the origin the read went to goes"
+        );
+    }
+    // The turned case: the read goes to the origin of no credential,
+    // its own-shaped answer records nothing, and the PATCH toward the
+    // credentialed origin is refused: a bare read holds no write.
+    for upstream in [false, true] {
+        let mut g = comment_gate_second(upstream);
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            &mut g,
+            "blueprint-writes.edit_comment",
+            vec![
+                comment_route_on("mirror", "GET", &t),
+                comment_route("PATCH", &t),
+            ],
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask_on("mirror", "GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(&mut g, "9")), Rule::Route);
+        assert_eq!(sent(&g), ["GET"], "the write of a bare read never leaves");
         assert_eq!(last(&g), Decision::Refused(Rule::Route));
     }
 }
@@ -3807,6 +4080,48 @@ fn a_secret_across_two_chunks_is_found_before_a_byte_of_it_is_passed_on() {
     );
 }
 
+/// Keys that keep the one secret `OWN` and carry no token of their own.
+struct OwnKeys;
+
+impl Keys for OwnKeys {
+    fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
+        None
+    }
+    fn secret_in(&self, bytes: &[u8]) -> bool {
+        bytes.windows(OWN.len()).any(|w| w == OWN)
+    }
+    fn longest_secret(&self) -> usize {
+        OWN.len()
+    }
+}
+
+/// The stream tail hold-back never streams a secret the keys themselves
+/// call a secret: these keys name OWN, the secret straddles two chunks,
+/// and neither half alone is one they answer true for. The hold-back
+/// must keep the first until the second arrives and reads with it.
+#[test]
+fn the_stream_tail_holds_back_a_secret_the_keys_call_a_secret() {
+    let half = OWN.len() / 2;
+    let mut second = OWN[half..].to_vec();
+    second.extend_from_slice(b"---trailing---");
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant(),
+        Limits::default(),
+        FakeWire::default(),
+        OwnKeys,
+    );
+    g.wire_mut().chunks = Some(vec![OWN[..half].to_vec(), second]);
+    let c = call(Credential::None, vec![read_route(), asset_route("api")], 0);
+    g.begin(c, soon(), None).expect("the call begins");
+    let mut have = Vec::new();
+    let r = g.request_sink(item_path(), 1 << 20, &mut have);
+    assert!(r.is_err(), "the stream ended as a good file: {r:?}");
+    assert!(!have.windows(OWN.len()).any(|w| w == OWN), "leaked");
+}
+
 /// A call that is no sink keeps its bounds: the request's bound of the
 /// poll stands on it, while the sink call runs to its own longer time,
 /// both short of the deadline the call carries. And no streaming wire
@@ -3859,6 +4174,9 @@ impl Keys for CredKeys {
     }
     fn secret_in(&self, _bytes: &[u8]) -> bool {
         false
+    }
+    fn longest_secret(&self) -> usize {
+        0
     }
     fn app(&mut self, _by: Instant) -> Option<Token> {
         self.app_asks += 1;
@@ -6763,11 +7081,11 @@ fn the_standing_entry_call_sends_the_requests_of_its_rows() {
     g.arm_credential(values);
     g.wire_mut()
         .script
-        .push_back(Ok(ok(br#"{"login":"janit","id":7,"site_admin":true}"#)));
+        .push_back(Ok(ok(br#"{"login":"acme-dev","id":7,"site_admin":true}"#)));
     g.request(get(STANDING_ACCOUNT_PATH, &[]))
         .expect("the account read leaves");
     g.wire_mut().script.push_back(Ok(ok(
-        br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#,
+        br#"{"role":"admin","user":{"id":7,"login":"acme-dev"}}"#,
     )));
     g.request(get(STANDING_PERMISSION_PATH, &[]))
         .expect("the permission read leaves");
@@ -6783,7 +7101,7 @@ fn the_standing_entry_call_sends_the_requests_of_its_rows() {
     );
     assert_eq!(
         seen[1].url,
-        "https://api.example.com/repos/acme/widgets/collaborators/janit/permission",
+        "https://api.example.com/repos/acme/widgets/collaborators/acme-dev/permission",
         "the login the account read took fills the permission row, and the instance named the project"
     );
     let taken = g
@@ -6791,7 +7109,7 @@ fn the_standing_entry_call_sends_the_requests_of_its_rows() {
         .expect("the standing call took its words");
     assert_eq!(
         taken.text("account-login"),
-        Some("janit"),
+        Some("acme-dev"),
         "the account row took the login the permission row wears",
     );
     let row = standing_permission(&entry_reach());
@@ -6872,11 +7190,11 @@ fn the_standing_read_refuses_a_foreign_permission_answer() {
     g.arm_credential(values);
     g.wire_mut()
         .script
-        .push_back(Ok(ok(br#"{"login":"janit","id":7,"site_admin":true}"#)));
+        .push_back(Ok(ok(br#"{"login":"acme-dev","id":7,"site_admin":true}"#)));
     g.request(get(STANDING_ACCOUNT_PATH, &[]))
         .expect("the account read leaves");
     g.wire_mut().script.push_back(Ok(ok(
-        br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#,
+        br#"{"role":"admin","user":{"id":8,"login":"acme-dev"}}"#,
     )));
     let foreign = g.request(get(STANDING_PERMISSION_PATH, &[]));
     assert!(
@@ -6966,12 +7284,18 @@ fn the_pair_reads_the_standing_and_the_served_word_rides_no_row() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"member","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"member","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert_eq!(left, vec![true, true], "both reads left");
     let taken = g.credential_taken().expect("the pair took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(read, shim::StandingRead::Stands(Standing::Read));
     assert_eq!(
         shim::standing_end(Standing::Admin, read),
@@ -6991,11 +7315,17 @@ fn a_served_admin_stands_for_nothing_when_the_pair_gives_way() {
     use tehas_ports::{Outcome, Refusal, Standing};
     let mut g = entry_gate(None);
     begin_standing(&mut g);
-    send_standing_pair(&mut g, br#"{"login":"janit","id":7}"#, None);
+    send_standing_pair(&mut g, br#"{"login":"acme-dev","id":7}"#, None);
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(read, shim::StandingRead::Silent, "the 404 is a silence");
     assert_eq!(
         shim::standing_end(Standing::Admin, read),
@@ -7008,8 +7338,8 @@ fn a_served_admin_stands_for_nothing_when_the_pair_gives_way() {
     begin_standing(&mut g);
     send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":8,"login":"acme-dev"}}"#),
     );
     assert!(
         g.credential_unread(),
@@ -7018,7 +7348,13 @@ fn a_served_admin_stands_for_nothing_when_the_pair_gives_way() {
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(read, shim::StandingRead::Unread);
     assert_eq!(
         shim::standing_end(Standing::Admin, read),
@@ -7037,15 +7373,136 @@ fn a_404_on_the_permission_answers_no_access_and_not_a_fault() {
     use tehas_ports::Standing;
     let mut g = entry_gate(None);
     begin_standing(&mut g);
-    let left = send_standing_pair(&mut g, br#"{"login":"janit","id":7}"#, None);
+    let left = send_standing_pair(&mut g, br#"{"login":"acme-dev","id":7}"#, None);
     assert!(left[1], "the miss leaves as an answer, not as a fault");
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(read, shim::StandingRead::Silent);
     assert_eq!(shim::standing_end(Standing::None, read), Ok(Standing::None));
     g.end();
+}
+
+/// Both words of yes make the only yes of the write answer: the pair
+/// reads high beside the served yes and the end stands write or higher;
+/// the entry that holds no pair refuses the served yes whole, so no
+/// way leads from a failed reading to the bare word of the plugin
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn the_write_answer_is_both_words_of_yes_or_no_right_at_all() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"acme-dev"}}"#),
+    );
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, Some("acme-dev"), false);
+    assert_eq!(read, shim::StandingRead::Stands(Standing::Admin));
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Ok(Standing::Admin)
+    );
+    let mut bare = standing_pair_reach();
+    bare.exact.clear();
+    let read = shim::standing_of(&bare, taken, 7, Some("acme-dev"), false);
+    assert_eq!(read, shim::StandingRead::Missing, "the entry holds no pair");
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "a served yes beside an entry without the pair is refused, never passed on"
+    );
+    g.end();
+}
+
+/// The pair answers the login the caller asked, letter case aside: an
+/// account that changed hands between the resolve and the pair reads
+/// as a silence and the served yes beside it is refused, while the
+/// same rows stand for the caller that asked that other login
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn a_login_that_changed_hands_between_the_calls_falls() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"someone-else","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"someone-else"}}"#),
+    );
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, Some("acme-dev"), false);
+    assert_eq!(
+        read,
+        shim::StandingRead::Silent,
+        "the pair answers another login than the asked"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "a served yes beside a pair that fell on the name is refused"
+    );
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        Some("Someone-Else"),
+        false,
+    );
+    assert_eq!(
+        read,
+        shim::StandingRead::Stands(Standing::Admin),
+        "the same rows stand, letter case aside, for the login they answer"
+    );
+    g.end();
+}
+
+/// The pair of the write answer stands in the shipped entry, not in a
+/// table written by the test: the read entry carries the two factory
+/// rows under `identity.standing`, the account row answering the id and
+/// the login, and the permission row carrying the closed table and the
+/// level to turn. The law is named red: it falls until the plugin
+/// alpha.15 pin rewrites the entry with the pair, and stands from that
+/// move on (tehas-app/tehas-factory#5587, tehas-app/tehas-factory#5243).
+#[test]
+fn the_shipped_entry_carries_the_standing_pair_of_the_write_answer() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/plugins-default");
+    let bytes = std::fs::read(&here).expect("the vetted entry stands beside the crate");
+    let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the entry reads");
+    let rows: Vec<tehas_ports::Exact> =
+        serde_json::from_value(all["entries"][0]["entry"]["reach"]["exact"].clone())
+            .expect("the rows read");
+    let pair: Vec<&tehas_ports::Exact> = rows.iter().filter(|r| r.is_standing()).collect();
+    assert_eq!(
+        pair.len(),
+        2,
+        "the shipped entry carries the two rows of the standing pair"
+    );
+    assert!(
+        pair.iter().any(|r| r.path == STANDING_ACCOUNT_PATH
+            && r.answer.as_ref().is_some_and(
+                |a| a.take.contains_key("account-id") && a.take.contains_key("account-login")
+            )),
+        "the account row answers the id and the login"
+    );
+    assert!(
+        pair.iter().any(|r| r.path == STANDING_PERMISSION_PATH
+            && r.answer
+                .as_ref()
+                .is_some_and(|a| a.take.contains_key("level") && !a.standings.is_empty())),
+        "the permission row carries the closed table and the level to turn"
+    );
 }
 
 /// The id the rows answered is compared with the caller's own argument
@@ -7060,12 +7517,12 @@ fn both_answered_ids_fall_by_the_callers_own_argument() {
     begin_standing(&mut g);
     send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":8}"#,
-        Some(br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":8}"#,
+        Some(br#"{"role":"admin","user":{"id":8,"login":"acme-dev"}}"#),
     );
     let taken = g.credential_taken().expect("the pair took its words");
     let reach = standing_pair_reach();
-    let read = shim::standing_of(&reach, taken, 7, g.credential_unread());
+    let read = shim::standing_of(&reach, taken, 7, None, g.credential_unread());
     assert_eq!(
         read,
         shim::StandingRead::Silent,
@@ -7077,7 +7534,7 @@ fn both_answered_ids_fall_by_the_callers_own_argument() {
     );
     assert_eq!(shim::standing_end(Standing::None, read), Ok(Standing::None));
     assert_eq!(
-        shim::standing_of(&reach, taken, 8, false),
+        shim::standing_of(&reach, taken, 8, None, false),
         shim::StandingRead::Stands(Standing::Admin),
         "the same answers stand for the caller that asked 8: the argument decides"
     );
@@ -7096,8 +7553,8 @@ fn a_pair_that_is_not_whole_admits_nobody_whatever_was_served() {
     begin_standing(&mut g);
     send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"acme-dev"}}"#),
     );
     let taken = g.credential_taken().expect("the pair took its words");
     let mut reach = standing_pair_reach();
@@ -7105,7 +7562,7 @@ fn a_pair_that_is_not_whole_admits_nobody_whatever_was_served() {
         .exact
         .retain(|row| !row.path.contains("collaborators"));
     assert_eq!(
-        shim::standing_of(&reach, taken, 7, false),
+        shim::standing_of(&reach, taken, 7, None, false),
         shim::StandingRead::Missing,
         "an entry carrying one row of the pair is missing the other"
     );
@@ -7125,7 +7582,7 @@ fn a_pair_that_is_not_whole_admits_nobody_whatever_was_served() {
         None,
         "the read that never went took nothing"
     );
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, false);
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, None, false);
     assert_eq!(
         read,
         shim::StandingRead::Missing,
@@ -7149,8 +7606,8 @@ fn both_requests_of_the_pair_carry_the_factory_token() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"member","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"member","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert_eq!(left, vec![true, true], "both reads left");
     let seen = &g.wire().seen;
@@ -7181,13 +7638,19 @@ fn an_unasked_permission_decides_none_and_never_stands_for_more() {
     begin_standing(&mut g);
     g.wire_mut()
         .script
-        .push_back(Ok(ok(br#"{"login":"janit","id":7}"#)));
+        .push_back(Ok(ok(br#"{"login":"acme-dev","id":7}"#)));
     g.request(get(STANDING_ACCOUNT_PATH, &[]))
         .expect("the account read leaves");
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(
         read,
         shim::StandingRead::Unasked,
@@ -7218,12 +7681,12 @@ fn an_unasked_permission_without_an_answered_account_stays_a_refusal() {
     begin_standing(&mut g);
     send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":8}"#,
-        Some(br#"{"role":"member","user":{"id":8,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":8}"#,
+        Some(br#"{"role":"member","user":{"id":8,"login":"acme-dev"}}"#),
     );
     let taken = g.credential_taken().expect("the pair took their words");
     assert_eq!(
-        shim::standing_of(&standing_pair_reach(), taken, 7, false),
+        shim::standing_of(&standing_pair_reach(), taken, 7, None, false),
         shim::StandingRead::Silent,
         "the pair answered another account than the asked"
     );
@@ -7233,13 +7696,13 @@ fn an_unasked_permission_without_an_answered_account_stays_a_refusal() {
     begin_standing(&mut g);
     g.wire_mut()
         .script
-        .push_back(Ok(ok(br#"{"login":"janit","id":8}"#)));
+        .push_back(Ok(ok(br#"{"login":"acme-dev","id":8}"#)));
     g.request(get(STANDING_ACCOUNT_PATH, &[]))
         .expect("the account read leaves");
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, false);
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, None, false);
     assert_eq!(
         read,
         shim::StandingRead::Missing,
@@ -7323,12 +7786,18 @@ fn a_named_level_outside_the_table_reads_and_never_opens_the_admin_page() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"owner","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"owner","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert_eq!(left, vec![true, true], "both reads left");
     let taken = g.credential_taken().expect("the pair took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(
         read,
         shim::StandingRead::Stands(Standing::Read),
@@ -7354,12 +7823,18 @@ fn the_word_none_is_none_through_the_rows() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"none","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"none","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert_eq!(left, vec![true, true], "both reads left");
     let taken = g.credential_taken().expect("the pair took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(
         read,
         shim::StandingRead::Stands(Standing::None),
@@ -7380,8 +7855,8 @@ fn an_empty_level_on_an_ok_answer_refuses_whole() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert!(!left[1], "the empty level is refused at the take");
     assert!(
@@ -7391,7 +7866,13 @@ fn an_empty_level_on_an_ok_answer_refuses_whole() {
     let taken = g
         .credential_taken()
         .expect("the account row took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(
         read,
         shim::StandingRead::Unread,
@@ -7491,12 +7972,18 @@ fn the_served_word_may_lower_the_read_standing_and_never_raise_it() {
     begin_standing(&mut g);
     let left = send_standing_pair(
         &mut g,
-        br#"{"login":"janit","id":7}"#,
-        Some(br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#),
+        br#"{"login":"acme-dev","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"acme-dev"}}"#),
     );
     assert_eq!(left, vec![true, true], "both reads left");
     let taken = g.credential_taken().expect("the pair took its words");
-    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    let read = shim::standing_of(
+        &standing_pair_reach(),
+        taken,
+        7,
+        None,
+        g.credential_unread(),
+    );
     assert_eq!(read, shim::StandingRead::Stands(Standing::Admin));
     assert_eq!(
         shim::standing_end(Standing::Read, read),

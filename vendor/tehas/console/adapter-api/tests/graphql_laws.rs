@@ -68,6 +68,9 @@ impl Keys for FakeKeys {
     fn secret_in(&self, _bytes: &[u8]) -> bool {
         false
     }
+    fn longest_secret(&self) -> usize {
+        0
+    }
 }
 
 fn s(v: &str) -> String {
@@ -1065,7 +1068,11 @@ fn a_route_that_leaves_a_variable_unfilled_never_begins() {
         vec![(s("owner"), Var::Instance(s("acme"))), num()],
         [repo(), vec![num(), arg("extra", Type::Number, "1")]].concat(),
         [repo(), vec![num(), num()]].concat(),
-        [repo(), vec![(s("number"), Var::Intent(s("7")))]].concat(),
+        [
+            repo(),
+            vec![(s("number"), Var::Intent(Type::Number, s("7")))],
+        ]
+        .concat(),
         vec![
             arg("owner", Type::Text(100), "evil"),
             (s("name"), Var::Instance(s("widgets"))),
@@ -1143,7 +1150,6 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
         (Type::Ref, "a..b"),
         (Type::Ref, "a b"),
         (Type::Tag, "v1/x"),
-        (Type::Label, "a b"),
         (Type::Label, "a\"b"),
         (Type::Login, "-evil"),
         (Type::Login, "a b"),
@@ -1174,6 +1180,8 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
         (Type::Ref, "feature/x", "\"feature/x\""),
         (Type::Tag, "v1.2.3", "\"v1.2.3\""),
         (Type::Label, "kind:bug", "\"kind:bug\""),
+        (Type::Label, "a b", "\"a b\""),
+        (Type::Label, "kind/bug", "\"kind/bug\""),
         (Type::Login, "octo-cat", "\"octo-cat\""),
         (
             Type::Datetime,
@@ -1393,6 +1401,55 @@ fn a_rest_search_route_holds_its_q_to_the_repository() {
     assert_eq!(
         g.wire().urls,
         ["https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Aissue&page=2"]
+    );
+}
+
+/// A search is refused before its first byte unless its `q` names the
+/// instance's repository alone: a search of no `q`, of an empty `q`, of
+/// a `q` twice, and of a `q` that names the instance beside a second
+/// repository never begin; the search of the instance alone goes.
+#[test]
+fn a_rest_search_without_its_one_repository_q_never_reaches_the_wire() {
+    let go = |query: &[(&str, &str)]| -> Result<(), Rule> {
+        let mut g = gate();
+        let routes = vec![plain("GET", "/search/issues", search_keys()), ours()];
+        g.begin(call(routes, 0), soon(), None).unwrap();
+        match g.request(ask("GET", "/search/issues", &[], query)) {
+            Ok(_) => {
+                assert_eq!(g.wire().urls.len(), 1);
+                Ok(())
+            }
+            Err(e) => {
+                let rule = refused(Err(e));
+                nothing_sent(&g, rule);
+                Err(rule)
+            }
+        }
+    };
+    assert_eq!(
+        go(&[("per_page", "100")]),
+        Err(Rule::Query),
+        "a search of no q is refused"
+    );
+    assert_eq!(
+        go(&[("q", ""), ("per_page", "100")]),
+        Err(Rule::Query),
+        "an empty q is refused"
+    );
+    assert_eq!(
+        go(&[("q", "repo:acme/widgets"), ("q", "repo:evil/secrets")]),
+        Err(Rule::Query),
+        "a q twice is refused"
+    );
+    assert_eq!(
+        go(&[("q", "repo:acme/widgets repo:evil/secrets is:issue")]),
+        Err(Rule::Query),
+        "the instance beside a second repository is refused"
+    );
+    assert_eq!(
+        go(&[("q", "repo:acme/widgets is:issue")]),
+        Ok(()),
+        "the instance alone goes"
     );
 }
 
@@ -1919,7 +1976,7 @@ fn the_adapter_gives_a_list_only_of_its_declared_type() {
     for wrong in [
         serde_json::json!({"tags": "bug"}),
         serde_json::json!({"tags": ["bug", 5]}),
-        serde_json::json!({"tags": ["not a label"]}),
+        serde_json::json!({"tags": ["not@label"]}),
         serde_json::json!({"tags": ["bug"], "other": 1}),
         serde_json::json!({}),
     ] {

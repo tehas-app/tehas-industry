@@ -1,13 +1,7 @@
 # The red test paths of the alpha stage (tehas-app/tehas-industry#2890,
-# #2894, #2896). The landed cuts leave these tests standing red until their
-# cures land, so the gate of scripts/verify.sh tolerates exactly what stands
+# #2894, #2896). The gate of scripts/verify.sh tolerates exactly what stands
 # here: one tolerated red a line, everything else fails the gate as ever.
 # A line is the package directory, one space, the test path as the test
 # runner prints it. A line beginning with the number sign is a comment.
-# The list only shrinks: a red whose cure has landed is taken out, and the
-# list stands empty at the first beta.
-
-# The file-issue writes onto the seam, unit I-P4 (tehas-app/tehas-industry
-# #2898): file_issue, 1 red. The refusal of a body holding a marker is cut
-# here and comes back with unit I-P4b.
-crates/millwright file_issue::a_body_or_title_with_a_marker_is_refused_before_any_request
+# A line goes in only with its reason, and it comes out with its cure. From
+# the first beta on the list stands empty.

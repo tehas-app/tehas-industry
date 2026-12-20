@@ -9,11 +9,11 @@
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
+use tehas_adapter_api::caller::{stop_on, Connection, End, Waits, HOST_NOT_MERGEABLE};
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
@@ -1139,14 +1139,175 @@ fn the_hosts_outcome_words_read_back_as_the_ports_own() {
     }
 }
 
+/// Waits a law can sit out: the order of the real ones, and no half minute.
+fn short() -> Waits {
+    Waits {
+        quiet: Duration::from_millis(200),
+        served: Duration::from_millis(900),
+        sink: Duration::from_secs(5),
+        sink_quiet: Duration::from_millis(500),
+        grace: Duration::from_millis(100),
+    }
+}
+
+/// `port`'s `method` asked of `conn` with the deadline `until`, and how long
+/// its answer took.
+fn timed(
+    conn: &mut Connection,
+    port: Port,
+    method: &str,
+    until: Option<At>,
+) -> (Result<End, Outcome>, Duration) {
+    let began = Instant::now();
+    let got = conn.call(port, method, Vec::new(), until, None, &mut refused());
+    (got, began.elapsed())
+}
+
+const MAYBE_SENT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::Maybe,
+};
+
+#[test]
+fn a_caller_waits_as_long_as_the_host_may_work() {
+    use tehas_adapter_api::caller;
+    let w = Waits::default();
+    assert_eq!(w.quiet, Duration::from_secs(5));
+    assert_eq!(w.served, Duration::from_secs(29));
+    assert_eq!(w.sink, tehas_adapter_api::http::SINK_CALL_CAP);
+    assert_eq!(w.sink_quiet, Duration::from_secs(30));
+    assert_eq!(w.grace, Duration::from_secs(2));
+    assert_eq!(w.served, caller::SERVED_CALL_CAP);
+}
+
+#[test]
+fn an_answer_past_five_seconds_arrives_whole_and_the_connection_serves_the_next_call() {
+    // The waits a program has: the host works six seconds on one call.
+    let (dir, listener) = listening("long", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let host = std::thread::spawn(move || {
+        let long = host.recv();
+        std::thread::sleep(Duration::from_secs(6));
+        host.end_ok(long.call, Item::Text("x".repeat(200_000)));
+        let next = host.recv();
+        host.end_ok(next.call, Item::Int(7));
+    });
+    let (first, _) = timed(&mut conn, Port::Tickets, "list", None);
+    assert_eq!(first, Ok(End::Answer(Item::Text("x".repeat(200_000)))));
+    assert!(!conn.is_broken());
+    let (second, _) = timed(&mut conn, Port::Tickets, "list", None);
+    assert_eq!(second, Ok(End::Answer(Item::Int(7))));
+    host.join().expect("the host answers both");
+}
+
+#[test]
+fn a_host_that_never_answers_is_given_up_past_its_own_bound_and_a_write_maybe_went_out() {
+    let (dir, listener) = listening("never", Socket::Dispatch);
+    let mut conn = connect(&dir).waiting(short());
+    let mut host = Host::accept(&listener);
+    let (got, took) = timed(&mut conn, Port::TicketWrites, "mark", None);
+    assert_eq!(got, Err(MAYBE_SENT), "the host has it, so it may be made");
+    let bound = short().served + short().grace;
+    assert!(took >= bound, "given up while the host may work: {took:?}");
+    assert!(took < bound + Duration::from_secs(1), "{took:?}");
+    assert!(conn.is_broken());
+    assert_eq!(host.recv().body.text("method"), Some("mark"));
+}
+
+#[test]
+fn a_call_with_a_near_deadline_gives_up_at_it() {
+    let (dir, listener) = listening("near", Socket::Dispatch);
+    let far = Waits {
+        served: Duration::from_secs(29),
+        ..short()
+    };
+    let mut conn = connect(&dir).waiting(far);
+    let _host = Host::accept(&listener);
+    let until = At::new(aim_under_a_second() + 1);
+    let (got, took) = timed(&mut conn, Port::Tickets, "list", Some(until));
+    assert_eq!(got, Err(MAYBE_SENT));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+#[test]
+fn what_the_host_answers_by_itself_keeps_the_quiet_limit() {
+    // The realms, the site's other questions and the open of a handle ask
+    // nobody: a host that hangs on one is given up at the quiet limit.
+    for (port, method) in [
+        (Port::Site, "realms"),
+        (Port::Site, "marker-text"),
+        (Port::Tickets, "open"),
+    ] {
+        let (dir, listener) = listening("hangs", Socket::Dispatch);
+        let mut conn = connect(&dir).waiting(short());
+        let _host = Host::accept(&listener);
+        let (got, took) = timed(&mut conn, port, method, None);
+        assert_eq!(got, Err(MAYBE_SENT), "{method}");
+        assert!(took < short().served, "{method}: {took:?}");
+    }
+}
+
+#[test]
+fn a_site_on_a_host_that_hangs_is_down_after_five_seconds() {
+    let (dir, listener) = listening("hangs-site", Socket::Dispatch);
+    let host = std::thread::spawn(move || Host::accept(&listener));
+    let began = Instant::now();
+    let down = AdapterSite::connect(&dir, Socket::Dispatch, Ok(None));
+    let took = began.elapsed();
+    assert!(down.is_err(), "a hanging host is down");
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
+    drop(host.join());
+}
+
+#[test]
+fn a_stop_ends_a_wait_at_once_and_sends_nothing_after_it() {
+    let (dir, listener) = listening("told", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let _host = Host::accept(&listener);
+    let stop = Arc::new(AtomicBool::new(false));
+    stop_on(Some(stop.clone()));
+    let told = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+    });
+    let (got, took) = timed(&mut conn, Port::TicketWrites, "mark", None);
+    told.join().expect("the stop came");
+    assert_eq!(got, Err(MAYBE_SENT), "the write is out: it may be made");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let mut next = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let (got, _) = timed(&mut next, Port::TicketWrites, "mark", None);
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        }),
+        "a program told to stop sends nothing more"
+    );
+    // A thread that named no flag, as the report's after the stop, is served.
+    stop_on(None);
+    let served = std::thread::spawn(move || {
+        let call = host.recv();
+        host.end_ok(call.call, Item::Null);
+    });
+    let (got, _) = timed(&mut next, Port::TicketWrites, "mark", None);
+    assert_eq!(got, Ok(End::Answer(Item::Null)));
+    served.join().expect("the host answers");
+}
+
 #[test]
 fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
-    // An answer later than the caller's quiet limit: the call stays maybe
-    // sent, and its late end must never be read as a later call's answer.
-    // The connection is broken for good, and a later call on it goes out
-    // to nobody.
+    // An answer later than the host's own bound of a call: the call stays
+    // maybe sent, and its late end must never be read as a later call's
+    // answer. The connection is broken for good, and a later call on it
+    // goes out to nobody.
     let (dir, listener) = listening("slow", Socket::Dispatch);
-    let conn = connect(&dir);
+    let conn = connect(&dir).waiting(short());
     let mut host = Host::accept(&listener);
     let caller = std::thread::spawn(move || {
         let mut conn = conn;
@@ -1172,7 +1333,7 @@ fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
     });
     let frame = host.recv();
     assert_eq!(frame.call, 0);
-    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    std::thread::sleep(short().served + short().grace + Duration::from_millis(500));
     // The late end goes out; whoever reads it would read a stale answer.
     host.end_ok(0, Item::Text("late".to_string()));
     let (first, broken, second, _conn) = caller.join().expect("the calls return");
@@ -1219,7 +1380,11 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
         let mut identity = site
             .identity(&by, tehas_ports::Caller::new("test.again"))
             .expect("the host opens identity");
-        let first = identity.assignable(&tehas_ports::AccountId::new("acme"));
+        let first = site
+            .until(At::new(aim_under_a_second() + 2))
+            .identity(&by, tehas_ports::Caller::new("test.slow"))
+            .expect("the host opens the near one")
+            .assignable(&tehas_ports::AccountId::new("acme"));
         let second = identity.assignable(&tehas_ports::AccountId::new("acme"));
         (first, second)
     });
@@ -1232,10 +1397,14 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     let open = old.recv();
     assert_eq!(open.body.text("method"), Some("open"));
     old.end_ok(open.call, Item::Int(0));
+    let near = old.recv();
+    assert_eq!(near.body.text("method"), Some("open"));
+    old.end_ok(near.call, Item::Int(1));
     let slow = old.recv();
     assert_eq!(slow.body.text("method"), Some("assignable"));
-    assert_eq!(slow.body.int("handle"), Some(0));
-    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    assert_eq!(slow.body.int("handle"), Some(1));
+    // Past the near handle's deadline and the caller's grace.
+    std::thread::sleep(Duration::from_secs(5));
     // The late answer of the old connection: a lie for any later call.
     let late = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(false))
         .expect("an answer in the subset");
@@ -1248,6 +1417,10 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     };
     // The caller may have closed the old connection already.
     let _ = old.stream.write_all(&frame::encode(&stale));
+    assert!(
+        old.try_recv().is_none(),
+        "nothing more goes out on the old connection"
+    );
     let mut new = Host::accept(&listener);
     let reopen = new.recv();
     assert_eq!(reopen.body.text("method"), Some("open"));

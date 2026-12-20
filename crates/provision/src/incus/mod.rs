@@ -18,6 +18,8 @@
 pub(crate) mod argv;
 mod classify;
 pub(crate) mod factory;
+#[cfg(feature = "fakes")]
+pub(crate) mod guest;
 pub(crate) mod transport;
 
 use std::net::Ipv4Addr;
@@ -564,7 +566,8 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did {
-        let line = argv::push(&self.project, t.name(), from, to, tree);
+        let line = argv::push(&self.project, t.name(), from, to, tree)
+            .ok_or_else(|| invalid("a push is root's, or a user's with a mode"))?;
         self.write(Op::Push, &line, PUSH_BOUND)
     }
 

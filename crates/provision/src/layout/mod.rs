@@ -162,7 +162,8 @@ impl Layout {
         self.at("etc/industry/init.toml")
     }
 
-    /// There while the secrets hold what the running gateway has not read.
+    /// There while the secrets hold what the running gateway has not read,
+    /// or `deploy/install` put a newer program in its place.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }

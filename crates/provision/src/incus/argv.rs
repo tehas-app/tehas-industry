@@ -9,7 +9,8 @@ use std::time::Duration;
 use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
 use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
-    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, UserName,
+    Who,
 };
 
 /// The one spelling of the program.
@@ -43,6 +44,11 @@ profiles:
 /// too, under `industry upgrade` on a host, with "No such file or directory".
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+
+/// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file and
+/// `$2` its mode. What a run that was cut left beside the file goes first.
+pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
+    && rm -f \"$t\" && cat > \"$t\" && chmod \"$2\" \"$t\" && mv -f \"$t\" \"$1\"";
 
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
@@ -458,19 +464,30 @@ fn root(p: &Project, n: &str, args: &[&str]) -> Line {
     Line::incus(p.first(out))
 }
 
+/// `args` as `user` in `n`, from a folder that every user may enter.
+fn own(p: &Project, n: &str, user: &UserName, args: &[&str]) -> Line {
+    let mut out = words(&["exec", n, "--cwd", "/", "--", "runuser", "-u"]);
+    out.extend(words(&[user.as_str(), "--"]));
+    out.extend(words(args));
+    Line::incus(p.first(out))
+}
+
 /// `feed`'s output into `run` in `n`, in one bash line whose pipe fails
 /// when either side does. The `incus` line inside carries the project, as
 /// its own would: the shell does not add it.
 pub(crate) fn run_fed(p: &Project, feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
-    let script = format!(
-        "set -o pipefail; {} | {}",
-        feed.as_str(),
-        shell_line(&exec(p, n, run)?)
-    );
-    Some(Line {
+    Some(fed(feed.as_str(), &exec(p, n, run)?))
+}
+
+fn fed(feed: &str, line: &Line) -> Line {
+    bash(format!("set -o pipefail; {feed} | {}", shell_line(line)))
+}
+
+fn bash(script: String) -> Line {
+    Line {
         program: "bash",
         args: vec!["-c".to_owned(), script],
-    })
+    }
 }
 
 /// `line` for a shell: the program, then each word quoted.
@@ -483,36 +500,84 @@ pub(crate) fn shell_line(line: &Line) -> String {
     format!("{} {}", line.program, quoted.join(" "))
 }
 
-/// The host's `from` at `to` in `n`.
-pub(crate) fn push(p: &Project, n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
+/// The host's `from` at `to` in `n`: through Incus's file interface, which
+/// writes as root, or as the user it belongs to. None for a group's file,
+/// and for a user's that names no mode.
+pub(crate) fn push(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+) -> Option<Line> {
+    let root_s = match &to.owner {
+        None => false,
+        Some(Owner::Root) => true,
+        Some(Owner::Group(_)) => return None,
+        Some(Owner::User(user)) => return push_as_user(p, n, from, to, tree, user),
+    };
     let mut out = words(&["file", "push"]);
     if tree {
         out.push("--recursive".to_owned());
     }
     out.push(from.as_str().to_owned());
     out.push(format!("{n}{}", to.path.as_str()));
-    if let Some(ids) = to.owner {
-        out.extend([
-            "--uid".to_owned(),
-            ids.uid.to_string(),
-            "--gid".to_owned(),
-            ids.gid.to_string(),
-        ]);
+    if root_s {
+        out.extend(words(&["--uid", "0", "--gid", "0"]));
     }
     if let Some(mode) = to.mode {
         out.extend(["--mode".to_owned(), format!("{:04o}", mode.bits())]);
     }
-    Line::incus(p.first(out))
+    Some(Line::incus(p.first(out)))
 }
 
-/// [`PUT_SH`] in `n` for `to`, its body on standard input.
+/// `from` written by `user` at `to` in `n`, whose folder the user owns. A
+/// file is opened on the host before anything runs in the machine, so one
+/// that is not there changes nothing; a tree keeps the modes it has on the
+/// host.
+fn push_as_user(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+    user: &UserName,
+) -> Option<Line> {
+    use factory_api::factory::quote;
+    let at = to.path.as_str();
+    if !tree {
+        let line = put_as_user(p, n, user, at, &format!("{:04o}", to.mode?.bits()));
+        return Some(bash(format!(
+            "exec {} < {}",
+            shell_line(&line),
+            quote(from.as_str())
+        )));
+    }
+    let (parent, name) = (from.as_path().parent()?, from.as_path().file_name()?);
+    let feed = format!(
+        "tar -cf - -C {} -- {}",
+        quote(parent.to_str()?),
+        quote(name.to_str()?)
+    );
+    Some(fed(
+        &feed,
+        &own(p, n, user, &["tar", "-xpf", "-", "-C", at]),
+    ))
+}
+
+/// [`PUT_AS_USER_SH`] in `n` as `user`, the body on standard input.
+fn put_as_user(p: &Project, n: &str, user: &UserName, at: &str, mode: &str) -> Line {
+    own(p, n, user, &["sh", "-c", PUT_AS_USER_SH, "put", at, mode])
+}
+
+/// The put of `to` in `n`, its body on standard input: [`PUT_SH`] as root,
+/// or [`PUT_AS_USER_SH`] as the user it belongs to.
 pub(crate) fn put(p: &Project, n: &str, to: &PutFile) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
-        Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
-        Owner::User(u) => format!("{0}:{0}", u.as_str()),
         Owner::Group(g) => format!("root:{}", g.as_str()),
+        Owner::User(u) => return put_as_user(p, n, u, to.path.as_str(), &mode),
     };
     root(
         p,

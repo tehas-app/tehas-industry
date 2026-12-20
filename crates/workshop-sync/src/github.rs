@@ -20,7 +20,7 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use port_site::callers::WORKSHOP_SYNC;
-use port_site::entry::{SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter};
+use port_site::entry::{GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files};
 use port_site::pass::blocking;
 use port_site::targets::milestone_of;
 use queue::Mark as PullMark;
@@ -31,9 +31,9 @@ use queue::{BlockedLink, Held, Linked, Note, Notice, Says, held_by, last_marker,
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use redact::Known;
 use tehas_ports::{
-    Account, Actor, At, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
-    ChangeStates, Credentials, Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork,
-    Outcome, Ref, Scope, Site, TicketKey, TicketState, Unread, Window, WorkItem,
+    Account, Actor, At, BlockerState, BoardAsk, Bound, ChangeNo, ChangeStates, Credentials, Depth,
+    Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Scope, Site, TicketKey,
+    TicketState, Unread, Window, WorkItem,
 };
 
 use crate::ports::Orders;
@@ -1277,14 +1277,15 @@ pub const FILES_MAX: u32 = 100;
 
 /// The files each of `prs` changes, by change, for the start hold (#824;
 /// the lead's ruling 5 of slice 18): only the changes a held ticket's
-/// refresh is asked for or runs on, nothing read when there are none. The
-/// board's `open_changes` gives each change's files up to [`FILES_MAX`]; a
-/// change past it cuts that answer, and then each change's files are read
-/// apart, so only the one past it is left out: it may change anything.
-/// The read apart fails closed: a change whose files are past the bound,
-/// not found, or refused (`Refused(Unsupported)` from a site that cannot
-/// list them) is left out too, so it counts as changing every path and its
-/// hold stands; it never fails the whole read.
+/// refresh is asked for or runs on, nothing read when there are none. Each
+/// change's files are read by themselves, one `CodeHost::changed_files` a
+/// change up to [`FILES_MAX`]: the board's `open_changes` by numbers is an
+/// ask the adapter host sends nothing for. The read fails closed, for the
+/// one change: a change whose files are past the bound, do not read, are not
+/// found or are refused (`Refused(Unsupported)` from a site that cannot list
+/// them) is left out, so it counts as changing every path and its hold
+/// stands. A failure of the site itself (unreachable, late, spent, signed
+/// out, forbidden) fails the whole read.
 pub async fn pull_files(
     q: &QueueSite,
     prs: &BTreeSet<u64>,
@@ -1295,49 +1296,20 @@ pub async fn pull_files(
     }
     let bound = Bound::new(FILES_MAX).unwrap_or(tehas_ports::ALL_MAX);
     blocking(&q.site, WORKSHOP_SYNC, move |h| {
-        let paths = |files: Vec<tehas_ports::ChangedFile>| -> Vec<String> {
-            files
-                .into_iter()
-                .map(|f| f.path.as_str().to_owned())
-                .collect()
-        };
-        let ask = ChangeAsk {
-            filter: ChangeFilter {
-                states: ChangeStates::All,
-                numbers: numbers.clone(),
-                ..ChangeFilter::default()
-            },
-            files: Some(bound),
-            closing: false,
-            siblings: None,
-            activity: None,
-        };
-        let listed = Bound::new(u32::try_from(numbers.len()).unwrap_or(u32::MAX))
-            .unwrap_or(tehas_ports::ALL_MAX);
-        match h.board(&QUEUE_ACTOR)?.open_changes(&ask, listed) {
-            Ok(items) => Ok(items
-                .into_items()
-                .into_iter()
-                .filter_map(|c| Some((c.change.no.get(), paths(c.files?.into_items()))))
-                .collect()),
-            Err(Outcome::Unread(Unread::Cut)) => {
-                let mut code = h.code_host(&QUEUE_ACTOR)?;
-                let mut out = BTreeMap::new();
-                for no in numbers {
-                    match code.changed_files(no, bound) {
-                        Ok(files) => {
-                            out.insert(no.get(), paths(files.into_items()));
-                        }
-                        Err(
-                            Outcome::Unread(Unread::Cut) | Outcome::NotFound | Outcome::Refused(_),
-                        ) => {}
-                        Err(o) => return Err(o),
-                    }
+        let mut code = h.code_host(&QUEUE_ACTOR)?;
+        let mut out = BTreeMap::new();
+        for no in numbers {
+            match code.changed_files(no, bound) {
+                Ok(files) => {
+                    let paths = files.into_items().into_iter();
+                    let paths = paths.map(|f| f.path.as_str().to_owned()).collect();
+                    out.insert(no.get(), paths);
                 }
-                Ok(out)
+                Err(Outcome::Unread(_) | Outcome::NotFound | Outcome::Refused(_)) => {}
+                Err(o) => return Err(o),
             }
-            Err(o) => Err(o),
         }
+        Ok(out)
     })
     .await
 }
@@ -1594,8 +1566,8 @@ pub async fn sync(
     })
 }
 
-/// The two `gh` files, named once for the pair that comes in and the pair
-/// that goes out.
+/// `gh`'s two files, named once for the pair that comes in and the pair that
+/// goes out.
 const GH_FILES: [&str; 2] = ["config.yml", "hosts.yml"];
 
 /// `gh`'s two files for `token`, written here since the client went: an
@@ -1618,7 +1590,12 @@ fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
 /// without a restart. The files are mode 600 and replaced atomically, so
 /// `gh` never reads half of one.
 pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
-    let files = gh_files(token).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    write_pair(dir, gh_files(token))
+}
+
+/// The pair of a token into `dir`, when the token made one.
+fn write_pair(dir: &Path, files: Result<[(&'static str, String); 2], String>) -> io::Result<()> {
+    let files = files.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     for (name, text) in files {
@@ -1637,7 +1614,11 @@ pub fn holds_pair(dir: &Path) -> bool {
 /// The pair goes: a keeper that can hold no token leaves no old one lying
 /// about. Files that were never written are the settled state.
 pub fn clear_gh_config(dir: &Path) -> io::Result<()> {
-    for name in GH_FILES {
+    clear_pair(dir, GH_FILES)
+}
+
+fn clear_pair(dir: &Path, names: [&str; 2]) -> io::Result<()> {
+    for name in names {
         match fs::remove_file(dir.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             r => r?,
@@ -1736,6 +1717,8 @@ impl Stood {
 /// [`Outcome::Spent`], [`Outcome::Unread`]) keeps pair and token and asks
 /// again next check; what is not named passing, and every failure past the
 /// true end, takes the pair away. The token goes to `scrub` before a write.
+/// The pair is the two files git's credential helper reads
+/// ([`port_site::entry::git_files`]), which the unit of the pull names.
 pub fn pull_pass(
     sites: &SiteOf,
     open: &PortOf,
@@ -1749,7 +1732,7 @@ pub fn pull_pass(
         return PullPass::Stands(crate::watch::refused(want));
     };
     let stood = |why: String| {
-        let _ = clear_gh_config(dir);
+        let _ = clear_pair(dir, GIT_FILES);
         PullPass::Stands(format!("{repo}: the settings pull stands: {why}"))
     };
     let passed = |why: String| {
@@ -1805,8 +1788,7 @@ pub fn pull_pass(
         return PullPass::Holds(token.to_owned(), minted.token.until, now);
     }
     scrub.rotate(token);
-    if let Err(e) = write_gh_config(dir, token) {
-        let _ = clear_gh_config(dir);
+    if let Err(e) = write_pair(dir, git_files(token)) {
         return stood(format!("{e}"));
     }
     PullPass::Holds(token.to_owned(), minted.token.until, now)

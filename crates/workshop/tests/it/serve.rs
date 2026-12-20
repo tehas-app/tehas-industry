@@ -421,7 +421,7 @@ impl Setup {
         let to = headers["location"].to_str().unwrap().to_owned();
         assert!(
             to.contains(&format!(
-                "redirect_uri=https%3A%2F%2F{host}%2Fauth%2Fcallback"
+                "redirect_uri=http%3A%2F%2F{host}%2Fauth%2Fcallback"
             )),
             "{to}"
         );

@@ -37,6 +37,7 @@ use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
 use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
 use crate::operator;
+use crate::record;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
@@ -214,6 +215,32 @@ fn out<R: Serialize>(answer: &R) -> Answer {
     encode(answer)
         .map(|item| (item, Vec::new()))
         .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+}
+
+/// The outcome of a method whose own answer, whole in the end's item, is a
+/// failure: for the record alone, the wire carries the item as it is. A
+/// method that answers each of its keys failed where every key did, a write
+/// of several parts where one stopped it.
+fn failed(answer: &Item) -> Option<p::Outcome> {
+    // A mark or a part is named beside its outcome.
+    let outcome = |why: &Item| {
+        let why = why.list().and_then(<[Item]>::last).unwrap_or(why);
+        Some(decode(why).unwrap_or(p::Outcome::Unread(p::Unread::Inconsistent)))
+    };
+    if let Some(each) = answer.list() {
+        let stopped = each.first()?.get("stopped");
+        if let Some(why) = stopped.filter(|s| **s != Item::Null) {
+            return outcome(why);
+        }
+        let of_key = |pair: &Item| pair.list().and_then(<[Item]>::last).and_then(failed);
+        let first = of_key(each.first()?)?;
+        return each
+            .iter()
+            .all(|pair| of_key(pair).is_some())
+            .then_some(first);
+    }
+    let why = answer.get("Err")?;
+    outcome(why.get("stopped").unwrap_or(why))
 }
 
 /// A stream's method: the bytes it wrote, and its own answer. Where the
@@ -869,6 +896,9 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     }
 }
 
+#[cfg(test)]
+thread_local! { static METHOD_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 /// One connection's state: its desk, which holds the frames each way and
 /// the token of the call in flight, and the handles it opened.
 struct Peer<'a> {
@@ -916,6 +946,7 @@ struct Peer<'a> {
     /// before it stay written, the answer is never sent after it, and
     /// the connection ends with the call (tehas-app/tehas-factory#5174).
     stream_broke: bool,
+    record: Option<record::Live>,
 }
 
 impl Peer<'_> {
@@ -1200,32 +1231,39 @@ impl Peer<'_> {
         }
         self.in_call = Some((handle, port));
         let blobs = body.get("blobs");
-        // A sink's bytes go out on the line as the handle's read makes
-        // them: the file never stands whole in this process (10.2).
-        let mut out = StreamOut {
-            peer: self,
-            call,
-            buf: Vec::new(),
-            unacked: 0,
-        };
-        let answer = match &mut open {
-            Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
-            Open::TicketWrites(h) => ticket_writes(h.as_mut(), &method, &args),
-            Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args, Some(&mut out)),
-            Open::BlueprintWrites(h) => {
-                blueprint_writes(h.as_mut(), &method, &args, Some(&mut out))
+        // The handle goes back on every way out; a panic is resumed
+        // after the restore, and the wire bytes of a good call stand.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if METHOD_PANIC.with(|switch| switch.get()) {
+                panic!("law: the method of the handle panics");
             }
-            Open::CodeHost(h) => code_host(h.as_mut(), &method, &args, Some(&mut out)),
-            Open::CodeHostWrites(h) => {
-                code_host_writes(h.as_mut(), &method, &args, blobs.as_ref(), Some(&mut out))
+            // A sink's bytes go out on the line as the handle's read makes
+            // them: the file never stands whole in this process (10.2).
+            let mut out = StreamOut {
+                peer: self,
+                call,
+                buf: Vec::new(),
+                unacked: 0,
+            };
+            match &mut open {
+                Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
+                Open::TicketWrites(h) => ticket_writes(h.as_mut(), &method, &args),
+                Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args, Some(&mut out)),
+                Open::BlueprintWrites(h) => {
+                    blueprint_writes(h.as_mut(), &method, &args, Some(&mut out))
+                }
+                Open::CodeHost(h) => code_host(h.as_mut(), &method, &args, Some(&mut out)),
+                Open::CodeHostWrites(h) => {
+                    code_host_writes(h.as_mut(), &method, &args, blobs.as_ref(), Some(&mut out))
+                }
+                Open::Identity(h) => identity(h.as_mut(), &method, &args),
+                Open::Board(h) => board(h.as_mut(), &method, &args),
             }
-            Open::Identity(h) => identity(h.as_mut(), &method, &args),
-            Open::Board(h) => board(h.as_mut(), &method, &args),
-        };
-        drop(out);
+        }));
         self.in_call = None;
         self.open.insert(handle, open);
-        answer
+        ran.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
 
     /// One credential call: the frame's method and typed arguments, and
@@ -1501,6 +1539,7 @@ fn answer_at(
         next: 0,
         later: BTreeSet::new(),
         stream_broke: false,
+        record: record::Live::opened(),
     };
     peer.serve();
     // The handles go first, then the connection, whoever else holds the
@@ -1525,6 +1564,7 @@ impl Peer<'_> {
                 self.let_go(&frame.body);
                 continue;
             }
+            let metered = self.record.as_ref().map(|_| meter_sum(self.site));
             let (answer, cause) = self.lent(call, &frame.body);
             if self.desk.broken() || self.stream_broke {
                 // A renewal left the connection out of step, or a live
@@ -1533,6 +1573,16 @@ impl Peer<'_> {
                 self.settle();
                 return;
             }
+            let failed = match &answer {
+                Ok((item, _)) => failed(item),
+                Err(why) => Some(why.clone()),
+            };
+            let word = failed.map_or("ok".to_string(), |why| {
+                end_of(&why, None)
+                    .text("outcome")
+                    .unwrap_or_default()
+                    .to_string()
+            });
             let sent = match answer {
                 Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
                     self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
@@ -1559,6 +1609,19 @@ impl Peer<'_> {
             if sent.is_none() {
                 return;
             }
+            if let (Some(live), Some(metered)) = (&self.record, metered) {
+                let body = &frame.body;
+                live.line(
+                    now_secs(),
+                    [
+                        body.text("port").unwrap_or("site"),
+                        body.text("method").unwrap_or_default(),
+                        self.socket.name().trim_end_matches(".sock"),
+                        &word,
+                    ],
+                    u32::try_from(meter_sum(self.site).saturating_sub(metered)).unwrap_or(u32::MAX),
+                );
+            }
             self.settle();
             if self.close_after {
                 // The credential call's end went out: the host closes,
@@ -1575,6 +1638,10 @@ fn is_drop(frame: &Frame) -> bool {
     frame.kind == Kind::Call && frame.body.text("method") == Some(DROP)
 }
 
+fn meter_sum(site: &dyn p::Site) -> u64 {
+    site.meter().iter().map(|row| u64::from(row.calls)).sum()
+}
+
 /// The five caller sockets of one directory, each answered from one site:
 /// what the adapter host serves, and what a test hands a program under
 /// test as its operator-given source. The sockets go when it is dropped.
@@ -1588,7 +1655,7 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
-        Served::start_with(dir, move |_: &Desk| site.clone())
+        Served::start_making(dir, move |_: &Desk| site.clone(), None)
     }
 
     /// As [`Served::start`], each connection answered from the site
@@ -1599,11 +1666,33 @@ impl Served {
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     ) -> io::Result<Served> {
+        Served::start_making(dir, make, None)
+    }
+
+    /// As [`Served::start`], with the host's minter for the mint port:
+    /// every socket answers a mint call as `minter` answers it, where
+    /// [`Served::start`] leaves the port with its no-upstream refusal.
+    /// The law that runs a program's ask of the token command over the
+    /// port gives its fake minter here (tehas-app/tehas-factory#5237).
+    pub fn start_minting(
+        dir: &Path,
+        site: Arc<dyn p::Site>,
+        minter: Arc<dyn crate::credential::Minter>,
+    ) -> io::Result<Served> {
+        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter))
+    }
+
+    fn start_making(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+        mint: Option<Arc<dyn crate::credential::Minter>>,
+    ) -> io::Result<Served> {
         let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let make = make.clone();
+            let mint = mint.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &make, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, mint, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1746,7 +1835,13 @@ impl p::Site for ServedSite {
 /// What makes the site of one connection from its desk.
 type Make = dyn Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync;
 
-fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<AtomicUsize>) {
+fn accept(
+    listener: &UnixListener,
+    socket: Socket,
+    make: &Arc<Make>,
+    mint: Option<Arc<dyn crate::credential::Minter>>,
+    live: Arc<AtomicUsize>,
+) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -1757,6 +1852,7 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
                     continue;
                 }
                 let make = make.clone();
+                let mint = mint.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
@@ -1773,7 +1869,14 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
                     > = None;
-                    answer_credentials(stream, socket, site.as_ref(), &desk, None, credential);
+                    answer_credentials(
+                        stream,
+                        socket,
+                        site.as_ref(),
+                        &desk,
+                        mint.as_deref(),
+                        credential,
+                    );
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);
@@ -1782,6 +1885,88 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,
         }
+    }
+}
+
+/// For a law: `served` behind a host that takes every call and answers all
+/// but `method`'s: from the first of those on, its connection says nothing.
+#[cfg(any(feature = "test-ports", test))]
+pub struct Hung {
+    dir: PathBuf,
+    asked: Arc<AtomicUsize>,
+    _served: Served,
+}
+
+#[cfg(any(feature = "test-ports", test))]
+impl Hung {
+    pub fn on(served: Served, socket: Socket, method: &'static str) -> io::Result<Hung> {
+        use std::io::Write as _;
+        let dir = served.dir().with_extension("h");
+        std::fs::create_dir(&dir)?;
+        let listener = UnixListener::bind(dir.join(socket.name()))?;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, host) = (asked.clone(), served.dir().join(socket.name()));
+        std::thread::spawn(move || {
+            for caller in listener.incoming().flatten() {
+                let count = count.clone();
+                let hung = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let Ok(host) = UnixStream::connect(&host) else {
+                    return;
+                };
+                let (Ok(mut from), Ok(mut to)) = (host.try_clone(), caller.try_clone()) else {
+                    return;
+                };
+                let held = hung.clone();
+                std::thread::spawn(move || {
+                    let mut bytes = [0; 4096];
+                    while let Ok(n @ 1..) = from.read(&mut bytes) {
+                        if held.load(Ordering::SeqCst) || to.write_all(&bytes[..n]).is_err() {
+                            return;
+                        }
+                    }
+                });
+                let (mut caller, mut host) = (caller, host);
+                std::thread::spawn(move || {
+                    let mut bytes = [0; 65536];
+                    // The method's word as the profile writes it, with its
+                    // length, so no longer word holds it.
+                    let word = [&[0x60 | method.len() as u8], method.as_bytes()].concat();
+                    while let Ok(n @ 1..) = caller.read(&mut bytes) {
+                        if bytes[..n].windows(word.len()).any(|w| w == word.as_slice()) {
+                            hung.store(true, Ordering::SeqCst);
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if host.write_all(&bytes[..n]).is_err() {
+                            return;
+                        }
+                    }
+                    // The caller gave up: the host reads its close too.
+                    let _ = host.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        Ok(Hung {
+            dir,
+            asked,
+            _served: served,
+        })
+    }
+
+    /// The directory a program under test is given (`operator::SOCK_DIR`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// How often the method was asked.
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(feature = "test-ports", test))]
+impl Drop for Hung {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1914,6 +2099,7 @@ mod tests {
             next: 1,
             later: Default::default(),
             stream_broke: false,
+            record: None,
             credential: None,
             asked_credential: false,
             served_other: false,
@@ -2009,6 +2195,7 @@ mod tests {
             next: 1,
             later: Default::default(),
             stream_broke: false,
+            record: None,
             credential: None,
             asked_credential: false,
             served_other: false,
@@ -2064,6 +2251,46 @@ mod tests {
         let did: p::Did = decode(&item).expect("the method's answer");
         assert_eq!(did, Ok(()), "the answer is the download's own");
         assert!(!peer.stream_broke, "the line held to the end");
+    }
+
+    /// The same handle answers a later good call after a panic in its method.
+    #[test]
+    fn a_panic_in_a_methods_call_gives_the_handle_back() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            record: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+        };
+        let actor = p::Actor::Ours(p::Scope::Full);
+        let opened = site.identity(&actor, p::Caller::new("serve"));
+        peer.open.insert(0, Open::Identity(opened.expect("open")));
+        let body = Body::map(vec![
+            ("port".to_string(), Item::Text("identity".to_string())),
+            ("method".to_string(), Item::Text("me".to_string())),
+            ("handle".to_string(), Item::Int(0)),
+        ]);
+        let before = peer.answer(&body, 1).expect("answers before the panic");
+        METHOD_PANIC.with(|switch| switch.set(true));
+        let boom = std::panic::AssertUnwindSafe(|| peer.answer(&body, 2));
+        let panicked = std::panic::catch_unwind(boom);
+        METHOD_PANIC.with(|switch| switch.set(false));
+        assert!(panicked.is_err(), "the law's panic was swallowed");
+        assert_eq!(peer.answer(&body, 3).expect("good again"), before);
     }
 
     /// The caller's lender for these laws: a credential call asks the
@@ -2504,6 +2731,7 @@ mod tests {
             next: 1,
             later: BTreeSet::new(),
             stream_broke: false,
+            record: None,
         }
     }
 
@@ -2590,6 +2818,7 @@ mod tests {
             next: 1,
             later: BTreeSet::new(),
             stream_broke: false,
+            record: None,
         };
         let by = crate::typed::encode(&p::Actor::Person(p::PersonKey::new("law-person")))
             .expect("the actor crosses");
@@ -2808,6 +3037,7 @@ mod tests {
             next: 1,
             later: BTreeSet::new(),
             stream_broke: false,
+            record: None,
         }
     }
 
@@ -3092,5 +3322,265 @@ mod tests {
     #[test]
     fn the_agents_socket_admits_no_word_but_the_realms_preflight() {
         agent_open_forbidden(None, &ours(p::Scope::Agent), "ticket-writes");
+    }
+
+    /// A scratch directory of the law's own, for the host's file.
+    fn live_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tehas-live-calls-{tag}-{}", now_secs()));
+        std::fs::create_dir_all(&dir).expect("a scratch dir");
+        dir
+    }
+
+    /// The record of served calls: an answered call leaves its line and
+    /// a refused call leaves a line whose outcome is not the good word;
+    /// the requests column is what the site's meter counted over the
+    /// call, the caller is the socket's plain word, and the file stands
+    /// at mode 0600.
+    #[test]
+    fn an_answered_call_leaves_its_line_and_a_refused_call_a_not_good_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = live_dir("lines");
+        let path = dir.join("live-calls.tsv");
+        let site = FakeSite::new(&World::same_item());
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::new(RENEW);
+        desk.attach(host);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            record: Some(record::Live { path: path.clone() }),
+        };
+        let by = p::Actor::Ours(p::Scope::Full);
+        let handle = site
+            .identity(&by, p::Caller::new("test.serve"))
+            .expect("a handle");
+        peer.open.insert(0, Open::Identity(handle));
+        let mut caller = Caller {
+            stream: theirs,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| peer.serve());
+            caller.put(Kind::Call, 1, call_body("identity", "me", 0, vec![]));
+            assert_eq!(caller.take().kind, Kind::End, "the good answer ended");
+            caller.put(
+                Kind::Call,
+                2,
+                call_body("site", "no-such-method", 0, vec![]),
+            );
+            assert_eq!(caller.take().kind, Kind::End, "the refusal ended");
+            drop(caller);
+        });
+        let whole = std::fs::read_to_string(&path).expect("the record");
+        let lines: Vec<Vec<&str>> = whole
+            .lines()
+            .map(|line| line.split('\t').collect())
+            .collect();
+        let mode = std::fs::metadata(&path)
+            .expect("the file")
+            .permissions()
+            .mode();
+        std::fs::remove_dir_all(&dir).expect("the scratch goes");
+        assert_eq!(lines.len(), 2, "one line per answered call");
+        assert_eq!(
+            &lines[0][1..],
+            ["identity", "me", "dispatch", "ok", "1"],
+            "the answered call, the socket's plain word, and the one request the meter counted"
+        );
+        assert_eq!(
+            &lines[1][1..5],
+            ["site", "no-such-method", "dispatch", "refused"],
+            "the refused call names its own outcome, not a bare failure"
+        );
+        assert_eq!(mode & 0o777, 0o600, "the record is the host's file alone");
+    }
+
+    /// The word of the line is the method's own outcome: its answer crosses
+    /// whole, an error too, and only a good one may date a row of the ledger.
+    #[test]
+    fn the_record_names_the_outcome_of_a_method_that_failed() {
+        use crate::caller::Connection;
+        use p::fake::{BlueprintsOp, CodeHostOp, Fault, Faulty, Op, TicketsOp};
+        let by = p::Actor::Ours(p::Scope::Full);
+        let number = |n| std::num::NonZeroU64::new(n).expect("no zero");
+        let world = World::same_item().ticket(7, |t| t.text("Fix it."));
+        let site = Faulty::new(FakeSite::new(&world))
+            .on(Op::Tickets(TicketsOp::Count), Fault::Forbidden)
+            .on(Op::CodeHost(CodeHostOp::Download), Fault::SignedOut)
+            .on(Op::Blueprints(BlueprintsOp::Several), Fault::Unreachable);
+        let dir = live_dir("outcomes");
+        let path = dir.join("live-calls.tsv");
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let c = p::Caller::new("test.serve");
+        let desk = Desk::new(RENEW);
+        desk.attach(host);
+        let open = HashMap::from([
+            (0, Open::Tickets(site.tickets(&by, c).expect("a handle"))),
+            (1, Open::CodeHost(site.code_host(&by, c).expect("a handle"))),
+            (
+                2,
+                Open::Blueprints(site.blueprints(&by, c).expect("a handle")),
+            ),
+            (
+                3,
+                Open::TicketWrites(site.ticket_writes(&by, c).expect("a handle")),
+            ),
+            (
+                4,
+                Open::CodeHostWrites(site.code_host_writes(&by, c).expect("a handle")),
+            ),
+        ]);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open,
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 5,
+            later: Default::default(),
+            stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            record: Some(record::Live { path: path.clone() }),
+        };
+        let nos = |list: &[u64]| -> Vec<_> { list.iter().map(|n| number(*n)).collect() };
+        let file = (
+            p::TagName::new("v1").expect("a tag"),
+            p::FileName::new("a.txt").expect("a name"),
+            9_u64,
+        );
+        let blueprints = [p::BlueprintNo::new(7), p::BlueprintNo::new(8)];
+        let branch = p::Branch::new("bump").expect("a branch");
+        let step = |close| p::Step {
+            note: None,
+            markers: vec![],
+            unmark: vec![],
+            mark: vec![],
+            close,
+        };
+        let [there, gone] = [7, 99].map(|n| p::TicketKey::Number(number(n)));
+        let (idle, close) = (step(None), step(Some(p::CloseReason::Done)));
+        // Its base is a commit the site does not have.
+        let proposal = p::Proposal {
+            base: p::CommitId::new("0".repeat(40)).expect("a commit"),
+            branch: branch.clone(),
+            files: vec![],
+            message: "Bump".into(),
+            change: p::NewChange {
+                head: branch,
+                base: p::Branch::new("main").expect("a branch"),
+                title: "Bump".into(),
+                body: p::Body::Text("A proposal.".into()),
+                draft: false,
+                closes: vec![],
+            },
+            takeover: p::Takeover::Never,
+        };
+        let asked = [
+            ("tickets", "what-is", 0, encode(&(number(7),))),
+            ("tickets", "what-is", 0, encode(&(number(99),))),
+            ("tickets", "what-are", 0, encode(&(nos(&[7, 99]),))),
+            ("tickets", "what-are", 0, encode(&(nos(&[98, 99]),))),
+            ("tickets", "count", 0, encode(&(p::Filter::default(),))),
+            ("code-host", "download", 1, encode(&file)),
+            (
+                "blueprints",
+                "several",
+                2,
+                encode(&(blueprints, p::Depth::Cut { notes: 0 })),
+            ),
+            ("ticket-writes", "apply", 3, encode(&(there, idle))),
+            ("ticket-writes", "apply", 3, encode(&(gone, close))),
+            ("code-host-writes", "propose", 4, encode(&(proposal,))),
+        ];
+        let mut ends = Vec::new();
+        std::thread::scope(|s| {
+            s.spawn(|| peer.serve());
+            let mut caller = Connection::over(theirs, now_secs);
+            for (port, method, handle, args) in asked {
+                let entries = vec![
+                    ("handle".to_string(), Item::Int(handle)),
+                    ("args".to_string(), args.expect("the arguments cross")),
+                ];
+                let port = Port::parse(port).expect("a port");
+                ends.push(caller.call(port, method, entries, None, None, &mut |_| None));
+            }
+            drop(caller);
+        });
+        let whole = std::fs::read_to_string(&path).expect("the record");
+        std::fs::remove_dir_all(&dir).expect("the scratch goes");
+        // The wire is as it was: each failure crosses inside a good end.
+        for end in ends {
+            assert!(matches!(end, Ok(crate::caller::End::Answer(_))), "{end:?}");
+        }
+        let said: Vec<(&str, &str)> = whole
+            .lines()
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .map(|words| (words[2], words[4]))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("what-is", "ok"),
+                ("what-is", "not-found"),
+                ("what-are", "ok"),
+                ("what-are", "not-found"),
+                ("count", "forbidden"),
+                ("download", "signed-out"),
+                ("several", "unavailable"),
+                ("apply", "ok"),
+                ("apply", "not-found"),
+                ("propose", "refused"),
+            ]
+        );
+    }
+
+    /// The record turns over once, and no word leaves it off: past five
+    /// megabytes the file becomes `.1` of its name, replacing the older
+    /// turn, and a new line begins the new file; with no word in the
+    /// environment there is no record to open.
+    #[test]
+    fn the_record_turns_over_once_and_the_word_off_leaves_it_off() {
+        assert!(record::Live::opened().is_none(), "no word, no record");
+        let dir = live_dir("turn");
+        let path = dir.join("live-calls.tsv");
+        let turned = dir.join("live-calls.tsv.1");
+        std::fs::write(&path, "x".repeat(5 * 1024 * 1024 + 1)).expect("a full record");
+        std::fs::write(&turned, "old").expect("an older turn");
+        record::Live { path }.line(0, ["tickets", "list", "dispatch", "ok"], 1);
+        let fresh = std::fs::read_to_string(dir.join("live-calls.tsv")).expect("the new file");
+        let turn = std::fs::read_to_string(&turned).expect("the turn");
+        std::fs::remove_dir_all(&dir).expect("the scratch goes");
+        assert_eq!(
+            fresh.lines().count(),
+            1,
+            "the new file holds the new line alone"
+        );
+        assert_eq!(
+            turn.len(),
+            5 * 1024 * 1024 + 1,
+            "the full file turned onto the older one"
+        );
     }
 }

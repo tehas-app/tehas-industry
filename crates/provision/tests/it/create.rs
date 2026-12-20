@@ -31,8 +31,8 @@ use provision::create::{
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
-    HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Presence, Ran, Refusal, Run,
-    Said, Size, Target, Times, UserName, Who, odd,
+    HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Owner, Presence, Ran, Refusal,
+    Run, Said, Size, Target, Times, UserName, Who, odd,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -521,11 +521,20 @@ fn exec_text(on: &str, run: &Run) -> String {
     format!("{at}: {}", command_line(run))
 }
 
+/// A file's owner as these tests show it: `<user>:<group>`.
+fn owner_text(owner: &Owner) -> String {
+    match owner {
+        Owner::Root => "root:root".to_owned(),
+        Owner::User(u) => format!("{0}:{0}", u.as_str()),
+        Owner::Group(g) => format!("root:{}", g.as_str()),
+    }
+}
+
 /// A push to machine `on` as these tests show it: `port push[ --recursive]
-/// <from> <on><to>[ as <uid>:<gid> mode <mode>]`.
+/// <from> <on><to>[ as <user>:<group> mode <mode>]`.
 fn push_text(on: &str, from: &HostPath, to: &GuestFile, tree: bool) -> String {
-    let owned = match (to.owner, to.mode) {
-        (Some(ids), Some(mode)) => format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits()),
+    let owned = match (&to.owner, to.mode) {
+        (Some(owner), Some(mode)) => format!(" as {} mode {:04o}", owner_text(owner), mode.bits()),
         _ => String::new(),
     };
     format!(
@@ -872,7 +881,7 @@ fn run_of(step: &Step) -> &Run {
 }
 
 /// A push step's source, its destination with the machine's name in front,
-/// and its owner and mode (`uid:gid mode`), or none.
+/// and its owner and mode (`user:group mode`), or none.
 fn push_of(step: &Step) -> (String, String, String) {
     let Act::Machine {
         on,
@@ -881,8 +890,8 @@ fn push_of(step: &Step) -> (String, String, String) {
     else {
         panic!("{}: not a push", step.what);
     };
-    let owned = match (to.owner, to.mode) {
-        (Some(ids), Some(mode)) => format!("{}:{} {:04o}", ids.uid, ids.gid, mode.bits()),
+    let owned = match (&to.owner, to.mode) {
+        (Some(owner), Some(mode)) => format!("{} {:04o}", owner_text(owner), mode.bits()),
         _ => String::new(),
     };
     (
@@ -1067,7 +1076,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         std::fs::metadata(&from).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(owned, "1001:1002 0600");
+    assert_eq!(owned, "tehas:tehas 0600");
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive. The prefix is the temp
     // directory the code under test writes into, which is what `create` uses
@@ -1222,10 +1231,6 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
         .collect();
     let steps = instance_push_steps(
         &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
         &InstancePush {
             dir: Path::new("/repo/factories/acme-web"),
             files: &files,
@@ -1251,7 +1256,7 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
             format!("acme-web{instance}/{file}"),
             "the instance directory tehas reads"
         );
-        assert_eq!(owned, "1001:1002 0600", "the factory's own user and mode");
+        assert_eq!(owned, "tehas:tehas 0600", "the factory's own user and mode");
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
@@ -1287,10 +1292,6 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
     .collect();
     let steps = instance_push_steps(
         &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
         &InstancePush {
             dir: Path::new("/repo/factories/acme-web"),
             files: &files,
@@ -1350,23 +1351,23 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
     assert_eq!(
         find("push the tokens"),
         "port push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("push instance.env"),
         "port push /tmp/x/instance.env \
-         acme-web/home/tehas/.config/tehas/instance/instance.env as 1001:1002 mode 0600",
+         acme-web/home/tehas/.config/tehas/instance/instance.env as tehas:tehas mode 0600",
         "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
         find("push models.json"),
         "port push /repo/factories/acme-web/models.json \
-         acme-web/home/tehas/.config/tehas/instance/models.json as 1001:1002 mode 0600"
+         acme-web/home/tehas/.config/tehas/instance/models.json as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("point tehas at the instance"),
         "port push /tmp/x/instance-dir acme-web/home/tehas/.config/tehas/instance-dir \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("push the platform checkout"),
@@ -1989,6 +1990,168 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
     }
 }
 
+/// Files of a user are written as that user: asked of every step of a
+/// create, from a checkout and from a release, on the upstream's path and
+/// off it, the first time, again over what is there, and where one fails and
+/// the previous files go back.
+#[test]
+fn files_of_a_user_are_written_as_that_user() {
+    let d = Dirs::new();
+    let with_extra = |mut s: settings::Settings| {
+        s.factories.get_mut("acme-web").unwrap().machine = settings::FactoryMachine {
+            packages: vec!["sqlite3".into()],
+            ssh_keys: vec!["ssh-ed25519 AAAA millwright".into()],
+        };
+        s
+    };
+    let on_path = beside(&d, named_listener());
+    let kinds = [
+        ("a checkout", d.settings(), closed_words()),
+        ("a release", d.release(), closed_words()),
+        ("a release on the path", on_path, upstream_open()),
+    ];
+    for (what, s, words) in kinds {
+        let s = with_extra(s);
+        let setup = "/home/tehas/tehas/current/bin/tehas setup";
+        for fails in [None, Some("./bootstrap.sh user"), Some(setup)] {
+            for fake in [fresh_machine(), Fake::default()] {
+                for tag in ["v2.0.0", s.factories["acme-web"].tag.as_str()] {
+                    publish_signed(&fake, tag);
+                }
+                fake.exits("dpkg -s", 1, "");
+                *fake.words.borrow_mut() = Some(words.clone());
+                if let Some(step) = fails {
+                    fake.exits(step, 1, "refused");
+                }
+                let _ = run_create(&fake, &d, &s);
+                let lines = common::guest_lines(&fake.port);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.join(" ").contains("/home/tehas/.config/tehas/env")),
+                    "{what}: the files were not reached: {lines:#?}"
+                );
+                let roots = common::roots_at_home(&fake.port);
+                assert!(roots.is_empty(), "{what}, {fails:?}: {roots:#?}");
+            }
+        }
+    }
+}
+
+/// The two scripts that write a file of a user and take one away, as a plain
+/// user runs them: the bytes, the mode and the owner are those asked for,
+/// over a file that is there and over what a run that was cut left beside
+/// it, and nothing else in the folder is touched.
+#[test]
+fn a_file_of_a_user_has_its_bytes_its_mode_and_its_owner() {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = testing::TestDir::new("industry-user-put");
+    let home = std::fs::canonicalize(&dir).unwrap();
+    let mine = std::fs::metadata(&home).unwrap().uid();
+    let at = home.join("a file");
+    let beside = home.join(".a file.new");
+    for (before, mode) in [(None, 0o600), (Some(0o644), 0o640), (Some(0o400), 0o644)] {
+        if let Some(left) = before {
+            std::fs::write(&beside, "what a cut run left, longer than the file\n").unwrap();
+            std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(left)).unwrap();
+        }
+        let mut child = Command::new("sh")
+            .args(["-c", provision::PUT_AS_USER_SH, "put"])
+            .arg(&at)
+            .arg(format!("{mode:04o}"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let body = format!("value {mode:o}\n");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "{mode:o}");
+        let meta = std::fs::metadata(&at).unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), body);
+        assert_eq!((meta.mode() & 0o7777, meta.uid()), (mode, mine));
+        assert!(!beside.exists(), "nothing is left beside it");
+    }
+    std::fs::create_dir_all(home.join("tree/deep")).unwrap();
+    std::fs::write(home.join("tree/deep/x"), "x").unwrap();
+    let clear_name = |folder: &Path, name: &str| {
+        let folder = folder.to_str().unwrap();
+        let [sh, args @ ..] = provision::create::clear_cmd(folder, name);
+        Command::new(sh).args(args).output().unwrap()
+    };
+    // Only a name in the folder is taken: each of these is refused in the
+    // script's own words, and all of it stands.
+    let inner = home.join("tree");
+    for name in ["deep/x", "deep/", "./deep", "../a file", "/", "", ".", ".."] {
+        let out = clear_name(&inner, name);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{name:?}: {said}");
+        assert!(inner.join("deep/x").exists() && at.exists(), "{name:?}");
+        assert!(said.contains(" is no name in "), "{name:?}: {said}");
+    }
+    let clear = |folder: &Path| clear_name(folder, "tree");
+    assert!(clear(&home).status.success());
+    assert!(!home.join("tree").exists() && at.exists());
+    assert!(
+        clear(&home).status.success(),
+        "nothing there is nothing to clear"
+    );
+    assert!(!clear(&home.join("no folder")).status.success());
+}
+
+/// A tree of the host in a user's folder keeps its bytes and its modes, and
+/// is that user's, a run that sees none of the host's ids.
+#[test]
+fn a_tree_of_a_user_has_the_modes_of_the_host() {
+    let dir = testing::TestDir::new("industry-user-tree");
+    let (from, to) = (dir.join("from here/tree"), dir.join("to"));
+    std::fs::create_dir_all(from.join("bin")).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    for (name, mode) in [("bin/run", 0o755), ("text", 0o640), ("closed", 0o600)] {
+        std::fs::write(from.join(name), name).unwrap();
+        std::fs::set_permissions(from.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    std::fs::set_permissions(from.join("bin"), std::fs::Permissions::from_mode(0o750)).unwrap();
+    let port = FakeMachines::new();
+    port.machine(&target(), Presence::Running);
+    let file = GuestFile {
+        path: GuestPath::new(to.to_str().unwrap()).unwrap(),
+        owner: Some(Owner::User(tehas())),
+        mode: None,
+    };
+    port.push(&target(), &HostPath::new(&from).unwrap(), &file, true)
+        .unwrap();
+    let lines = common::guest_lines(&port);
+    let [line] = lines.as_slice() else {
+        panic!("{lines:#?}");
+    };
+    // Who runs it in the machine is cut out: the rest runs here.
+    let script = line.last().unwrap();
+    let (feed, into) = script.split_once(" | ").unwrap();
+    let (_, take) = into.split_once("'runuser' '-u' 'tehas' '--' ").unwrap();
+    let here = format!("{feed} | {take}");
+    let ended = Command::new("bash")
+        .args(["-c", "umask 077; eval \"$1\"", "x", &here])
+        .status();
+    assert!(ended.unwrap().success(), "{here}");
+    let mode = |at: &str| {
+        let meta = std::fs::metadata(to.join("tree").join(at)).unwrap();
+        meta.permissions().mode() & 0o7777
+    };
+    assert_eq!(
+        std::fs::read_to_string(to.join("tree/text")).unwrap(),
+        "text"
+    );
+    assert_eq!(
+        ["bin", "bin/run", "text", "closed"].map(mode),
+        [0o750, 0o755, 0o640, 0o600]
+    );
+}
+
 // --- Through the model gateway ----------------------------------------------
 
 const GATEWAY_KEY: &str = "gk-0123456789abcdef0123456789abcdef";
@@ -2087,7 +2250,8 @@ fn the_tokens_files_are_read_through_the_grammar() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
     assert!(
-        e.contains("industry.env: line 2: ") && e.contains("industry.env: line 3: B: "),
+        e.contains("industry.env: line 2: ")
+            && e.contains("industry.env: line 3: more after the value"),
         "{e}"
     );
     let own = d.secrets.join("acme-web.env");
@@ -2107,7 +2271,7 @@ fn the_tokens_files_are_read_through_the_grammar() {
         "{refused:#?}"
     );
     assert!(
-        refused[3].contains("acme-web.env: line 2: C: "),
+        refused[3].contains("acme-web.env: line 2: a \\, $ or backquote"),
         "{refused:#?}"
     );
     std::fs::write(&shared, "GH2=x\n").unwrap();
@@ -3280,7 +3444,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     assert_eq!(
         args(push),
         "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     let rm = steps
         .iter()
@@ -3288,7 +3452,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         .unwrap();
     assert_eq!(
         args(rm),
-        "port exec acme-web: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
+        "port exec acme-web in /home/tehas as tehas: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
     );
     // On the upstream path setup is given no key, so none is pushed and
     // none removed (#1773).
@@ -3333,7 +3497,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
     assert_eq!(
         args(push),
         "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert!(
         !steps
@@ -6854,10 +7018,173 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
             "the installer runs its plain call: {:?}",
             ran[0]
         );
+        // With the word open the release's plugins part stands its adapter
+        // host, given no upstream: the key path reaches the site through
+        // that host too. With the word closed there is no root step.
+        let plugins = argv_of(&fake, "bootstrap.sh plugins tehas");
+        let want = [
+            &format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh"),
+            "plugins",
+            "tehas",
+            "--upstream",
+            "direct",
+            "--repo",
+            "acme/web",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(plugins, [want], "{calls:#?}");
+    }
+}
+
+/// The release settings of `d` for a factory off the gateway's path at
+/// `tag`, with the word open, and a machine whose user manager runs.
+fn off_the_path_at(d: &Dirs, tag: &str) -> (Fake, settings::Settings) {
+    let fake = running_factory();
+    publish_signed(&fake, tag);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    manager_at(&fake, "1001");
+    let mut s = beside_no_pair(d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+    (fake, s)
+}
+
+/// Every call of a factory of the 2.2 line to its site goes through its
+/// adapter host, so a create off the gateway's path runs the release's
+/// plugins part too: once, after the instance stands, with no upstream and
+/// the repository of the host's settings. The user manager is restarted
+/// after the part has made the instance's group and before `tehas setup`
+/// starts the dispatcher under it.
+#[test]
+fn a_create_off_the_path_stands_the_adapter_host_of_a_2_2_release() {
+    for tag in [
+        "v2.2.0-alpha.9",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.1",
+        "v2.2.0",
+        "v2.3.0-alpha.1",
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, tag);
+        run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let want = [
+            &format!("{WORK}/tehas-{tag}/bootstrap.sh"),
+            "plugins",
+            "tehas",
+            "--upstream",
+            "direct",
+            "--repo",
+            "acme/web",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            argv_of(&fake, "bootstrap.sh plugins tehas"),
+            [want],
+            "{tag}"
+        );
+        let calls = fake.calls();
+        let at = |part: &str| call_at(&calls, part);
+        let pointer = at(&format!(" acme-web{CONFIG}/instance-dir"));
+        let plugins = at("bootstrap.sh plugins tehas");
+        let restart = at(&format!("systemctl restart {MANAGER}"));
+        let setup = at("/bin/tehas setup");
         assert!(
-            !calls.iter().any(|c| c.contains("bootstrap.sh plugins")
-                || c.contains("mktemp -d /root/tehas-plugins.")),
-            "the create runs no plugins root step: {calls:#?}"
+            pointer < plugins && plugins < restart && restart < setup,
+            "{tag}: {calls:#?}"
+        );
+    }
+}
+
+/// A release that reaches its site with its own client keeps the create it
+/// had: no plugins part, and no question of the user manager.
+#[test]
+fn a_create_off_the_path_of_an_older_release_stays_as_it_was() {
+    for tag in ["v2.0.1", "v2.1.3", "v2.2.0-alpha.8"] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, tag);
+        run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let calls = fake.calls();
+        for part in [
+            "bootstrap.sh plugins",
+            "/root/tehas-plugins.",
+            "systemctl is-active",
+            "systemctl show -p MainPID",
+            &format!("systemctl restart {MANAGER}"),
+        ] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{tag}: {part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A create that is run again over a factory at work: its manager holds the
+/// group since the first, so nothing is restarted and its cycles run on.
+/// Where the manager lacks the group, only a restart gives it, which would
+/// end them: the create stops, names the project and says to drain it. The
+/// same goes for a machine that does not say which cycles run.
+#[test]
+fn a_create_never_restarts_the_manager_under_a_running_cycle() {
+    let cycles = "tehas-cycle@7.service loaded active running Tehas: the work cycle for issue 7\n";
+    for tag in ["v2.2.0-beta.1", "v2.2.0"] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, tag);
+        manager_at(&fake, "1001 2002");
+        fake.answers_with(CYCLES, ran(0, cycles.as_bytes(), ""));
+        run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let restart = format!("systemctl restart {MANAGER}");
+        let restarts = |f: &Fake| f.calls().iter().any(|c| c.contains(&restart));
+        assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
+
+        for (answer, says) in [
+            (
+                ran(0, cycles.as_bytes(), ""),
+                "industry factory drain acme-web",
+            ),
+            (ran(1, b"", "no bus"), "no bus"),
+        ] {
+            let d = Dirs::new();
+            let (fake, s) = off_the_path_at(&d, tag);
+            fake.answers_with(CYCLES, answer);
+            let e = run_create(&fake, &d, &s).expect_err(says);
+            assert!(e.contains(says), "{tag}: {e}");
+            assert!(e.contains("acme-web"), "{tag}: {e}");
+            assert!(e.contains("the previous files are back in place"), "{e}");
+            assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
+            let setup = fake.calls().iter().any(|c| c.contains("/bin/tehas setup"));
+            assert!(!setup, "{tag}: {:#?}", fake.calls());
+        }
+    }
+}
+
+/// Off the path too, a plugins part that fails puts the pushed files back
+/// and never sets up, and a create that stops after the part says what it
+/// left on the machine, a failed restart of the user manager included.
+#[test]
+fn a_create_off_the_path_that_stops_says_what_the_plugins_part_left() {
+    let tag = "v2.2.0-beta.1";
+    let left = "the plugins part has left the adapter host and the operator installed";
+    for (stops, stands) in [
+        (format!("{WORK}/tehas-{tag}/bootstrap.sh plugins"), false),
+        (format!("systemctl restart {MANAGER}"), true),
+        ("/home/tehas/tehas/current/bin/tehas setup".to_owned(), true),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, tag);
+        fake.exits(&stops, 1, "it refused");
+        let e = run_create(&fake, &d, &s).expect_err(&stops);
+        assert!(e.contains("it refused"), "{stops}: {e}");
+        assert!(
+            e.contains("the previous files are back in place"),
+            "{stops}: {e}"
+        );
+        assert_eq!(e.contains(left), stands, "{stops}: {e}");
+        assert_eq!(
+            fake.calls().iter().any(|c| c.contains("/bin/tehas setup")),
+            stops.ends_with("setup"),
+            "{stops}"
         );
     }
 }
@@ -6917,8 +7244,8 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_t
     assert_eq!(
         client_pushes(&calls),
         [
-            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
-            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+            format!("acme-web{CLIENT_CERT} as root:root mode 0644"),
+            format!("acme-web{CLIENT_KEY} as root:root mode 0600"),
         ],
         "{calls:#?}"
     );
@@ -7182,8 +7509,8 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
     assert_eq!(
         client_pushes(&calls),
         [
-            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
-            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+            format!("acme-web{CLIENT_CERT} as root:root mode 0644"),
+            format!("acme-web{CLIENT_KEY} as root:root mode 0600"),
         ],
         "{calls:#?}"
     );
@@ -7211,7 +7538,7 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
         1,
         "{calls:#?}"
     );
-    let push = |to: &str| at(&format!(" acme-web{to} as 0:0"));
+    let push = |to: &str| at(&format!(" acme-web{to} as root:root"));
     assert!(at(CLIENT_DIR_MADE) < push(CLIENT_CERT), "{calls:#?}");
     assert!(push(CLIENT_CERT) < push(CLIENT_KEY), "{calls:#?}");
     assert!(push(CLIENT_KEY) < at(SETUP), "{calls:#?}");
@@ -7441,7 +7768,7 @@ fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
     };
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
     assert!(
-        kept < at(&format!(" acme-web{CLIENT_KEY} as 0:0")),
+        kept < at(&format!(" acme-web{CLIENT_KEY} as root:root")),
         "{calls:#?}"
     );
     let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
@@ -7466,8 +7793,8 @@ fn from_a_release_the_client_files_are_in_place_before_the_installer() {
     let parents = at(" sh -c for d in ");
     let dir = at(CLIENT_DIR_MADE);
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
-    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as root:root"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let install = at(&installer());
     assert!(
         parents < dir && dir < kept && kept < cert && cert < key && key < install,
@@ -7501,8 +7828,8 @@ fn from_a_checkout_the_client_files_are_in_place_before_bootstrap_root() {
     let dir = at(CLIENT_DIR_MADE);
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
     let env = at("instance/instance.env");
-    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as root:root"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let root = at("./bootstrap.sh root");
     assert!(
         parents < dir && dir < kept && kept < env && env < cert && cert < key && key < root,
@@ -7545,7 +7872,7 @@ fn a_failed_installer_puts_the_previous_client_files_back() {
         let calls = fake.calls();
         let at = |part: &str| call_at(&calls, part);
         assert!(
-            at(&format!(" acme-web{CLIENT_KEY} as 0:0")) < at(&installer()),
+            at(&format!(" acme-web{CLIENT_KEY} as root:root")) < at(&installer()),
             "{calls:#?}"
         );
         assert!(
@@ -8321,7 +8648,7 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     // is said while the run is still on its own folder.
     let at = |part: &str| call_at(&calls, part);
     let checked = at("said: check the tarball of tehas");
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let made = at("mktemp -d /root/tehas-release.XXXXXXXXXX");
     let pushed = at(&format!(" acme-web{RELEASE_WORK}/"));
     let installed = at(&format!("sh {RELEASE_FOLDER}/install"));
@@ -9225,8 +9552,14 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
+  # The fetch-only timer of 10.8 fetches the signed list from the upstream:
+  # with none named there is nothing for it to fetch, so it stands out and
+  # the run that names an upstream is what brings it (no step by a person).
+  if [ -n "$plug_up" ]; then
+    units+=("tehas-af-$id.timer")
+  fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -9254,12 +9587,21 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   else
     plugin_dropins_write "$user"
   fi
+  # The fetch-only timer follows the upstream alone, whether the adapter
+  # host's unit stands or not: a run that names none takes out a timer an
+  # earlier run left standing, so none wakes every 15 minutes on a host with
+  # nothing to fetch.
+  if [ -z "$plug_up" ] && plugin_units_do is-enabled --quiet "tehas-af-$id.timer"; then
+    plugin_units_do disable --now "tehas-af-$id.timer" ||
+      die "could not take the fetch-only timer of the instance $id out"
+  fi
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
     echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    echo "bootstrap: after that login, $user starts the dispatcher with systemctl --user enable --now tehas-dispatch.timer tehas-dispatch.path"
   fi
 }"##;
 
@@ -9276,7 +9618,7 @@ const BOOTSTRAP_PLUGIN_RECORD: &str = r##"plugin_record() { # <id> <path>
 /// which `plugin_apply` reaches the system manager.
 const BOOTSTRAP_PLUGIN_UNITS_DO: &str = r##"plugin_units_do() {
   local words=1 unit name
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
   # The id has the shape every instance id has, so no glob or empty id makes
   # a unit name that matches units of other instances.
   [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
@@ -9382,7 +9724,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "524984e736d5f7a0b1a8246a944874104f9dc569342c539b9ded338d0f07121e",
+        "7a0048fb5132fd3bcad159ee54c21c325db2855b440ee262f52af0713bd3d9da",
     ),
     (
         "host/versions.env",
@@ -9685,6 +10027,14 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
         r#"plugin_units_do is-enabled --quiet "$unit" || changed=1"#,
         r#"if [ "$changed" = 1 ]; then"#,
         "the manager is reloaded and the units enabled without asking what is enabled",
+    );
+    // The fetch timer of an instance that names no upstream: taken out only
+    // where it is still enabled, so the run after it finds nothing to do.
+    guarded(
+        apply,
+        r#"if [ -z "$plug_up" ] && plugin_units_do is-enabled --quiet "tehas-af-$id.timer"; then"#,
+        r#"plugin_units_do disable --now "tehas-af-$id.timer""#,
+        "the fetch timer is taken out without asking whether it is enabled",
     );
     // The caller drop ins and the login user's socket file: each written
     // only when its own text differs (the last file of the list is the
@@ -10096,6 +10446,38 @@ fn a_release_directory_not_root_s_alone_stops_the_create_before_the_push() {
 /// manager, as the unit of the tests' user names it.
 const MANAGER: &str = "user@1001.service";
 
+/// The question that lists the cycles that run, as the factory's user.
+const CYCLES: &str = "systemctl --user list-units";
+
+/// A machine whose factory user's manager runs with the groups `groups`,
+/// the factory's instance recorded and its group's gid 2002, as the plugins
+/// part leaves them.
+fn manager_at(f: &Fake, groups: &str) {
+    let id = "1a2b3c4d";
+    let records = "/etc/tehas/instances";
+    for (asked, said) in [
+        (
+            format!("systemctl show -p MainPID --value {MANAGER}"),
+            "4242\n".to_owned(),
+        ),
+        (format!("ls -1 -- {records}"), format!("{id}\n")),
+        (
+            format!("cat -- {records}/{id}"),
+            format!("{}\n", provision::create::instance_on_machine("tehas")),
+        ),
+        (
+            format!("getent group tehas-{id}"),
+            format!("tehas-{id}:x:2002:tehas\n"),
+        ),
+        (
+            "cat -- /proc/4242/status".to_owned(),
+            format!("Name: systemd\nGroups:\t{groups}\n"),
+        ),
+    ] {
+        f.answers_with(&asked, ran(0, said.as_bytes(), ""));
+    }
+}
+
 /// With the word open, a create on the path whose manager runs restarts
 /// it after the release's installer and before `tehas setup`: the user
 /// units take their groups when the manager starts them, and a manager
@@ -10108,19 +10490,19 @@ fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step()
     let d = Dirs::new();
     let (fake, s) = on_the_key_path(&d);
     *fake.words.borrow_mut() = Some(upstream_open());
-    fake.answers_with(
-        &format!("systemctl is-active {MANAGER}"),
-        ran(0, b"active\n", ""),
-    );
+    manager_at(&fake, "1001");
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
     let at = |part: &str| call_at(&calls, part);
     let installed = at(&installer());
-    let asked = at(&format!("systemctl is-active {MANAGER}"));
+    let asked = at(&format!("systemctl show -p MainPID --value {MANAGER}"));
     let restart = at(&format!("systemctl restart {MANAGER}"));
     let setup = at("/bin/tehas setup ");
+    // The installer found no instance yet: the plugins part makes its
+    // group, and a restart before it leaves the manager outside.
+    let plugins = at("bootstrap.sh plugins tehas");
     assert!(
-        installed < asked && asked < restart && restart < setup,
+        installed < plugins && plugins < asked && asked < restart && restart < setup,
         "{calls:#?}"
     );
     assert_eq!(
@@ -10135,24 +10517,20 @@ fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step()
 
 /// With the word open, a create on the path whose manager does not run
 /// asks the question and restarts nothing: a unit takes its groups when
-/// it starts, and a create starts no manager. An inactive unit and a
-/// failed one answer alike.
+/// it starts, and a create starts no manager. An inactive unit answers with
+/// the pid 0, and one the machine does not know with nothing.
 #[test]
 fn on_the_path_a_create_leaves_a_manager_that_does_not_run_alone() {
-    for (said, code) in [("inactive\n", 3), ("failed\n", 1)] {
+    for said in ["0\n", "\n"] {
         let d = Dirs::new();
         let (fake, s) = on_the_key_path(&d);
         *fake.words.borrow_mut() = Some(upstream_open());
-        fake.answers_with(
-            &format!("systemctl is-active {MANAGER}"),
-            ran(code, said.as_bytes(), ""),
-        );
+        let asked = format!("systemctl show -p MainPID --value {MANAGER}");
+        fake.answers_with(&asked, ran(0, said.as_bytes(), ""));
         run_create(&fake, &d, &s).unwrap();
         let calls = fake.calls();
         assert!(
-            calls
-                .iter()
-                .any(|c| c.contains(&format!("systemctl is-active {MANAGER}"))),
+            calls.iter().any(|c| c.contains(&asked)),
             "the question was asked: {calls:#?}"
         );
         assert!(
@@ -10179,10 +10557,7 @@ fn with_no_upstream_named_a_create_asks_nothing_of_the_manager() {
     let mut s = beside(&d, named_listener());
     s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
     *fake.words.borrow_mut() = Some(upstream_open());
-    fake.answers_with(
-        &format!("systemctl is-active {MANAGER}"),
-        ran(0, b"active\n", ""),
-    );
+    manager_at(&fake, "1001");
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
     assert!(
@@ -10204,10 +10579,7 @@ fn with_no_upstream_named_a_create_asks_nothing_of_the_manager() {
     let d2 = Dirs::new();
     let (on_path, s) = on_the_key_path(&d2);
     *on_path.words.borrow_mut() = Some(upstream_open());
-    on_path.answers_with(
-        &format!("systemctl is-active {MANAGER}"),
-        ran(0, b"active\n", ""),
-    );
+    manager_at(&on_path, "1001");
     run_create(&on_path, &d2, &s).unwrap();
     let calls = on_path.calls();
     assert!(
@@ -10226,10 +10598,7 @@ fn a_failed_manager_restart_stops_the_create_naming_the_unit() {
     let d = Dirs::new();
     let (fake, s) = on_the_key_path(&d);
     *fake.words.borrow_mut() = Some(upstream_open());
-    fake.answers_with(
-        &format!("systemctl is-active {MANAGER}"),
-        ran(0, b"active\n", ""),
-    );
+    manager_at(&fake, "1001");
     fake.exits(&format!("systemctl restart {MANAGER}"), 1, "refused");
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(e.contains(MANAGER), "{e}");

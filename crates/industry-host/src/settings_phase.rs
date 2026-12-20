@@ -10,6 +10,7 @@ use settings::{Settings, envfile};
 
 use super::HostRunner;
 use super::creds;
+use super::github_setup::{self, On, Options, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use argv_owners::git_argv;
@@ -29,8 +30,8 @@ pub struct Needs {
     /// industry.toml has no `[adapter]` yet: the host waits for the pull
     /// request that adds `[adapter] app_id` to reach it.
     pub github: bool,
-    /// The app's key is already in the shared layer, stored by a person:
-    /// of `github`, only the merge is left.
+    /// The app's key is already in the shared layer, stored by a person
+    /// or by `industry github setup`: of `github`, only the merge is left.
     pub app_key: bool,
 }
 
@@ -260,13 +261,16 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
 /// `[adapter]`, the host waits for the pull request that adds `[adapter]
-/// app_id`, since the ID is kept nowhere else. With `[adapter]`, only the
+/// app_id`, since the ID is kept nowhere else, and the app's setup runs
+/// first where its key is not there. With `[adapter]`, only the
 /// app's key is asked (and the sign-in's client ID and secret for a
 /// workshop).
 fn secrets<R: Runner, P: Prompt>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    dir: &Path,
+    settings_url: &str,
     p: &mut P,
     say: &mut impl FnMut(&str),
 ) -> Result<(Vec<String>, bool, bool), String> {
@@ -277,7 +281,24 @@ fn secrets<R: Runner, P: Prompt>(
         return Err(refused.join("\n"));
     }
     let no_app = s.github.is_none();
-    let before = first;
+    if no_app && settings::app_key(&first).is_ok() {
+        say("the app's key is in industry.env, and industry.toml has no [adapter] app_id yet");
+    } else if no_app {
+        let on = On {
+            r,
+            l,
+            s,
+            dir,
+            settings_url,
+        };
+        match github_setup::setup(&on, &Options::default(), p, &mut RealClock, say) {
+            Ok(_) => {}
+            Err(github_setup::Stop::NoOne(e)) => say(&e),
+            Err(github_setup::Stop::Failed(e)) => return Err(e),
+        }
+    }
+    // The wizard writes the layer itself, so it is read after it.
+    let before = creds::read(r, l, &layer)?;
     let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
     let mut asked = Vec::new();
@@ -415,7 +436,7 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Err(clashes.join("\n"));
     }
     network(&r.host(), b, a.names.as_deref(), say)?;
-    let (secrets, github, app_key) = secrets(r, l, s, p, say)?;
+    let (secrets, github, app_key) = secrets(r, l, s, loaded.dir(), &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
         secrets,

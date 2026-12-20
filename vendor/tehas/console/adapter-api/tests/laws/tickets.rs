@@ -5,10 +5,11 @@
 //! fixtures. Beside them, what the shim holds a tickets answer to.
 
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 
 use crate::probe::{self, Lie};
 use tehas_adapter_api::shim::NO_LINK;
-use tehas_ports::fake::{FakeSite, World, FACTORY};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World, FACTORY};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -855,5 +856,76 @@ fn a_components_ours_fails_every_ticket_of_the_batch() {
         for (k, d) in read {
             assert_eq!(d, Err(Outcome::Unread(Unread::Malformed)), "{k:?}");
         }
+    }
+}
+
+/// Twenty-three numbers of the aliased document ask the site part by
+/// part, ten, ten and three (tehas-app/tehas-factory#5604): each key
+/// asked answers once, in the asked order, the answers joining as they
+/// were asked and not as the parts came back.
+#[test]
+fn tickets_what_are_asks_more_than_ten_numbers_in_parts() {
+    let mut w = World::same_item();
+    for n in 1..=23 {
+        w = w.ticket(n, |t| t.title(&format!("t{n}")));
+    }
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.tickets(&full(), C).unwrap();
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    let asked = h.what_are(&numbers);
+    assert_eq!(
+        site.calls(Op::Tickets(TicketsOp::WhatAre)),
+        3,
+        "one port call per part of ten"
+    );
+    let keys: Vec<u64> = asked.iter().map(|(n, _)| n.get()).collect();
+    assert_eq!(
+        keys,
+        (1..=23).collect::<Vec<u64>>(),
+        "every asked key answers once, in the asked order"
+    );
+    assert!(asked.iter().all(|(_, i)| i.is_ok()), "every part answered");
+}
+
+/// The middle part of a batched read that meets a failure answers its
+/// own keys with the word of that failure; the parts beside it answer
+/// whole (tehas-app/tehas-factory#5604).
+#[test]
+fn tickets_what_are_answers_a_failed_part_with_its_own_word() {
+    let mut w = World::same_item();
+    for n in 1..=23 {
+        w = w.ticket(n, |t| t.title(&format!("t{n}")));
+    }
+    let site = Faulty::new(FakeSite::new(&w))
+        .on(Op::Tickets(TicketsOp::WhatAre), Fault::Unreachable)
+        .after(1)
+        .times(1);
+    let adapter = probe::adapter(site, Lie::None);
+    let mut h = adapter.tickets(&full(), C).unwrap();
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    for (n, got) in h.what_are(&numbers) {
+        if (11..=20).contains(&n.get()) {
+            assert_eq!(got, Err(Fault::Unreachable.outcome()), "{n} its own word");
+        } else {
+            assert!(got.is_ok(), "{} answers whole", n.get());
+        }
+    }
+}
+
+/// Where every part of a batched read fails, the read is its first
+/// failure: every asked key answers that failure, so a poll ends as it
+/// does today when the supplier is down (tehas-app/tehas-factory#5604).
+#[test]
+fn tickets_what_are_whose_parts_all_fail_is_their_first_failure() {
+    let w = World::same_item();
+    let (_a, mut h) = through(&w, Lie::Trap);
+    let trapped = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    for (n, got) in h.what_are(&numbers) {
+        assert_eq!(got, Err(trapped.clone()), "{n} answers the first failure");
     }
 }

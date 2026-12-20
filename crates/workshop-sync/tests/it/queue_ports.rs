@@ -20,7 +20,9 @@ use mcp::FactoryTool;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{At, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole};
+use tehas_ports::{
+    At, ChangeNo, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole,
+};
 use testing::fake_mcp;
 use workshop_sync::Store;
 use workshop_sync::github::{self, QueueSite, Speaker};
@@ -440,11 +442,10 @@ async fn a_sync_reads_files_only_for_a_held_tickets_change() {
     );
 }
 
-/// #1736, failing closed: the board answers `Cut` (a held change past the
-/// files one read takes), so each change's files are read apart; a site
-/// that will not list them (`Refused(Unsupported)`) leaves that change
-/// changing every path, so the ticket that names one is held, and the
-/// files' read never fails. Read, the same change holds nothing.
+/// #1736, failing closed: a site that will not list a change's files
+/// (`Refused(Unsupported)`) leaves that change changing every path, so the
+/// ticket that names one is held, and the files' read never fails. Read, the
+/// same change holds nothing.
 #[tokio::test]
 async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
     let world = World::new();
@@ -457,13 +458,8 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
     world
         .clone()
         .change(20, "work-5", |c| c.closes(5).file("src/b.rs", 1, 1));
-    let cut = |refused: bool| {
-        let faulty = Faulty::new(FakeSite::new(&world))
-            .on(
-                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
-                Fault::Cut,
-            )
-            .times(1);
+    let over = |refused: bool| {
+        let faulty = Faulty::new(FakeSite::new(&world));
         let faulty = match refused {
             true => faulty.on(
                 Op::CodeHost(tehas_ports::fake::CodeHostOp::ChangedFiles),
@@ -475,14 +471,84 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
         site
     };
 
-    let read = sync_over(cut(false), &BTreeSet::from([20])).await.unwrap();
+    let read = sync_over(over(false), &BTreeSet::from([20])).await.unwrap();
     assert!(read.files_unread.is_none(), "{:?}", read.files_unread);
     assert!(read.held.is_empty(), "{:?}", read.held);
     assert!(read.ranked.contains(&6), "{:?}", read.ranked);
 
-    let refused = sync_over(cut(true), &BTreeSet::from([20])).await.unwrap();
+    let refused = sync_over(over(true), &BTreeSet::from([20])).await.unwrap();
     assert!(refused.files_unread.is_none(), "{:?}", refused.files_unread);
     assert_eq!(refused.held[&6].with, 5, "{:?}", refused.held);
+}
+
+/// The files of each refreshed change are read by themselves, over a site
+/// that holds the board's ask of changes by their numbers and sends nothing
+/// (tehas-app/tehas-industry#3113). Two that read hold the tickets that meet
+/// them and no other. One past the bound, or one whose files do not read,
+/// counts as changing every path, alone: the two that read still say what
+/// they change.
+#[tokio::test]
+async fn each_refreshed_changes_files_hold_by_themselves() {
+    let world = World::new();
+    for (n, path) in [(11, "src/a.rs"), (12, "src/b.rs"), (13, "src/c.rs")] {
+        world.clone().ticket(n, |t| {
+            t.title("Next")
+                .text(&format!("Changes `{path}`."))
+                .mark(ready())
+        });
+    }
+    for n in 5..=9 {
+        world
+            .clone()
+            .ticket(n, |t| t.title("Under review").text("Nothing named."));
+    }
+    let change = |n: u64, files: &[String]| {
+        world.clone().change(15 + n, &format!("work-{n}"), |c| {
+            files.iter().fold(c.closes(n), |c, f| c.file(f, 1, 1))
+        });
+    };
+    change(5, &["src/a.rs".to_owned()]);
+    change(6, &["src/b.rs".to_owned()]);
+    let past: Vec<String> = (0..=github::FILES_MAX)
+        .map(|n| format!("gen/{n}.rs"))
+        .collect();
+    change(7, &past);
+    change(8, &["docs/x.md".to_owned()]);
+    change(9, &["docs/y.md".to_owned()]);
+    let unread = |no: u64| tehas_ports::Item::Change(ChangeNo::new(no).unwrap());
+    let files = Op::CodeHost(tehas_ports::fake::CodeHostOp::ChangedFiles);
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world))
+            .on(
+                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+                Fault::Refused(Refusal::Unsupported),
+            )
+            .on(files, Fault::Refused(Refusal::Unsupported))
+            .only(unread(23))
+            .on(files, Fault::Malformed)
+            .only(unread(24)),
+    );
+
+    // Each held ticket, with the one it would meet and that one's change.
+    let two = [(11, 5, Some(20)), (12, 6, Some(21))];
+    for (third, says) in [
+        (None, None),
+        (Some(22), Some((13, 7, Some(22)))),
+        (Some(23), Some((13, 8, Some(23)))),
+        (Some(24), Some((13, 9, Some(24)))),
+    ] {
+        let asked: BTreeSet<u64> = [20, 21].into_iter().chain(third).collect();
+        let report = sync_over(Arc::clone(&site), &asked).await.unwrap();
+        assert_eq!(report.files_unread, None, "{third:?}");
+        let held: Vec<_> = report
+            .held
+            .iter()
+            .map(|(n, o)| (*n, o.with, o.refresh))
+            .collect();
+        let want: Vec<_> = two.into_iter().chain(says).collect();
+        assert_eq!(held, want, "{third:?}");
+        assert_eq!(report.ranked.contains(&13), says.is_none(), "{third:?}");
+    }
 }
 
 /// What a sync of two open tickets sends on tehas's fake World, whose board
@@ -491,9 +557,9 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
 /// seen. On GitHub the list is one question a page (the adapter's
 /// `open_work_is_one_question_a_page_each_item_whole`).
 const PLAIN_SENT: u64 = 17;
-/// What reading one refreshed change's files adds: the change's read and
-/// its files, and nothing for a ticket no refresh holds.
-const FILES_SENT: u64 = 2;
+/// What reading one refreshed change's files adds: the read of its files,
+/// and nothing for a ticket no refresh holds.
+const FILES_SENT: u64 = 1;
 
 /// A spent budget fails the read whole, with no order sent and nothing
 /// kept, as a failed 1.x read did; said in our words with its time.

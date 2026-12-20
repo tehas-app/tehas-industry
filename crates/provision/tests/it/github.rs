@@ -11,15 +11,17 @@ use std::sync::Arc;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, download_release, download_release_as,
-    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
-    resolve_ref, shown_to_stranger, stranger_site,
+    Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
+    child_credentials_of, download_release, download_release_as, files_actor, label_rows,
+    label_rows_at, mint_of, release_files_as, release_files_if_any, resolve_ref, shown_to_stranger,
+    stranger_site,
 };
 use provision::layout::Layout;
+use sha2::Digest;
 use std::path::Path;
-use tehas_ports::Credentials;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
+use tehas_ports::{CredentialHolder, Credentials};
 use testing::TestDir;
 
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it
@@ -205,6 +207,137 @@ fn no_child_opens_where_the_pinned_folder_does_not_stand() {
         Err(e) => e,
     };
     assert!(e.contains("does not stand here"), "{e}");
+    assert!(e.contains("sudo industry init --units-only"), "{e}");
+    // The App's own calls open by the same steps.
+    let l = Layout::under(&empty);
+    let e = match child_credentials(&l, "acme/w", &Proof::default()) {
+        Ok(_) => panic!("a child opened where the pinned folder does not stand"),
+        Err(e) => e,
+    };
+    assert!(e.contains("does not stand here"), "{e}");
+}
+
+/// The proof of the App's own calls: nothing until it is signed, then an
+/// assertion in the App's name, good for nine minutes, whose signature the
+/// key's own public half takes. What is no key signs nothing, and neither
+/// the words of that nor the assertion's print show a secret.
+#[test]
+fn a_proof_is_the_apps_assertion_and_holds_no_key() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    let proof = Proof::default();
+    assert!(proof.assertion().is_none() && proof.client().is_none());
+    let e = proof.sign(9, &STANDARD.encode("hunter2")).unwrap_err();
+    assert!(!e.contains("hunter2") && proof.assertion().is_none(), "{e}");
+    let pem = include_str!("../../../testing/fixtures/test-app-key.pem");
+    proof.sign(9, &STANDARD.encode(pem)).unwrap();
+    let token = proof.assertion().unwrap();
+    let word = token.secret.expose();
+    assert!(!format!("{token:?}").contains(word));
+    let (signed, mark) = word.rsplit_once('.').unwrap();
+    let parts: Vec<serde_json::Value> = signed
+        .split('.')
+        .map(|p| serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p).unwrap()).unwrap())
+        .collect();
+    assert_eq!(parts[0], serde_json::json!({"alg": "RS256", "typ": "JWT"}));
+    let (from, to) = (&parts[1]["iat"], token.until.secs());
+    assert_eq!(parts[1]["iss"], "9");
+    assert_eq!(parts[1]["exp"], to);
+    assert_eq!(from.as_i64().unwrap() + 600, to);
+    let der: String = pem.lines().filter(|l| !l.starts_with('-')).collect();
+    let der = STANDARD.decode(der).unwrap();
+    let pair = ring::signature::RsaKeyPair::from_pkcs8(&der)
+        .or_else(|_| ring::signature::RsaKeyPair::from_der(&der))
+        .unwrap();
+    let public: ring::rsa::PublicKeyComponents<Vec<u8>> = pair.public().into();
+    let rule = &ring::signature::RSA_PKCS1_2048_8192_SHA256;
+    let mark = URL_SAFE_NO_PAD.decode(mark).unwrap();
+    public
+        .verify(rule, signed.as_bytes(), &mark)
+        .expect("the signature is the key's");
+}
+
+/// A credential desk of a child that serves the App's calls, as far as the
+/// opener asks it: a call that names a project is refused as invalid.
+struct Desked;
+
+impl tehas_adapter_api::credential::CredentialHost for Desked {
+    fn credential(
+        &self,
+        _: tehas_adapter_api::sockets::Socket,
+        _: tehas_adapter_api::credential::Method,
+        _: &tehas_adapter_api::credential::Args,
+        for_project: Option<&str>,
+        _: Option<tehas_ports::At>,
+        _: &tehas_adapter_api::lend::Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, tehas_ports::Outcome> {
+        assert_eq!(for_project, Some("acme/w"));
+        Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
+    }
+}
+
+/// The opening of the App's calls over a child of release v9.9.9 whose
+/// socket the vendored server answers, with `desk` for its credential port.
+fn opened_over(desk: Option<&'static Desked>) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use tehas_adapter_api::sockets::Socket;
+    let d = TestDir::new("own-child");
+    let l = Layout::under(&d);
+    // The child's own folder has a short name of its own: a socket's does.
+    let child = std::path::PathBuf::from(format!(
+        "/tmp/pc-{}-{}",
+        std::process::id(),
+        u8::from(desk.is_some())
+    ));
+    let folder = child.join("acme/w");
+    let mut made = std::fs::DirBuilder::new();
+    made.mode(0o700).recursive(true).create(&folder).unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(folder.join(Socket::Console.name())).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            tehas_adapter_api::serve::answer_credentials(
+                stream,
+                Socket::Console,
+                &FakeSite::new(&World::new()),
+                &tehas_adapter_api::lend::Desk::new(std::time::Duration::from_secs(60)),
+                None,
+                desk.map(|d| d as &dyn tehas_adapter_api::credential::CredentialHost),
+            );
+        }
+    });
+    let program = format!(
+        "#!/bin/sh\necho 'ready {}'\nread -r _\nexit 0\n",
+        child.display()
+    );
+    let home = d.join("usr/local/lib/industry/adapter/v9.9.9");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("tehas-adapter"), &program).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(home.join("tehas-adapter"), mode).unwrap();
+    let hash = sha2::Sha256::digest(&program);
+    let hash = hash.iter().map(|b| format!("{b:02x}")).collect();
+    let files = [("tehas-adapter".to_owned(), hash)];
+    let pin = provision::github::Pin {
+        tag: "v9.9.9".to_owned(),
+        files: files.into(),
+    };
+    child_credentials_of(&l, &pin, "acme/w", Arc::new(Proof::default()), |_, _| {
+        Ok(tehas_adapter_api::direct::direct(Vec::new(), None))
+    })
+    .map(|_| ())
+}
+
+/// A child of a release that does not serve the App's calls is refused when
+/// it is opened, by its release and with what to do, and never as a word of
+/// the site: what asks next may be a page or a code that is spent once.
+#[test]
+fn a_child_too_old_for_the_apps_calls_is_refused_at_its_opening() {
+    let e = opened_over(None).expect_err("a child that serves no call of the App opened");
+    for part in ["v9.9.9", "too old", "sudo industry upgrade"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    opened_over(Some(&Desked)).expect("a child that serves them opens");
 }
 
 /// The pin of a pinned folder of the laws' own: one route table member,

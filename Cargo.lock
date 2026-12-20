@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.2.0-alpha.12"
+version = "2.2.0-beta.1"
 dependencies = [
  "chrono",
  "serde",
@@ -814,6 +814,7 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "axum",
  "base64",
  "bytes",
@@ -836,6 +837,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "tokio",
@@ -1062,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.2.0-alpha.12"
+version = "2.2.0-beta.1"
 dependencies = [
  "base64",
  "chrono",
@@ -1112,6 +1114,7 @@ dependencies = [
  "sha2",
  "site",
  "tar",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "toml",
@@ -1635,6 +1638,7 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "files",
  "flate2",
  "http-body-util",
  "hyper",
@@ -2009,6 +2013,7 @@ dependencies = [
  "base64",
  "blake2",
  "flate2",
+ "port-site",
  "provision",
  "queue",
  "ring",
@@ -2226,6 +2231,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "tehas-ports",
 ]
 
@@ -2847,6 +2853,7 @@ dependencies = [
  "redact",
  "settings",
  "sha2",
+ "site",
  "tokio",
 ]
 

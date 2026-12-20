@@ -19,13 +19,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::child::Child;
+use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, CommitId, FileName, Got, Identity, Mark, MeterRow, Minted, Named, Outcome,
-    Realm, Release, RepoName, Scope, Site, SitePage, TagName, TicketWrites, Tickets, Token, Unread,
-    WebLink,
+    ALL_MAX, Actor, AppFacts, AppMade, At, BlueprintWrites, Blueprints, Board, Caller, Client,
+    CodeHost, CodeHostWrites, CommitId, CredentialHolder, Credentials, FileName, Got, Identity,
+    Login, Mark, MeterRow, Minted, Named, Outcome, Realm, Refusal, Release, RepoName, Report,
+    Reports, Scope, Secret, SetupCode, SignInCode, SignedIn, Site, SitePage, TagName, TicketWrites,
+    Tickets, Token, Unread, WebLink,
 };
 
 use crate::create::Runner;
@@ -75,6 +77,9 @@ pub(crate) fn road_words(what: &str, o: &Outcome) -> String {
         Outcome::Forbidden => "the App may not do what this road needs of it",
         Outcome::NotFound => "the site does not know it",
         Outcome::Unread(_) => "the site's answer could not be read whole",
+        Outcome::Refused(Refusal::Unsupported) => {
+            "the adapter host on this machine, or the gateway it asks, is too old for this call"
+        }
         _ => "the site refused the call",
     };
     format!("{what}: {why}; nothing was touched")
@@ -200,6 +205,9 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
 /// The program of the pinned adapter release, by its name in the pinned
 /// folder, where the release's other members stand beside it.
 const PROGRAM: &str = "tehas-adapter";
+
+/// Who lays the adapter's files, said where they do not stand whole.
+const LAID_BY: &str = "the installer of this release lays the adapter's files: run sudo industry init --units-only, or install the release again where that does not lay them, then run the command again";
 
 /// The account a root caller falls back to when this host does not
 /// stand the industry account: the child only needs to not be root.
@@ -441,20 +449,39 @@ fn files_site_with(
         .map_err(|e| format!("{what}: {e}"))
 }
 
-/// The child host of the adapter release the pin names, started for
-/// `repo` alone with `lender` beside it: the one place the open lives,
-/// so the stranger's and the lent read share every step of it.
+/// The site over the child host of [`start_child`], with `lender`
+/// beside it: what the stranger's and the lent read share.
 fn child_site(
     l: &Layout,
     repo: &str,
     lender: impl FnOnce(&Path, &Pin) -> Result<Arc<dyn Lender>, String>,
 ) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
+    let (child, lender, what) = start_child(l, &pin, repo, lender)?;
+    let site = child
+        .site(Ok(None), Some(lender), None)
+        .map_err(|d| format!("{what}: {}", d.why))?;
+    Ok(Arc::new(HeldChild {
+        keep: Arc::new(Mutex::new(child)),
+        site,
+    }))
+}
+
+/// The child host of the adapter release `pin` names, started for
+/// `repo` alone, the lender its calls go with, and what to call it: the
+/// one place the open lives, so the two reads and the App's own calls
+/// share every step of it, the pin and the account rule first.
+fn start_child(
+    l: &Layout,
+    pin: &Pin,
+    repo: &str,
+    lender: impl FnOnce(&Path, &Pin) -> Result<Arc<dyn Lender>, String>,
+) -> Result<(Child, Arc<dyn Lender>, String), String> {
     let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
-    holds_pinned(&dir, &pin)?;
+    holds_pinned(&dir, pin).map_err(|e| format!("{e}; {LAID_BY}"))?;
     // Read before the child stands: a table that does not read ends the
     // open, named, with no child started.
-    let lender = lender(&dir, &pin)?;
+    let lender = lender(&dir, pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
     // The account is chosen before the child stands, not after it dies:
@@ -472,13 +499,164 @@ fn child_site(
     )?;
     let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, as_user)
         .map_err(|d| format!("{what}: {}", d.why))?;
-    let site = child
-        .site(Ok(None), Some(lender), None)
-        .map_err(|d| format!("{what}: {}", d.why))?;
-    Ok(Arc::new(HeldChild {
-        keep: Arc::new(Mutex::new(child)),
-        site,
+    Ok((child, lender, what))
+}
+
+/// The vetted entry of the release: what the rows, the pages a person is
+/// sent to and the credential calls read of it.
+pub fn vetted_entry() -> Result<port_site::entry::Adapter, String> {
+    port_site::entry::adapter(
+        port_site::entry::SHIPPED_LIST,
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+}
+
+/// The App's assertion for the calls of [`child_credentials`]: what the
+/// child asks its caller for, since it holds no key itself. Empty until
+/// [`Proof::sign`], and the calls that need the App then go unsent. The
+/// key signs and is let go: what is held here is the signed word alone,
+/// which is good for nine minutes.
+#[derive(Clone, Default)]
+pub struct Proof(Arc<Mutex<Option<Token>>>);
+
+impl Proof {
+    /// Sign as the App of `id` with `key`, the base64 of its `.pem`, now.
+    /// The claims are those of the gateway's own holder: a minute behind,
+    /// nine ahead, under the site's limit of ten. An error never shows a
+    /// byte of the key.
+    pub fn sign(&self, id: u64, key: &str) -> Result<(), String> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let pair = crate::create::key_pair(&crate::create::pem_of_base64(key)?)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "this machine's clock stands before 1970".to_owned())?
+            .as_secs() as i64;
+        let claims = format!(r#"{{"iat":{},"exp":{},"iss":"{id}"}}"#, now - 60, now + 540);
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#),
+            URL_SAFE_NO_PAD.encode(claims)
+        );
+        let mut mark = vec![0; pair.public().modulus_len()];
+        pair.sign(
+            &ring::signature::RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            signed.as_bytes(),
+            &mut mark,
+        )
+        .map_err(|_| "the app's private key could not sign".to_owned())?;
+        let word = Secret::new(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(mark)));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Token::new(word, At::new(now + 540)));
+        Ok(())
+    }
+}
+
+impl CredentialHolder for Proof {
+    fn assertion(&self) -> Option<Token> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn client(&self) -> Option<Client> {
+        None
+    }
+}
+
+/// The App's own calls for `repo` over a child host of the pinned
+/// release, for the App's setup and its check: a new App has no row yet,
+/// and the rows name neither every repository the App must reach nor a
+/// factory's own App. The child is the one of the two reads, by the same
+/// pin and the same account, never root; it lends no token, and where
+/// the site asks who the App is, `proof` answers. It ends with the port.
+pub fn child_credentials(
+    l: &Layout,
+    repo: &str,
+    proof: &Proof,
+) -> Result<Box<dyn Credentials>, String> {
+    let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
+    child_credentials_of(l, &pin, repo, Arc::new(proof.clone()), stranger_lender)
+}
+
+/// [`child_credentials`] of the release `pin` names, with `holder` answering
+/// for the App and `lender` naming the addresses the child may reach: a law
+/// gives files of its own, and no address, so that nothing leaves the machine.
+pub fn child_credentials_of(
+    l: &Layout,
+    pin: &Pin,
+    repo: &str,
+    holder: Arc<dyn CredentialHolder>,
+    lender: impl FnOnce(&Path, &Pin) -> Result<Arc<dyn Lender>, String>,
+) -> Result<Box<dyn Credentials>, String> {
+    let (child, lender, what) = start_child(l, pin, repo, lender)?;
+    let project = RepoName::new(repo).map_err(|_| format!("{what}: {repo:?}"))?;
+    let folder = child.dir().join(child.folder());
+    serves_credentials(&folder, &project, &pin.tag)?;
+    Ok(Box::new(HeldPort {
+        port: AdapterCredentials::new(&folder, Socket::Console, lender, Some(holder)),
+        _child: child,
     }))
+}
+
+/// Whether the child in `folder` answers the App's calls at all, asked
+/// before anything rests on it: a call that names its project is one that a
+/// child refuses as invalid with nothing sent, and a child of a release that
+/// does not serve these calls forbids them all. Later that word could not be
+/// told from the site's own.
+fn serves_credentials(folder: &Path, project: &RepoName, tag: &str) -> Result<(), String> {
+    let no_address = tehas_adapter_api::direct::direct(Vec::new(), None);
+    let port = AdapterCredentials::new(folder, Socket::Console, no_address, None);
+    match port.of(project).app() {
+        Err(Outcome::Forbidden) => Err(format!(
+            "the adapter host of tehas {tag}, which this release of industry carries, is too old: \
+             it does not answer for the app. Upgrade industry to a release that carries a newer \
+             one (sudo industry upgrade), then run the command again"
+        )),
+        Err(o @ Outcome::Unavailable { .. }) => Err(format!(
+            "the adapter host of tehas {tag} does not answer for {}: {}",
+            project.as_str(),
+            o.line()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The credential port of a started child with the child beside it.
+struct HeldPort {
+    port: AdapterCredentials,
+    _child: Child,
+}
+
+impl Reports for HeldPort {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.port.take_reports()
+    }
+}
+
+impl Credentials for HeldPort {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.port.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.port.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.port.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.port.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.port.app_made(code)
+    }
 }
 
 /// The site of a started child with the child held beside it: the last
@@ -1704,6 +1882,22 @@ mod tests {
              Make the row and the units stand with sudo industry init --units-only, \
              then run the command again"
         );
+    }
+
+    /// A host of an earlier release does not know the call, and neither does
+    /// a gateway of one: the site was never asked, so it is not named.
+    #[test]
+    fn a_call_the_host_does_not_know_names_its_age_and_not_the_site() {
+        let o = super::Outcome::Refused(super::Refusal::Unsupported);
+        let e = super::road_words("a token", &o);
+        assert!(
+            e.contains("the adapter host") && e.contains("too old"),
+            "{e}"
+        );
+        assert!(!e.contains("the site"), "{e}");
+        let o = super::Outcome::Refused(super::Refusal::Invalid);
+        let e = super::road_words("a token", &o);
+        assert!(e.contains("the site refused the call"), "{e}");
     }
 
     /// Any other refusal of the credentials port comes back as it came:

@@ -92,11 +92,16 @@ pub trait Given {
     /// What the host read of the standing pair of the standing call in
     /// flight: the two rows of the standing read of the vetted entry,
     /// their answers of this call, and the id the caller itself gave as
-    /// the argument. None where the call armed no pair: the entry
-    /// carries no such rows, which is a refusal in itself
-    /// (tehas-app/tehas-factory#5243). The data that carries no gate
-    /// says nothing.
-    fn standing_read(&self, _asked: &str) -> Option<crate::shim::StandingRead> {
+    /// the argument, beside the login it asked under where the reading
+    /// stands for a login of its own. None where the call armed no pair:
+    /// the entry carries no such rows, which is a refusal in itself
+    /// (tehas-app/tehas-factory#5243, tehas-app/tehas-factory#5587). The
+    /// data that carries no gate says nothing.
+    fn standing_read(
+        &self,
+        _asked: &str,
+        _login: Option<&str>,
+    ) -> Option<crate::shim::StandingRead> {
         None
     }
 

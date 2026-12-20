@@ -1,0 +1,21 @@
+{
+  "what": "Rows files the gateway refuses whole, each the good one with `from` replaced by `to`. The writer of the file (provision) must refuse each of them too, and both take the good one. `settings` is the pin the settings give to the factory acme-web.",
+  "settings": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "good": "{\"api\":1,\"listener\":{\"name\":\"adapter.industry.internal\",\"port\":8481,\"addresses\":[\"192.0.2.1\"],\"spki\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]},\"also\":[],\"rows\":[{\"id\":\"0000abcd\",\"place\":\"host\",\"repository\":\"acme/settings\",\"spki\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]},{\"id\":\"0000beef\",\"place\":\"workshop\",\"repository\":\"acme/web\",\"spki\":[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"]}],\"factories\":[{\"factory\":\"acme-web\",\"spki\":[\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"]}]}",
+  "refused": [
+    {"why": "another version", "from": "\"api\":1", "to": "\"api\":2"},
+    {"why": "a key no reader knows", "from": "\"also\":[]", "to": "\"also\":[],\"more\":[]"},
+    {"why": "a listener address that is none", "from": "192.0.2.1", "to": "192.0.2"},
+    {"why": "an id that is no id", "from": "0000beef", "to": "0000BEEF"},
+    {"why": "one id twice", "from": "0000beef", "to": "0000abcd"},
+    {"why": "a place that is none", "from": "workshop", "to": "elsewhere"},
+    {"why": "a repository that is none", "from": "acme/web", "to": "web"},
+    {"why": "a repository with a space", "from": "acme/web", "to": "acme/we b"},
+    {"why": "a pin that is none", "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "to": "dddd"},
+    {"why": "a pin in capitals", "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "to": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"},
+    {"why": "the pin of another row", "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"why": "the pin industry made for a factory", "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "to": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+    {"why": "the pin the settings give to a factory", "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "to": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+    {"why": "one pin twice in a row", "from": "[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"", "to": "[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\""}
+  ]
+}

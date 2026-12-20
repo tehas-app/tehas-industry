@@ -62,6 +62,10 @@ pub mod child;
 pub mod cross;
 pub mod direct;
 pub mod frame;
+// The holder of the direct path's token, beside the direct lender: it
+// holds the ask, the say and the clock the program hands in, and nothing
+// of who mints.
+pub mod holder;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
@@ -75,6 +79,7 @@ pub mod http;
 pub mod imports;
 pub mod lend;
 pub mod operator;
+pub mod record;
 pub mod serve;
 #[cfg(feature = "component")]
 pub mod shim;

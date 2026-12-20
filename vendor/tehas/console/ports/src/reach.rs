@@ -2101,12 +2101,15 @@ pub fn filename_ok(v: &str) -> bool {
     (1..=255).contains(&v.len()) && !v.bytes().any(bad) && v != "." && v != ".."
 }
 
-/// At most 50 bytes of letters, digits, `:`, `-` and `_`.
+/// At most 50 bytes of letters, digits, `:`, `-`, `_`, the dot, the
+/// space and the slash: the mark a proposal carries, whose slash and
+/// space speak their percent forms inside one segment (their parts are
+/// held to their rules by the encoders of the fill and the gate).
 pub fn label_ok(value: &str) -> bool {
     (1..=50).contains(&value.len())
         && value
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b":-_./ ".contains(&b))
 }
 
 /// A supplier account name: 1 to 39 letters, digits or single inner

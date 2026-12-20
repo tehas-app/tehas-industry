@@ -1,8 +1,8 @@
 # Running industry on one machine
 
-`industry init` sets a host up: Incus, the `industry` user, the settings
-checkout, the secrets and the system units below. Industry's settings are not
-in this repository. They are in a repository of their own, with the layout of
+`industry init` sets a host up: Incus 7.7 or newer, the `industry` user, the
+settings checkout, the secrets and the system units below. Industry's settings
+are not in this repository. They are in a repository of their own, with the layout of
 `example/` here. The host keeps a checkout of it at the merged default
 branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
@@ -549,7 +549,12 @@ Make the directory first and give it to `industry` (`install -d -o industry
 -g industry /var/lib/industry/archive`). Without the section, or with a
 `dir` that is not a directory, the command exits 78 before it touches the
 machine. The command makes `<dir>/history/<project>/` itself, at mode 750,
-with the cursor at 600.
+with the cursor at 600. What a run brings there belongs to the owner of the
+folder it stands in, also when root runs it, as here and in an upgrade with
+`--repo`: the timer's runs, which are `industry`'s, work on with it. Where a run
+of root's by an earlier release left folders of its own, and a run stops with
+"Permission denied" or "Operation not permitted", `sudo chown -R
+industry:industry <dir>` gives them back.
 
 The workshop's achievements panel reads each factory's history through the
 gate's `factory history <project>`, which needs `[archive]` as well. Without
@@ -562,19 +567,28 @@ What it does, in order:
 1. takes `archive.lock` in the project's history directory, so only one run
    of a project copies its history at a time; a run that finds it held exits
    75 and is worth running again later;
-2. reads the cursor from `<dir>/history/<project>/cursor`, or tehas's own
-   start when there is no file (the value is `FIRST_CURSOR` in
-   `crates/provision/src/archive.rs`, and the command refuses a line that is
-   not a cursor); then asks the machine for its ids, so a factory that is not
-   up is said before anything is written here;
+2. asks which Incus client the host has, and stops there with exit 1 when it
+   is older than 7.7 or does not say: nothing is asked of the machine and the
+   cursor stays (see "Upgrading Incus"). Then it reads the cursor from
+   `<dir>/history/<project>/cursor`, or tehas's own start when there is no
+   file (the value is `FIRST_CURSOR` in `crates/provision/src/archive.rs`, and
+   the command refuses a line that is not a cursor); then asks the machine for
+   its ids, so a factory that is not up is said before anything is written
+   here;
 3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
    factory's user, and runs `tehas export --json --after <cursor> <tmp>`
    there as that user. `tehas export` writes nothing under the factory's
    home, so the machine keeps nothing of the factory once the copy is down;
-4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
+4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into a new
+   folder of the run's own, `<dir>/history/<project>/.cycles.new.<pid>`, at
+   mode 700, checks it, moves it by renames into
    `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
 5. writes the export's `next` as the new cursor, only after the copy is in
-   place, and by a temporary file of the run's own renamed over the name;
+   place and on the disk, and by a temporary file of the run's own renamed
+   over the name. Each file and folder of this run's copy is synced by itself,
+   and no other of the history but the folders that took one: seconds for ten
+   thousand files on an NVMe drive, minutes on a spinning disk, and mostly
+   in a factory's first run, which brings all it has;
 6. when the factory's `tehas api --json` names `analytics`, runs `tehas
    analytics copy --to <tmp>/analytics.db --json` before `<tmp>` is removed and
    pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
@@ -599,11 +613,23 @@ before it touches the machine when there is none.
 
 So a run that fails at the export or the copy leaves the cursor where it was
 and those cycles are copied again next time; it never skips a cycle. What a
-pull that died partway leaves under `cycles` is not claimed to be whole: the
-next run copies those cycles again over it. An export that found nothing new
-prints no `next` and leaves the cursor as it was. A directory `rm` cannot
-take off the machine is said and not fatal: the copy has arrived and the
-cursor has moved.
+pull that died partway brought goes with the run's own folder, and a folder
+that a cut run left is cleared by the next one. A run cut during the move
+leaves the cycles moved so far, and the next run copies them again over
+those. An export that found nothing new prints no `next` and leaves the
+cursor as it was. A directory `rm` cannot take off the machine is said and
+not fatal: the copy has arrived and the cursor has moved.
+
+The history takes folders and plain files. A copy that holds anything else
+fails the run, which names it, and none of that copy is kept. In the history a cycle's folder is joined by
+a later copy of the same cycle, and a later file takes the place of the earlier
+one. When something else stands at a name the copy needs (a file where a folder
+goes, say), the run fails, names it and leaves it as it is: put it somewhere
+else and run the archive again. `cycles` itself is a folder too, on the same
+file system as the folder it stands in. Industry 2.1 left the first copy of a
+factory in `cycles` and all later ones in `cycles/cycles`: the next run moves
+those up into `cycles` and says so, and where both hold the same file the later
+one stays.
 
 The export is not given the 20 seconds a factory API command has: it runs
 with no time bound, as `tehas update` does during an upgrade, because a
@@ -618,7 +644,10 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-`industry factory upgrade` runs it too, before it moves the factory.
+`industry factory upgrade` runs it too, before it moves the factory. With
+`[archive]` set it asks for Incus 7.7, and whether `cycles` is a folder that
+takes a copy, before it writes the tag or drains the factory, so it stops
+there with nothing changed when either is not so.
 
 #### On a timer
 
@@ -650,9 +679,10 @@ The journal holds the job's lines: how many cycles the export wrote, the
 cursor it moved to, and each analytics copy posted or left waiting. A run
 that found `archive.lock` held (a run by hand or an upgrade of that factory)
 exits 75 and counts as a success: the other run does the same work. A
-missing `[archive]` (78) or a failed export or copy (1) leaves the service
-failed until the next run. `industry status` shows a last copy older than
-seven days, as above, so a timer that stopped running is seen there too.
+missing `[archive]` (78), an Incus older than 7.7 or a failed export or copy
+(1) leaves the service failed until the next run. `industry status` shows a
+last copy older than seven days, as above, so a timer that stopped running is
+seen there too.
 
 Stop it for a factory with `sudo systemctl disable --now
 industry-archive@acme-web.timer`. A factory removed from the settings
@@ -742,18 +772,49 @@ the bot's user id for the git identity. Hosts that run LLM agents (the chat
 millwright, the batch millwright) give them a token scoped to the
 factory's repositories with issues and pull requests write and contents read;
 a write to the settings repository uses a token scoped to that repository. The
-workshop's settings clone is pulled with a token of its own that only reads
-the settings repository, kept apart from the chat millwright's. Unscoped tokens
+workshop's settings clone is made and pulled with a token of its own that only
+reads the settings repository, kept apart from the chat millwright's. Unscoped tokens
 are used only by `factory create`, `industry upgrade` and the skills fetch.
 
-The GitHub App setup left industry with 2.2.0: the app is made on GitHub's
-own app pages, with the permissions the table below names. Its key is stored
-as the secret `INDUSTRY_GITHUB_APP_KEY`, and when the settings have
-`[workshop]` its client ID and client secret, read from the app's page, are
-stored as `INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET`,
-each with `printf '%s' "$VALUE" | sudo industry secrets set NAME`. The
-`[adapter]` lines carry the app's ID, and the ID is kept nowhere else, so on
-a first run:
+`industry init` runs the wizard, or run it by hand:
+
+```
+sudo industry github setup                       # make a new app
+sudo industry github setup --owner acme --name acme-industry
+sudo industry github setup --existing --app-id 5452597 --app-key-file ~/app.pem
+sudo industry github check
+```
+
+The wizard asks GitHub through the adapter's own program, started for that
+moment as the `industry` user, never as root. The installer lays its files; on
+a host without them the command stops with 78 and names `sudo industry init
+--units-only`. It stops the same way where that program is of a tehas release
+too old to answer for the app, v2.2.0-alpha.16 or older, and names the release.
+
+A new app is made with GitHub's manifest flow: the wizard prints one link, you
+open it in a browser, click Create, and paste the code GitHub shows. The
+wizard stores the key, the client ID and the client secret, prints the
+`[adapter]` lines with the app's ID and the install link, waits for the
+installation for ten minutes and checks that it reaches every repository the
+settings name. The app's name is at most 34 letters and digits, with single
+spaces or `-` between them.
+
+Where `[workshop] url` is set, the new app also knows the two callback URLs of
+the sign-in, the landing site's and the chat's, on `http` or `https` as the
+`url` has it. Where it is not set yet, the wizard says which two to add. It
+never changes an app that stands already: with `--existing`, on a run that only
+checks, or after a change of `url`, add them by hand on the app's page (see
+"Workshop").
+
+GitHub gives a new app's key once. So the wizard asks all that can refuse
+before it trades the code: that no key stands in the secrets yet, that they can
+be written, and that the adapter's program answers. When it stops before the
+trade it says that the code is not spent: run it again within the hour and
+paste the code alone. When the key cannot be kept after the trade, it names the
+app, its ID and the page where you make it a new key, which `--existing` then
+takes.
+
+The ID is kept nowhere else, so on a first run:
 
 1. Add the lines to `industry.toml` in a pull request on the settings
    repository, and merge it.
@@ -762,7 +823,23 @@ a first run:
    `waiting for [adapter] app_id in industry.toml`, and nothing acts as the
    app.
 
-Repositories under a second owner need the app installed there too.
+Run again before that merge, the wizard stops and says it waits for the
+pull request; it never makes a second app over the stored key. Run again on
+a configured host, it only checks.
+
+With `--existing` it takes the app's ID and key file. GitHub gives the client
+ID and secret only on the app's page, so when the settings have `[workshop]`
+the wizard asks for `INDUSTRY_ADAPTER_CLIENT_ID` and
+`INDUSTRY_ADAPTER_CLIENT_SECRET` when the secrets hold them under neither name.
+When it cannot ask, it prints the `industry secrets set` line to run. Without
+`[workshop]` it asks for neither. The wizard writes the `INDUSTRY_ADAPTER_*`
+names, and the older names of the table above are still read.
+
+`industry github check` mints one token and reports the login, the permissions
+and the reach of each repository as `ok` or what is missing. It never prints
+the token. It asks GitHub directly with the app's key, so it does not show that
+calls get through the gateway. Repositories under a second owner need the app
+installed there too; the check lists them with the install link.
 
 The app's repository permissions:
 
@@ -877,9 +954,9 @@ acts as industry's app, and an industry may run on one app alone.
 
 | | Industry's app (`[adapter]` in `industry.toml`) | A factory's own app (`[adapter]` in its `factory.toml`) |
 | --- | --- | --- |
-| Acts for | sign-in (workshop, chat, Obeya), the millwright, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
+| Acts for | sign-in (workshop, chat, Obeya), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
 | Installed on | every factory's repositories, the settings and tehas's release repository while it is private; never tehas-industry, whose releases need no credential | the factory's repositories alone |
-| Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
+| Key | `INDUSTRY_ADAPTER_APP_KEY` in `industry.env`, or the older `INDUSTRY_GITHUB_APP_KEY` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
 
 Sign-in stays on industry's app: adding a factory app never touches the
 client ID, the client secret or the callback URLs. The millwright still acts
@@ -891,14 +968,20 @@ manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
 factory's own copy of `instance.env` is dropped; industry writes it. The
 settings refuse one on a line that sets another name too.
 
-To give a factory its own app, one factory at a time: make the app on
-GitHub's own app pages, with the factory's name as the app's default name
-and no sign-in callback, and install it under "Only select repositories"
-on the factory's repositories alone. Store its key in the factory's layer,
-never `industry.env` (`factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
-there), with `printf '%s' "$KEY" | sudo industry secrets set
-INDUSTRY_FACTORY_APP_KEY --factory acme-web`. The `[adapter]` lines name
-the app in the factory's `factory.toml`:
+To give a factory its own app, one factory at a time:
+
+```
+sudo industry github setup --factory acme-web    # make it: one link, one code
+sudo industry github setup --factory acme-web --existing --app-id 77 --app-key-file ~/acme-web.pem
+```
+
+The wizard is the one above with the factory's name as the app's default
+name and no sign-in callback. It stores the key in the factory's layer
+(never `industry.env`: `factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
+there), prints the install link with the factory's repositories to pick
+under "Only select repositories", waits for the installation, checks the
+app on those repositories and prints the lines to add to the factory's
+`factory.toml`:
 
 ```toml
 [adapter]
@@ -909,11 +992,17 @@ slug = "acme-web"
 The slug is the app's name in `https://github.com/apps/<slug>`. It is written
 down because the workshop's chat, which holds no key of the factory's, tells
 the factory's pull requests by it; the batch millwright and the mcp verbs read
-it too. `factory create` checks it against the app GitHub knows the key by and
-stops when they differ. `industry factory set acme-web --repo DIR --app-id 77
+it too. Nothing compares it with the app the key belongs to, so check the
+slug, the ID and the key yourself: `factory create` stops only when the ID or
+the key is the industry app's own, and a key of some other app fails later,
+when the factory asks GitHub for a token with it. `industry factory set acme-web --repo DIR --app-id 77
 --app-slug acme-web` writes the table, and `--no-app` takes it out. Merge them, then `sudo industry factory create
 acme-web`. Industry's app stays installed on the factory's repositories:
 the millwright and the sign-in still need it there.
+
+`industry github check` checks industry's app as before, then each factory
+with an app of its own on that factory's repositories alone;
+`industry github check --factory acme-web` checks one.
 
 #### Names that are no longer used
 
@@ -1113,9 +1202,13 @@ With the word listed, every upgrade from a release runs the root step,
 below, and only after this run's own `tehas update` of the tag exited 0:
 a resumed upgrade runs that update again first, and an upgrade whose own
 update failed stops there, drained and named by the update, running no
-step of the release. A create always runs the
-release's installer, which renders the unit itself, so a create runs no
-root step. What `~/tehas/current` points at decides nothing of what root
+step of the release. A create always runs the release's installer, and
+then the root step too for a factory on the path, and for every factory of
+tehas v2.2.0-alpha.9 or later, which reaches GitHub through its adapter
+host alone. Off the path take v2.2.0-alpha.16 or later: it is the first
+whose root step also writes the drop ins that lead the factory's units to
+that host, and an earlier one leaves them out, so its factory starts
+nothing. What `~/tehas/current` points at decides nothing of what root
 runs: the link is under the factory's own home, and the update its tehas
 runs tells only when root runs the checked step. Nothing a login user
 can write decides what root runs. This holds whether the factory is on
@@ -1123,15 +1216,21 @@ the path, moves onto it, changes its address, pins or client paths,
 leaves it, or was never on it. With the word listed `factory upgrade
 --no-drain` is refused with 64 before anything is asked or touched, since
 it runs `tehas update` alone and so no root step: run the upgrade without
-`--no-drain`, which drains and undrains on its own. A create that runs
-the release's installer needs no root step, since the installer renders
-the unit itself, given the four options on the path. On the path a
+`--no-drain`, which drains and undrains on its own. On the path a
 create puts on the client files, runs the installer with the four
-options, then restarts the factory user's systemd manager when the
-machine says it runs, then writes the new four lines. Off the path
+options, then writes the new four lines. Off the path
 it runs the installer plain, then pushes `instance.env` with none
-of the four lines, then removes the client files if they are there. An
-upgrade from a release
+of the four lines, then removes the client files if they are there. The
+root step of a create, where it has one, comes after these and before
+`tehas setup`: the part looks for the instance, which is not there before
+the push. The factory user's systemd manager is restarted after it when
+it runs without the group of the factory's instance, which the step puts
+the user in and which alone may reach the adapter host. A create that is
+run again finds the group there and restarts nothing. That restart would
+end the cycles that run, so a create or an upgrade that needs it while one
+does stops and says to drain the factory first: `sudo industry factory
+drain <project>`, the command again, then `sudo industry factory undrain
+<project>`. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1141,7 +1240,9 @@ runs in this order:
    by that file, which the factory's user can write.
 2. `tehas update`.
 3. The client files, kept aside first as above.
-4. The root step, below.
+4. The root step, below, then a restart of the factory user's systemd
+   manager when it runs without the group of the factory's instance: on
+   the path, and off it from tehas v2.2.0-alpha.9 on.
 5. The new four lines in `instance.env`, or none when the factory leaves
    the path.
 6. The install's check and restart, as before.
@@ -1162,7 +1263,7 @@ by root alone, takes the tarball into it as root's, unpacks it there with
 `..`, and runs that release's `bootstrap.sh plugins <user>`, each argument
 its own. On the path the call is given `--upstream`, `--upstream-spki`,
 `--upstream-cert` and `--upstream-cert-key`, and a factory off the path at
-a release that takes the upstream would be given `--upstream direct`. A
+a release that takes the upstream is given `--upstream direct`. A
 2.1 release before v2.1.0-beta.3 refuses those options with 64, so a
 factory off the path at one, whether it leaves the path or was never on
 it, gets the plain `bootstrap.sh plugins <user>`. A 2.0 release has no
@@ -1195,8 +1296,10 @@ it whole back from the path: the App key is pushed again, where the
 install gives it, before `tehas update` reads the machine on the App key
 path, and is given to setup; the four lines and the client's files are
 gone, and the plugins call runs once with the direct upstream and the
-factory's repository, so the factory takes its drop ins and socket file
-out with the unit that names no upstream. A factory that still runs tehas
+factory's repository, so the adapter host's unit names no upstream. From
+tehas v2.2.0-alpha.16 on the factory keeps its drop ins and socket file,
+since its calls go through that host with an upstream or without; an
+older release takes them out. A factory that still runs tehas
 v2.1.0-rc.1 or older needs one thing more: that release does its own update
 and asks GitHub to write commit statuses, which an App made by industry's
 setup may not do. For this one upgrade give the App `Commit statuses: Read
@@ -1216,6 +1319,54 @@ an upgrade does nothing, so drain it, run `sudo industry factory create
 <project>`, then undrain it. Industry does not push the files again on its
 own when they change.
 
+## Upgrading Incus
+
+Industry needs Incus 7.7 or newer, and 7.8 or newer is advised.
+`incus --version` says which one a host has. With an older one `industry init` stops, `industry doctor` names it, and
+`industry factory archive`, its timer, and `industry factory upgrade` of a
+factory whose history is copied stop before they copy anything. Upgrade Incus
+before industry.
+
+On Debian 12 and 13 and Ubuntu 22.04, 24.04 and 26.04 the newest comes from
+Zabbly's stable packages, which `init` sets up on a host without Incus:
+
+```
+P=<project>
+sudo systemctl stop industry-loop.service industry-archive@$P.timer &&
+sudo industry factory drain $P &&
+sudo industry factory stop $P &&
+sudo apt-get update &&
+sudo apt-get install --only-upgrade incus &&
+sudo industry factory start $P &&
+sudo industry factory undrain $P &&
+sudo systemctl start industry-loop.service industry-archive@$P.timer
+```
+
+If a step fails, the steps after it do not run, and the factory stays stopped.
+Run the lines after the two `apt-get` lines by hand then, the last one above
+all: it starts the loop and the timer again.
+
+Do this only while no command of industry runs: the upgrade cuts every command
+that works in a machine at that moment, an upgrade, a create or an archive of a
+factory among them. With more than one factory, do the steps before and after
+the two `apt-get` lines for each. Where you do not use the archive timer, leave
+its name out of the last line. apt names the packages and asks once. Incus
+itself is away for a few seconds and comes back by itself; the host needs no
+restart. There is no way back: an older Incus does not start on what a newer
+one has stored.
+
+A command that was cut is run again. `industry factory upgrade` leaves the
+factory drained and says where it stopped, and the same command goes on from
+there. An archive keeps its cursor, and the next run copies those cycles again.
+
+That repository has no Incus for Ubuntu 25.10: move the host to 26.04 first.
+
+When `incus --version` still says an older one, the host takes Incus from its
+distribution or from Zabbly's `lts` packages. Add Zabbly's stable repository
+as https://github.com/zabbly/incus says under "Stable repository", and run
+the steps again. On any other system take Incus from the system's own packages, or
+as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
+
 ## Upgrading industry
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
@@ -1234,6 +1385,11 @@ skills the host did not have before are taken away again. It moves to no
 release older than v1.0.0, back or forward. It never touches a factory. When
 the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
+The same command tells the gateway the certificates of the container. A
+container that you delete and do not make again loses them at the next
+pull of the settings that succeeds (`industry-pull.timer`, every five
+minutes). While the pulls fail they stay good: see
+`journalctl -u industry-pull`.
 
 When this program cannot read the settings and the release's own check
 passes on them, as when a release renames a setting, this program hands
@@ -1309,8 +1465,13 @@ the workshop's container these skills are root's and read only.
 A host on 2.1 that sets a hidden `[[skills]]` repository takes its entries
 out, upgrades, puts them back and upgrades again: the 2.1 program writes
 no row for a hidden `[[skills]]` repository, so no files token can be
-minted for it and the asking has no road to take. Once the host runs the
-2.2 program the row stands, and the skills are read over the road.
+minted for it and the asking has no road to take.
+
+Known issue: a private `[[skills]]` repository cannot be read yet. The
+gateway gives no token for it until industry v2.2.0-beta.2, so `sudo industry
+upgrade` stops before it changes anything and names the repository. Until then
+take its entry out of `industry.toml` before you upgrade. Put the entry back
+once the host runs industry v2.2.0-beta.2, and upgrade again.
 
 ## When something goes wrong
 
@@ -1625,12 +1786,15 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
    needs a GitHub sign-in and read access to that repository. What is not a
-   page of one repository stays behind the sign-in. In the App's
-   settings on GitHub, add two callback URLs: `<url>/auth/callback` and the
+   page of one repository stays behind the sign-in. The sign-in needs two
+   callback URLs on the App: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
    `http://chat.tehas/auth/callback`). `<url>` is `[workshop] url`, which is now
-   required. Each site signs in for itself with a cookie of its own; once a
+   required. An App that `industry github setup` made while `url` was set has
+   both. An App that stood before, or was made before `url` was set, does not:
+   add the two in its settings on GitHub. An App that an earlier release made
+   has the chat's alone, so add the landing site's. Each site signs in for itself with a cookie of its own; once a
    person has allowed the App, the second site passes through GitHub without
    a question. The wizard stores the app's client ID and secret, or set them
    yourself:
@@ -1707,8 +1871,21 @@ container gets a new industry release or a changed secret:
   The gateway key goes to `/var/lib/industry-workshop-relay`, readable only by
   the relay's user `workshop-relay`. Copies of either kind in the workshop's
   secrets are deleted;
-- a read-only clone of the settings, pulled every five minutes by
-  `industry-workshop-pull.timer` in the container;
+- a read-only clone of the settings, made with a token that reads that one
+  repository, which git gets from tehas's `tehas-git-credential` and from
+  nothing else. A clone that fails stops `workshop create`, and so does a
+  folder there that is no whole checkout, as a clone that was cut leaves it:
+  the command names it and leaves it for a person to move aside. A checkout
+  that is there is kept, and pulled when the host's is at another commit. When
+  that pull fails the command says so, and the next run pulls again and
+  restarts the workshop. In the container `industry-workshop-pull.timer` pulls
+  it every five minutes, with a token the workshop keeps fresh, which needs the
+  adapter host of tehas v2.2.0-beta.1 or later. The gateway gives the
+  workshop that token for the settings repository and nothing else there. It
+  knows that repository by the origin of the host's settings checkout, and
+  each factory by the repository its settings name, and reads both when it
+  starts: run `sudo systemctl restart industry-gateway` when one of them
+  changes, or it refuses the workshop there and names the settings repository;
 - pi's `models.json`, pointed at the relay for the gateway's `[workshop] pool`.
   pi holds no key: `industry-workshop-relay.service` adds it (spec
   `2026-10-29-millwright-chat.md`, "Models");
@@ -1869,6 +2046,13 @@ url = "http://industry.tehas"
 
 It is an origin, and its first label must be `industry`. `workshop create`
 restarts the workshop when it changes, after pulling the settings into its clone.
+The gateway reads it when it starts, so when it changes between `http` and
+`https`, also run `sudo systemctl restart industry-gateway`, and change the two
+callback URLs of the App.
+
+On plain `http` the code of a sign-in and the cookie of the session cross the
+network open: who can read the traffic can act as the person. Use it only on a
+network you trust, and `https` on any other.
 
 ### Ticket pages on a host site
 
@@ -2236,9 +2420,9 @@ apply` refuses anything else before it touches a machine.
 `workshop create` gives the workshop the key. `annex apply obeya`, run as root
 with millwright's layer, makes the container `obeya`:
 
-- one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
-  its fixed address on the bridge (the third of the bridge's top
-  addresses), pinned and filtered;
+- one CPU and 1 GiB, port isolated, no nesting, no setuid file left outside
+  Obeya's own state, at its fixed address on the bridge (the third of the
+  bridge's top addresses), pinned and filtered;
 - its trusted roots and nothing else: Obeya keeps no checkout;
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under

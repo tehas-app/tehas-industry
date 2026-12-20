@@ -12,25 +12,120 @@
 //! second protocol: what the host answers is the host's word alone, and
 //! a host that is down, silent or unreadable is never read as allow.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use crate::sockets::{Port, Socket};
 
-/// The seconds a caller waits for the host's next frame before it calls
-/// the host down: kept short against the host's quiet limit, so a silent
-/// host stops a command at its start rather than mid-poll. The same
-/// limit times four is the seconds a served connection waits for its
-/// caller (10.5), and the site gives up a connection idler than that
-/// minus one quiet limit before its next call, so the host's close of a
-/// silent connection is never the first thing a live caller meets.
+/// The seconds a caller waits for what the host answers by itself, with
+/// nobody asked: the questions of the site, the realms among them, and the
+/// `open` of a handle. Kept short, so a silent host stops a command at its
+/// start rather than mid-poll. Every frame a caller writes is held to it
+/// too. The same limit times four is the seconds a served connection waits
+/// for its caller (10.5), and the site gives up a connection idler than
+/// that minus one quiet limit before its next call, so the host's close of
+/// a silent connection is never the first thing a live caller meets.
 pub const QUIET: Duration = Duration::from_secs(5);
+
+/// The margin, in seconds, kept at each hop of a call's deadline (10.9).
+pub(crate) const MARGIN: i64 = 1;
+
+/// The dispatcher's poll's fixed deadline, in seconds (10.9): the bound of
+/// every call a poll causes.
+pub(crate) const POLL_BOUND: i64 = 30;
+
+/// The most the host works on one served call: the bound of the poll that
+/// caused it (10.9). One margin is spent on the way in, so the call has the
+/// rest.
+pub const SERVED_CALL_CAP: Duration = Duration::from_secs((POLL_BOUND - MARGIN) as u64);
+
+/// The most one sink call takes: the longer time in the served call's
+/// place, so a release file can stream while the port's own `limit` bounds
+/// its bytes (tehas-app/tehas-factory#5174).
+pub const SINK_CALL_CAP: Duration = Duration::from_secs(600);
+
+/// How long a streamed file may hold its peace before the host cuts the
+/// read: a file that sends no byte for this long is a dead connection, not a
+/// slow one, and a sink's body of many megabytes can idle far past the bound
+/// of an answer read whole (tehas-app/tehas-factory#5174). The call's own
+/// deadline still bounds the whole of it.
+pub const SINK_QUIET: Duration = Duration::from_secs(30);
+
+/// What a caller waits past the host's own bound, so the host's word of a
+/// call it cut arrives before the caller gives the host up.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// How often a wait looks whether the program was told to stop.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// How long a caller waits for the host: the host's own bounds. A law sets
+/// short ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    pub quiet: Duration,
+    pub served: Duration,
+    pub sink: Duration,
+    pub sink_quiet: Duration,
+    pub grace: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            quiet: QUIET,
+            served: SERVED_CALL_CAP,
+            sink: SINK_CALL_CAP,
+            sink_quiet: SINK_QUIET,
+            grace: GRACE,
+        }
+    }
+}
+
+/// One call's wait: the time it is given up at, and for a file how long the
+/// host may say nothing.
+#[derive(Clone, Copy)]
+struct Wait {
+    end: Instant,
+    silence: Option<Duration>,
+}
+
+impl Wait {
+    /// The time the next frame is waited for.
+    fn next(&self) -> Instant {
+        self.silence
+            .map_or(self.end, |s| self.end.min(Instant::now() + s))
+    }
+}
+
+thread_local! {
+    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// From now on the calls of this thread end as soon as `stop` is set, one
+/// that waits as one maybe sent, and the next ones unsent. A program that
+/// only notes a stop signal names its flag here, or it would wait a whole
+/// call before it looks. None takes the flag away.
+pub fn stop_on(stop: Option<Arc<AtomicBool>>) {
+    STOP.with(|s| *s.borrow_mut() = stop);
+}
+
+/// Whether the flag this thread named is set.
+pub fn stopped() -> bool {
+    STOP.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::SeqCst))
+    })
+}
 
 /// The seconds a served connection waits for its caller's next call
 /// frame: four of the quiet limit. A caller that connects and says
@@ -113,6 +208,7 @@ pub struct Connection {
     inflight: Calls,
     next_call: u64,
     now: fn() -> i64,
+    waits: Waits,
     broken: bool,
     /// The drops sent and not yet passed: a host that knows the word
     /// answers none of them, an older one answers each as unknown, and
@@ -131,9 +227,9 @@ fn wall() -> i64 {
 impl Connection {
     /// Connect to `socket` in `sock_dir`: no listener is a down host, and
     /// the words name the socket the command could not reach. The stream
-    /// carries a read timeout so silence reads as down, not as a wait,
-    /// and a write timeout so a host that stops reading does not leave a
-    /// frame waiting for ever.
+    /// carries a write timeout so a host that stops reading does not leave a
+    /// frame waiting for ever. How long an answer is waited for is each
+    /// call's own (`wait_of`).
     pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
         Connection::connect_at(sock_dir, socket, wall)
     }
@@ -148,22 +244,54 @@ impl Connection {
         let stream = UnixStream::connect(&path).map_err(|why| Down {
             why: format!("the adapter host does not answer {}: {why}", path.display()),
         })?;
-        stream.set_read_timeout(Some(QUIET)).map_err(|why| Down {
-            why: format!("the socket will not take its timeout: {why}"),
-        })?;
         stream.set_write_timeout(Some(QUIET)).map_err(|why| Down {
             why: format!("the socket will not take its write timeout: {why}"),
         })?;
-        Ok(Connection {
+        Ok(Connection::over(stream, now))
+    }
+
+    /// A fresh connection over `stream`.
+    pub(crate) fn over(stream: UnixStream, now: fn() -> i64) -> Connection {
+        Connection {
             stream,
             out: Direction::new(),
             in_bound: Direction::new(),
             inflight: Calls::new(),
             next_call: 0,
             now,
+            waits: Waits::default(),
             broken: false,
             dropped: BTreeSet::new(),
-        })
+        }
+    }
+
+    /// The same connection with other waits, so the laws need no half
+    /// minute.
+    pub fn waiting(mut self, waits: Waits) -> Connection {
+        self.waits = waits;
+        self
+    }
+
+    /// How long the call whose frame went out now is waited for: as long as
+    /// the host may work on it. What the host answers by itself has the quiet
+    /// limit. Any other call has the time its own deadline leaves, at most the
+    /// host's bound of its kind, and the grace. The host asks the supplier
+    /// for a file's address before its first piece, within the bound of a
+    /// served call; between two pieces it is silent for `sink_quiet` at most.
+    fn wait_of(&self, own: bool, sink: bool, deadline: Option<i64>) -> Wait {
+        let w = &self.waits;
+        let left = deadline.map_or(Duration::MAX, |t| {
+            Duration::from_secs(t.saturating_sub((self.now)()).max(0) as u64)
+        });
+        let cap = match (own, sink) {
+            (true, _) => w.quiet,
+            (_, true) => left.min(w.served + w.sink) + w.grace,
+            _ => left.min(w.served) + w.grace,
+        };
+        Wait {
+            end: Instant::now() + cap,
+            silence: sink.then_some(w.served + w.sink_quiet + w.grace),
+        }
     }
 
     /// Whether a call left this connection out of step: it is never used
@@ -283,8 +411,9 @@ impl Connection {
         let now = (self.now)();
         // The caller's own clock, read at this end as well as the host's:
         // at or past either, the call ends unsent (the ports' deadline law).
+        // So does one of a program that was told to stop.
         let passed = |t: Option<At>| t.is_some_and(|t| t.secs() <= now);
-        if passed(until) || passed(deadline) {
+        if passed(until) || passed(deadline) || stopped() {
             return Err(Outcome::Unavailable {
                 why: Passing::Timeout,
                 sent: Sent::No,
@@ -310,9 +439,13 @@ impl Connection {
             // connection stays in step for the calls after it.
             return Err(Outcome::Unread(Unread::TooLarge));
         }
-        let answer = self
-            .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, &mut lend));
+        let own = port == Port::Site || method == "open";
+        let sink = lend.bound.as_ref().is_some_and(|b| b.into.is_some());
+        let ends = [until, deadline].into_iter().flatten().map(At::secs).min();
+        let answer = self.put(&frame, &encoded).and_then(|()| {
+            let wait = self.wait_of(own, sink, ends);
+            self.answer(call, &mut lend, wait)
+        });
         if answer.is_err() {
             self.broken = true;
         }
@@ -366,7 +499,12 @@ impl Connection {
     /// gathered where none is; either way only `max_bytes` of them are
     /// taken: past it the call answers the ports' too large, or, of a
     /// writer, the file cut short, and what went unsaid stays unread.
-    fn answer(&mut self, call: u64, lend: &mut Lend<'_, '_>) -> Result<(End, Vec<u8>), Outcome> {
+    fn answer(
+        &mut self,
+        call: u64,
+        lend: &mut Lend<'_, '_>,
+        mut wait: Wait,
+    ) -> Result<(End, Vec<u8>), Outcome> {
         let (max_bytes, mut into) = match &mut lend.bound {
             None => (None, None),
             Some(b) => (Some(b.max_bytes), b.into.as_deref_mut()),
@@ -374,7 +512,7 @@ impl Connection {
         let mut bytes = Vec::new();
         let mut seen: u64 = 0;
         loop {
-            let frame = self.recv()?;
+            let frame = self.recv(wait.next())?;
             if frame.kind == Kind::End && self.dropped.remove(&frame.call) {
                 // An older host's answer of a drop: passed over.
                 continue;
@@ -447,6 +585,9 @@ impl Connection {
                         seen = seen.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                     }
                     self.send(Kind::Ack, call, Body::empty())?;
+                    // The file runs: from here the rule between two pieces.
+                    let between = self.waits.sink_quiet + self.waits.grace;
+                    wait.silence = wait.silence.map(|_| between);
                 }
                 other => {
                     return Err(broken(&format!(
@@ -510,12 +651,12 @@ impl Connection {
         Ok(())
     }
 
-    /// One frame in, whole or nothing: a 4-byte length, exactly that many
-    /// bytes, and a frame the codec admits, numbered on the host's
+    /// One frame in by `by`, whole or nothing: a 4-byte length, exactly that
+    /// many bytes, and a frame the codec admits, numbered on the host's
     /// direction (10.2: a duplicate, a gap or a wrong version closes).
-    fn recv(&mut self) -> Result<Frame, Outcome> {
+    fn recv(&mut self, by: Instant) -> Result<Frame, Outcome> {
         let mut head = [0u8; 4];
-        self.read_exact(&mut head)?;
+        self.read_exact(&mut head, by)?;
         let len = u32::from_be_bytes(head) as usize;
         if len > frame::MAX_FRAME {
             return Err(broken("the host sent a frame past the profile's bound"));
@@ -524,7 +665,7 @@ impl Connection {
         // the payload into `decode`, the way the host's own reader does.
         let mut buffer = vec![0u8; 4 + len];
         buffer[..4].copy_from_slice(&head);
-        self.read_exact(&mut buffer[4..])?;
+        self.read_exact(&mut buffer[4..], by)?;
         let frame = frame::decode(&buffer)
             .map_err(|_| broken("the host sent bytes that are not one frame"))?;
         self.in_bound
@@ -533,24 +674,37 @@ impl Connection {
         Ok(frame)
     }
 
-    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<(), Outcome> {
-        match self.stream.read_exact(buffer) {
-            Ok(()) => Ok(()),
-            Err(why)
-                if why.kind() == ErrorKind::TimedOut || why.kind() == ErrorKind::WouldBlock =>
-            {
-                Err(Outcome::Unavailable {
+    /// `buffer` filled by `by`, however its bytes are spread. A wait looks
+    /// every `LOOK` whether the program was told to stop.
+    fn read_exact(&mut self, buffer: &mut [u8], by: Instant) -> Result<(), Outcome> {
+        let gone = || broken("the adapter host broke the connection mid-call");
+        let mut n = 0;
+        while n < buffer.len() {
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() || stopped() {
+                return Err(Outcome::Unavailable {
                     why: Passing::Timeout,
                     // The call went out; the answer did not come back.
                     sent: Sent::Maybe,
-                })
+                });
             }
-            // The call frame has already gone out: a close, a reset or
-            // any other read error means the host may have taken the
-            // call and the answer will never come. Nothing here may
-            // claim such a call was not sent.
-            Err(_) => Err(broken("the adapter host broke the connection mid-call")),
+            let look = self.stream.set_read_timeout(Some(left.min(LOOK)));
+            match look.and_then(|()| self.stream.read(&mut buffer[n..])) {
+                Ok(0) => return Err(gone()),
+                Ok(k) => n += k,
+                Err(why)
+                    if matches!(
+                        why.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) => {}
+                // The call frame has already gone out: a close, a reset or
+                // any other read error means the host may have taken the
+                // call and the answer will never come. Nothing here may
+                // claim such a call was not sent.
+                Err(_) => return Err(gone()),
+            }
         }
+        Ok(())
     }
 }
 
@@ -728,4 +882,89 @@ fn sent_word(word: &str) -> Option<Sent> {
         "maybe" => Sent::Maybe,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file streamed by a host that rests as `rests` say before each piece
+    /// and before the end: what reached the writer, how the call ended and
+    /// how long it took. The waits are short, in the order of the real ones.
+    fn streamed(rests: Vec<u64>) -> (Vec<u8>, Result<End, Outcome>, Duration) {
+        let (ours, mut theirs) = UnixStream::pair().expect("a pair");
+        let ms = Duration::from_millis;
+        let mut conn = Connection::over(ours, wall).waiting(Waits {
+            quiet: ms(50),
+            served: ms(600),
+            sink: Duration::from_secs(20),
+            sink_quiet: ms(500),
+            grace: ms(100),
+        });
+        let host = std::thread::spawn(move || {
+            let last = rests.len() as u64 - 1;
+            for (seq, rest) in (0..).zip(rests) {
+                std::thread::sleep(ms(rest));
+                let (kind, body) = if seq == last {
+                    (
+                        Kind::End,
+                        Body::map(vec![("ok".to_string(), Item::Bool(true))]),
+                    )
+                } else {
+                    (Kind::Chunk, Body::bytes(b"piece ".to_vec()))
+                };
+                let frame = Frame {
+                    v: frame::PROTOCOL_V,
+                    seq,
+                    call: 0,
+                    kind,
+                    body,
+                };
+                // A caller that gave up has closed: nobody is left to tell.
+                let _ = theirs.write_all(&frame::encode(&frame));
+            }
+        });
+        let mut into = Vec::new();
+        let bound = StreamBound {
+            max_bytes: 1 << 20,
+            into: Some(&mut into),
+        };
+        let began = Instant::now();
+        let got = conn.stream(
+            Port::CodeHost,
+            "download",
+            Vec::new(),
+            (None, None),
+            &mut |_| None,
+            Some(bound),
+        );
+        let took = began.elapsed();
+        drop(conn);
+        host.join().expect("the host ends");
+        (into, got.map(|(end, _)| end), took)
+    }
+
+    #[test]
+    fn a_file_whose_pieces_keep_coming_outlives_the_bound_of_a_served_call() {
+        // The first piece comes after the host asked for the file's address;
+        // the whole takes far longer than one served call may.
+        let (into, got, took) = streamed(vec![900, 300, 300, 300, 300]);
+        assert_eq!(got, Ok(End::Answer(Item::Bool(true))));
+        assert_eq!(into, b"piece piece piece piece ");
+        assert!(took > Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_file_that_holds_its_peace_between_two_pieces_is_given_up() {
+        let (into, got, took) = streamed(vec![0, 3000, 0]);
+        assert_eq!(
+            got,
+            Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            })
+        );
+        assert_eq!(into, b"piece ", "what was written stays");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
 }

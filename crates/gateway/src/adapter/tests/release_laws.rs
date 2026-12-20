@@ -140,26 +140,23 @@ async fn a_list_written_empty_reaches_nothing() {
 }
 
 /// Hosts that come from the entry come with its rows, whatever version a
-/// request is written in: a factory without a list and a row of the rows
-/// file send no path of their own choice by writing version 1.
+/// request is written in: a factory without a list sends no path of its
+/// own choice by writing version 1. A row of the rows file is not served
+/// version 1 at all.
 #[tokio::test]
 async fn version_one_asks_the_rows_of_the_entry_where_the_hosts_are_the_entrys() {
     let sup = fake("supplier", github(mint_laws::Goes::Minted)).await;
     let rows = [("c", "0000abcd", "beta/web")];
     let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &rows, None).await;
     let api = shipped_api();
-    for who in ["a", "c"] {
+    for (who, status, word) in [("a", 503, gate::NOT_SERVED), ("c", 403, "version")] {
         for text in [
             person_get(&format!("{api}/of/no/row")),
             none_get(&format!("{}/of/no/row", host_of("objects"))),
         ] {
             let got = send_as(&run, who, &text).await;
-            assert_eq!(status_of(&got), 503, "{who} {text}: {got}");
-            assert_eq!(
-                header_of(&got, UPSTREAM_ERROR),
-                Some(gate::NOT_SERVED),
-                "{who} {text}"
-            );
+            assert_eq!(status_of(&got), status, "{who} {text}: {got}");
+            assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(word), "{who} {text}");
         }
     }
     assert!(sup.got.lock().unwrap().is_empty(), "nothing was sent");

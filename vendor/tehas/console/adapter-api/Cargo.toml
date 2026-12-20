@@ -19,7 +19,7 @@ publish = false
 # check, the shim and the request gate, with the wasmtime, the URL
 # reader and the sums they need. A caller links with `default-features
 # = false` and takes the caller's half alone.
-component = ["dep:sha2", "dep:url", "dep:wasmtime"]
+component = ["dep:url", "dep:wasmtime"]
 default = ["component"]
 # The fuzz surface (#3352): one default-off feature opens the
 # `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
@@ -32,6 +32,11 @@ fuzzing = ["component"]
 # dev-dependency each binary declares. A production build gains no new
 # surface.
 test-ports = []
+# The entry supply of the host's route-words laws (tehas-app/tehas-factory#5608):
+# one default-off feature opens src/shim/law_supply.rs, whose entries the
+# host's laws ride through the dev-dependency the adapter host declares.
+# A production build gains no new surface and none of its expects.
+law-entries = []
 
 [dependencies]
 # The types and traits the world is written from, and the shim answers.
@@ -41,9 +46,10 @@ tehas-ports = { path = "../ports" }
 serde = "1"
 serde_json = "1"
 # The host checks each file a write call was given against its sum before
-# the adapter reads it through `blobs` (src/blobs.rs). The component half
-# alone.
-sha2 = { version = "0.10", optional = true }
+# the adapter reads it through `blobs` (src/blobs.rs), and the caller's
+# starter hashes a long repository name to its socket step (src/child.rs,
+# tehas-app/tehas-factory#5615): no longer the component half alone.
+sha2 = "0.10"
 # The URL of each request `http.request` sends, built from its origin and
 # parsed again before it goes (src/http.rs). The component half alone.
 url = { version = "2", optional = true }

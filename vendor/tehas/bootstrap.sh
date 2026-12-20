@@ -25,12 +25,12 @@
 #                                     instance <id> moved to <path>
 #     <upstream options>, each at most once, kept from the adapter host's
 #     unit when none is given, as --repo is:
-#       --upstream direct     the unit names no upstream: the callers keep
-#                             reading GitHub directly, and the part writes
-#                             no drop ins and no adapter socket file, taking
-#                             out what an earlier run wrote; the host's unit
-#                             denies the refused ranges as its direct wire
-#                             refuses them
+#       --upstream direct     the unit names no upstream: no caller reads
+#                             GitHub of its own, and the part writes the
+#                             drop ins and the adapter socket file wherever
+#                             the unit stands, upstream or none; the host's
+#                             unit denies the refused ranges as its direct
+#                             wire refuses them
 #       --upstream <https url> --upstream-spki "<pin>[ <pin>]"
 #           --upstream-cert <abs path> --upstream-cert-key <abs path>
 #                             the instance's TEHAS_ADAPTER_UPSTREAM, its
@@ -497,7 +497,10 @@ do_clock() {
 #     the operator's group; the views the operator reads), sock (the adapter
 #     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
 #     the login user writes, the fetch-only run reads), staged (the adapter
-#     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
+#     host's, group tehas-<id>, 0750), mcp (the adapter host's, group
+#     tehas-<id>, 2711: it holds the one socket the MCP server's
+#     container is given, read only, and no other) and op (the
+#     operator's own, 0700)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
 #     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system,
 #     and beside the adapter host's unit the drop in
@@ -1090,6 +1093,7 @@ plugin_rule_user() { # <id>
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
   printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+    "$d/mcp tehas-ad-$1 tehas-$1 2711" \
     "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
 }
 
@@ -1264,12 +1268,12 @@ plugin_plan() { # <user>
   upstream_sources
 }
 
-# Runs the system manager on units of the instance plug_id, for three asks
-# only: is-enabled --quiet, enable --now and try-restart, each on one or more
-# of the instance's own units and nothing else.
+# Runs the system manager on units of the instance plug_id, for four asks
+# only: is-enabled --quiet, enable --now, disable --now and try-restart,
+# each on one or more of the instance's own units and nothing else.
 plugin_units_do() {
   local words=1 unit name
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
   # The id has the shape every instance id has, so no glob or empty id makes
   # a unit name that matches units of other instances.
   [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
@@ -1409,8 +1413,14 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
+  # The fetch-only timer of 10.8 fetches the signed list from the upstream:
+  # with none named there is nothing for it to fetch, so it stands out and
+  # the run that names an upstream is what brings it (no step by a person).
+  if [ -n "$plug_up" ]; then
+    units+=("tehas-af-$id.timer")
+  fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -1438,12 +1448,21 @@ plugin_apply() { # <user>
   else
     plugin_dropins_write "$user"
   fi
+  # The fetch-only timer follows the upstream alone, whether the adapter
+  # host's unit stands or not: a run that names none takes out a timer an
+  # earlier run left standing, so none wakes every 15 minutes on a host with
+  # nothing to fetch.
+  if [ -z "$plug_up" ] && plugin_units_do is-enabled --quiet "tehas-af-$id.timer"; then
+    plugin_units_do disable --now "tehas-af-$id.timer" ||
+      die "could not take the fetch-only timer of the instance $id out"
+  fi
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
     echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    echo "bootstrap: after that login, $user starts the dispatcher with systemctl --user enable --now tehas-dispatch.timer tehas-dispatch.path"
   fi
 }
 

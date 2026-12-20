@@ -1414,7 +1414,7 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
 #[tokio::test]
 async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
     use std::sync::Arc;
-    use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
     let mut issues = support::issues_of_pages(&pages_with_bodies(&[(2, "Change `src/main.rs`.")]));
     let mut review = in_review(
         40,
@@ -1429,7 +1429,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         .unwrap()
         .remove("closedByPullRequestsReferences");
     issues.push(review);
-    // The board reads the changed files; past a fault of that read they
+    // The code host lists the changed files; past a fault of that read they
     // count as every path an issue names.
     for unread in [false, true] {
         let orders = FakeOrders::default();
@@ -1439,7 +1439,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         });
         let mut faulty = Faulty::new(FakeSite::new(&world));
         if unread {
-            faulty = faulty.on(Op::Board(BoardOp::OpenChanges), Fault::Unreachable);
+            faulty = faulty.on(Op::CodeHost(CodeHostOp::ChangedFiles), Fault::Unreachable);
         }
         let q = github::QueueSite {
             site: Arc::new(faulty),

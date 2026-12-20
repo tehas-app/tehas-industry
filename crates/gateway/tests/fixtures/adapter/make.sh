@@ -1,8 +1,9 @@
 #!/bin/sh
 # Makes the adapter listener's test certificates, once, for the gateway's
-# tests: a server certificate for localhost and 127.0.0.1, and three client
-# certificates, a and b (one factory's current and next) and c (no
-# factory's). Each is self-signed with a P-256 key and valid for 100 years.
+# tests: a server certificate for localhost and 127.0.0.1, and five client
+# certificates, a and b (one factory's current and next), c (no factory's)
+# and d and e (the bench's two rows of the workshop). Each is self-signed with a P-256
+# key and valid for 100 years.
 # For the fake supplier the listener forwards to: a test CA
 # (supplier-ca.pem, whose key is not kept), the supplier's certificate for
 # supplier.test and its subdomains and for the hosts of the shipped entry,
@@ -25,7 +26,7 @@ cert() {
 		-keyout "$name.key" -out "$name.pem" -days "$days" -subj "$subj" "$@" 2>/dev/null
 }
 cert server "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
-for c in a b c; do
+for c in a b c d e; do
 	cert "client-$c" "/CN=adapter test client $c"
 	openssl x509 -in "client-$c.pem" -pubkey -noout |
 		openssl pkey -pubin -outform DER |
@@ -40,6 +41,7 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 	-keyout supplier.key -out supplier.csr -subj "/CN=supplier.test" 2>/dev/null
 printf '%s\n' "subjectAltName=DNS:supplier.test,DNS:*.supplier.test,\
 DNS:api.github.com,DNS:assets.githubusercontent.com,\
+DNS:release-assets.githubusercontent.com,\
 DNS:objects.githubusercontent.com,DNS:github.com" \
 	"basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
 	"extendedKeyUsage=serverAuth" >supplier.ext

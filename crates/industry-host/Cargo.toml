@@ -24,10 +24,15 @@ serde_json.workspace = true
 service-containers = { path = "../service-containers" }
 settings = { path = "../settings" }
 sha2.workspace = true
-# The one HTML escape, for the GitHub setup's page.
+# The one HTML escape, for the GitHub setup's page, and the address a sign-in
+# comes back to, for the app it makes.
 site = { path = "../site" }
+# The one table of the App's permissions, for the manifest of a new one and
+# for its check.
+tehas-adapter-api.workspace = true
 # The code host's site the front's fetch leg reads the release through,
-# as provision carries it for the same reading.
+# as provision carries it for the same reading, and the App setup's
+# credential port with the pages it sends a person to.
 tehas-ports.workspace = true
 toml.workspace = true
 # The parts' view lists' shape, said once in wire: the host reads the

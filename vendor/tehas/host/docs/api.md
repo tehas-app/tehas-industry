@@ -570,6 +570,7 @@ logged that no code names, with its line in `text`.
 | `closed`, `not-issue` | Is closed, or is a pull request |
 | `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |
+| `update-pending` | Was chosen, but an update still owes the sandbox image: it starts once `tehas update --pending` has ended well |
 | `other` | Any other hold the poll logged |
 
 ## tehas blockers
@@ -1415,7 +1416,7 @@ planning turn runs (it names the issue, read from the state store), when the
 store cannot say whether a cycle runs, or while any `tehas-*` unit that
 `systemctl --user` reports as active, activating, deactivating or reloading
 is there (it names the unit). The `systemctl --user` read and each `tar` run
-under a bound: a systemd bus that does not answer in 5 seconds is refused, so a
+under a bound: a systemd bus that does not answer in 20 seconds is refused, so a
 hung bus fails the no-active-unit check closed, and a `tar` that never ends is
 stopped at 10 minutes. `--rehearse` skips those refusals, to size or
 try a pack on a running factory, and carries on past files that change or

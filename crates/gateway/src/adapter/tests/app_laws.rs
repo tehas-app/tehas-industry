@@ -349,6 +349,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
             origins: Some(listed()),
             own_app: false,
             row: false,
+            workshop: false,
         },
     );
     let setup = Setup {
@@ -365,6 +366,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));

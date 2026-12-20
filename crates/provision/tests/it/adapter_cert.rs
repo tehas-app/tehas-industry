@@ -25,6 +25,17 @@ fn ask_ok(line: &str) -> bool {
         .ok()
 }
 
+/// openssl that reads no certificate hands the digest no bytes, and the
+/// digest of none is printed with a good end. It is no pin.
+#[test]
+fn a_certificate_that_does_not_read_has_no_pin() {
+    let r = testing::TestDir::new("adapter-cert-unread");
+    let cert = r.path().join("client.pem");
+    std::fs::write(&cert, "no certificate\n").unwrap();
+    let got = spki(&System, &cert);
+    assert!(got.is_err(), "{got:?}");
+}
+
 /// The listener's one-liner carries the name beside the common name, and
 /// the standing check asks the name as well as the days.
 #[test]
@@ -185,6 +196,61 @@ fn a_certificate_with_the_name_and_its_days_stands_untouched() {
         "the certificate moved"
     );
     assert_eq!(std::fs::read(&key).unwrap(), key_bytes, "the key moved");
+}
+
+/// What both files of a pair say is their public key, asked of each alone.
+fn public_keys(cert: &str, key: &str) -> [String; 2] {
+    [
+        format!("openssl x509 -in {cert} -noout -pubkey"),
+        format!("openssl pkey -in {key} -pubout"),
+    ]
+    .map(|line| {
+        let out = System.ask("sh", &["-c".to_owned(), line]).unwrap();
+        assert!(out.ok(), "{}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    })
+}
+
+/// A certificate that has its name and its days beside a key that is not its
+/// own is made again from the key that stands, once, for the listener and
+/// for a pair known by its pin: after a making that was cut between its two
+/// files, and where the certificate is the newer of the two.
+#[test]
+fn a_certificate_beside_another_key_is_made_again_from_that_key() {
+    let r = testing::TestDir::new("adapter-cert-another-key");
+    let listener = CertSpec {
+        group: None,
+        ..CertSpec::listener(CN)
+    };
+    for spec in [listener, CertSpec::client("e304cbd5")] {
+        let dir = r.path().join(spec.base);
+        std::fs::create_dir(&dir).unwrap();
+        let cert = dir.join(format!("{}.pem", spec.base)).display().to_string();
+        let key = dir.join(format!("{}.key", spec.base)).display().to_string();
+        let make = cert_make(&cert, &key, spec.cn, spec.key_mode, None, spec.name);
+        let (cut, _) = make.rsplit_once(" && mv ").unwrap();
+        assert!(ask_ok(&make), "the pair did not make");
+        let old = std::fs::read(&key).unwrap();
+        for what in [
+            "the key is the newer one",
+            "the certificate is the newer one",
+        ] {
+            if what.starts_with("the key") {
+                std::fs::remove_file(&key).unwrap();
+                assert!(ask_ok(cut), "{what}: the cut making went wrong");
+            } else {
+                std::fs::write(&key, &old).unwrap();
+            }
+            let [of_cert, of_key] = public_keys(&cert, &key);
+            assert_ne!(of_cert, of_key, "{what}: the two files are a pair");
+            let made = ensure_cert(&System, &dir, &spec, &mut |_| {}).unwrap();
+            assert!(made, "{}: {what}: the certificate was kept", spec.base);
+            let now = public_keys(&cert, &key);
+            assert_eq!(now, [of_key.clone(), of_key], "{what}: no pair of that key");
+            let again = ensure_cert(&System, &dir, &spec, &mut |_| {}).unwrap();
+            assert!(!again, "{what}: a whole pair was made again");
+        }
+    }
 }
 
 /// The made listener certificate answers its own name, and the standing

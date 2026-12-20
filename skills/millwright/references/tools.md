@@ -55,7 +55,7 @@ settings need not name. None merges, tags, releases or pushes.
 | `industry-millwright branch <name>` | The commit a branch stands at, alone on a line; exit 1 when there is no such branch |
 | `industry-millwright epics` | The open epics whose approve mark moved, one event a line, oldest epics first: `#<n> approved by=<login> at=<ISO> <title>`, or the same with `set back` |
 | `industry-millwright list [--without <mark>]` | The open items, oldest filed first, one a line: number, marks, title |
-| `industry-millwright search <backlog> <words>` | The open and closed items of that backlog whose title or text holds the words, one a line: number, `state=` and the title; the backlog is the `owner/repo` the call names, for a factory whose settings name no `MW_BACKLOG`; refuses words that hold a token or key |
+| `industry-millwright search <backlog> <words>` | The open and closed items of that backlog whose title or text holds the words, the first 100 of them, one a line: number, `state=` and the title; past 100 it says on stderr that there are more; the backlog is the `owner/repo` the call names, for a factory whose settings name no `MW_BACKLOG`; refuses words that hold a token or key |
 | `industry-millwright edit <n> --body-file <f>` | Replaces an item's body with the file's, at the revision just read; prints the link |
 | `industry-millwright comment <n> <f>` | One note, read from the file, on the item; prints the link |
 | `industry-millwright mark <n> +<word> \| -<word>` | Puts a mark word on an item or takes it off; a word no mark answers to is refused; prints nothing |

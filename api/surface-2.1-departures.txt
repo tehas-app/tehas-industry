@@ -99,16 +99,3 @@ setting industry.toml [wizard] model	#2745
 setting industry.toml [wizard] pool	#2745
 setting industry.toml [wizard] url	#2745
 setting industry.toml [workshop] wizard	#2745
-
-# The host's App setup wizard is cut (tehas-app/tehas-industry#2820); the
-# credential port work brings setup back on a short lived child host.
-command industry github	#2820
-command industry github check	#2820
-command industry github setup	#2820
-flag industry github check --factory	#2820
-flag industry github setup --app-id	#2820
-flag industry github setup --app-key-file	#2820
-flag industry github setup --existing	#2820
-flag industry github setup --factory	#2820
-flag industry github setup --name	#2820
-flag industry github setup --owner	#2820

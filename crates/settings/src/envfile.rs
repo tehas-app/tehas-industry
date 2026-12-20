@@ -51,8 +51,9 @@ fn is_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// What one line is, or why it is refused. The reason names the variable
-/// when the line has one, and never says the value.
+/// What one line is, or why it is refused. The reason holds no text of the
+/// line: a value written by hand with no name may hold an `=`, and what
+/// stands before it is then a part of the value.
 pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
     if l.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return Err(if l.ends_with('\r') {
@@ -83,8 +84,7 @@ pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
                 .to_owned()
         });
     }
-    let value = value(&rest[eq + 1..]).map_err(|why| format!("{name}: {why}"))?;
-    Ok(Line::Set(name, value))
+    Ok(Line::Set(name, value(&rest[eq + 1..])?))
 }
 
 /// The value after `=` and what may follow it, without quotes.
@@ -126,8 +126,8 @@ fn lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     text.strip_suffix('\n').unwrap_or(text).split('\n')
 }
 
-/// Every line of `text` that is refused, as `line N: why`, in order. Empty
-/// when the whole file reads.
+/// Every line of `text` that is refused, as `line N: why`, in order, with
+/// none of its text. Empty when the whole file reads.
 pub fn problems(text: &str) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();

@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::common::Fake;
+use crate::common::fake::APPLIED_BEFORE;
 
 use base64::Engine;
 use provision::layout::Layout;
@@ -106,7 +107,9 @@ fn rukas_run(f: &Fake, tools: &toolchain::Toolchain) -> (Result<(), Stop>, Vec<S
 }
 
 /// Where the container keeps the digest it has applied.
-const APPLIED: &str = "/var/lib/industry-workshop/applied";
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// What a whole run leaves at [`APPLIED_BEFORE`].
+const MOVED: &str = "moved\n";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
 
 /// A host of the example's shape: no container yet, its answers each test
@@ -123,9 +126,10 @@ fn made(f: &Fake) {
     f.made(ON, provision::create::ISOLATED);
 }
 
-/// The digest the container says it has applied.
+/// The digest the container says it has applied, as a whole run leaves it.
 fn applied_is(f: &Fake, digest: &str) {
     f.seed(ON, APPLIED, digest);
+    f.seed(ON, APPLIED_BEFORE, MOVED);
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -236,6 +240,12 @@ fn fresh(f: &Fake) {
     f.answer(&["sh -c test"], 1, "");
     f.answer(&["test -d"], 1, "");
     f.answer(&["grep -qxF"], 1, "");
+    f.answer(
+        &["runuser -u industry -- git -C", "rev-parse HEAD"],
+        0,
+        "aaaa\n",
+    );
+    f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     host_answers(f);
 }
 
@@ -269,7 +279,52 @@ fn fix_repo_answers(f: &Fake, w: &World) {
         0,
         "\n",
     );
+    origin_is(f, w, "git@github.com:acme/settings.git");
 }
+
+/// The address the host's settings checkout was cloned from.
+fn origin_is(f: &Fake, w: &World, origin: &str) {
+    let r = w.repo.display();
+    f.answer(
+        &[&format!(
+            "runuser -u industry -- git -C {r} remote get-url origin"
+        )],
+        0,
+        &format!("{origin}\n"),
+    );
+}
+
+/// The commits of the host's settings checkout and of the container's.
+fn heads_are(f: &Fake, w: &World, host: &str, container: &str) {
+    let r = w.repo.display();
+    f.answer(
+        &[&format!("runuser -u industry -- git -C {r} rev-parse HEAD")],
+        0,
+        &format!("{host}\n"),
+    );
+    f.answer(&[&checkout_head()], 0, &format!("{container}\n"));
+}
+
+/// The question which commit the container's checkout is at.
+fn checkout_head() -> String {
+    as_millwright(&format!("git -C {CHECKOUT} rev-parse HEAD"))
+}
+
+/// The last step of a clone, which makes it the checkout.
+fn clone_in_place() -> String {
+    format!("mv -T -- {CHECKOUT}.new {CHECKOUT}")
+}
+
+/// The container's checkout of the settings.
+const CHECKOUT: &str = "/var/lib/industry-workshop/settings";
+/// How git runs there when it is given the settings' token.
+const WITH_HELPER: &str = "exec workshop as millwright in /home/millwright \
+     with HOME=/home/millwright with USER=millwright \
+     with TEHAS_CREDENTIAL_DIR=/var/lib/industry-workshop/pull-adapter \
+     with GIT_TERMINAL_PROMPT=0: git -c credential.helper= \
+     -c credential.helper=!/usr/local/bin/tehas-git-credential https://github.com";
+/// The start of the token the fake world mints for the settings' files.
+const FILES_TOKEN: &str = "fake-files-acme/settings-";
 
 fn create(
     f: &Fake,
@@ -353,7 +408,7 @@ fn steps_in_order() {
     // The pull's own gh directory, named by the verb the carry table
     // carries: the step makes the directory the units name.
     let pull_dir = format!(
-        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/{}",
+        "install -d -m 0700 -- /var/lib/industry-workshop/{}",
         pull_verb()
     );
     let order = [
@@ -361,13 +416,16 @@ fn steps_in_order() {
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
         pull_dir.as_str(),
-        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
+        "install -d -m 0700 -- /var/lib/industry-workshop/tmp",
         "install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys",
         "apt-get install",
         node.as_str(),
         bun.as_str(),
         pi.as_str(),
         rukas.as_str(),
+        "put workshop:/usr/local/bin/tehas-git-credential root:root 0755",
+        "put workshop:/var/lib/industry-workshop/pull-adapter/token millwright:millwright 0600",
+        "clone --quiet --config remote.origin.pushurl=read-only",
         checkout.as_str(),
         "./install.sh",
         "ssh-keygen",
@@ -375,7 +433,7 @@ fn steps_in_order() {
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
         "/var/lib/industry-gate/.ssh/authorized_keys",
-        "rm -f -- /var/lib/industry-workshop/applied",
+        "rm -f -- /var/lib/industry-workshop.applied",
         "/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
@@ -393,7 +451,7 @@ fn steps_in_order() {
         "systemctl restart industry-workshop-relay.service",
         "systemctl enable industry-workshop.service",
         "systemctl restart industry-workshop.service",
-        "put workshop:/var/lib/industry-workshop/applied",
+        "put workshop:/var/lib/industry-workshop.applied",
     ];
     let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
     for (i, pair) in at.windows(2).enumerate() {
@@ -462,7 +520,7 @@ fn a_changed_url_restarts_the_chat() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -480,7 +538,7 @@ fn a_changed_url_restarts_the_chat() {
         "the chat reads the setting from its clone: {ran:#?}"
     );
     let now = again
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     assert_ne!(applied, now);
 
@@ -502,7 +560,7 @@ fn second_run_changes_nothing() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -531,7 +589,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -551,7 +609,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
         "{said:#?}"
     );
     let ran = again.ran();
-    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop/applied");
+    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop.applied");
     let key = position(
         &ran,
         "put workshop:/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_CLIENT_ID",
@@ -563,7 +621,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     );
     let unit = position(&ran, "/etc/systemd/system/industry-workshop.service");
     let start = position(&ran, "systemctl restart industry-workshop.service");
-    let record = position(&ran, "put workshop:/var/lib/industry-workshop/applied");
+    let record = position(&ran, "put workshop:/var/lib/industry-workshop.applied");
     let order = [forget, key, take, unit, start, record];
     assert!(order.is_sorted(), "{order:?} in {ran:#?}");
 }
@@ -578,7 +636,7 @@ fn secrets_that_do_not_answer_stop_the_run() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -606,7 +664,7 @@ fn a_missing_applied_file_applies_everything() {
         said.iter().any(|l| l.contains("none applied yet")),
         "{said:#?}"
     );
-    assert!(f.input_of("/var/lib/industry-workshop/applied").is_some());
+    assert!(f.input_of("/var/lib/industry-workshop.applied").is_some());
     assert!(
         f.ran().iter().any(|l| l.contains("systemctl")),
         "{:#?}",
@@ -615,12 +673,11 @@ fn a_missing_applied_file_applies_everything() {
 }
 
 /// The paths 1.x's patrol left in the workshop's container.
-const PATROL_PATHS: [&str; 6] = [
+const PATROL_PATHS: [&str; 5] = [
     "/etc/sudoers.d/industry-patrol",
     "/etc/sudoers.d/.industry-patrol.new",
     "/usr/local/bin/industry-patrol",
     "/var/lib/industry-patrol",
-    "/var/lib/industry-workshop/patrol-gh",
     "/var/lib/patrol-scan",
 ];
 
@@ -637,9 +694,10 @@ fn patrol_cleanup(ran: &[String]) -> (usize, String) {
     (at, script.to_owned())
 }
 
-/// What 1.x's patrol left goes, as root: in the container its sudoers rules,
-/// `industry-patrol`, its folder, the token directory and the scan user,
-/// and on the host the program and the `.prev` an upgrade kept of it.
+/// What 1.x's patrol left goes: in the container its sudoers rules,
+/// `industry-patrol`, its folder and the scan user as root, and the token
+/// directory as the workshop's user, whose it is; on the host the program
+/// and the `.prev` an upgrade kept of it.
 /// Nothing pushes `industry-patrol` any more.
 #[test]
 fn what_the_patrol_left_is_taken_away() {
@@ -658,6 +716,8 @@ fn what_the_patrol_left_is_taken_away() {
         script.contains("userdel patrol-scan") && script.contains("groupdel patrol-scan"),
         "{script}"
     );
+    let token = as_millwright("rm -rf -- /var/lib/industry-workshop/patrol-gh");
+    assert!(ran.contains(&token), "{ran:#?}");
     let bin = w.l.bin().join("industry-patrol").display().to_string();
     assert!(
         ran.contains(&format!("rm -f -- {bin} {bin}.prev")),
@@ -677,7 +737,8 @@ fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
     let ran = f.ran();
     let restart = position(&ran, "systemctl restart industry-workshop.service");
     let (cleanup, _) = patrol_cleanup(&ran);
-    assert!(restart < cleanup, "{ran:#?}");
+    let token = position(&ran, "patrol-gh");
+    assert!(restart < cleanup && restart < token, "{ran:#?}");
     assert_eq!(
         ran.iter().filter(|l| l.contains("patrol-gh")).count(),
         1,
@@ -753,9 +814,9 @@ fn unreadable(f: &Fake, w: &World, fault: provision::Fault) -> String {
     let Err(Stop::Failed(e)) = run(f, w) else {
         panic!("the run must stop");
     };
-    assert!(e.contains("/var/lib/industry-workshop/applied"), "{e}");
+    assert!(e.contains("/var/lib/industry-workshop.applied"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
-    assert!(f.input_of("/var/lib/industry-workshop/applied").is_none());
+    assert!(f.input_of("/var/lib/industry-workshop.applied").is_none());
     e
 }
 
@@ -771,7 +832,7 @@ fn an_applied_digest_that_cannot_be_read_stops_and_pushes_nothing() {
     let f = fake();
     let denied = Fault::Refused(
         Refusal::Invalid,
-        Said::new("exit 1: cat: /var/lib/industry-workshop/applied: Permission denied"),
+        Said::new("exit 1: cat: /var/lib/industry-workshop.applied: Permission denied"),
     );
     let e = unreadable(&f, &w, denied);
     assert!(e.contains("Permission denied"), "{e}");
@@ -791,6 +852,7 @@ fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
     let w = full_world();
     let f = fake();
     fresh(&f);
+    fix_repo_answers(&f, &w);
     // Made by hand, stopped: it is started, and its boot never ends.
     f.there(ON, Presence::Stopped)
         .boots(&Target::Service(ON), &[BootStep::Waiting]);
@@ -823,7 +885,7 @@ fn a_changed_secret_is_applied_again() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .unwrap();
 
     let mut s = all_secrets();
@@ -1641,6 +1703,7 @@ fn the_unit_runs_serve_as_millwright() {
     let units = service_containers::workshop::workshop_units(
         "/var/lib/industry-workshop/settings",
         "http://192.0.2.1:8480",
+        "https://code.example",
     );
     let (_, serve) = units
         .iter()
@@ -1675,25 +1738,29 @@ fn the_unit_runs_serve_as_millwright() {
         .find(|(n, _)| n == "industry-workshop-pull.service")
         .unwrap();
     assert!(pull.contains("\nUser=millwright\n"), "{pull}");
+    // git asks the helper for this origin and no other: gh, which a clone
+    // of 2.1 names in its own config, is taken out first.
     assert!(
-        pull.contains("git -C /var/lib/industry-workshop/settings pull --ff-only --quiet"),
+        pull.contains(
+            "\nExecStart=/usr/bin/git -c credential.helper= \
+             -c \"credential.helper=!/usr/local/bin/tehas-git-credential https://code.example\" \
+             -C /var/lib/industry-workshop/settings pull --ff-only --quiet\n"
+        ),
         "{pull}"
     );
-    // Its own gh directory, never pi's: pi's token covers the factories
-    // only. The directory is named by the verb the carry table carries,
-    // the new spelling: a unit of an older release calls the old verb and
-    // the carry answers it with this one.
+    // Its own folder, never pi's: pi's token covers the factories only. The
+    // folder is named by the verb the carry table carries, the new spelling:
+    // a unit of an older release calls the old verb and the carry answers it
+    // with this one.
     assert!(
         pull.contains(&format!(
-            "Environment=GH_CONFIG_DIR=/var/lib/industry-workshop/{}\n",
+            "\nEnvironment=TEHAS_CREDENTIAL_DIR=/var/lib/industry-workshop/{} \
+             GIT_TERMINAL_PROMPT=0\n",
             pull_verb()
         )),
         "{pull}"
     );
-    assert!(
-        !pull.contains("GH_CONFIG_DIR=/var/lib/industry-workshop/gh\n"),
-        "{pull}"
-    );
+    assert!(!pull.contains("GH_CONFIG_DIR"), "{pull}");
     assert!(
         units
             .iter()
@@ -1786,7 +1853,7 @@ fn node_is_pinned_by_its_sha256_and_checked() {
         "the install fails when node is not the pinned one: {node}"
     );
 
-    let bun = &ran[position(&ran, "install -m 0755 /tmp/bun/bun /usr/local/bin/bun")];
+    let bun = &ran[position(&ran, "install -m 0755 \"$d/bun\" /usr/local/bin/bun")];
     let (zip, sha) = t.bun_zip("x86_64").unwrap();
     assert!(bun.contains(&zip) && bun.contains(&sha), "{bun}");
     assert!(bun.contains("sha256sum -c"), "{bun}");
@@ -2193,21 +2260,17 @@ fn the_skills_commit_goes_in_when_the_release_has_one() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
+    // The millwright's, as the skills are: that user writes it.
+    let from = w.skills.join("COMMIT").display().to_string();
     let push = position(
         &ran,
-        "skills/COMMIT workshop:/home/millwright/.pi/agent/skills/COMMIT",
+        &format!("push tree as millwright {from} workshop:/home/millwright/.pi/agent/skills/"),
     );
     assert_eq!(
         position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT"),
         clear
     );
     assert!(clear < push);
-    assert!(
-        push < position(
-            &ran,
-            "chown millwright:millwright /home/millwright/.pi/agent/skills/COMMIT"
-        )
-    );
 }
 
 const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
@@ -2224,6 +2287,10 @@ fn with_repo_skill(w: &World, name: &str) {
     *w.installed.borrow_mut() = settings::installed_skill_repos(&record);
 }
 
+/// Where the container keeps them, root's and read only. The user's own
+/// skills folder names each one's place there.
+const REPO_SKILLS: &str = "/var/lib/industry-workshop-skills";
+
 #[test]
 fn a_skill_from_another_repository_goes_in_beside_the_releases() {
     let w = full_world();
@@ -2234,12 +2301,16 @@ fn a_skill_from_another_repository_goes_in_beside_the_releases() {
     run(&f, &w).unwrap();
     let ran = f.ran();
     let skills = "/home/millwright/.pi/agent/skills";
-    let clear = position(&ran, &format!("rm -rf -- {skills}/deploy"));
-    let push = position(&ran, &format!("skills/deploy workshop:{skills}/"));
-    let own = position(&ran, &format!("chown -R root:root {skills}/deploy"));
-    let read_only = position(&ran, &format!("chmod -R a-w {skills}/deploy"));
-    assert!(clear < push && push < own && own < read_only);
-    let record = position(&ran, &format!("skills/REPOS workshop:{skills}/REPOS"));
+    let clear = position(&ran, &format!("clear {skills} deploy"));
+    let push = position(&ran, &format!("skills/deploy workshop:{REPO_SKILLS}/"));
+    let own = position(&ran, &format!("chown -R root:root {REPO_SKILLS}/deploy"));
+    let read_only = position(&ran, &format!("chmod -R a-w {REPO_SKILLS}/deploy"));
+    let named = position(
+        &ran,
+        &format!("ln -s -T -- {REPO_SKILLS}/deploy {skills}/deploy"),
+    );
+    assert!(clear < push && push < own && own < read_only && read_only < named);
+    let record = position(&ran, &format!("skills/REPOS workshop:{skills}/"));
     assert!(position(&ran, &format!("rm -f -- {skills}/REPOS")) < record);
     assert!(record < position(&ran, "systemctl restart industry-workshop.service"));
 }
@@ -2256,16 +2327,25 @@ fn a_skill_from_another_repository_is_never_the_millwrights_to_write() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
-    let at = "/home/millwright/.pi/agent/skills/deploy";
-    assert!(
-        !ran.iter()
-            .any(|l| l.contains("chown") && l.contains("millwright:") && l.ends_with(at)),
-        "{ran:#?}"
+    let from = |s: &str| w.skills.join(s).display().to_string();
+    let deploy = from("deploy");
+    let pushes: Vec<&String> = ran.iter().filter(|l| l.contains(&deploy)).collect();
+    assert_eq!(
+        pushes,
+        [&format!("push tree {deploy} workshop:{REPO_SKILLS}/")],
+        "root's own, and never the user's"
+    );
+    position(
+        &ran,
+        &format!("install -d -m 0755 -o root -g root {REPO_SKILLS}"),
     );
     // The release's skills stay the millwright's, as they were.
     position(
         &ran,
-        "chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright",
+        &format!(
+            "push tree as millwright {} workshop:/home/millwright/.pi/agent/skills/",
+            from("millwright")
+        ),
     );
 }
 
@@ -2295,7 +2375,7 @@ fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
     );
     run(&f, &w).unwrap();
     let ran = f.ran();
-    position(&ran, "rm -rf -- /home/millwright/.pi/agent/skills/gone");
+    position(&ran, "clear /home/millwright/.pi/agent/skills gone");
     assert!(
         !ran.iter()
             .any(|l| l.contains("clear the skill millwright of before")),
@@ -2326,7 +2406,7 @@ fn a_repository_skill_changes_what_the_container_has_applied() {
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let before = digest(&w);
@@ -2347,7 +2427,7 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let factory = w.repo.join("factories/acme-web");
@@ -2385,7 +2465,7 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
 fn the_files_the_workshop_starts_with_are_read_from_roots_copy() {
     let w = full_world();
     let applied = |f: &Fake| {
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let f = fake();
@@ -2686,7 +2766,7 @@ fn a_sign_in_file_under_the_new_spelling_is_taken_out_too() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -2753,4 +2833,1490 @@ fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
         "{:#?}",
         f.ran()
     );
+}
+
+/// The container's checkout of the settings (tehas-app/tehas-industry#2923).
+mod checkout {
+    use super::*;
+    use provision::Call;
+    use std::process::{Command, Stdio};
+    use tehas_ports::{ProjectName, Scope};
+
+    const PAIR: &str = "/var/lib/industry-workshop/pull-adapter";
+
+    /// A host with no container yet.
+    fn first(w: &World) -> Fake {
+        let f = fake();
+        fresh(&f);
+        fix_repo_answers(&f, w);
+        f
+    }
+
+    /// A host whose container stands with a checkout at `container`, the
+    /// host's own at `host`.
+    fn standing(w: &World, host: &str, container: &str) -> Fake {
+        let f = fake();
+        host_answers(&f);
+        fix_repo_answers(&f, w);
+        made(&f);
+        heads_are(&f, w, host, container);
+        f.answer_after("pull --ff-only", &[&checkout_head()], host);
+        f
+    }
+
+    /// The digest of a run that went to its end over `w`.
+    fn whole_run(w: &World) -> String {
+        let f = first(w);
+        run(&f, w).unwrap();
+        written_on_the_host(&f, w);
+        f.input_of(APPLIED)
+            .expect("the run records what it applied")
+    }
+
+    /// The workshop's start, after the pull of the settings.
+    fn restarted_after_the_pull(f: &Fake) {
+        let ran = f.ran();
+        let pulled = position(&ran, "pull --ff-only");
+        let restart = position(&ran, "systemctl restart industry-workshop.service");
+        assert!(pulled < restart, "{ran:#?}");
+    }
+
+    fn gits(f: &Fake) -> Vec<String> {
+        let ran = f.ran().into_iter();
+        ran.filter(|l| l.contains("credential.helper")).collect()
+    }
+
+    /// One token that reads the files of the settings repository, on
+    /// standard input to the two files git's helper reads, and git told to
+    /// ask that helper and no other: gh is asked for nothing.
+    #[test]
+    fn the_first_clone_asks_the_helper_and_no_gh() {
+        let w = full_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        assert_eq!(
+            f.app.borrow().minted(),
+            [(Scope::Files, ProjectName::new("acme/settings"))]
+        );
+        assert_eq!(
+            gits(&f),
+            [format!(
+                "{WITH_HELPER} clone --quiet --config remote.origin.pushurl=read-only \
+                 https://github.com/acme/settings.git {CHECKOUT}.new"
+            )]
+        );
+        let ran = f.ran();
+        let cleared = position(&ran, &format!("rm -rf -- {CHECKOUT}.new"));
+        let cloned = position(&ran, "clone --quiet --config");
+        let in_place = position(&ran, &clone_in_place());
+        assert!(cleared < cloned && cloned < in_place, "{ran:#?}");
+        assert_eq!(
+            f.input_of(&format!("{PAIR}/user")).unwrap(),
+            "x-access-token\n"
+        );
+        let token = f.input_of(&format!("{PAIR}/token")).unwrap();
+        assert!(token.starts_with(FILES_TOKEN), "{token}");
+        for l in f.every_line() {
+            assert!(!l.contains(FILES_TOKEN), "a token on a command line: {l}");
+            assert!(!l.contains("gh auth"), "{l}");
+        }
+        for (argv, _) in f.adapter_lines() {
+            assert!(!argv.iter().any(|w| w.contains(FILES_TOKEN)), "{argv:?}");
+        }
+    }
+
+    /// One that 2.1 made is no other: it stands, and nothing is minted or
+    /// written while it is at the host's commit.
+    #[test]
+    fn a_checkout_at_the_hosts_commit_is_kept_and_mints_nothing() {
+        let w = full_world();
+        let f = standing(&w, "aaaa", "aaaa");
+        let said = run(&f, &w).unwrap();
+        assert!(
+            said.contains(&"the settings checkout: already there".to_owned()),
+            "{said:#?}"
+        );
+        assert!(f.app.borrow().minted().is_empty());
+        assert!(gits(&f).is_empty(), "{:#?}", gits(&f));
+    }
+
+    /// After a change of the settings the same command brings the
+    /// container's checkout along, never cloned again, and before the
+    /// workshop starts again.
+    #[test]
+    fn a_checkout_behind_the_hosts_is_brought_forward() {
+        let w = full_world();
+        let f = standing(&w, "bbbb", "aaaa");
+        run(&f, &w).unwrap();
+        assert_eq!(f.app.borrow().minted().len(), 1);
+        assert_eq!(
+            gits(&f),
+            [format!(
+                "{WITH_HELPER} -C {CHECKOUT} pull --ff-only --quiet"
+            )]
+        );
+        restarted_after_the_pull(&f);
+    }
+
+    /// A clone that was cut is no checkout: the workshop can not start on it,
+    /// and no pull mends it. The run stops, names the folder and leaves it as
+    /// it is.
+    #[test]
+    fn a_half_made_checkout_stops_the_run_by_name_and_is_left() {
+        let w = full_world();
+        let no_commit = standing(&w, "bbbb", "");
+        no_commit.answer(&[&checkout_head()], 128, "");
+        let no_files = standing(&w, "aaaa", "aaaa");
+        no_files.answer(&[&format!("test -s {CHECKOUT}/industry.toml")], 1, "");
+        for (f, why) in [
+            (no_commit, "git names no commit".to_owned()),
+            (
+                no_files,
+                format!("{CHECKOUT}/industry.toml is missing or empty"),
+            ),
+        ] {
+            let got = run(&f, &w);
+            let Err(Stop::Failed(e)) = got else {
+                panic!("{why}: the run went on: {got:#?}");
+            };
+            assert!(e.contains(&format!("{CHECKOUT} in the workshop's")), "{e}");
+            assert!(e.contains(&why), "{e}");
+            assert!(f.app.borrow().minted().is_empty(), "{why}");
+            let ran = f.ran();
+            for word in [CHECKOUT, "systemctl"] {
+                assert!(!ran.iter().any(|l| l.contains(word)), "{ran:#?}");
+            }
+        }
+    }
+
+    /// The run whose pull failed starts the workshop on the settings it had.
+    /// So it records nothing as applied, and the next one starts the workshop
+    /// again on what it pulled.
+    #[test]
+    fn the_run_after_a_pull_that_failed_puts_the_settings_in_force() {
+        let w = full_world();
+        let failed = standing(&w, "bbbb", "aaaa");
+        failed.fail("pull --ff-only");
+        run(&failed, &w).unwrap();
+        written_on_the_host(&failed, &w);
+        let again = standing(&w, "bbbb", "aaaa");
+        if let Some(digest) = failed.input_of(APPLIED) {
+            applied_is(&again, &digest);
+        }
+        run(&again, &w).unwrap();
+        restarted_after_the_pull(&again);
+        assert!(failed.input_of(APPLIED).is_none(), "a record was written");
+        assert!(again.input_of(APPLIED).is_some());
+    }
+
+    /// A record of an earlier release may name settings the workshop never
+    /// read, so a checkout that moved is put in force whatever it says.
+    #[test]
+    fn a_checkout_brought_forward_restarts_the_workshop_whatever_is_recorded() {
+        let w = full_world();
+        let digest = whole_run(&w);
+        let f = standing(&w, "bbbb", "aaaa");
+        applied_is(&f, &digest);
+        run(&f, &w).unwrap();
+        restarted_after_the_pull(&f);
+    }
+
+    /// A pull can end well at another commit than the host's: the checkout
+    /// follows another repository, or is ahead. That is said, and the digest
+    /// of the host's settings is not recorded for it.
+    #[test]
+    fn a_pull_that_ends_at_another_commit_is_said_and_not_recorded() {
+        let w = full_world();
+        let f = standing(&w, "bbbb", "aaaa");
+        f.answer_after("pull --ff-only", &[&checkout_head()], "cccc");
+        let said = run(&f, &w).unwrap();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("is at another commit than the host's")),
+            "{said:#?}"
+        );
+        restarted_after_the_pull(&f);
+        assert!(f.input_of(APPLIED).is_none(), "the record was written");
+    }
+
+    /// The unit of the pull gives git the words this command gives it, and
+    /// the two variables, so what is held of one holds for both.
+    #[test]
+    fn the_pull_unit_asks_as_the_command_does() {
+        let w = full_world();
+        let f = standing(&w, "bbbb", "aaaa");
+        run(&f, &w).unwrap();
+        let unit = f
+            .input_of("put workshop:/etc/systemd/system/industry-workshop-pull.service")
+            .unwrap();
+        let of = |start: &str| {
+            let mut lines = unit.lines().filter_map(|l| l.strip_prefix(start));
+            let one = lines.next().expect(start).replace('"', "");
+            assert_eq!(lines.next(), None, "{start}");
+            one
+        };
+        let line = gits(&f).concat();
+        let (with, words) = line.split_once(": ").unwrap();
+        assert_eq!(of("ExecStart="), format!("/usr/bin/{words}"));
+        let variables = of("Environment=");
+        for variable in variables.split(' ') {
+            assert!(with.contains(&format!(" with {variable}")), "{variable}");
+        }
+        assert_eq!(variables.split(' ').count(), 2);
+    }
+
+    /// A workshop that 2.1 made, at the host's commit: no token is asked,
+    /// and the next run gives it the helper and the unit that asks it, and
+    /// starts the workshop that keeps the token. Its checkout is not touched.
+    #[test]
+    fn a_workshop_of_2_1_is_moved_over_by_the_next_run() {
+        let w = full_world();
+        let f = standing(&w, "aaaa", "aaaa");
+        applied_is(&f, "the digest of 2.1");
+        run(&f, &w).unwrap();
+        assert!(f.app.borrow().minted().is_empty());
+        assert_eq!(
+            f.input_of("put workshop:/usr/local/bin/tehas-git-credential root:root 0755")
+                .as_deref(),
+            Some(include_str!(
+                "../../../../vendor/tehas/host/sandbox/tehas-git-credential"
+            ))
+        );
+        let ran = f.ran();
+        let order = [
+            "put workshop:/usr/local/bin/tehas-git-credential",
+            "/etc/systemd/system/industry-workshop-pull.service",
+            "systemctl daemon-reload",
+            "systemctl enable --now industry-workshop-pull.timer",
+            "systemctl restart industry-workshop.service",
+        ]
+        .map(|step| position(&ran, step));
+        assert!(order.is_sorted(), "{order:?}: {ran:#?}");
+        let touched = ran.iter().filter(|l| l.contains(CHECKOUT));
+        let touched: Vec<_> = touched.filter(|l| !l.contains("put ")).collect();
+        assert!(touched.is_empty(), "{touched:#?}");
+    }
+
+    /// The workshop runs on the checkout it has, so a token that is not
+    /// given and a pull that fails are said and the run goes on.
+    #[test]
+    fn a_checkout_that_cannot_be_brought_forward_is_kept_and_said() {
+        let w = full_world();
+        let refused = standing(&w, "bbbb", "aaaa");
+        *refused.app.borrow_mut() = tehas_ports::fake::World::new().named("acme/settings");
+        let broken = standing(&w, "bbbb", "aaaa");
+        broken.fail("pull --ff-only");
+        for (f, why) in [
+            (refused, "a token of the App for acme/settings"),
+            (broken, "bring the settings checkout forward"),
+        ] {
+            let said = run(&f, &w).unwrap();
+            assert!(
+                said.iter().any(|l| l.contains("stays at the commit it has")
+                    && l.contains(why)
+                    && l.contains("wait a minute")),
+                "{said:#?}"
+            );
+            position(&f.ran(), "systemctl restart industry-workshop.service");
+        }
+    }
+
+    /// The workshop never starts without a checkout, so the run stops there
+    /// and says so, whether the token or the clone is what failed.
+    #[test]
+    fn a_first_clone_that_fails_stops_the_run_and_says_why() {
+        let w = full_world();
+        let refused = first(&w);
+        *refused.app.borrow_mut() = tehas_ports::fake::World::new().named("acme/settings");
+        let broken = first(&w);
+        broken.fail("clone --quiet --config");
+        for (f, why) in [
+            (refused, "a token of the App for acme/settings"),
+            (broken, "clone the settings"),
+        ] {
+            let Err(Stop::Failed(e)) = run(&f, &w) else {
+                panic!("{why}: the run went on");
+            };
+            assert!(e.contains("has no checkout of the settings"), "{e}");
+            assert!(e.contains(why), "{e}");
+            assert!(e.contains("wait a minute"), "{e}");
+            assert!(!e.contains(FILES_TOKEN), "{e}");
+            let ran = f.ran();
+            for word in ["systemctl", "mv -T"] {
+                assert!(!ran.iter().any(|l| l.contains(word)), "{ran:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_of_another_project_or_scope_clones_nothing() {
+        let w = full_world();
+        let project = first(&w);
+        *project.app.borrow_mut() = crate::common::fake::installed("acme/web");
+        let scope = first(&w);
+        *scope.other_scope.borrow_mut() = Some(Scope::Read);
+        for (f, what) in [(project, "acme/web"), (scope, "Read")] {
+            let Err(Stop::Failed(e)) = run(&f, &w) else {
+                panic!("{what}: the run went on");
+            };
+            assert!(e.contains("is not used") && e.contains(what), "{e}");
+            assert!(gits(&f).is_empty(), "{:#?}", gits(&f));
+            assert!(f.input_of(PAIR).is_none(), "the token was written");
+        }
+    }
+
+    /// The address is built from the repository's name, so every form git
+    /// clones it by on the host ends as the one the helper answers for.
+    #[test]
+    fn every_form_of_the_settings_origin_clones_over_https() {
+        for origin in [
+            "https://github.com/acme/settings",
+            "https://github.com/acme/settings.git/",
+            "git@github.com:acme/settings",
+            "ssh://git@github.com/acme/settings.git",
+            "ssh://git@ssh.github.com:443/acme/settings.git",
+        ] {
+            let w = full_world();
+            let f = first(&w);
+            origin_is(&f, &w, origin);
+            run(&f, &w).unwrap_or_else(|e| panic!("{origin}: {e:?}"));
+            let git = gits(&f).concat();
+            let url = format!("https://github.com/acme/settings.git {CHECKOUT}.new");
+            assert!(git.ends_with(&url), "{origin}: {git}");
+        }
+    }
+
+    /// Said without the address, which may hold a password.
+    #[test]
+    fn settings_of_another_host_are_78_before_any_step() {
+        for origin in [
+            "",
+            "http://github.com/acme/settings.git",
+            "https://someone:made-up-password@github.com/acme/settings.git",
+            "https://github.com:443/acme/settings.git",
+            "https://github.com/acme/settings/tree/main",
+            "https://gitlab.com/acme/settings.git",
+            "https://github.com.evil.example/acme/settings.git",
+            "https://ssh.github.com.evil.example/acme/settings.git",
+            "/srv/git/settings.git",
+        ] {
+            let w = full_world();
+            let f = first(&w);
+            origin_is(&f, &w, origin);
+            let got = run(&f, &w);
+            let Err(Stop::Settings(e)) = got else {
+                panic!("{origin}: {got:?}");
+            };
+            assert!(e.contains("a repository on github.com"), "{e}");
+            assert!(!e.contains("made-up-password"), "{e}");
+            assert!(f.ran().is_empty(), "{origin}: {:#?}", f.ran());
+        }
+    }
+
+    /// The words of the clone, given to the real git with the real helper
+    /// and the two files as the run wrote them. The checkout 2.1 made names
+    /// gh in its own config, which git never asks.
+    #[test]
+    fn git_asks_the_vendored_helper_for_its_one_origin_alone() {
+        let w = full_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        let dir = testing::TestDir::new("workshop-git-helper");
+        for name in ["user", "token"] {
+            let text = f.input_of(&format!("{PAIR}/{name}")).unwrap();
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let helper = dir.join("helper");
+        let text = f
+            .input_of("put workshop:/usr/local/bin/tehas-git-credential")
+            .unwrap();
+        write_mode(&helper, &text, 0o755);
+        let config = dir.join("gitconfig");
+        std::fs::write(
+            &config,
+            "[credential]\n\thelper = \"!echo password=of-gh; echo username=gh; true\"\n",
+        )
+        .unwrap();
+        let calls = f.port().calls();
+        let words: Vec<String> = calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Exec(_, run, _) => {
+                    let args = run.cmd.args();
+                    (run.cmd.program() == "git" && args[0] == "-c").then(|| args[..4].to_vec())
+                }
+                _ => None,
+            })
+            .expect("the clone's words");
+        let ask = |host: &str| {
+            let words = words.iter().map(|a| {
+                a.replace(
+                    "/usr/local/bin/tehas-git-credential",
+                    &helper.display().to_string(),
+                )
+            });
+            let mut git = Command::new("git")
+                .args(words)
+                .args(["credential", "fill"])
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env_remove("GIT_ASKPASS")
+                .env_remove("SSH_ASKPASS")
+                .env("TEHAS_CREDENTIAL_DIR", dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let asked = format!("protocol=https\nhost={host}\n\n");
+            std::io::Write::write_all(&mut git.stdin.take().unwrap(), asked.as_bytes()).unwrap();
+            let out = git.wait_with_output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let token = f.input_of(&format!("{PAIR}/token")).unwrap();
+        let said = ask("github.com");
+        assert!(said.contains("username=x-access-token\n"), "{said}");
+        assert!(said.contains(&format!("password={token}")), "{said}");
+        assert_eq!(ask("github.com.evil.example"), "", "another host");
+        std::fs::write(dir.join("token"), "").unwrap();
+        assert_eq!(ask("github.com"), "", "no token");
+    }
+}
+
+/// A container that has the mark of an earlier release alone has applied
+/// nothing this release knows of: all is applied once more, and the old mark
+/// is taken away by the user whose folder it is in. Last the new mark is
+/// written, and after it that user's word where the old one stood. The run
+/// after it changes nothing.
+#[test]
+fn a_container_with_the_mark_of_before_is_applied_once_more() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let digest = first.input_of(APPLIED).unwrap();
+    written_on_the_host(&first, &w);
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    again.seed(ON, APPLIED_BEFORE, &digest);
+    run(&again, &w).unwrap();
+    assert_eq!(again.input_of(APPLIED).unwrap(), digest);
+    let ran = again.ran();
+    let old = as_millwright(&format!("rm -f -- {APPLIED_BEFORE}"));
+    let written = position(&ran, &format!("put workshop:{APPLIED} root:root 0600"));
+    assert!(position(&ran, &old) < written, "{ran:#?}");
+    let word = format!("put workshop:{APPLIED_BEFORE} millwright:millwright 0600");
+    assert_eq!(again.input_of(&word).as_deref(), Some(MOVED));
+    let last = [written, position(&ran, &word)];
+    assert_eq!(last, [ran.len() - 2, ran.len() - 1], "{ran:#?}");
+    let third = fake();
+    host_answers(&third);
+    fix_repo_answers(&third, &w);
+    made(&third);
+    applied_is(&third, &digest);
+    run(&third, &w).unwrap();
+    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+}
+
+/// A run with the same settings over a container that a whole run left, and
+/// in which `before` stands now where an earlier release keeps its mark.
+/// What it said, and what it ran.
+fn over_what_stands_before(before: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    written_on_the_host(&first, &w);
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    again.seed(ON, APPLIED, &first.input_of(APPLIED).unwrap());
+    if let Some(text) = before {
+        again.seed(ON, APPLIED_BEFORE, text);
+    }
+    (run(&again, &w).unwrap(), again.ran())
+}
+
+/// Everything is applied again, the programs and the last two marks too.
+fn applies_everything((said, ran): (Vec<String>, Vec<String>)) {
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let order = [
+        format!("rm -f -- {APPLIED}"),
+        "as workshop:/usr/local/bin/industry-workshop".to_owned(),
+        "systemctl restart industry-workshop.service".to_owned(),
+        format!("put workshop:{APPLIED} "),
+        format!("put workshop:{APPLIED_BEFORE} "),
+    ];
+    let at = order.map(|step| position(&ran, &step));
+    assert!(at.is_sorted(), "{at:?}: {ran:#?}");
+}
+
+/// An earlier release ends its run with its own digest at the one place it
+/// knows, and leaves the mark of this one as it is.
+#[test]
+fn after_a_whole_run_of_an_earlier_release_everything_is_applied() {
+    applies_everything(over_what_stands_before(Some(&format!(
+        "{}\n",
+        "ab".repeat(32)
+    ))));
+}
+
+/// An earlier release takes its mark away before its first file, so one that
+/// was cut leaves nothing there. The same stands where a run of this release
+/// was cut between its last two writes.
+#[test]
+fn after_a_cut_run_of_an_earlier_release_everything_is_applied() {
+    applies_everything(over_what_stands_before(None));
+}
+
+/// The word of the last run alone makes its mark count, and a container that
+/// does not say whether it stands stops the run before it writes anything.
+#[test]
+fn the_mark_counts_while_the_word_stands() {
+    let (said, ran) = over_what_stands_before(Some(MOVED));
+    assert!(
+        said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    assert!(ran.is_empty(), "{ran:#?}");
+    let w = full_world();
+    let f = fake();
+    host_answers(&f);
+    fix_repo_answers(&f, &w);
+    made(&f);
+    applied_is(&f, "of before");
+    f.answer(&["sh -c", APPLIED_BEFORE], 1, "");
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run went on");
+    };
+    assert!(e.contains(APPLIED_BEFORE), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+/// What the workshop's container writes into the machine's rows file, where
+/// the gateway reads whom it takes (tehas-app/tehas-industry#3113).
+mod rows {
+    use super::*;
+    use provision::{FactoryPin, GuestPath, Listener, RowEntry, RowsDoc, read_rows, rows_file};
+    use service_containers::workshop::{HOME, STATE};
+    use settings::view::{Place, row_id};
+
+    const WEB: &str = "example-org/acme-web";
+    const API: &str = "example-org/acme-api";
+    const SETTINGS: &str = "acme/settings";
+    /// The SHA-256 of no bytes.
+    const NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    fn pin(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn id(repository: &str) -> String {
+        row_id(Place::Workshop, repository).as_str().to_owned()
+    }
+
+    fn row(id: &str, place: &str, repository: &str, pin: String) -> RowEntry {
+        RowEntry {
+            id: id.to_owned(),
+            place: place.to_owned(),
+            repository: repository.to_owned(),
+            spki: vec![pin],
+        }
+    }
+
+    /// The machine's file as `init` leaves it: the listener's pin is `a`,
+    /// the host's one row has `b` and a pair industry made has `c`.
+    fn machines() -> RowsDoc {
+        RowsDoc {
+            listener: Listener {
+                name: "adapter.industry.internal".to_owned(),
+                port: 8481,
+                addresses: vec!["192.0.2.1".to_owned()],
+                spki: vec![pin('a')],
+            },
+            also: Vec::new(),
+            rows: vec![row("0000abcd", "host", SETTINGS, pin('b'))],
+            factories: vec![FactoryPin {
+                factory: "acme-web".to_owned(),
+                spki: vec![pin('c')],
+            }],
+        }
+    }
+
+    /// A host whose machine has its rows, and whose workshop shows the two
+    /// factories acme-web and acme-api.
+    fn rows_world() -> World {
+        let mut secrets = all_secrets();
+        secrets.push(("INDUSTRY_MCP_KEY_ACME_API", format!("{MCP_KEY}-api")));
+        let pairs: Vec<(&str, &str)> = secrets.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let w = world(true, &pairs);
+        let api = w.repo.join("factories/acme-api");
+        copy(&w.repo.join("factories/acme-web"), &api);
+        for file in ["instance.env", "millwright.env"] {
+            let text = std::fs::read_to_string(api.join(file)).unwrap();
+            std::fs::write(api.join(file), text.replace("acme-web", "acme-api")).unwrap();
+        }
+        let toml = w.repo.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let shown = "factories = [\"acme-web\"]";
+        assert!(text.contains(shown));
+        let both = "factories = [\"acme-web\", \"acme-api\"]";
+        std::fs::write(&toml, text.replace(shown, both)).unwrap();
+        let tag = provision::parse_pin(provision::ADAPTER_PIN).unwrap().tag;
+        let programs = w.l.root.join("usr/local/lib/industry/adapter").join(tag);
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("tehas-adapter"), "the adapter host").unwrap();
+        let s = settings::load(&w.repo).unwrap();
+        provision::change_rows(&w.l, &s, |_| Ok(machines())).unwrap();
+        w
+    }
+
+    /// The container answers `pin` for the certificate of `repository`.
+    fn pin_is(f: &Fake, repository: &str, pin: &str) {
+        pin_says(f, repository, 0, &format!("SHA256(stdin)= {pin}\n"));
+    }
+
+    /// The container ends with `code` and prints `said` for that question.
+    fn pin_says(f: &Fake, repository: &str, code: i32, said: &str) {
+        let cert = format!("/etc/industry/adapter/{}/client.pem", id(repository));
+        let ask = format!("exec workshop: sh -c openssl x509 -pubkey -noout -in {cert}");
+        f.answer(&[&ask], code, said);
+    }
+
+    /// What a run with rows is answered beyond the rest.
+    fn rows_answers(f: &Fake, w: &World) {
+        fix_repo_answers(f, w);
+        f.answer(&[&as_millwright("id -u")], 0, "990\n");
+        pin_is(f, WEB, &pin('d'));
+        pin_is(f, API, &pin('e'));
+        pin_is(f, SETTINGS, &pin('f'));
+    }
+
+    /// A host with no container yet.
+    fn first(w: &World) -> Fake {
+        let f = fake();
+        fresh(&f);
+        rows_answers(&f, w);
+        f
+    }
+
+    /// The same container at the next run, with every file `before` put
+    /// into it.
+    fn next(before: &Fake, w: &World) -> Fake {
+        written_on_the_host(before, w);
+        after(before, w)
+    }
+
+    /// The same, where an earlier run wrote the host's own files.
+    fn after(before: &Fake, w: &World) -> Fake {
+        let f = fake();
+        host_answers(&f);
+        rows_answers(&f, w);
+        made(&f);
+        for (_, path, bytes) in before.port().bodies() {
+            f.seed(ON, path.as_str(), &String::from_utf8(bytes).unwrap());
+        }
+        f
+    }
+
+    fn bytes(w: &World) -> Vec<u8> {
+        std::fs::read(rows_file(&w.l)).unwrap()
+    }
+
+    /// The words systemd was given of the rows' units.
+    fn told(f: &Fake) -> Vec<String> {
+        let units = f.ran().into_iter();
+        units
+            .filter(|l| l.contains("systemctl") && l.contains("industry-adapter@"))
+            .map(|l| l.replace("exec workshop: ", ""))
+            .collect()
+    }
+
+    #[test]
+    fn the_machines_file_learns_the_pins_of_the_containers_rows_and_only_theirs() {
+        let w = rows_world();
+        // The container's own file names a row of no settings and forty pins
+        // more for a row it has.
+        let many: Vec<String> = (0..40).map(|n| format!("\"{n:064x}\"")).collect();
+        let f = first(&w);
+        f.seed(
+            ON,
+            "/etc/industry/adapter/rows.json",
+            &format!(
+                "{{\"rows\": [{{\"id\": \"{}\", \"spki\": [{}]}}, \
+                 {{\"id\": \"99999999\", \"spki\": [\"{}\"]}}]}}",
+                id(WEB),
+                many.join(","),
+                pin('9')
+            ),
+        );
+        run(&f, &w).unwrap();
+        let mut want = machines();
+        want.rows.push(row(&id(WEB), "workshop", WEB, pin('d')));
+        want.rows.push(row(&id(API), "workshop", API, pin('e')));
+        want.rows
+            .push(row(&id(SETTINGS), "workshop", SETTINGS, pin('f')));
+        assert_eq!(read_rows(&w.l).unwrap().unwrap(), want);
+    }
+
+    /// Root in the container answers for each certificate.
+    #[test]
+    fn the_certificates_of_the_container_are_read_by_root() {
+        let w = rows_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        let asked = f.asked().into_iter();
+        let reads: Vec<String> = asked.filter(|l| l.contains("x509 -pubkey")).collect();
+        assert_eq!(reads.len(), 3, "one question for a row: {reads:#?}");
+        for line in &reads {
+            assert!(line.starts_with("exec workshop: sh -c "), "{line}");
+        }
+    }
+
+    /// The gateway would refuse the whole file, and not start on it.
+    #[test]
+    fn a_pin_that_stands_elsewhere_is_never_written() {
+        let w = rows_world();
+        let mut s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+        let web = s.settings.factories.get_mut("acme-web").unwrap();
+        web.adapter_spki = vec![[0x77; 32]];
+        let before = bytes(&w);
+        for (whose, pin) in [
+            ("a factory's, of the settings", pin('7')),
+            ("the listener's", pin('a')),
+            ("the host's row's", pin('b')),
+            ("the pair industry made", pin('c')),
+            ("the workshop's other row's", pin('d')),
+        ] {
+            let f = first(&w);
+            pin_is(&f, API, &pin);
+            let got = create(&f, &w, &s, &mut |_| {});
+            let Err(Stop::Failed(e)) = got else {
+                panic!("{whose}: {got:?}");
+            };
+            assert!(e.contains(API), "{whose}: the row is not named: {e}");
+            assert_eq!(bytes(&w), before, "{whose}: the file moved");
+            assert!(told(&f).is_empty(), "{whose}: {:?}", told(&f));
+        }
+    }
+
+    #[test]
+    fn a_container_made_anew_leaves_no_old_pin() {
+        let w = rows_world();
+        run(&first(&w), &w).unwrap();
+        assert!(String::from_utf8(bytes(&w)).unwrap().contains(&pin('d')));
+        let f = first(&w);
+        pin_is(&f, WEB, &pin('1'));
+        pin_is(&f, API, &pin('2'));
+        run(&f, &w).unwrap();
+        let mut want = machines();
+        want.rows.push(row(&id(WEB), "workshop", WEB, pin('1')));
+        want.rows.push(row(&id(API), "workshop", API, pin('2')));
+        want.rows
+            .push(row(&id(SETTINGS), "workshop", SETTINGS, pin('f')));
+        assert_eq!(read_rows(&w.l).unwrap().unwrap(), want);
+    }
+
+    /// The pins of a container that is gone go before the new one is begun,
+    /// so a run that stops later leaves none of them. A host that cannot say
+    /// whether the container is there keeps them.
+    #[test]
+    fn the_pins_of_a_gone_container_go_before_the_first_step() {
+        let w = rows_world();
+        run(&first(&w), &w).unwrap();
+        let stood = bytes(&w);
+        let f = first(&w);
+        let no_answer = Fault::Unreachable(Said::new("no answer"));
+        f.port().exists_as(&Target::Service(ON), Err(no_answer));
+        f.fail("apt-get update");
+        assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+        assert_eq!(bytes(&w), stood, "an error took the pins out");
+        // The first step of all, and one after the container is made.
+        for made in [false, true] {
+            std::fs::write(rows_file(&w.l), &stood).unwrap();
+            let f = first(&w);
+            if made {
+                f.fail("apt-get update");
+            } else {
+                let no_answer = Fault::Unreachable(Said::new("no answer"));
+                f.port().fail(Op::Launch, Times::Always, no_answer);
+            }
+            assert!(matches!(run(&f, &w), Err(Stop::Failed(_))), "{made}");
+            let there = f.ran().iter().any(|l| l.contains("useradd"));
+            assert_eq!(there, made, "{:#?}", f.ran());
+            assert_eq!(read_rows(&w.l).unwrap().unwrap(), machines(), "{made}");
+        }
+    }
+
+    /// The workshop's own pull gets its token on the settings repository's
+    /// row, so the gateway is told of that one too, and its host, alone of
+    /// them all, that it may ask the files reads.
+    #[test]
+    fn the_settings_row_of_the_workshop_is_written_and_told_what_it_is() {
+        let w = rows_world();
+        let f = first(&w);
+        // Spelled as the remote of the checkout, whatever its case.
+        origin_is(&f, &w, "https://github.com/Acme/Settings.git");
+        run(&f, &w).unwrap();
+        let rows = read_rows(&w.l).unwrap().unwrap().rows;
+        let want = row(&id(SETTINGS), "workshop", "Acme/Settings", pin('f'));
+        assert_eq!(rows.last(), Some(&want), "{rows:#?}");
+        for (repository, files) in [(WEB, false), (API, false), (SETTINGS, true)] {
+            let unit = format!("industry-adapter@{}.service", id(repository));
+            assert!(told(&f).iter().any(|l| l.contains(&unit)), "{:?}", told(&f));
+            let text = f
+                .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
+                .unwrap();
+            let line = "\nEnvironment=TEHAS_ADAPTER_FOR=files\n";
+            assert_eq!(text.contains(line), files, "{repository}: {text}");
+        }
+    }
+
+    /// A row that starts finds its pin with the gateway: a start that fails
+    /// comes after the write.
+    #[test]
+    fn the_pins_stand_before_a_row_starts() {
+        let w = rows_world();
+        let f = first(&w);
+        f.fail("systemctl enable --now industry-adapter@");
+        assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+        let rows = read_rows(&w.l).unwrap().unwrap().rows;
+        assert_eq!(rows.len(), 4, "{rows:?}");
+    }
+
+    /// A pin that cannot be read is no reason to take one away: the run
+    /// stops with the row's name, and the gateway's file and the container's
+    /// rows stay as they were. The digest of nothing is what the question
+    /// prints where openssl read no certificate, and is no pin.
+    #[test]
+    fn a_row_with_no_pin_to_read_stops_the_run_before_the_file() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        let stood = bytes(&w);
+        for (code, said) in [
+            (124, String::new()),
+            (0, "no pin at all".to_owned()),
+            (0, format!("SHA256(stdin)= {NOTHING}")),
+        ] {
+            for repository in [WEB, SETTINGS] {
+                let f = next(&before, &w);
+                pin_says(&f, repository, code, &said);
+                let got = run(&f, &w);
+                let Err(Stop::Failed(e)) = got else {
+                    panic!("{repository}, {said:?}: {got:?}");
+                };
+                assert!(e.contains(repository), "the row is not named: {e}");
+                assert_eq!(bytes(&w), stood, "{repository}, {said:?}: the file moved");
+                assert!(told(&f).is_empty(), "{:?}", told(&f));
+                let puts = f.port().bodies();
+                assert!(puts.is_empty(), "{} files were written", puts.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_certificate_restarts_its_row() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        let stood = bytes(&w);
+        // Nothing changed: the same file, and no word to systemd.
+        let again = next(&before, &w);
+        run(&again, &w).unwrap();
+        assert_eq!(bytes(&w), stood);
+        assert!(told(&again).is_empty(), "{:?}", told(&again));
+        // A new key under the same unit: its row reads it at a restart.
+        let renewed = next(&before, &w);
+        pin_is(&renewed, WEB, &pin('1'));
+        run(&renewed, &w).unwrap();
+        let restart = format!("systemctl restart industry-adapter@{}.service", id(WEB));
+        assert!(told(&renewed).contains(&restart), "{:?}", told(&renewed));
+        let rows = read_rows(&w.l).unwrap().unwrap().rows;
+        assert_eq!(rows[1].spki, [pin('1')], "one pin for a row");
+    }
+
+    /// One row's pair as files of this host. The questions and the making
+    /// are the words of a create, run for real in a folder here.
+    struct Pair {
+        dir: testing::TestDir,
+        probe: String,
+        make: String,
+    }
+
+    impl Pair {
+        /// The folder as a release before 2.2.0-beta.1 leaves it: a pair
+        /// with no name. `made` is a run that made every certificate.
+        fn before(made: &Fake) -> Pair {
+            let dir = testing::TestDir::new("workshop-row-pair");
+            let at = format!("/etc/industry/adapter/{}/client.pem", id(WEB));
+            let line = |lines: Vec<String>, has: &str| {
+                let of_row = |l: &&String| l.contains(has) && l.contains(&at);
+                let line = lines.iter().find(of_row).expect(has);
+                line.strip_prefix("exec workshop: sh -c ").unwrap().replace(
+                    &format!("/etc/industry/adapter/{}", id(WEB)),
+                    &dir.path().display().to_string(),
+                )
+            };
+            let pair = Pair {
+                probe: line(made.asked(), "-checkend"),
+                make: line(made.ran(), "openssl req"),
+                dir,
+            };
+            let (cert, key) = (pair.at("client.pem"), pair.at("client.key"));
+            let old = provision::cert_make(&cert, &key, &id(WEB), "0600", None, None);
+            assert!(sh(&old).0, "the pair of before did not make");
+            pair
+        }
+
+        fn at(&self, name: &str) -> String {
+            self.dir.join(name).display().to_string()
+        }
+
+        fn stands(&self) -> bool {
+            sh(&self.probe).0
+        }
+
+        fn pin(&self) -> String {
+            let (ok, said) = sh(&provision::cert_pin(&self.at("client.pem")));
+            assert!(ok, "{said}");
+            provision::pin_of(said.trim()).expect("a pin")
+        }
+
+        /// What a create makes of the pair, and the container's answers of
+        /// it to that create. Whether it was made anew.
+        fn meets(&self, f: &Fake) -> bool {
+            let stands = self.stands();
+            if !stands {
+                assert!(sh(&self.make).0, "the pair did not make");
+            }
+            let cert = format!("/etc/industry/adapter/{}/client.pem", id(WEB));
+            f.answer(&["-checkend", &cert], i32::from(!stands), "");
+            pin_is(f, WEB, &self.pin());
+            !stands
+        }
+    }
+
+    fn sh(line: &str) -> (bool, String) {
+        let mut run = std::process::Command::new("sh");
+        let out = run.args(["-c", line]).output().unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        (out.status.success(), said)
+    }
+
+    /// How often a run made the certificate of `repository`.
+    fn makings(f: &Fake, repository: &str) -> usize {
+        let cert = format!("/etc/industry/adapter/{}/client.pem", id(repository));
+        let ran = f.ran().into_iter();
+        ran.filter(|l| l.contains("openssl req") && l.contains(&cert))
+            .count()
+    }
+
+    fn web_pins(w: &World) -> Vec<String> {
+        let rows = read_rows(&w.l).unwrap().unwrap().rows;
+        let web = rows.into_iter().find(|r| r.id == id(WEB));
+        web.expect("the row").spki
+    }
+
+    /// A pair of a release before this one is made anew once, with a key of
+    /// its own. The gateway's file has its pin, its row is restarted, and
+    /// the next run writes nothing and tells no row anything.
+    #[test]
+    fn a_pair_without_its_name_is_made_anew_once() {
+        let w = rows_world();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let pair = Pair::before(&made);
+        let old = pair.pin();
+        // The container of before, whose files name the old pin.
+        let before = first(&w);
+        pin_is(&before, WEB, &old);
+        run(&before, &w).unwrap();
+        assert_eq!(web_pins(&w), [old.as_str()]);
+        let moved = next(&before, &w);
+        assert!(pair.meets(&moved), "the pair of before was kept");
+        run(&moved, &w).unwrap();
+        let new = pair.pin();
+        assert_ne!(new, old, "the key is the one of before");
+        assert_eq!(makings(&moved, WEB), 1);
+        assert_eq!(web_pins(&w), [new.as_str()]);
+        let restart = format!("systemctl restart industry-adapter@{}.service", id(WEB));
+        assert!(told(&moved).contains(&restart), "{:?}", told(&moved));
+        let stood = bytes(&w);
+        let again = after(&moved, &w);
+        assert!(!pair.meets(&again), "a pair with its name was made anew");
+        run(&again, &w).unwrap();
+        assert_eq!(pair.pin(), new);
+        assert_eq!(bytes(&w), stood);
+        assert!(again.ran().is_empty(), "{:#?}", again.ran());
+    }
+
+    /// A making cut between its two files is made again, and a run cut
+    /// between the pair and the rows file is finished by the next one, with
+    /// the pair that stands.
+    #[test]
+    fn a_run_cut_between_the_pair_and_the_rows_is_finished_by_the_next() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        let pair = Pair::before(&before);
+        let (cut, _) = pair.make.rsplit_once(" && mv ").unwrap();
+        assert!(sh(cut).0);
+        assert!(!pair.stands(), "half a pair was kept");
+        let stood = bytes(&w);
+        let stopped = next(&before, &w);
+        assert!(pair.meets(&stopped));
+        pin_says(&stopped, WEB, 124, "");
+        assert!(matches!(run(&stopped, &w), Err(Stop::Failed(_))));
+        assert_eq!(makings(&stopped, WEB), 1);
+        assert_eq!(bytes(&w), stood, "the rows moved");
+        let new = pair.pin();
+        let healed = after(&before, &w);
+        assert!(!pair.meets(&healed), "the pair was made twice");
+        run(&healed, &w).unwrap();
+        assert_eq!(web_pins(&w), [new]);
+        let restart = format!("systemctl restart industry-adapter@{}.service", id(WEB));
+        assert!(told(&healed).contains(&restart), "{:?}", told(&healed));
+    }
+
+    /// A key that is not the certificate's makes no pair, whichever of the
+    /// two files is the newer one: a making cut between its two files over a
+    /// certificate that is good by itself is made again.
+    #[test]
+    fn a_certificate_without_its_own_key_is_made_anew() {
+        let w = rows_world();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let pair = Pair::before(&made);
+        let key = pair.dir.join("client.key");
+        let (cut, _) = pair.make.rsplit_once(" && mv ").unwrap();
+        for key_stands in [false, true] {
+            assert!(sh(&pair.make).0);
+            assert!(pair.stands(), "a whole pair was made anew");
+            let (pin, old) = (pair.pin(), std::fs::read(&key).unwrap());
+            if !key_stands {
+                std::fs::remove_file(&key).unwrap();
+            }
+            assert!(sh(cut).0);
+            assert_eq!(pair.pin(), pin, "the cut reached the certificate");
+            assert!(!pair.stands(), "a newer key was kept");
+            assert!(pair.meets(&next(&made, &w)));
+            assert!(pair.stands(), "the pair was not made whole");
+            for (what, text) in [("an older key", old), ("no key", Vec::new())] {
+                std::fs::write(&key, text).unwrap();
+                assert!(!pair.stands(), "{what} was kept");
+            }
+        }
+    }
+
+    /// The folders and the pairs of the rows under a folder of this host:
+    /// what a create asks and does of them, run for real and in its order.
+    struct Ground {
+        dir: testing::TestDir,
+        /// Whether it is a question, and its words.
+        calls: Vec<(bool, Vec<String>)>,
+    }
+
+    impl Ground {
+        /// `made` is a run that made all of it.
+        fn of(made: &Fake) -> Ground {
+            let dir = testing::TestDir::new("workshop-rows-ground");
+            std::fs::create_dir(dir.join("etc")).unwrap();
+            let here = dir.join("etc/industry").display().to_string();
+            let mut calls = Vec::new();
+            for call in made.port().calls() {
+                let provision::Call::Exec(_, run, _) = &call else {
+                    continue;
+                };
+                let mut words = vec![run.cmd.program().to_owned()];
+                words.extend(run.cmd.args().iter().cloned());
+                let line = words.join(" ");
+                if !line.contains("/etc/industry") || line.contains("dgst") {
+                    continue;
+                }
+                // What this run makes is its own, as a create's is root's.
+                let owner = " -o root -g root";
+                assert_eq!(line.contains("install -d"), line.contains(owner), "{line}");
+                if words[0] == "install" {
+                    words.retain(|w| !["-o", "-g", "root"].contains(&w.as_str()));
+                }
+                let words = words.iter().map(|w| w.replace(owner, ""));
+                let words = words.map(|w| w.replace("/etc/industry", &here));
+                calls.push((crate::common::fake::shown(&call).0, words.collect()));
+            }
+            assert!(!calls.is_empty());
+            Ground { dir, calls }
+        }
+
+        fn at(&self, path: &str) -> PathBuf {
+            self.dir.join("etc/industry").join(path)
+        }
+
+        fn web(&self) -> PathBuf {
+            self.at("adapter").join(id(WEB))
+        }
+
+        /// One create over what stands here, and the steps it ran. The
+        /// folder `other` is not this run's until a step for it ran: by its
+        /// owner where this run may set one, else a folder of root's stands
+        /// in its place in the question.
+        fn create(&self, other: Option<&Path>) -> Vec<String> {
+            let mut other = other
+                .filter(|at| std::os::unix::fs::chown(at, Some(1), None).is_err())
+                .map(|at| at.display().to_string());
+            let (mut holds, mut ran) = (false, Vec::new());
+            for (asks, words) in &self.calls {
+                if !asks && holds {
+                    continue;
+                }
+                let mut words = words.clone();
+                if let Some(at) = other.as_ref().filter(|_| *asks) {
+                    let last = words.last_mut().unwrap();
+                    if let Some(rest) = last.strip_suffix(&format!("test -O {at}")) {
+                        *last = format!("{rest}test -O /etc");
+                    }
+                }
+                let mut run = std::process::Command::new(&words[0]);
+                let out = run.args(&words[1..]).output().unwrap();
+                holds = out.status.success();
+                if *asks {
+                    continue;
+                }
+                assert!(holds, "{words:?}: {out:?}");
+                let line = words.join(" ");
+                // Its last words are the folder, or where it is and its name.
+                if other
+                    .as_ref()
+                    .is_some_and(|at| line.replace(' ', "/").ends_with(at))
+                {
+                    other = None;
+                }
+                ran.push(line);
+            }
+            ran
+        }
+
+        fn pins(&self) -> [String; 3] {
+            [WEB, API, SETTINGS].map(|repository| {
+                let cert = self.at("adapter").join(id(repository)).join("client.pem");
+                let (ok, said) = sh(&provision::cert_pin(&cert.display().to_string()));
+                assert!(ok, "{said}");
+                provision::pin_of(said.trim()).expect("a pin")
+            })
+        }
+
+        /// A create over what stands here changes nothing.
+        fn is_settled(&self) {
+            let pins = self.pins();
+            assert_eq!(self.create(None), [""; 0], "a second create ran a step");
+            assert_eq!(self.pins(), pins);
+            for folder in [self.at(""), self.at("adapter"), self.web()] {
+                let meta = std::fs::symlink_metadata(&folder).unwrap();
+                assert!(meta.is_dir(), "{}", folder.display());
+                assert_eq!(meta.permissions().mode() & 0o7777, 0o755);
+            }
+        }
+    }
+
+    /// A row's folder that is not as a create makes it goes with all it
+    /// holds, and the row has a new folder and a new pair. The other rows
+    /// keep theirs, and what a link points at stays as it is.
+    #[test]
+    fn a_rows_folder_that_is_not_as_a_create_makes_it_is_made_anew() {
+        let w = rows_world();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let ground = Ground::of(&made);
+        ground.create(None);
+        ground.is_settled();
+        let (web, aside) = (ground.web(), ground.dir.join("aside"));
+        for what in ["a folder of no create", "a link", "a file"] {
+            let before = ground.pins();
+            std::fs::create_dir(web.join("more")).unwrap();
+            std::fs::write(web.join("more/file"), "text").unwrap();
+            match what {
+                "a link" => {
+                    std::fs::rename(&web, &aside).unwrap();
+                    std::os::unix::fs::symlink(&aside, &web).unwrap();
+                }
+                "a file" => {
+                    std::fs::remove_dir_all(&web).unwrap();
+                    std::fs::write(&web, "text").unwrap();
+                }
+                _ => {}
+            }
+            let other = (what == "a folder of no create").then_some(web.as_path());
+            let ran = ground.create(other);
+            assert_eq!(ran.len(), 3, "{what}: {ran:#?}");
+            assert!(!web.join("more").exists(), "{what}: the folder was kept");
+            let now = ground.pins();
+            assert_ne!(now[0], before[0], "{what}: the pair was kept");
+            assert_eq!(now[1..], before[1..], "{what}: another row's pair moved");
+            ground.is_settled();
+        }
+        let kept = std::fs::read_to_string(aside.join("more/file")).unwrap();
+        assert_eq!(kept, "text", "a link was followed");
+    }
+
+    /// The two folders above the rows' are taken back with what they hold.
+    /// A link in the place of one goes, and what it points at stays.
+    #[test]
+    fn the_folders_above_the_rows_are_taken_back() {
+        let w = rows_world();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let ground = Ground::of(&made);
+        ground.create(None);
+        let aside = ground.dir.join("aside");
+        // With no slash at its end, as a create names it.
+        for folder in [ground.dir.join("etc/industry"), ground.at("adapter")] {
+            let name = folder.display();
+            let before = ground.pins();
+            let open = std::fs::Permissions::from_mode(0o777);
+            std::fs::set_permissions(&folder, open).unwrap();
+            let ran = ground.create(Some(&folder));
+            assert_eq!(ran.len(), 1, "{name}: {ran:#?}");
+            assert_eq!(ground.pins(), before, "{name}: a pair moved");
+            ground.is_settled();
+            std::fs::rename(&folder, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &folder).unwrap();
+            ground.create(None);
+            assert_ne!(ground.pins(), before, "{name}: a link was followed");
+            ground.is_settled();
+            assert!(aside.is_dir(), "{name}: what the link points at went");
+            std::fs::remove_dir_all(&aside).unwrap();
+        }
+    }
+
+    /// Both files are as a create makes them, whatever name the certificate
+    /// has, and are files of the making: one that a cut making left is not
+    /// written to.
+    #[test]
+    fn a_pair_that_is_not_as_a_create_makes_it_is_made_anew() {
+        let w = rows_world();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let pair = Pair::before(&made);
+        for name in ["client.pem", "client.key"] {
+            let left = pair.dir.join(format!("{name}.new"));
+            std::fs::write(&left, "left").unwrap();
+            let mut left = std::fs::File::open(&left).unwrap();
+            assert!(sh(&pair.make).0);
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut left, &mut text).unwrap();
+            assert_eq!(text, "left", "{name}: written into a file that was there");
+            assert!(pair.stands());
+            let at = pair.dir.join(name);
+            // Given away where this run may do that, else a file of root's
+            // stands in its place in the question.
+            if std::os::unix::fs::chown(&at, Some(1), None).is_err() {
+                let own = format!("test -O {}", at.display());
+                let other = pair.probe.replace(&own, "test -O /etc/passwd");
+                assert!(!sh(&other).0, "{name}: the pair was kept");
+                continue;
+            }
+            assert!(!pair.stands(), "{name}: the pair was kept");
+        }
+    }
+
+    /// Files that are as they were are no word that a row runs: systemd is
+    /// asked, and a row that should run and does not is started, not told
+    /// more. The others are told nothing.
+    #[test]
+    fn a_create_starts_a_row_that_does_not_run() {
+        let w = rows_world();
+        let before = first(&w);
+        run(&before, &w).unwrap();
+        let again = next(&before, &w);
+        let unit = |r: &str| format!("industry-adapter@{}.service", id(r));
+        again.answer(
+            &[&format!("systemctl is-active --quiet {}", unit(API))],
+            3,
+            "",
+        );
+        let said = run(&again, &w).unwrap();
+        assert!(
+            said.iter().any(|l| l.contains("already applied")),
+            "{said:#?}"
+        );
+        assert_eq!(
+            told(&again),
+            [format!("systemctl enable --now {}", unit(API))]
+        );
+        assert!(again.port().bodies().is_empty(), "no file was written");
+        for repository in [WEB, API, SETTINGS] {
+            let ask = format!("systemctl is-active --quiet {}", unit(repository));
+            assert!(again.asked().iter().any(|l| l.contains(&ask)), "{ask}");
+        }
+    }
+
+    /// Two creates at once: the one that was told that the container is not
+    /// there takes out the pins it read before, and not those that the other
+    /// wrote since.
+    #[test]
+    fn a_pin_written_since_the_question_stays() {
+        let w = rows_world();
+        run(&first(&w), &w).unwrap();
+        let loaded = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+        let made = row(&id(WEB), "workshop", WEB, pin('1'));
+        let f = first(&w);
+        let no_answer = Fault::Unreachable(Said::new("no answer"));
+        f.port().fail(Op::Launch, Times::Always, no_answer);
+        let mut wrote = false;
+        // Said between the answer and the write.
+        let got = create(&f, &w, &loaded, &mut |said: &str| {
+            if said.ends_with("the gateway forgets its certificates") {
+                provision::change_rows(&w.l, &loaded.settings, |d| {
+                    let mut d = d.ok_or("no rows file")?;
+                    d.rows.retain(|r| r.id != made.id);
+                    d.rows.push(made.clone());
+                    Ok(d)
+                })
+                .unwrap();
+                wrote = true;
+            }
+        });
+        assert!(matches!(got, Err(Stop::Failed(_))) && wrote, "{got:?}");
+        let mut want = machines();
+        want.rows.push(made);
+        assert_eq!(read_rows(&w.l).unwrap().unwrap(), want);
+    }
+
+    /// Files of a user are written as that user: asked of every step of a
+    /// create with the rows and a skill from another repository, the first
+    /// time and over what an earlier release left.
+    #[test]
+    fn files_of_a_user_are_written_as_that_user() {
+        let w = rows_world();
+        with_repo_skill(&w, "deploy");
+        std::fs::write(w.skills.join("COMMIT"), "abc\n").unwrap();
+        let made = first(&w);
+        run(&made, &w).unwrap();
+        let lines = made.guest_lines();
+        let mut owned = provision::users_folders(&lines);
+        let socks = [SETTINGS, WEB, API].map(|r| format!("/var/lib/tehas/{}/sock", id(r)));
+        let mut want = vec![
+            HOME.to_owned(),
+            STATE.to_owned(),
+            "/var/lib/industry-workshop-relay".to_owned(),
+        ];
+        want.extend(socks);
+        owned.sort();
+        want.sort();
+        assert_eq!(owned, want, "the folders that root makes for a user");
+        // An earlier release's container: every file is written again.
+        let again = next(&made, &w);
+        again.seed(ON, APPLIED, "of before");
+        again.seed(
+            ON,
+            "/home/millwright/.pi/agent/skills/REPOS",
+            &format!("acme/skills {SKILLS_COMMIT} v0.9.0 deploy gone\n"),
+        );
+        run(&again, &w).unwrap();
+        assert!(again.input_of(APPLIED).is_some(), "the run wrote nothing");
+        for (what, lines) in [("made", lines), ("again", again.guest_lines())] {
+            let clear = provision::create::CLEAR_SH;
+            let roots = provision::roots_in(&lines, &owned, &[clear]);
+            assert!(roots.is_empty(), "{what}: {roots:#?}");
+        }
+    }
+
+    /// A run that stopped after it wrote the rows' files and before it
+    /// started them all leaves files with nothing to tell by: the next run
+    /// starts each row all the same, and the one after it none.
+    #[test]
+    fn a_run_cut_before_its_rows_started_is_finished_by_the_next() {
+        let w = rows_world();
+        let of =
+            |verb: &str, r: &str| format!("systemctl {verb} industry-adapter@{}.service", id(r));
+        // Cut at a row that is new, and at one with a new certificate.
+        let new = first(&w);
+        new.fail(&of("enable --now", API));
+        assert!(matches!(run(&new, &w), Err(Stop::Failed(_))));
+        let whole = first(&w);
+        run(&whole, &w).unwrap();
+        let renewed = next(&whole, &w);
+        pin_is(&renewed, API, &pin('1'));
+        renewed.fail(&of("restart", API));
+        assert!(matches!(run(&renewed, &w), Err(Stop::Failed(_))));
+        for (cut, its_pin) in [(new, pin('e')), (renewed, pin('1'))] {
+            let healed = after(&cut, &w);
+            pin_is(&healed, API, &its_pin);
+            run(&healed, &w).unwrap();
+            for repository in [WEB, API, SETTINGS] {
+                // It may never have been enabled, and may run on the old key.
+                for verb in ["enable --now", "restart"] {
+                    let word = of(verb, repository);
+                    assert!(told(&healed).contains(&word), "{word}: {:?}", told(&healed));
+                }
+            }
+            let last = after(&healed, &w);
+            pin_is(&last, API, &its_pin);
+            run(&last, &w).unwrap();
+            assert!(told(&last).is_empty(), "{:?}", told(&last));
+        }
+    }
+
+    /// The programs come from the host's folder, which is under its root.
+    #[test]
+    fn the_rows_programs_are_pushed_from_the_hosts_folder() {
+        let w = rows_world();
+        let f = first(&w);
+        run(&f, &w).unwrap();
+        let from = w.l.root.join("usr/local/lib/industry/adapter");
+        let ran = f.ran();
+        let push = &ran[position(&ran, "push tree")..]
+            .iter()
+            .find(|l| l.contains("workshop:/usr/local/lib/industry/adapter/"))
+            .unwrap_or_else(|| panic!("no push of the programs: {ran:#?}"))
+            .clone();
+        assert!(push.contains(&from.display().to_string()), "{push}");
+        assert!(
+            f.port().bodies().iter().any(|(_, p, _)| {
+                *p == GuestPath::new("/etc/industry/adapter/rows.json").unwrap()
+            })
+        );
+    }
+
+    /// The container's hosts dial the bridge's address, and the host's own
+    /// dial the one the settings write, so it is the bridge's address alone.
+    /// Any other is a setting to mend, said before a step runs.
+    #[test]
+    fn a_listener_the_container_cannot_reach_is_78_before_any_step() {
+        let w = rows_world();
+        let mut s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
+        let mut at = |listen: &str| {
+            let g = s.settings.gateway.as_mut().unwrap();
+            g.adapter_listen = Some(listen.parse().unwrap());
+            let f = first(&w);
+            let got = create(&f, &w, &s, &mut |_| {});
+            (f, got)
+        };
+        let elsewhere = [
+            "192.0.2.9:8481",
+            "127.0.0.1:8481",
+            "0.0.0.0:8481",
+            "[::]:8481",
+        ];
+        for listen in elsewhere {
+            let (f, got) = at(listen);
+            let Err(Stop::Settings(e)) = got else {
+                panic!("{listen}: {got:?}");
+            };
+            assert!(e.contains("adapter_listen"), "{e}");
+            assert!(e.ends_with("so listen at 192.0.2.1"), "{e}");
+            assert!(f.ran().is_empty() && f.asked().is_empty());
+        }
+        let (_, got) = at("192.0.2.1:8481");
+        assert!(got.is_ok(), "{got:?}");
+    }
 }

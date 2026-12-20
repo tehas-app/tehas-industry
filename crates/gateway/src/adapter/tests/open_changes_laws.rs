@@ -1,8 +1,9 @@
-//! The law of the review loop's own ask: the board `open_changes` that
-//! the queue asker sends for its start hold (the numbered read of
-//! `workshop_sync::github::pull_files`, and the list walk of the stale
-//! check), put through the board gate with the shipped entry of the
-//! pinned release. The four queries the read composes must stand in the
+//! The law of the board's reads of changes: the list walk that the review
+//! loop and the stale check ask with `open_changes`, the read of one change
+//! beside it, and the files page that the queue asker's start hold reads
+//! (`workshop_sync::github::pull_files`, through `changed_files`),
+//! put through the board gate with the shipped entry of the
+//! pinned release. The four queries the reads compose must stand in the
 //! entry by name and by hash, and each body must walk the persisted
 //! address to the wire byte for byte. A pin whose entry carries no such
 //! query, or holds another hash for one, stops this law at the entry,
@@ -64,11 +65,11 @@ fn open_changes_post(body: &str) -> String {
     )
 }
 
-/// Every query the queue asker's `open_changes` composes: the numbered
-/// read's change and its files page, and the walk's list with its files
-/// page, each with the variables as the host makes them for the read.
-/// The review loop stops the day the entry loses one: the ask is refused
-/// with the board's word before a byte of it reaches the wire.
+/// Every query of those reads: one change and the files page of one, and
+/// the walk's list with files and without, each with the variables as the
+/// host makes them for the read. The review loop or the start hold stops the
+/// day the entry loses one: the ask is refused with the board's word before
+/// a byte of it reaches the wire.
 #[tokio::test]
 async fn the_open_changes_reads_of_the_queue_asker_walk_the_board_to_the_wire() {
     let sup = fake("supplier", github(Goes::Minted)).await;

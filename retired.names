@@ -1705,19 +1705,6 @@ service_containers::wizard	#2745
 \bMINTS_PER_HOUR\b	#2745
 \bTOKEN_RENEW\b	#2745
 
-# 2026-12-15: the host's App setup wizard and its two commands are cut
-# (tehas-app/tehas-industry#2820); setup returns on a short lived child host.
-command industry github	#2820
-command industry github check	#2820
-command industry github setup	#2820
-flag industry github check --factory	#2820
-flag industry github setup --app-id	#2820
-flag industry github setup --app-key-file	#2820
-flag industry github setup --existing	#2820
-flag industry github setup --factory	#2820
-flag industry github setup --name	#2820
-flag industry github setup --owner	#2820
-
 # The reads of App facts cut from provision (tehas-app/tehas-industry#2817):
 # the mint and its read, the whose-key-is-this login, the installation ask,
 # the app login method, the labels prepare, the bot login lookup of the
@@ -1878,3 +1865,11 @@ github_client::ports::same_title	#2902
 \bPERSON_NOT_SERVED\b	#2926
 \bSIGN_IN_NOT_SERVED\b	#2926
 \bperson_key\b	#2926
+
+# The rows the check was to open, which nothing called: it knocks at the
+# host's rows alone.
+\bopenable_rows\b	#3113
+
+# The question whether a factory user's manager runs, which a create asked:
+# it asks for the instance's group, as an upgrade does.
+\bmanager_is_running\b	#3121

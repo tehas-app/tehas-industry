@@ -7,7 +7,7 @@ use crate::common;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use provision::lifecycle::{
 use provision::{Backend, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
-    Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
+    Machines, Note, Op, Owner, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
@@ -504,9 +504,12 @@ fn told(c: &Call) -> String {
             run.cmd.args().join(" ")
         ),
         Call::Push(t, from, to, tree) => {
-            let owned = match (to.owner, to.mode) {
-                (Some(ids), Some(mode)) => {
-                    format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits())
+            let owned = match (&to.owner, to.mode) {
+                (Some(Owner::Root), Some(mode)) => {
+                    format!(" as root:root mode {:04o}", mode.bits())
+                }
+                (Some(Owner::User(u)), Some(mode)) => {
+                    format!(" as {0}:{0} mode {1:04o}", u.as_str(), mode.bits())
                 }
                 _ => String::new(),
             };
@@ -2170,13 +2173,16 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         &[
             "tehas@a drain --wait",
             "git clone --quiet --branch v2.31.0",
-            ": rm -rf -- /home/tehas/tehas-upgrade",
+            " clear /home/tehas tehas-upgrade",
             "port push --recursive",
             ": mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
             ": mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
             "./install.sh --check",
             "tehas@a api --json",
-            "port exec a as Root within Within(25s): rm -rf -- /home/tehas/tehas-upgrade",
+            &format!(
+                "port exec a as Root within Within(25s): sh -c {} clear /home/tehas tehas-upgrade",
+                provision::create::CLEAR_SH
+            ),
             "tehas@a limit clear",
         ],
     );
@@ -2186,6 +2192,63 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         "staged beside ~/tehas, not in it: {calls:#?}"
     );
     assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
+}
+
+/// A checkout that its user cannot set aside is named, with the command that
+/// gives it back to that user.
+#[tokio::test]
+async fn a_checkout_that_is_not_its_users_is_named_with_the_command_that_gives_it_back() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let at = "/home/tehas/tehas/platform";
+    user_exits(&f, &["mv", "-T", at, "/home/tehas/tehas-upgrade/old"], &[1]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let said = format!("{:?}", r.unwrap_err());
+    assert!(said.contains("set the old checkout aside"), "{said}");
+    let gives = format!(" exec a -- chown -R tehas:tehas {at} gives it back");
+    assert!(said.contains(&gives), "{said}");
+}
+
+/// Files of a user are written as that user: asked of every step of an
+/// upgrade, from a checkout and from a release, on the adapter upstream's
+/// path and off it, where it ends well and where its check fails.
+#[tokio::test]
+async fn files_of_a_user_are_written_as_that_user() {
+    for (what, release, on_path) in [
+        ("a checkout", false, false),
+        ("a release", true, false),
+        ("a release on the path", true, true),
+    ] {
+        for fails in [false, true] {
+            let mut d = if release {
+                Dirs::release("v2.31.0")
+            } else {
+                Dirs::new("v2.31.0")
+            };
+            let f = upgradable("v2.30.0", "v2.31.0");
+            if release {
+                publish(&f, "v2.31.0");
+            }
+            if on_path {
+                beside_a_listener(&mut d, Some("gw.example.org"));
+                *f.words.lock().unwrap() = Some(upstream_open());
+                runs_on(&f, &upstream_block());
+            }
+            if fails {
+                user_exits(&f, &["./install.sh", "--check"], &[1]);
+            }
+            let (r, _) = run_upgrade(&f, &d).await;
+            assert_eq!(r.is_err(), fails, "{what}: {r:?}");
+            let lines = common::guest_lines(f.port());
+            let env = "/home/tehas/.config/tehas/env";
+            assert!(
+                lines.iter().any(|l| l.join(" ").contains(env)),
+                "{what}: the files were not reached: {lines:#?}"
+            );
+            let roots = common::roots_at_home(f.port());
+            assert!(roots.is_empty(), "{what}, {fails}: {roots:#?}");
+        }
+    }
 }
 
 /// The old checkout is removed once the upgrade is proven: machines out of
@@ -2409,7 +2472,7 @@ async fn a_failed_install_leaves_the_factory_drained() {
     assert_eq!(
         f.calls()
             .iter()
-            .filter(|c| c.contains("rm -rf -- /home/tehas/tehas-upgrade"))
+            .filter(|c| c.contains(" clear /home/tehas tehas-upgrade"))
             .count(),
         1,
         "only the clearing before; the old checkout is kept"
@@ -2565,7 +2628,7 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     let parts = |line: &str| {
         let a: Vec<&str> = line.split_whitespace().collect();
         assert_eq!(a[..2], ["port", "push"], "{line}");
-        assert_eq!(a[4..], ["as", "1001:1001", "mode", "0600"], "{line}");
+        assert_eq!(a[4..], ["as", "tehas:tehas", "mode", "0600"], "{line}");
         (a[2].to_owned(), a[3].to_owned())
     };
     // The push of `instance.env` is the only one industry reads from a
@@ -3544,7 +3607,14 @@ fn export_answer(next: &str) -> String {
     v.to_string()
 }
 
-/// Factory `a` with `[archive]` in a directory of the test's own, and its
+/// The host's Incus client says `version`.
+fn on_incus(f: &Fake, version: Option<(u32, u32)>) {
+    let version = version.map(|(major, minor)| provision::Version { major, minor });
+    f.port().host(version, true, true);
+}
+
+/// Factory `a` with `[archive]` in a directory of the test's own, on a host
+/// whose Incus copies a history, and its
 /// archive job's answers: `mktemp` names the export's directory, the export
 /// writes its cycles there and moves the cursor on, and the factory's tehas
 /// has no analytics.
@@ -3552,6 +3622,7 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
     d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
+    on_incus(f, Some((7, 7)));
     user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
@@ -3852,6 +3923,137 @@ async fn an_upgrade_at_its_tag_already_archives_nothing() {
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert!(!f.calls().iter().any(|c| c.contains("tehas export")));
+}
+
+/// An upgrade that copies the history asks the host's Incus client before its
+/// first write: an older one than 7.7, and one whose version does not read,
+/// stops it with the factory as it was.
+#[tokio::test]
+async fn an_upgrade_that_archives_asks_for_incus_before_it_changes_anything() {
+    for (version, stands, then) in [
+        (Some((7, 6)), "Incus is 7.6; ", "Upgrade Incus, then"),
+        (
+            None,
+            "the version of Incus could not be read; ",
+            "Run incus --version and see what it says, then",
+        ),
+    ] {
+        for (checkout, no_drain, tag) in [
+            (false, false, Some("v2.31.0")),
+            (false, false, None),
+            (false, true, Some("v2.31.0")),
+            (true, false, Some("v2.31.0")),
+        ] {
+            // Without a tag the file names the release to move to already.
+            let file = if tag.is_some() { "v2.30.0" } else { "v2.31.0" };
+            let mut d = if checkout {
+                Dirs::new(file)
+            } else {
+                Dirs::release(file)
+            };
+            let f = upgradable("v2.30.0", "v2.31.0");
+            let dir = archived(&mut d, &f);
+            on_incus(&f, version);
+            let (r, _) = run_at(&f, &d, no_drain, tag).await;
+            let (code, e) = outcome(r);
+            assert_eq!(code, 1, "{e}");
+            let line = format!(
+                "the archive before the upgrade: {stands}industry needs 7.7 or newer to copy a \
+                 factory's history. {then} run this again"
+            );
+            assert!(e.starts_with(&line), "{e}");
+            assert_eq!(d.factory(), factory_toml(file), "nothing is written");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+            let calls = f.calls();
+            let update = update_head();
+            for changes in ["drain", "set note", "port push", "port exec", &update] {
+                assert!(
+                    !calls.iter().any(|c| c.contains(changes)),
+                    "{changes}: {calls:#?}"
+                );
+            }
+            assert!(f.did(&Call::Version));
+        }
+    }
+}
+
+/// So does a history that takes no copy, with what stands there left as it is:
+/// a `cycles` that is no folder, and a link at `cycles/cycles`.
+#[tokio::test]
+async fn an_upgrade_that_archives_asks_the_history_before_it_changes_anything() {
+    let link = |at: &Path| std::os::unix::fs::symlink("elsewhere", at).unwrap();
+    let file = |at: &Path| std::fs::write(at, "x").unwrap();
+    type Laid<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Laid<'_>, &str); 3] = [
+        ("cycles", &link, "a link"),
+        ("cycles", &file, "a file"),
+        ("cycles/cycles", &link, "a link"),
+    ];
+    for (at, lay, kind) in cases {
+        for (checkout, no_drain, tag) in [
+            (false, false, Some("v2.31.0")),
+            (false, false, None),
+            (false, true, Some("v2.31.0")),
+            (true, false, Some("v2.31.0")),
+        ] {
+            // Without a tag the file names the release to move to already.
+            let file = if tag.is_some() { "v2.30.0" } else { "v2.31.0" };
+            let mut d = if checkout {
+                Dirs::new(file)
+            } else {
+                Dirs::release(file)
+            };
+            let f = upgradable("v2.30.0", "v2.31.0");
+            let dir = archived(&mut d, &f);
+            let history = provision::history_dir(&dir, "a");
+            let at = history.join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            lay(&at);
+            let (r, _) = run_at(&f, &d, no_drain, tag).await;
+            let (code, e) = outcome(r);
+            assert_eq!(code, 1, "{e}");
+            let line = format!("the archive before the upgrade: {at:?} is {kind}, ");
+            assert!(e.starts_with(&line), "{e}");
+            assert!(!e.contains("drained"), "{e}");
+            assert_eq!(d.factory(), factory_toml(file), "nothing is written");
+            assert!(!history.join(provision::LOCK).exists());
+            assert!(at.symlink_metadata().is_ok_and(|m| !m.is_dir()));
+            let calls = f.calls();
+            let update = update_head();
+            for changes in ["drain", "set note", "port push", "port exec", &update] {
+                assert!(
+                    !calls.iter().any(|c| c.contains(changes)),
+                    "{changes}: {calls:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// An upgrade that copies no history never asks for the Incus it would need:
+/// a factory without `[archive]`, and one at its tag already.
+#[tokio::test]
+async fn an_upgrade_that_archives_nothing_asks_nothing_of_the_copy() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    on_incus(&f, Some((7, 6)));
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert!(f.calls().iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
+    assert!(!f.did(&Call::Version), "{:#?}", f.calls());
+
+    let mut d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.30.0");
+    archived(&mut d, &f);
+    on_incus(&f, Some((7, 6)));
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(said.contains(&"already at v2.30.0".to_owned()), "{said:?}");
+    assert!(!f.did(&Call::Version), "{:#?}", f.calls());
+    // Under an upgrade's drain that one did not finish, so it copies.
+    f.drain_note("upgrade");
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("Incus is 7.6; "), "{e}");
 }
 
 /// The first run of a factory never archived finds no history directory:
@@ -4363,7 +4565,7 @@ async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_updat
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
     let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
-    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
     assert!(
         u.calls[..at].iter().any(|c| c.ends_with(&key)),
         "the App key goes up before tehas update: {:#?}",
@@ -4401,7 +4603,7 @@ async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update(
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
     let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
-    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
     assert!(
         u.calls[..at].iter().any(|c| c.ends_with(&key)),
         "the App key goes up again before the retry's update: {:#?}",
@@ -5283,8 +5485,8 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
         assert_eq!(pushes.len(), 2, "{from}: {calls:#?}");
         assert!(pushes.iter().all(|i| *i > update), "{from}: {calls:#?}");
         assert!(
-            calls[pushes[0]].ends_with("client.pem as 0:0 mode 0644")
-                && calls[pushes[1]].ends_with("client.key as 0:0 mode 0600"),
+            calls[pushes[0]].ends_with("client.pem as root:root mode 0644")
+                && calls[pushes[1]].ends_with("client.key as root:root mode 0600"),
             "{from}: {calls:#?}"
         );
     }
@@ -5312,7 +5514,7 @@ async fn an_upgrade_off_the_path_removes_the_client_files() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("/client.") && c.contains(" as 0:0 mode ")),
+            .any(|c| c.contains("/client.") && c.contains(" as root:root mode ")),
         "{calls:#?}"
     );
     let (_, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
@@ -5500,7 +5702,7 @@ fn root_step_of(tag: &str, options: &str, repo: &str) -> Vec<String> {
     vec![
         "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
         format!("sh -c … sh {WORK} /root /"),
-        format!("push a{WORK}/{tarball} as 0:0 mode 0600"),
+        format!("push a{WORK}/{tarball} as root:root mode 0600"),
         format!("sh -c … sh {WORK} {tarball} tehas-{tag}"),
         format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}{repo}"),
         format!("rm -rf -- {WORK}"),
@@ -5552,11 +5754,11 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
             "sh /etc/tehas /etc/tehas/upstream",
             "install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
             "cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/",
-            "client.pem as 0:0 mode 0644",
-            "client.key as 0:0 mode 0600",
+            "client.pem as root:root mode 0644",
+            "client.key as root:root mode 0600",
             "mktemp -d /root/tehas-plugins.",
             &format!("sh {WORK} /root /"),
-            &format!("a{WORK}/tehas-v2.31.0-linux-x86_64.tar.gz as 0:0 mode 0600"),
+            &format!("a{WORK}/tehas-v2.31.0-linux-x86_64.tar.gz as root:root mode 0600"),
             &format!("sh {WORK} tehas-v2.31.0-linux-x86_64.tar.gz tehas-v2.31.0"),
             "bootstrap.sh plugins tehas",
             &format!("rm -rf -- {WORK}"),
@@ -5595,7 +5797,7 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     // and the check is said while the run is still on its own folder.
     assert!(
         at(&u.calls, "said: check the tarball of tehas v2.31.0")
-            < at(&u.calls, "client.pem as 0:0 mode 0644"),
+            < at(&u.calls, "client.pem as root:root mode 0644"),
         "the check holds before the machine is touched: {:#?}",
         u.calls
     );
@@ -6666,6 +6868,18 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
         plan.tree = current.display().to_string();
         return 0;
     }
+    // An instance that follows a pi-rukas line of its own outranks the pin
+    // the release carries: when that line's newest release is older or newer
+    // than the target's sandbox image can run, the host would take the target's
+    // programs with no image that can run them, and every issue started
+    // would be parked. Refused before the target is fetched: nothing of this
+    // host has been touched. A console before 2.1 has no such check, so the
+    // target's settings check below refuses the same line again: that is the
+    // one an older console asks before it switches.
+    if let Some(words) = instance_follow().and_then(|f| follow_refusal(&f, &target)) {
+        tell(&words);
+        return 78;
+    }
     let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
@@ -6706,6 +6920,13 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
             tree.display(),
             unread.join(", ")
         ));
+    }
+    match super::judge::judge(host, &tree, &target) {
+        Ok(moves) => moves.iter().for_each(|line| say(line)),
+        Err((rc, words)) => {
+            tell(&words);
+            return rc;
+        }
     }
     if !switch(host, &target) {
         tell(&format!(
@@ -6809,12 +7030,16 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 /// holds a file the table does not name, or lacks one it names, fails.
 const UPDATE_PINS: &[(&str, &str)] = &[
     (
+        "adapter.rs",
+        "c6911f338dc58ec62eec666d8e16a64813bf6c6dc877e43ca11dcf4baba4ea9d",
+    ),
+    (
         "assets.rs",
         "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
     ),
     (
         "carry.rs",
-        "46602598db80c888a5a72439bab8b1265a8688d7d3964ee3f4d566d4f9362b7f",
+        "77066fec7c9941e9cc35863dd69a57d3462025222d5e95b163194dcf40ea414b",
     ),
     (
         "checkout.rs",
@@ -6830,15 +7055,19 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "e02b5310f6ab0347976d44c43bba0c67477449be416ab79292a62b888449ebe5",
+        "87600a8e478298c1410d9ea2ba2cfdc9c71778cdeef7f4385931bc70d47a8cca",
     ),
     (
         "finish.rs",
-        "ebcbda2570bb1dfed4aa612f7139d4b4694c9f22cb4d934b8b694854b1bf501e",
+        "d1e9593393a63762b300c5172b4a87f521ef973e932fdae4f210ff76939ad6e4",
     ),
     (
         "host.rs",
-        "3742d94f6466aab42cae441a45650aa2d0d856744f502ff512d5ce6c4ad0e0a8",
+        "37f094fd6f73005a9b3de5c29eaba9ff786bc21e1a7bfb4c29f3108c811287af",
+    ),
+    (
+        "judge.rs",
+        "372069c3d8e7fe5c814c2678fa0b85d0a6348296ba2ac19b6cae57c98a76b99a",
     ),
     (
         "kit.rs",
@@ -6854,7 +7083,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "a665866496e98a0d0ce698ab50b1f21e4bfebfada1dcb2f2902b687d2628cd0b",
+        "bb438e02f0fe8ee57ce71d6f6f891bc91b00d9b4a1cc98fc735830770a7d60ff",
     ),
     (
         "pages.rs",
@@ -6878,19 +7107,23 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "820c08f15d77e7d382d7d9e98761162b8be4262dc6214c496a17811b5b8a2889",
+        "990fb214dc5785d5c46e1433b4ffcc82e963b87efad170d5c406ea8e264e14ed",
     ),
     (
         "report.rs",
-        "7fc3084f54b55b9970de77a8b76d3a768bf419c5c46a4adea359ea1a298853a5",
+        "97cd6fc53cf2bb5ca8f8b4eb10c9a6ddcffefba373ef516de41ac72afda8b653",
     ),
     (
         "retired.list",
         "f72ecd858de0b8248288ef5dea7d7a08d7f8ca24a2d39836ff56604509b146a6",
     ),
     (
+        "root.rs",
+        "3c6654a521c235038231610312378848ef09ab0113d24576f575044d0c6addd3",
+    ),
+    (
         "run.rs",
-        "499c93714c5d535783574f150da7c5394cefe11b138b431cad971f5e140ad478",
+        "3ae1cd34689de6a5c8b20107f0b06df8e66ec8c6ef31c4089f5581e59440910c",
     ),
     (
         "sandbox.rs",
@@ -6902,11 +7135,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "steps.rs",
-        "4c5e08115011199a28d284d54253cba8d462d307f7a1191364b68161e15cfb7a",
+        "c0f9dc0c1c7ad53bf64905f1dc3487153b92fdc55061e67c1f6d4e46461bef6a",
     ),
     (
         "tree.rs",
-        "023cead395632c220ba5b911516aad0ba6a2b97f70ce363d44cf0a889c9dda58",
+        "3040e2e287255d8c4ddf2cfc5b5aa87273f8f9759ad50ebd312dafbfa3bdf912",
     ),
     (
         "types.rs",
@@ -7040,11 +7273,15 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
         go.contains(answer),
         "the same-tag answer is no whole block before its return: {tag}"
     );
-    // And it stands before the calls that would move the host, so no
-    // rerun at its own tag reaches the unpack or the switch.
+    // And it stands before the refusals of a pi-rukas the target cannot run
+    // and of a store it cannot read, and before the calls that would move
+    // the host, so no rerun at its own tag is refused there or reaches the
+    // unpack or the switch.
     let answered = go.find(answer).unwrap();
     for owed in [
+        "instance_follow().and_then(|f| follow_refusal(&f, &target))",
         "bring(site, host, &target, &tree, arch)",
+        "super::judge::judge(host, &tree, &target)",
         "switch(host, &target)",
     ] {
         let called = go
@@ -7489,6 +7726,59 @@ async fn on_the_path_an_upgrade_leaves_a_manager_that_holds_the_group_alone() {
     );
 }
 
+/// Off the path an upgrade into the 2.2 line restarts a manager that lacks
+/// the group the root step has just made: its units reach the adapter host
+/// by that group alone, with an upstream or without. One that holds the
+/// group is left alone.
+#[tokio::test]
+async fn off_the_path_an_upgrade_into_2_2_restarts_a_manager_that_lacks_the_group() {
+    for (to, groups, restarts) in [
+        ("v2.2.0-beta.1", "1001", 1),
+        ("v2.2.0", "1001", 1),
+        ("v2.2.0-beta.1", "1001 2002", 0),
+    ] {
+        let u = upgraded_no_pair("v2.1.3", to, None, |f| {
+            manager_at(f, &format!("Name: systemd\nGroups:\t{groups}\n"));
+        })
+        .await;
+        assert_eq!(u.code, 0, "{to}: {}", u.e);
+        assert_eq!(
+            root_step_calls(&u.calls),
+            root_step_of(to, " --upstream direct", REPO_ON),
+            "{to}"
+        );
+        let restart = format!("systemctl restart {MANAGER}");
+        assert_eq!(
+            u.calls.iter().filter(|c| c.contains(&restart)).count(),
+            restarts,
+            "{to} with the groups {groups}: {:#?}",
+            u.calls
+        );
+        if restarts == 1 {
+            in_order(
+                &u.calls,
+                &["bootstrap.sh plugins tehas", &restart, "/bin/tehas setup "],
+            );
+        }
+    }
+}
+
+/// Off the path an upgrade to a release of before the 2.2 line asks
+/// nothing of the manager, as before.
+#[tokio::test]
+async fn off_the_path_an_upgrade_below_2_2_asks_nothing_of_the_manager() {
+    let u = upgraded_no_pair("v2.1.0", "v2.1.3", None, |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        !u.calls.iter().any(|c| c.contains(MANAGER)),
+        "{:#?}",
+        u.calls
+    );
+}
+
 /// With the word open but no upstream named, an upgrade asks nothing of
 /// the manager: no question of its state, no question of its main pid,
 /// and no restart. The root step of the path it does not take runs as
@@ -7901,6 +8191,60 @@ async fn an_uninstalled_app_stops_the_upgrade_before_the_bump_and_the_drain() {
         ),
     )
     .await;
+}
+
+/// A login of a shape the fifth line refuses stops the upgrade with the
+/// gate's other answers, before the bump and the drain, as in 2.1: met in
+/// the push after them it leaves the factory drained.
+#[tokio::test]
+async fn a_login_of_a_refused_shape_stops_the_upgrade_before_the_bump_and_the_drain() {
+    for (login, why) in [
+        ("acme_industry[bot]", "its slug is not one the queue takes"),
+        ("acme.industry[bot]", "its slug is not one the queue takes"),
+        ("acme-industry", "is not a bot login"),
+    ] {
+        gate_stops_the_upgrade(
+            why,
+            None,
+            Some(
+                World::new()
+                    .named(ROAD_REPO)
+                    .with_app(login, &provision::github::ROAD_GRANTS)
+                    .install(ROAD_REPO, "9876543210"),
+            ),
+        )
+        .await;
+    }
+}
+
+/// The login's line goes only to a release that reads it: v2.1.0-beta.3
+/// takes the four lines and refuses to load a file with the fifth, so the
+/// push before its `tehas update` leaves the line out, and the push of the
+/// release it moves to writes it.
+#[tokio::test]
+async fn on_the_path_the_push_before_the_update_carries_what_the_running_release_takes() {
+    for (from, login) in [
+        ("v2.1.0-beta.3", false),
+        ("v2.1.0-beta.6", true),
+        ("v2.1.0-rc.2", true),
+    ] {
+        let f = upgradable(from, "v2.1.0");
+        publish(&f, "v2.1.0");
+        *f.words.lock().unwrap() = Some(login_open());
+        runs_on(&f, &upstream_block());
+        let mut d = Dirs::release("v2.1.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (0, String::new()), "{from}");
+        let envs = pushed_envs(&f);
+        let block = if login {
+            login_block()
+        } else {
+            upstream_block()
+        };
+        assert!(envs[0].ends_with(&block), "{from}: {}", envs[0]);
+        assert!(envs[1].ends_with(&login_block()), "{from}: {}", envs[1]);
+    }
 }
 
 /// A site that is down takes the command's failure, exit 1, and never

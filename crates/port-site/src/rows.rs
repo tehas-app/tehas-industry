@@ -12,6 +12,9 @@ use serde::Deserialize;
 /// The rows file of a host.
 pub const ROWS: &str = "/etc/industry/adapter/rows.json";
 
+/// The place of a row whose sockets are on the host itself.
+const HOST: &str = "host";
+
 /// The one file version this reader takes.
 const API: u32 = 1;
 
@@ -22,7 +25,7 @@ pub(crate) struct Rows {
     /// addresses root resolved for it, which the seam lends the host so
     /// it needs no lookup of its own.
     pub(crate) listener: Option<Listener>,
-    /// The rows, in the file's order.
+    /// The rows a program beside this file can reach, in the file's order.
     pub(crate) rows: Vec<Row>,
 }
 
@@ -53,6 +56,12 @@ impl Rows {
     /// the file does not read. Unknown keys are refused: the file is
     /// written whole by root, so a key this reader does not know says a
     /// newer world wrote it, and half a read is not a read.
+    ///
+    /// A file with a row of the host is the machine's. The gateway finds
+    /// the workshop's rows in it too, but their sockets are in the
+    /// container, so they are checked and left out: a program of the host
+    /// hears that no row names the repository, and does not wait on a
+    /// socket that never comes. The container's own file has its rows alone.
     pub fn read(path: &Path) -> Result<Rows, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("the rows file {} does not read: {e}", path.display()))?;
@@ -65,6 +74,7 @@ impl Rows {
                 file.api
             ));
         }
+        let machine = file.rows.iter().any(|row| row.place == HOST);
         let mut rows = Vec::with_capacity(file.rows.len());
         let mut ids: Vec<&str> = Vec::with_capacity(file.rows.len());
         for (at, row) in file.rows.iter().enumerate() {
@@ -97,6 +107,9 @@ impl Rows {
                 ));
             }
             ids.push(row.id.as_str());
+            if machine && row.place != HOST {
+                continue;
+            }
             rows.push(Row {
                 id: row.id.clone(),
                 repository: row.repository.clone(),
@@ -122,7 +135,7 @@ fn is_row_id(id: &str) -> bool {
 
 /// Whether `place` is one of the two places.
 fn is_place(place: &str) -> bool {
-    place == "host" || place == "workshop"
+    place == HOST || place == "workshop"
 }
 
 /// Whether `repository` is an `owner/name` of the plain words a repository
@@ -218,7 +231,8 @@ mod tests {
         read
     }
 
-    /// The whole host file reads: the listener, and rows by order.
+    /// The whole host file reads: the listener, and the host's rows. The
+    /// workshop's row is checked and left out.
     #[test]
     fn the_whole_file_reads_to_rows_and_the_listener() {
         let rows = read(
@@ -239,10 +253,36 @@ mod tests {
             listener.addresses,
             vec!["192.0.2.1".parse::<std::net::IpAddr>().expect("an address")]
         );
-        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.rows[0].id, "1234abcd");
         assert_eq!(rows.rows[0].repository, "acme/web");
-        assert_eq!(rows.rows[1].repository, "acme/api");
+    }
+
+    /// A program of the host is given no row of the workshop, whose sockets
+    /// are in the container; the container's file, which has the workshop's
+    /// rows alone, gives them all. A bad row of the workshop is refused in
+    /// the machine's file too.
+    #[test]
+    fn a_program_of_the_host_is_given_no_row_of_the_workshop() {
+        let file = |first: &str, second: &str| {
+            format!(
+                r#"{{"api": 1, "rows": [
+                    {{"id": "deadbeef", "place": "{first}", "repository": "acme/api"}},
+                    {{"id": "1234abcd", "place": "{second}", "repository": "acme/web"}}]}}"#
+            )
+        };
+        let names = |text: &str| -> Vec<String> {
+            let rows = read(text).expect("the file reads").rows;
+            rows.into_iter().map(|row| row.repository).collect()
+        };
+        assert_eq!(names(&file("workshop", "host")), ["acme/web"]);
+        assert_eq!(names(&file("host", "workshop")), ["acme/api"]);
+        assert_eq!(
+            names(&file("workshop", "workshop")),
+            ["acme/api", "acme/web"]
+        );
+        let bad = file("workshop", "host").replace("acme/api", "api");
+        assert!(read(&bad).is_err(), "a bad row is refused at any place");
     }
 
     /// A key the reader does not know is a refusal: the file comes whole

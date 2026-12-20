@@ -137,7 +137,10 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, filter, n): (H, w::Filter, u32)| {
             let filter = arg(from::filter(filter))?;
             let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.recent(&filter, first(n)?);
+            let gate = s.data().gate();
+            let site = tickets(&mut s, &h)?;
+            let first = first(n)?;
+            let answer = gate.and_then(|()| site.recent(&filter, first));
             Ok(got(twice_took(&lie, answer), |t| {
                 to::took_ticket_digest(&t)
             }))
@@ -148,7 +151,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, filter): (H, w::Filter)| {
             let filter = arg(from::filter(filter))?;
             let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.count(&filter);
+            let gate = s.data().gate();
+            let site = tickets(&mut s, &h)?;
+            let answer = gate.and_then(|()| site.count(&filter));
             if let Lie::Count(text) = lie {
                 return Ok((Ok(text),));
             }

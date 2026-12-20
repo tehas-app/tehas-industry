@@ -315,9 +315,9 @@ struct Tickets {
 /// never reach the person as themselves (I-P15b, #2926).
 const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
 
-/// The callback as the credential port names it and as the browser's link
-/// names it: the link a browser is sent to is https, as the port's links
-/// are; a stand-in on plain http (a test's) keeps its host and path.
+/// The callback as the credential port takes one: a link, which is https
+/// alone. Of a workshop on plain http the gateway names GitHub the address
+/// it stands for, which is the one the browser was sent back to.
 fn https_back(callback: &str) -> String {
     match callback.strip_prefix("http://") {
         Some(rest) => format!("https://{rest}"),
@@ -2844,10 +2844,7 @@ impl App {
         .map_err(|why| format!("the sign-in cannot start here: {why}"))?;
         let (auth, client_id, flow_site) = (Arc::clone(auth), s.client_id.clone(), here.to_owned());
         auth.start(here, back, now(), move |state| {
-            // The link a browser is sent to is https, as the port's
-            // links are: a stand-in on plain http (a test's) trades its
-            // code under the https spelling the port is given.
-            let back = https_back(&auth::callback(&flow_site));
+            let back = auth::callback(&flow_site);
             tehas_ports::reach::pages::sign_in(&entry.reach, &client_id, &back, state)
                 .map_err(|why| format!("the sign-in cannot start here: {why}"))
         })

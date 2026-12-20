@@ -9,23 +9,25 @@
 //!
 //! This is the one place in the gateway that holds permission words. The
 //! bound of a `mint/cycle`, and every token this listener mints, comes
-//! from one table of four fixed lists: [`FULL`], [`SESSION`], [`READ`] and
-//! [`ADAPTER_READ`], the four that version 1's protocol names. A bound is
-//! one of them, pair for pair, in any order, and answers with the scope
-//! word the list stands for: `full`, `session` or `read`. Any other list
-//! is refused with `403` and `permissions`, and nothing is minted. A
-//! version 2 raw mint, `POST /v2/mint/<scope>`, asks one of these words
-//! directly: a factory's certificate asks `session` or `read`; the
-//! `adapter` class may also ask `full`; any other word is refused with
-//! `403` and `scope`, and nothing is minted.
+//! from one table of five fixed lists: [`FULL`], [`SESSION`], [`READ`] and
+//! [`ADAPTER_READ`], the four that version 1's protocol names, and
+//! [`FILES`]. A bound is one of the four, pair for pair, in any order, and
+//! answers with the scope word the list stands for: `full`, `session` or
+//! `read`. Any other list is refused with `403` and `permissions`, and
+//! nothing is minted. A version 2 raw mint, `POST /v2/mint/<scope>`, asks a
+//! word directly: a factory's certificate asks `session` or `read`; the
+//! `adapter` class may also ask `full`; `files` is a raw mint's alone, for
+//! the rows of the settings repository and no other certificate; any other
+//! word is refused with `403` and `scope`, and nothing is minted.
 //!
 //! # The one under way
 //!
 //! One mint of one certificate is under way at a time: a second mint of
 //! the same certificate waits for the first, within the request's
 //! deadline, and takes no place of its own while it waits. And a raw mint
-//! comes at most one a minute for each scope: past that the listener
-//! answers `503` and `busy`, and nothing goes to GitHub.
+//! comes at most one a minute for each certificate and scope, so no
+//! factory's mint holds back another's: past that the listener answers
+//! `503` and `busy`, and nothing goes to GitHub.
 //!
 //! # The answers
 //!
@@ -79,6 +81,7 @@ use serde::{Deserialize, Deserializer};
 use super::forward::{self, Failure, Supplier};
 use super::gate::{Level, Permissions};
 use super::holder::Holder;
+use super::tls::Bound;
 
 /// One JSON object read whole, values and all: GitHub's answers pass the
 /// mint as objects of this shape, and the functions that read them name
@@ -90,7 +93,7 @@ pub(crate) type JsonObject = serde_json::Map<String, serde_json::Value>;
 pub(crate) const KEPT_LEFT: u64 = 600;
 /// The most tokens kept at once; past it the keep starts over.
 const KEPT_MAX: usize = 256;
-/// The least between two raw mints of one scope.
+/// The least between two raw mints of one certificate and scope.
 const RAW_EVERY: Duration = Duration::from_secs(60);
 
 /// The full list: what the App's own manifest holds, written and read.
@@ -123,22 +126,28 @@ pub(crate) const ADAPTER_READ: [(&str, Level); 3] = [
     ("pull_requests", Level::Read),
 ];
 
+/// The settings pull's list: the files of its repository, read.
+pub(crate) const FILES: [(&str, Level); 1] = [("contents", Level::Read)];
+
 /// The fixed table: each list and the scope word it stands for. A bound
 /// is one of these lists whole, compared pair for pair and in any order.
-pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 4] = [
+pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 5] = [
     ("full", &FULL),
     ("session", &SESSION),
     ("read", &READ),
     ("read", &ADAPTER_READ),
+    (FILES_SCOPE, &FILES),
 ];
-/// The words a factory's certificate may ask raw.
+/// The words every certificate may ask raw.
 pub(crate) const RAW_SCOPES: [&str; 2] = ["session", "read"];
+/// The word the settings repository's rows alone may ask raw beside them.
+pub(crate) const FILES_SCOPE: &str = "files";
 /// The words the `adapter` class may ask.
 pub(crate) const ADAPTER_SCOPES: [&str; 3] = ["full", "session", "read"];
 
 /// The scope word of a bound: the word of the table's list it equals,
-/// pair for pair and in any order. None for a bound that is none of the
-/// four.
+/// pair for pair and in any order. None for a bound that is none of version
+/// 1's four: the files list is no bound of a factory's, so it is none here.
 pub(crate) fn scope_word(permissions: &Permissions) -> Option<&'static str> {
     let mut got: Vec<(&str, Level)> = permissions
         .pairs()
@@ -146,11 +155,14 @@ pub(crate) fn scope_word(permissions: &Permissions) -> Option<&'static str> {
         .map(|(n, l)| (n.as_str(), *l))
         .collect();
     got.sort();
-    for (word, list) in SCOPES {
+    let bounds = SCOPES
+        .iter()
+        .filter(|(word, _)| ADAPTER_SCOPES.contains(word));
+    for (word, list) in bounds {
         let mut want: Vec<(&str, Level)> = list.to_vec();
         want.sort();
         if got == want {
-            return Some(word);
+            return Some(*word);
         }
     }
     None
@@ -223,15 +235,22 @@ const NOT_REPOSITORY: Failure = Failure::of(
     "permissions",
     "Tehas-Permissions names a permission that is not a repository's",
 );
-const SCOPE: Failure = Failure::of(
+pub(crate) const SCOPE: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "scope",
     "the scope is not one this listener may mint, and nothing is minted",
 );
+/// What the workshop's row of the settings repository hears to all but the
+/// one ask it has ([`Minter::files_alone`]).
+pub(crate) const FILES_ALONE: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "scope",
+    "this row is given a token that reads the files of the settings repository, and nothing else",
+);
 const BUSY_RAW: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
     "busy",
-    "a raw mint of that scope was made less than a minute ago",
+    "a raw mint of that scope was made for this certificate less than a minute ago",
 );
 /// GitHub refused the App question beyond the kinds the factory knows:
 /// its own record, the bot account, or the installation's answer, read
@@ -448,14 +467,19 @@ struct Answered {
 }
 
 /// What mints: the holder, when it holds an App, and the host of GitHub's
-/// API; and the `adapter` tokens kept, the mints under way, the time
-/// each scope was last asked raw, and the bot ids held by slug.
+/// API; and the `adapter` tokens kept, the mints under way, the raw mints
+/// of the last minute by factory and scope, and the bot ids held by slug.
 pub(crate) struct Minter {
     holder: Arc<Holder>,
     api: String,
+    /// The settings repository, `owner/name`, as the settings' own checkout
+    /// names it. With none named nobody is minted the files reads.
+    settings_repo: Option<String>,
+    /// The projects a row of the workshop may be of beside it.
+    projects: Vec<String>,
     kept: Mutex<HashMap<Key, Kept>>,
     under_way: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    raw: Mutex<HashMap<String, Instant>>,
+    raw: Mutex<HashMap<(String, String), Instant>>,
     bots: Mutex<HashMap<String, u64>>,
 }
 
@@ -475,11 +499,57 @@ impl Minter {
         Minter {
             holder,
             api: api.to_owned(),
+            settings_repo: None,
+            projects: Vec::new(),
             kept: Mutex::new(HashMap::new()),
             under_way: Mutex::new(HashMap::new()),
             raw: Mutex::new(HashMap::new()),
             bots: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The same minter, with the settings repository it mints the files
+    /// reads for, and the `projects` a row of the workshop may be of beside
+    /// it.
+    pub(crate) fn with_settings(
+        self,
+        settings_repo: Option<String>,
+        projects: Vec<String>,
+    ) -> Minter {
+        Minter {
+            settings_repo,
+            projects,
+            ..self
+        }
+    }
+
+    /// Whether the certificate of `bound` is given the files reads and no
+    /// other thing: the workshop's row of the settings repository, which root
+    /// on the host loads, while the key of the row is in a container. That
+    /// repository and the projects are read when the gateway starts, the rows
+    /// while it runs. So a row of the workshop that is none of the projects'
+    /// is taken for that one too, and where the settings repository has no
+    /// name every row of the workshop is.
+    pub(crate) fn files_alone(&self, bound: &Bound) -> bool {
+        let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
+        bound.workshop
+            && (self.settings_repo.as_ref().is_none_or(is) || !self.projects.iter().any(is))
+    }
+
+    /// Whether the certificate of `bound` may ask a raw mint of `scope`: a
+    /// factory `session` and `read`; a row of the host `read`, which the
+    /// creation of a factory asks; a row of the workshop nothing, since what
+    /// it is handed can be carried off with its key. The files reads are the
+    /// settings repository's rows' alone, wherever their key is kept.
+    pub(crate) fn may_raw(&self, bound: &Bound, scope: &str) -> bool {
+        if scope == FILES_SCOPE {
+            return bound.row
+                && self
+                    .settings_repo
+                    .as_deref()
+                    .is_some_and(|repo| repo.eq_ignore_ascii_case(&bound.repo));
+        }
+        RAW_SCOPES.contains(&scope) && (!bound.row || (scope == "read" && !bound.workshop))
     }
 
     /// Whether it mints: the holder holds an App.
@@ -599,21 +669,22 @@ impl Minter {
     }
 
     /// The raw mint of `repo` under the scope word `scope`, asked at most
-    /// one a minute for each scope: past that `503` and `busy`, with
-    /// nothing asked of GitHub. A factory's certificate asks `session` or
-    /// `read`; any other word is `403` and `scope`.
+    /// one a minute for each factory and scope: past that `503` and `busy`,
+    /// with nothing asked of GitHub. A word the certificate of `bound` may
+    /// not ask ([`Self::may_raw`]) is `403` and `scope`.
     pub(crate) async fn raw(
         &self,
         supplier: &Supplier,
-        (factory, repo): (&str, &str),
+        bound: &Bound,
         scope: &str,
         deadline: DateTime<Utc>,
     ) -> Result<Minted, Refused> {
-        if !RAW_SCOPES.contains(&scope) {
+        if !self.may_raw(bound, scope) {
             return Err(SCOPE.into());
         }
+        let (factory, repo) = (bound.factory.as_str(), bound.repo.as_str());
         let list = list_of(scope).ok_or(SCOPE)?;
-        if !self.raw_allowed(scope) {
+        if !self.raw_allowed(factory, scope) {
             return Err(BUSY_RAW.into());
         }
         let pairs = list.to_vec();
@@ -621,20 +692,20 @@ impl Minter {
             .await
     }
 
-    /// Whether a raw mint of `scope` may go now, stamping the minute it
-    /// takes.
-    fn raw_allowed(&self, scope: &str) -> bool {
+    /// Whether a raw mint of `scope` for `factory` may go now, stamping the
+    /// minute it takes. A minute that is over is dropped first, so what is
+    /// held is the last minute's mints and never more.
+    fn raw_allowed(&self, factory: &str, scope: &str) -> bool {
         let Ok(mut last) = self.raw.lock() else {
             return false;
         };
         let now = Instant::now();
-        if last
-            .get(scope)
-            .is_some_and(|then| now.duration_since(*then) < RAW_EVERY)
-        {
+        last.retain(|_, then| now.duration_since(*then) < RAW_EVERY);
+        let key = (factory.to_owned(), scope.to_owned());
+        if last.contains_key(&key) {
             return false;
         }
-        last.insert(scope.to_owned(), now);
+        last.insert(key, now);
         true
     }
 
@@ -1332,6 +1403,13 @@ mod tests {
             None,
             "a level above the list is another list"
         );
+        assert_eq!(
+            scope_word(&asked(&[("contents", Level::Read)])),
+            None,
+            "the files list is no bound: it is asked by its word alone"
+        );
+        assert_eq!(list_of("files"), Some(&FILES[..]));
+        assert_eq!(list_of("agent"), None);
         assert_eq!(list_of("full"), Some(&FULL[..]));
         assert_eq!(list_of("session"), Some(&SESSION[..]));
         assert_eq!(list_of("contents"), None);
@@ -1368,18 +1446,125 @@ mod tests {
     }
 
     #[test]
+    fn the_files_word_is_the_settings_rows_alone() {
+        let bound = |row: bool, repo: &str| Bound {
+            factory: "law".to_owned(),
+            repo: repo.to_owned(),
+            origins: None,
+            own_app: false,
+            row,
+            workshop: false,
+        };
+        let named = |name: Option<&str>| {
+            Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+                .with_settings(name.map(str::to_owned), Vec::new())
+        };
+        let minter = named(Some("Acme/Settings"));
+        for (row, repo, may) in [
+            (true, "acme/settings", true),
+            (true, "acme/web", false),
+            (true, "other/settings", false),
+            (true, "acme/settings-two", false),
+            (false, "acme/settings", false),
+            (false, "acme/web", false),
+        ] {
+            let bound = bound(row, repo);
+            assert_eq!(minter.may_raw(&bound, "files"), may, "{bound:?}");
+            assert!(minter.may_raw(&bound, "read"), "{bound:?}");
+            assert_eq!(minter.may_raw(&bound, "session"), !row, "{bound:?}");
+            // A row whose key is kept in the workshop is given the files
+            // reads of the settings repository, and no other word.
+            let kept = Bound {
+                workshop: true,
+                ..bound.clone()
+            };
+            assert_eq!(minter.may_raw(&kept, "files"), may, "{kept:?}");
+            if row {
+                for word in ["session", "read"] {
+                    assert!(!minter.may_raw(&kept, word), "{word}: {kept:?}");
+                }
+            }
+            for word in ["full", "agent", "Files", "file", ""] {
+                assert!(!minter.may_raw(&bound, word), "{word}: {bound:?}");
+            }
+        }
+        let nameless = named(None);
+        assert!(!nameless.may_raw(&bound(true, "acme/settings"), "files"));
+        assert!(!nameless.may_raw(&bound(true, ""), "files"));
+    }
+
+    /// The settings repository's name and the projects are read when the
+    /// gateway starts, the rows while it runs: a row of the workshop that
+    /// neither names is held as the settings repository's.
+    #[test]
+    fn a_row_of_the_workshop_is_held_unless_it_is_known_to_be_a_projects() {
+        let held = |named: Option<&str>, workshop: bool, repo: &str| {
+            let projects = vec!["acme/web".to_owned(), "acme/settings".to_owned()];
+            let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+                .with_settings(named.map(str::to_owned), projects);
+            minter.files_alone(&Bound {
+                factory: "law".to_owned(),
+                repo: repo.to_owned(),
+                origins: None,
+                own_app: false,
+                row: true,
+                workshop,
+            })
+        };
+        let named = Some("Acme/Settings");
+        for (named, repo, alone) in [
+            (named, "acme/web", false),
+            (named, "Acme/Web", false),
+            // Held though a factory works on it too.
+            (named, "acme/settings", true),
+            // The checkout's origin moved after the gateway started.
+            (named, "acme/settings-two", true),
+            (None, "acme/web", true),
+            (None, "acme/settings", true),
+        ] {
+            assert_eq!(held(named, true, repo), alone, "{named:?}: {repo}");
+            assert!(!held(named, false, repo), "a row of the host: {repo}");
+        }
+    }
+
+    #[test]
     fn a_raw_scope_comes_once_a_minute() {
         let holder = Arc::new(Holder::new(None, None));
         let minter = Minter::new(holder, "api.test");
         assert!(
-            minter.raw_allowed("session"),
+            minter.raw_allowed("acme-web", "session"),
             "the first of the minute goes"
         );
         assert!(
-            !minter.raw_allowed("session"),
+            !minter.raw_allowed("acme-web", "session"),
             "the second waits out the minute"
         );
-        assert!(minter.raw_allowed("read"), "a scope of its own minute");
+        assert!(
+            minter.raw_allowed("acme-web", "read"),
+            "a scope of its own minute"
+        );
+        assert!(
+            minter.raw_allowed("beta-web", "session"),
+            "a factory of its own minute"
+        );
+    }
+
+    #[test]
+    fn the_raw_mints_held_are_the_last_minutes_alone() {
+        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test");
+        let over = Instant::now()
+            .checked_sub(RAW_EVERY)
+            .expect("a clock older than a minute");
+        for n in 0..100 {
+            let key = (format!("gone-{n}"), "read".to_owned());
+            minter.raw.lock().unwrap().insert(key, over);
+        }
+        assert!(minter.raw_allowed("acme-web", "read"));
+        assert_eq!(
+            minter.raw.lock().unwrap().len(),
+            1,
+            "a minute that is over is dropped with the next mint, whoever asks"
+        );
     }
 
     #[test]

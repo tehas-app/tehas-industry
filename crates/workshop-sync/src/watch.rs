@@ -632,17 +632,17 @@ pub async fn keep_token(
     keep(keeper, every).await;
 }
 
-/// Keeps the settings pull's own `gh` directory `dir` on a fresh files
-/// token over `settings_repo` alone: each check reads that repository's
-/// row through `sites` and asks the credential port what its `pull_want`
-/// names, opened at the rows of the run, `rows` ([`github::keeper_port`],
-/// None being the shipped road). A held token is renewed by its
-/// TRUE end, from the mint's answer, while a good part of its life is
-/// left; the renewed answer reaches the pull's `gh` on this pass or the
-/// next. A check that holds no token takes the written pair away and says
-/// why the pull stands, one line through the queue's `Notice` said once
-/// while it stands ([`github::Stood`]); `scrub` is told each token before
-/// the files go, and no token stands in any line.
+/// Keeps the settings pull's own folder `dir` on a fresh files token over
+/// `settings_repo` alone: each check reads that repository's row through
+/// `sites` and asks the credential port what its `pull_want` names, opened
+/// at the rows of the run, `rows` ([`github::keeper_port`], None being the
+/// shipped road). A held token is renewed by its TRUE end, from the mint's
+/// answer, while a good part of its life is left; the renewed answer reaches
+/// git's credential helper, which reads the folder at each question, on this
+/// pass or the next. A check that holds no token takes the written pair away
+/// and says why the pull stands, one line through the queue's `Notice` said
+/// once while it stands ([`github::Stood`]); `scrub` is told each token
+/// before the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
     rows: Option<PathBuf>,
@@ -687,7 +687,7 @@ async fn keep(keeper: Keeper, every: Duration) {
 }
 
 /// The keeper's world, fixed for the life of its loop: the port that answers
-/// its asks, the site builder, the `gh` directory it keeps, the scrubber each
+/// its asks, the site builder, the folder it keeps, the scrubber each
 /// token is told to before the files go, and the token the keeper wants. The
 /// step takes this beside the held state and the second it runs at, so the
 /// step's word stays small enough for clippy to keep it whole. The pull

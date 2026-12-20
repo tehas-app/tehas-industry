@@ -18,7 +18,7 @@
 //! still moves past them: tehas does not give them out again, which is why the
 //! copy on disk is what has to remember them.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -302,7 +302,7 @@ fn append(path: &Path, lines: &[Value]) -> Result<(), Unreadable> {
         // them the file's contents on disk.
         file.flush()?;
         drop(file);
-        sync(&dir_of(path))
+        archive::sync(&dir_of(path))
     })();
     opened.map_err(|e| Unreadable(format!("{}: {e}", path.display())))
 }
@@ -352,12 +352,6 @@ fn rewrite(path: &Path, lines: &[Value]) -> Result<(), Unreadable> {
 fn dir_of(path: &Path) -> PathBuf {
     path.parent()
         .map_or_else(|| Path::new(".").to_owned(), Path::to_owned)
-}
-
-/// Flush `path` to the device. An archive on a filesystem that cannot take a
-/// sync is answered as any other failure of the write is.
-fn sync(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
 }
 
 /// What the gate prints for a factory whose history it could not read: the

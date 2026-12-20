@@ -821,6 +821,23 @@ impl Exact {
             Some(a) => format!("{raw}{a}"),
             None => raw,
         };
+        if in_path && var.ty.strip_suffix('?').unwrap_or(&var.ty) == "label" {
+            // The mark of a proposal goes encoded INSIDE ONE SEGMENT.
+            // The old refusals of a path part hold for the label too,
+            // the slash alone taken out, over the whole part: a value
+            // or a literal of the row behind it holding a question
+            // mark, a hash, a percent, a backslash, a dot folder or a
+            // control byte is refused before the encoder writes.
+            if part.contains(['?', '#', '%', '\\'])
+                || part.chars().any(char::is_control)
+                || part
+                    .split('/')
+                    .any(|p| p.is_empty() || p == "." || p == "..")
+            {
+                return Err("a label part holds a percent, a control or a dot folder");
+            }
+            return Ok(part.replace('/', "%2F").replace(' ', "%20"));
+        }
         if in_path
             && (part.contains(['/', '?', '#', '%', '\\'])
                 || matches!(part.as_str(), "." | "..")
@@ -2249,7 +2266,7 @@ mod tests {
                 "account",
                 obj(vec![
                     ("id", Word::Number(Number::Pos(4))),
-                    ("login", Word::Text("janit".to_string())),
+                    ("login", Word::Text("acme-dev".to_string())),
                 ]),
             ),
         ]));
@@ -2266,7 +2283,7 @@ mod tests {
         )
         .expect("the person's token is taken");
         assert!(t.secret("token").is_some());
-        assert_eq!(t.text("account-login"), Some("janit"));
+        assert_eq!(t.text("account-login"), Some("acme-dev"));
     }
 
     #[test]
@@ -2274,7 +2291,7 @@ mod tests {
         let r = reach();
         let v = values();
         let mut t = Taken::default();
-        let body = b"{\"login\":\"janit\",\"id\":7,\"site_admin\":false}";
+        let body = b"{\"login\":\"acme-dev\",\"id\":7,\"site_admin\":false}";
         let shown = person_row()
             .take(
                 &r,
@@ -2288,9 +2305,9 @@ mod tests {
                 },
             )
             .expect("the account is read");
-        assert_eq!(t.text("login"), Some("janit"));
+        assert_eq!(t.text("login"), Some("acme-dev"));
         assert_eq!(t.number("account-id"), Some(7));
-        assert_eq!(t.text("account-login"), Some("janit"));
+        assert_eq!(t.text("account-login"), Some("acme-dev"));
         // No show named: the answer goes to the component whole.
         assert!(String::from_utf8_lossy(&shown).contains("site_admin"));
     }
@@ -2316,7 +2333,7 @@ mod tests {
         let mut members = vec![(
             "user",
             obj(vec![
-                ("login", Word::Text("janit".to_string())),
+                ("login", Word::Text("acme-dev".to_string())),
                 ("id", Word::Number(Number::Pos(id))),
             ]),
         )];
@@ -2342,7 +2359,7 @@ mod tests {
                 now(),
                 &Proof {
                     status: 200,
-                    body: &account_answer_of("janit", id),
+                    body: &account_answer_of("acme-dev", id),
                     sent: &[],
                 },
             )
@@ -2384,7 +2401,7 @@ mod tests {
                 now(),
                 &Proof {
                     status: 200,
-                    body: &account_answer_of("janit", account_id),
+                    body: &account_answer_of("acme-dev", account_id),
                     sent: &[],
                 },
             )
@@ -2413,12 +2430,12 @@ mod tests {
         v.name = Some(ASKED.to_string());
         let row = standing_permission_row();
         let mut t = Taken::default();
-        t.set("account-login", Val::Text("janit".to_string()));
+        t.set("account-login", Val::Text("acme-dev".to_string()));
         let rendered = row
             .render(&r, &v, &t)
             .expect("the login the host read fills its place");
         assert_eq!(
-            rendered.path, "/v9/yards/acme/sheds/widgets/permissions/janit",
+            rendered.path, "/v9/yards/acme/sheds/widgets/permissions/acme-dev",
             "the path holds the login the host read, named by nothing else"
         );
         let t = standing_pair(Some("admin"), 7, 200).expect("the admin answer is read");
@@ -3139,12 +3156,61 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_fifty_word_characters() {
+    fn a_label_is_fifty_bytes_and_its_mark_goes_encoded() {
         filled_ok("label", "kind:bug");
         filled_ok("label", &"l".repeat(50));
-        filled_refused("label", "a b");
+        filled_ok("label", "a b");
+        filled_ok("label", "kind/bug");
+        filled_ok("label", "my mark");
+        filled_ok("label", "a.b");
         filled_refused("label", "a\nb");
         filled_refused("label", &"l".repeat(51));
+        for bad in ["/a", "a/", "a//b", "a/./b", "a/../b"] {
+            filled_refused("label", bad);
+        }
+        // The mark of a proposal: the slash and the space speak their
+        // percent forms inside the one part, the dot stands.
+        let r = reach();
+        let v = values();
+        assert_eq!(
+            typed_row("x", "label")
+                .render(&r, &v, &taken("x", "kind/bug"))
+                .expect("a mark of a proposal fills its part")
+                .path,
+            "/v9/things/kind%2Fbug"
+        );
+        assert_eq!(
+            typed_row("x", "label")
+                .render(&r, &v, &taken("x", "my mark"))
+                .expect("a spaced mark fills its part")
+                .path,
+            "/v9/things/my%20mark"
+        );
+        // The literal of the row behind the value is held too, the old
+        // refusals whole but the slash: a question mark, a hash, a
+        // percent or a backslash in it, or in the value, never enters
+        // the path; a plain literal of the row stands.
+        for bad in ["?to=1", "#frag", "%41", "\\room"] {
+            let r = reach();
+            let v = values();
+            assert!(
+                typed_row_with("x", "label", Some(bad))
+                    .render(&r, &v, &taken("x", "kind:bug"))
+                    .is_err(),
+                "a label row with the literal {bad:?} behind the value is refused, not sent"
+            );
+        }
+        filled_refused("label", "a%41b");
+        filled_refused("label", "a\\b");
+        let r = reach();
+        let v = values();
+        assert_eq!(
+            typed_row_with("x", "label", Some("-x"))
+                .render(&r, &v, &taken("x", "my mark"))
+                .expect("a plain literal behind the value stands")
+                .path,
+            "/v9/things/my%20mark-x"
+        );
     }
 
     #[test]

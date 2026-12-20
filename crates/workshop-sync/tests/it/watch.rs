@@ -222,7 +222,7 @@ async fn a_failed_history_read_hides_every_sample_on_the_board() {
     for sample in redact::secret_samples() {
         let why = history_failure(&s, &scrub, &sample.text).await;
         assert!(
-            !why.contains(&sample.value),
+            !sample.shows_in(&why),
             "{:?} reached the board: {why}",
             sample.shape
         );
@@ -1133,9 +1133,9 @@ fn answered(token: &str, scope: Scope, project: &str, until: i64) -> Result<Mint
 
 /// The mint of the pull's token is back: one check asks the credential
 /// port the files token over the settings repository ALONE, and the answer
-/// lands as the two `gh` files with their contents, mode 0600 under 0700,
-/// with the scrub knowing the token before it is written. pi's own agent
-/// token has its keeper and its laws of its own.
+/// lands as the two files git's credential helper reads, mode 0600 under
+/// 0700, with the scrub knowing the token before it is written. pi's own
+/// agent token has its keeper and its laws of its own.
 #[test]
 fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let d = dir();
@@ -1147,7 +1147,7 @@ fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     )]);
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
     let scrub = Known::default();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, None, net::now());
     assert!(matches!(pass, github::PullPass::Holds(ref t, _, _) if t.as_str() == PULL_TOKEN));
     assert_eq!(
@@ -1156,14 +1156,15 @@ fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         "the files scope over the settings repository alone"
     );
     assert_eq!(
-        std::fs::read_to_string(gh.join("hosts.yml")).unwrap(),
-        format!("github.com:\n    oauth_token: {PULL_TOKEN}\n    git_protocol: https\n")
+        std::fs::read_to_string(gh.join("token")).unwrap(),
+        format!("{PULL_TOKEN}\n")
     );
     assert_eq!(
-        std::fs::read_to_string(gh.join("config.yml")).unwrap(),
-        "version: \"1\"\n"
+        std::fs::read_to_string(gh.join("user")).unwrap(),
+        "x-access-token\n"
     );
-    for f in ["config.yml", "hosts.yml"] {
+    assert!(!gh.join("hosts.yml").exists(), "nothing of gh's");
+    for f in ["user", "token"] {
         let mode = std::fs::metadata(gh.join(f)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{f}");
     }
@@ -1186,7 +1187,7 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
     let d = dir();
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
     let scrub = Known::default();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, _) = pull_rig(vec![
         answered(PULL_TOKEN, Scope::Files, SETTINGS, 4e9 as i64),
         answered(PULL_TOKEN, Scope::Files, "acme/elsewhere", 4e9 as i64),
@@ -1200,7 +1201,7 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
         _ => panic!("an answer for another repository stands the pull"),
     };
     assert!(why.contains("another repository"), "{why}");
-    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    assert!(!gh.join("token").exists() && !gh.join("user").exists());
     let (sites, open, _) = pull_rig(vec![answered(
         PULL_TOKEN,
         Scope::Session,
@@ -1213,7 +1214,7 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
     };
     assert!(why.contains("wider scope"), "{why}");
     assert!(
-        !gh.join("hosts.yml").exists(),
+        !gh.join("token").exists(),
         "no file is written for a wider scope"
     );
 }
@@ -1224,7 +1225,7 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
 fn a_refused_mint_says_one_line_and_writes_no_file() {
     let d = dir();
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, _) = pull_rig(vec![Err(Outcome::Unavailable {
         why: Passing::Unreachable,
         sent: Sent::No,
@@ -1249,7 +1250,7 @@ fn a_refused_mint_says_one_line_and_writes_no_file() {
     );
     assert!(lines.iter().all(|l| !l.contains(PULL_TOKEN)), "{lines:?}");
     assert!(
-        !gh.join("hosts.yml").exists(),
+        !gh.join("token").exists(),
         "no file is written on a refusal"
     );
 }
@@ -1260,7 +1261,7 @@ fn a_refused_mint_says_one_line_and_writes_no_file() {
 fn the_written_pair_goes_when_the_settings_repository_is_taken_away() {
     let d = dir();
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, _) = pull_rig(vec![answered(
         PULL_TOKEN,
         Scope::Files,
@@ -1278,7 +1279,7 @@ fn the_written_pair_goes_when_the_settings_repository_is_taken_away() {
     };
     assert!(why.contains("gone"), "{why}");
     assert!(
-        !gh.join("hosts.yml").exists() && !gh.join("config.yml").exists(),
+        !gh.join("token").exists() && !gh.join("user").exists(),
         "no old token lies about"
     );
 }
@@ -1287,12 +1288,12 @@ fn the_written_pair_goes_when_the_settings_repository_is_taken_away() {
 /// the TRUE end from the mint's answer: one second above the half of an
 /// answered hour the dir keeps the token and the port asks nothing; one
 /// below it the keeper renews, with 29 minutes of the hour still left, and
-/// the renewed answer reaches the pull's `gh` on the later pass.
+/// the renewed answer reaches the pull's folder on the later pass.
 #[test]
 fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
     let d = dir();
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, asks) = pull_rig(vec![answered(
         "ghs_law_pull_second",
         Scope::Files,
@@ -1326,7 +1327,7 @@ fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
         [format!("open {SETTINGS}"), "mint Files".to_string()]
     );
     assert!(
-        std::fs::read_to_string(gh.join("hosts.yml"))
+        std::fs::read_to_string(gh.join("token"))
             .unwrap()
             .contains("ghs_law_pull_second")
     );
@@ -1339,7 +1340,7 @@ fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
     for bad in ["", "ghs two words"] {
         let d = dir();
-        let gh = d.path().join("pull-gh");
+        let gh = d.path().join("pull-adapter");
         let (sites, open, _) = pull_rig(vec![answered(bad, Scope::Files, SETTINGS, 4e9 as i64)]);
         let why = match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000)
         {
@@ -1347,7 +1348,7 @@ fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
             _ => panic!("a token that is not one word is refused"),
         };
         assert!(why.contains("not one word"), "{why}");
-        assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+        assert!(!gh.join("token").exists() && !gh.join("user").exists());
     }
 }
 
@@ -1365,7 +1366,7 @@ fn pull_seeded(
     answers.insert(0, answered(token, Scope::Files, SETTINGS, 10_000));
     let (sites, open, _) = pull_rig(answers);
     let d = dir();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
     let seed = github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 6_400);
     assert!(matches!(seed, github::PullPass::Holds(..)));
@@ -1411,7 +1412,7 @@ fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() 
     }
     assert_eq!(lines.len(), 1, "said once: {lines:?}");
     assert!(
-        std::fs::read_to_string(gh.join("hosts.yml"))
+        std::fs::read_to_string(gh.join("token"))
             .unwrap()
             .contains("good1")
     );
@@ -1423,7 +1424,7 @@ fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("end1", vec![unavailable(Passing::Unreachable)]);
     let pass = held_pass!(&sites, &open, &gh, "end1", 10_000);
     assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("mint")));
-    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    assert!(!gh.join("token").exists() && !gh.join("user").exists());
 }
 
 /// A word that is an answer goes at once: Forbidden takes the pair away.
@@ -1432,7 +1433,7 @@ fn a_forbidden_answer_with_life_left_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("forbid1", vec![Err(Outcome::Forbidden)]);
     let pass = held_pass!(&sites, &open, &gh, "forbid1", 9_500);
     assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("Forbidden")));
-    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    assert!(!gh.join("token").exists() && !gh.join("user").exists());
 }
 
 /// After a passing failure the next check mints and writes the new token.
@@ -1448,7 +1449,7 @@ fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
     let next = held_pass!(&sites, &open, &gh, "good2", 9_501);
     assert!(matches!(next, github::PullPass::Holds(ref t, _, _) if t.as_str() == "new2"));
     assert!(
-        std::fs::read_to_string(gh.join("hosts.yml"))
+        std::fs::read_to_string(gh.join("token"))
             .unwrap()
             .contains("new2")
     );
@@ -1476,7 +1477,7 @@ async fn walk(
         held = next;
         let record = asks.lock().unwrap();
         let n = record.iter().filter(|a| a.starts_with("mint")).count();
-        let file = std::fs::read_to_string(gh.join("hosts.yml")).ok();
+        let file = std::fs::read_to_string(gh.join("token")).ok();
         seen.push((now, held.clone(), n, file));
     }
     seen
@@ -1489,7 +1490,7 @@ async fn walk(
 #[tokio::test]
 async fn the_keeper_asks_again_at_half_the_answered_life_and_not_before() {
     let d = dir();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, asks) = pull_rig(vec![
         answered("half1", Scope::Files, SETTINGS, 4_600),
         answered("half2", Scope::Files, SETTINGS, 8_200),
@@ -1514,7 +1515,7 @@ async fn the_keeper_asks_again_at_half_the_answered_life_and_not_before() {
 #[tokio::test]
 async fn a_passing_outage_from_the_half_leaves_the_pair_until_the_true_end() {
     let d = dir();
-    let gh = d.path().join("pull-gh");
+    let gh = d.path().join("pull-adapter");
     let (sites, open, asks) = pull_rig(vec![
         answered("ride1", Scope::Files, SETTINGS, 4_600),
         unavailable(Passing::Unreachable),
@@ -1532,7 +1533,7 @@ async fn a_passing_outage_from_the_half_leaves_the_pair_until_the_true_end() {
             assert_eq!(held, None, "the end takes the pair");
         }
     }
-    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+    assert!(!gh.join("token").exists() && !gh.join("user").exists());
 }
 
 // --- pi's own token (tehas-app/tehas-industry#2904) ------------------------

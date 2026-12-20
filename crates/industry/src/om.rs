@@ -23,14 +23,15 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use port_site::pass::{Marked, marked};
 use port_site::{callers, pass, sites::Sites};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tehas_ports::{
-    AccountKind, Actor, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark, MarkName,
-    MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, Standing, TicketKey,
-    Unread, Within,
+    AccountKind, Actor, At, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark,
+    MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, Standing,
+    TicketKey, Unread, Within,
 };
 
 /// The labels a field report carries, besides its priority's.
@@ -112,11 +113,8 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// The title and body as filed on `repo`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
-/// [`BODY_CHARS`] after the pass is refused. A title or body that still
-/// holds a marker of tehas's or industry's after the neutral pass is
-/// refused too: the pass's own escaping sets every marker free outside
-/// a fence, so one that still stands there hides in code kept as it was
-/// written, and the adapter writes markers alone.
+/// [`BODY_CHARS`] after the pass is refused. Whether a marker still stands
+/// in what this gives, the site says ([`Tracker::marked`]).
 /// A title or body that holds what looks like a secret is refused too,
 /// naming its shape and never its value: a draft quotes the live product's
 /// logs, and a masked one would file a report with a hole in it, so the
@@ -133,11 +131,6 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
                 "the {part} holds what looks like a secret ({shape:?})"
             ));
         }
-        if holds_marker(passed) {
-            return Err(format!(
-                "the {part} still holds a marker: the adapter writes markers alone"
-            ));
-        }
     }
     let title: String = title.chars().take(ticket_text::TITLE_CHARS).collect();
     if body.chars().count() > BODY_CHARS {
@@ -145,30 +138,6 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
     }
     let body = format!("{HEAD}\n\n{}\n", body.trim_end());
     Ok((title.trim().to_owned(), body))
-}
-
-/// Whether `text` holds a marker of tehas's or industry's: a comment
-/// opener, then any white space, then the word tehas or industry of
-/// either case and a colon. A plain comment is no marker: only these
-/// two houses write them, and the adapter writes markers alone.
-fn holds_marker(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let bytes = lower.as_bytes();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find("<!--") {
-        let mut j = from + i + "<!--".len();
-        while matches!(bytes.get(j), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            j += 1;
-        }
-        if ["tehas:", "industry:"]
-            .iter()
-            .any(|w| lower[j..].starts_with(w))
-        {
-            return true;
-        }
-        from = j;
-    }
-    false
 }
 
 /// What industry keeps per factory: `<state>/om/<factory>.json`.
@@ -274,6 +243,9 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
 /// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
 pub trait Tracker {
+    /// Whether `text`, as it would be filed, holds a marker. Nothing is
+    /// asked of GitHub for it.
+    async fn marked(&self, text: &str) -> Marked;
     /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
     /// any, open or closed. `since` is when the write it settles began, in
     /// seconds, when the state says.
@@ -306,8 +278,31 @@ pub struct Report {
     pub problems: Vec<String>,
 }
 
+/// Which part of a draft as filed still holds a marker, if one does. Err:
+/// `tracker` cannot tell.
+async fn holds<T: Tracker>(
+    tracker: &T,
+    title: &str,
+    body: &str,
+) -> Result<Option<&'static str>, String> {
+    for (part, text) in [("title", title), ("body", body)] {
+        match tracker.marked(text).await {
+            Marked::No => {}
+            Marked::Yes => return Ok(Some(part)),
+            Marked::Untold => {
+                return Err(format!(
+                    "the site could not be asked whether the {part} holds a marker; not filed"
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// One pass: every new draft in `entries` to `tracker`, `state` updated as
-/// each write ends. `now` stamps a pending write.
+/// each write ends. `now` stamps a pending write. A draft is asked about
+/// before anything of it is looked for or written, so one that is skipped
+/// for good costs GitHub nothing, on this pass or a later one.
 pub async fn intake<T: Tracker>(
     entries: &[Entry],
     repo: &str,
@@ -322,6 +317,54 @@ pub async fn intake<T: Tracker>(
             Ok(d) => d,
             Err(why) => {
                 r.problems.push(format!("{}: skipped: {why}", e.name));
+                continue;
+            }
+        };
+        if step(&e.digest, &e.name, &d, state) == Step::Done {
+            if !state.files.contains_key(&e.name) {
+                // The record of the done file is written into the state
+                // before the save that must carry it: a save that fails
+                // here loses the record and the next pass redoes the
+                // write believing none was kept, so the failure is said
+                // and the pass stops, as at every other save site.
+                state.files.insert(e.name.clone(), e.digest.clone());
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
+            }
+            continue;
+        }
+        let checked = match text(&d, repo) {
+            Ok((title, body)) => match holds(tracker, &title, &body).await {
+                Ok(None) => Ok((title, body)),
+                Ok(Some(part)) => Err(format!(
+                    "the {part} still holds a marker: the adapter writes markers alone"
+                )),
+                // Not recorded: the draft may be a plain one, so the next
+                // pass asks again.
+                Err(why) => {
+                    r.problems.push(format!("{}: {why}", e.name));
+                    continue;
+                }
+            },
+            Err(why) => Err(why),
+        };
+        let (title, body) = match checked {
+            Ok(t) => t,
+            Err(why) => {
+                // Said once: this version of the file is never filed and
+                // nothing of it is re-written; the digest is recorded so no
+                // later pass says it again. Dropping a failed save here
+                // would cost a lost record and a pass reporting itself
+                // clean while the next pass says it again. So the save
+                // below speaks its failure and the pass stops.
+                r.problems.push(format!("{}: skipped: {why}", e.name));
+                state.files.insert(e.name.clone(), e.digest.clone());
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
                 continue;
             }
         };
@@ -354,38 +397,8 @@ pub async fn intake<T: Tracker>(
         }
         let s = step(&e.digest, &e.name, &d, state);
         if s == Step::Done {
-            if !state.files.contains_key(&e.name) {
-                // The record of the done file is written into the state
-                // before the save that must carry it: a save that fails
-                // here loses the record and the next pass redoes the
-                // write believing none was kept, so the failure is said
-                // and the pass stops, as at every other save site.
-                state.files.insert(e.name.clone(), e.digest.clone());
-                if let Err(why) = save_state(state) {
-                    r.problems.push(why);
-                    return r;
-                }
-            }
             continue;
         }
-        let (title, body) = match text(&d, repo) {
-            Ok(t) => t,
-            Err(why) => {
-                // Said once: this version of the file is never filed and
-                // nothing of it is re-written; the digest is recorded so no
-                // later pass says it again. Dropping a failed save here
-                // would cost a lost record and a pass reporting itself
-                // clean while the next pass says it again. So the save
-                // below speaks its failure and the pass stops.
-                r.problems.push(format!("{}: skipped: {why}", e.name));
-                state.files.insert(e.name.clone(), e.digest.clone());
-                if let Err(why) = save_state(state) {
-                    r.problems.push(why);
-                    return r;
-                }
-                continue;
-            }
-        };
         let labels = vec![LABEL.to_owned(), queue::ticket::om(&d.priority)];
         state.pending.insert(d.fingerprint.clone(), now.to_owned());
         if let Err(why) = save_state(state) {
@@ -423,6 +436,9 @@ pub async fn intake<T: Tracker>(
     }
     r
 }
+
+/// How long one question of a text's markers may take, in seconds.
+const ASK: i64 = 60;
 
 /// How many hits of the fingerprint's text a search looks at: one issue
 /// is filed for a fingerprint, so a few are plenty.
@@ -562,6 +578,17 @@ impl OnPorts {
 }
 
 impl Tracker for OnPorts {
+    /// Asked in a view of its own: the connection a site keeps for its
+    /// questions ends with its first deadline, and an intake of many
+    /// drafts may outlast it.
+    async fn marked(&self, text: &str) -> Marked {
+        let site = Arc::clone(&self.site);
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || marked(&site.until(At::new(net::now() + ASK)), &text))
+            .await
+            .unwrap_or(Marked::Untold)
+    }
+
     /// The issue om filed for the fingerprint, open or closed. The App's
     /// bot account is read first (`Identity::me`), since only what it wrote
     /// is ours. Then the issues carrying [`LABEL`] whose text or a comment
@@ -815,6 +842,9 @@ mod tests {
     }
 
     impl Tracker for Record {
+        async fn marked(&self, _text: &str) -> Marked {
+            Marked::No
+        }
         async fn find(
             &self,
             _fingerprint: &str,

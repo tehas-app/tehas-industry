@@ -144,7 +144,7 @@ fn each_sample_as_a_value_is_refused_naming_its_key_and_shape() {
                 "{shape} not in {problems:#?}"
             );
             assert!(
-                problems.iter().all(|p| !p.contains(&sample.value)),
+                problems.iter().all(|p| !sample.shows_in(p)),
                 "the value is printed in {problems:#?}"
             );
         }
@@ -744,7 +744,7 @@ fn a_key_that_looks_secret_is_refused_by_where_it_stands() {
                 "{shape} not in {problems:#?}"
             );
             assert!(
-                problems.iter().all(|p| !p.contains(&sample.value)),
+                problems.iter().all(|p| !sample.shows_in(p)),
                 "the value is printed in {problems:#?}"
             );
         }

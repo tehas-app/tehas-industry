@@ -64,31 +64,53 @@ pub const OPERATOR: &str = "operator";
 /// The prefix of a ticket's key in a split world: `PROJ-7`.
 pub const KEY_PREFIX: &str = "PROJ-";
 
-/// A clock the test sets and moves. The fakes read it; nothing reads the
-/// system's.
+/// A clock the test sets and moves, or one that follows a clock the test
+/// gives. The fakes read it; nothing reads the system's.
 #[derive(Debug, Clone)]
-pub struct Clock(Arc<Mutex<At>>);
+pub struct Clock(Arc<Mutex<Time>>);
+
+/// Where a clock's time comes from.
+#[derive(Debug, Clone, Copy)]
+enum Time {
+    Still(At),
+    Follows(fn() -> At),
+}
+
+impl Time {
+    fn now(self) -> At {
+        match self {
+            Time::Still(at) => at,
+            Time::Follows(clock) => clock(),
+        }
+    }
+}
 
 impl Clock {
     /// A clock that reads `at` until moved.
     pub fn new(at: At) -> Self {
-        Self(Arc::new(Mutex::new(at)))
+        Self(Arc::new(Mutex::new(Time::Still(at))))
+    }
+
+    /// A clock that reads `clock` at each read. Set or moved, it stands
+    /// still from there.
+    pub fn following(clock: fn() -> At) -> Self {
+        Self(Arc::new(Mutex::new(Time::Follows(clock))))
     }
 
     /// The time it reads.
     pub fn now(&self) -> At {
-        *lock(&self.0)
+        lock(&self.0).now()
     }
 
     /// Set it to `at`.
     pub fn set(&self, at: At) {
-        *lock(&self.0) = at;
+        *lock(&self.0) = Time::Still(at);
     }
 
     /// Move it on by `secs` seconds.
     pub fn advance(&self, secs: i64) {
-        let mut at = lock(&self.0);
-        *at = At::new(at.secs() + secs);
+        let mut time = lock(&self.0);
+        *time = Time::Still(At::new(time.now().secs() + secs));
     }
 }
 

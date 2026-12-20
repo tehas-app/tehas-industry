@@ -57,6 +57,9 @@ PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-mill
 SKILLS=/usr/local/share/industry/skills
 # Where the adapter host's files stand, one folder per release tag.
 ADAPTER=/usr/local/lib/industry/adapter
+# There while the gateway that runs is older than what is installed: industry
+# init restarts it at its end and takes the mark away.
+STALE=/etc/industry/gateway-stale
 
 die() {
   echo "install: $1" >&2
@@ -217,6 +220,14 @@ printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $version $name" ||
   die "$name was not signed as $word $version's"
 
 mkdir "$dir/x"
+# Before the programs, so a new gateway is never there unnoticed. A host that
+# init never ran on has no gateway.
+# driven by crates/provision/tests/it/release.rs
+# gateway-stale begin
+if [ -d "$(dirname "$STALE")" ]; then
+  : > "$STALE"
+fi
+# gateway-stale end
 if [ "$shape" = old ]; then
   tar -xzf "$dir/$name" -C "$dir/x"
   src=$dir/x

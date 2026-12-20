@@ -366,6 +366,38 @@ fn the_socket_decides_the_port_set() {
     assert_eq!(gate.tickets(&full(), C).err(), Some(Outcome::Forbidden));
 }
 
+/// The road of an installed host (tehas-app/tehas-factory#5587): the
+/// dispatcher is another process and asks over the socket, while the
+/// host makes the two identity calls of the write answer inside the
+/// call. Over the dispatcher's own socket file, as the shipped table
+/// names it, under the caller row the shipped dispatcher carries, the
+/// answer of a writer reaches Ok(true): the resolve and the standing
+/// are not refused for this caller.
+#[test]
+fn the_dispatcher_on_its_socket_reaches_the_write_answer() {
+    probe_built();
+    let w = World::same_item().with_account("alice", AccountKind::Person, Standing::Write);
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+    })
+    .expect("the sockets bind");
+    // The dispatcher reaches the host by its own socket file, the
+    // operator's name for it as `sockets` ships it.
+    let site = AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None))
+        .expect("the dispatcher connects");
+    // The caller row of the shipped dispatcher: the name its mains give
+    // every served ask of a poll (`tehas-dispatch`, main.rs).
+    let mut h = site
+        .code_host(&full(), Caller::new("poll"))
+        .expect("the code host opens for the dispatcher");
+    assert_eq!(
+        h.may_write(&Login::new("alice")),
+        Ok(true),
+        "the resolve and the standing the host asks inside the answer are not refused on the dispatcher's socket"
+    );
+}
+
 #[test]
 fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     let w = World::same_item();
@@ -2221,6 +2253,139 @@ fn links_are_the_calls_alone_over_the_socket() {
     };
     let changes: Got<Whole<ChangeItem>> = decode(&item).unwrap();
     assert_eq!(changes.expect("they read").items()[0].closing.len(), 1);
+}
+
+/// The open work asked by marks over the socket is the open tickets that
+/// carry them and no others. The component asks its site through the gate
+/// of the call (`Lie::Gated`), so a held ask is refused: one by a blocker
+/// still is.
+#[test]
+fn the_open_work_by_marks_is_answered_over_the_socket() {
+    probe_built();
+    let running = || Mark::State(State::Running);
+    let w = World::same_item()
+        .ticket(1, |t| t.title("an epic").mark(Mark::Epic))
+        .ticket(2, |t| t.title("running").mark(running()))
+        .ticket(3, |t| t.title("both").mark(Mark::Epic).mark(running()))
+        .ticket(4, |t| t.title("neither"))
+        .ticket(5, |t| {
+            t.title("a closed epic")
+                .mark(Mark::Epic)
+                .closed(CloseReason::Done)
+        });
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::Gated))
+    })
+    .expect("the sockets bind");
+    let site =
+        AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("the site connects");
+    let mut h = site.board(&full(), C).expect("the board opens");
+    let mut keys = |filter: Filter| {
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.filter = filter;
+        h.open_work(&ask, b(50)).map(|o| {
+            let items = o.items.into_items().into_iter();
+            items
+                .map(|(key, item)| item.map(|_| key).expect("each ticket reads"))
+                .collect::<Vec<_>>()
+        })
+    };
+    let carrying = |marks| Filter {
+        carrying: marks,
+        ..Filter::default()
+    };
+    assert_eq!(
+        keys(carrying(vec![Mark::Epic])),
+        Ok(vec![w.key(1), w.key(3)]),
+        "the open tickets that carry the mark"
+    );
+    assert_eq!(
+        keys(carrying(vec![Mark::Epic, running()])),
+        Ok(vec![w.key(3)]),
+        "the one that carries every mark"
+    );
+    assert_eq!(
+        keys(Filter {
+            carrying_any: vec![Mark::Epic, running()],
+            ..Filter::default()
+        }),
+        Ok(vec![w.key(1), w.key(2), w.key(3)]),
+        "those that carry any of the marks"
+    );
+    assert_eq!(
+        keys(Filter {
+            blocker: Some(w.key(1)),
+            ..carrying(vec![Mark::Epic])
+        }),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "no word carries a blocker, beside a mark or alone"
+    );
+}
+
+/// The recent tickets and the count asked over the socket by a state and a
+/// mark are answered, narrowed by both. The component asks its site
+/// through the gate of the call (`Lie::Gated`), so a held ask is refused:
+/// one by a blocker, a part or a mention, which the plugin passes over.
+#[test]
+fn the_searches_are_answered_by_what_the_plugin_narrows_over_the_socket() {
+    probe_built();
+    let w = World::same_item()
+        .ticket(1, |t| t.title("an epic").mark(Mark::Epic))
+        .ticket(2, |t| t.title("no epic"))
+        .ticket(3, |t| {
+            t.title("a closed epic")
+                .mark(Mark::Epic)
+                .closed(CloseReason::Done)
+        });
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::Gated))
+    })
+    .expect("the sockets bind");
+    let site =
+        AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("the site connects");
+    let mut h = site.tickets(&full(), C).expect("the tickets open");
+    let mut asked = |filter: &Filter| {
+        let first = std::num::NonZeroU32::new(10).expect("a first");
+        let recent = h.recent(filter, first).map(|took| {
+            let items = took.items.into_iter();
+            items.map(|t| t.key).collect::<Vec<_>>()
+        });
+        (recent, h.count(filter))
+    };
+    let open_epics = Filter {
+        open: Some(true),
+        carrying: vec![Mark::Epic],
+        ..Filter::default()
+    };
+    assert_eq!(
+        asked(&open_epics),
+        (Ok(vec![w.key(1)]), Ok(1)),
+        "the open ticket that carries the mark"
+    );
+    let held = [
+        Filter {
+            blocker: Some(w.key(1)),
+            ..Filter::default()
+        },
+        Filter {
+            part: Some(w.key(1)),
+            ..Filter::default()
+        },
+        Filter {
+            mention: Some(w.key(1)),
+            ..open_epics
+        },
+    ];
+    for filter in held {
+        let refused = Outcome::Refused(Refusal::Invalid);
+        assert_eq!(
+            asked(&filter),
+            (Err(refused.clone()), Err(refused)),
+            "{filter:?} is held"
+        );
+    }
 }
 
 /// `w` served by the probe, one adapter for each connection, each handle's

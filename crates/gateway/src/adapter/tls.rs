@@ -45,6 +45,10 @@ pub(crate) struct Bound {
     /// Whether this is a row of the rows file rather than a factory of the
     /// settings: a row's connections stand in the rows' own room (#2913).
     pub(crate) row: bool,
+    /// Whether this row is the workshop's: its key is kept in a container,
+    /// so the one token handed to it reads the files of the settings
+    /// repository, on that repository's row (#3113, #2923).
+    pub(crate) workshop: bool,
 }
 
 /// The pins: each a sha256 of a subject public key, to the factory it is.
@@ -54,6 +58,9 @@ pub(crate) type Pins = BTreeMap<[u8; 32], Bound>;
 /// its rows and the pins of the factories made since the settings were
 /// read. The same file the seam's reader reads.
 pub(crate) const ROWS_PATH: &str = "/etc/industry/adapter/rows.json";
+
+/// The place of a row whose key is kept in the workshop's container.
+const WORKSHOP: &str = "workshop";
 
 /// The one rows file version this reader takes.
 const ROWS_API: u32 = 1;
@@ -539,6 +546,7 @@ fn read_rows(path: &Path, by_factory: &BTreeMap<String, Bound>) -> RowsRead {
             origins: None,
             own_app: false,
             row: true,
+            workshop: row.place == WORKSHOP,
         };
         for spki in &row.spki {
             let pin = pin_of_hex(path, spki)?;
@@ -620,7 +628,7 @@ fn is_row_id(id: &str) -> bool {
 
 /// Whether `place` is one of the two places.
 fn is_place(place: &str) -> bool {
-    place == "host" || place == "workshop"
+    place == "host" || place == WORKSHOP
 }
 
 /// Whether `repository` is an `owner/name` of the plain words a repository
