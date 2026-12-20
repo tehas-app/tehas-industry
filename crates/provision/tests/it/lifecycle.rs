@@ -7942,6 +7942,257 @@ async fn the_gate_is_asked_before_the_bump_and_in_its_order() {
     let _ = outcome(r);
 }
 
+// --- The crossing refused: no upgrade carries a plain factory over (#2907) ----
+
+/// What the tagged upgrade of a factory whose settings name the pair did,
+/// beside a named listener and with the word open, from a release that
+/// takes the upstream: the machine's `instance.env` holds `file` when it
+/// is given, and is nowhere when it is not.
+struct Crossing {
+    /// The exit code and what the upgrade said it stopped on ([`outcome`]).
+    code: u8,
+    e: String,
+    calls: Vec<String>,
+    said: Vec<String>,
+    pushed: Vec<(String, Vec<u8>)>,
+    /// The credential calls made, in their order.
+    cred_calls: Vec<String>,
+    /// `factory.toml` as it stood before the run, and as it stands after.
+    toml_before: Vec<u8>,
+    toml_after: Vec<u8>,
+    /// What the machine is, once the run has ended.
+    state: Result<Machine, String>,
+}
+
+/// [`Crossing`] of a run with `--tag v2.31.0`: the factory runs v2.30.0,
+/// its `instance.env` holding `file` when given.
+async fn crossing(file: Option<&str>) -> Crossing {
+    let mut d = Dirs::release("v2.30.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    on_disk_upstream(&mut d);
+    let toml = d.repo.join("factories/a/factory.toml");
+    let toml_before = std::fs::read(&toml).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    if let Some(file) = file {
+        runs_on(&f, file);
+    }
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    Crossing {
+        code,
+        e,
+        calls: f.calls(),
+        said,
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
+        toml_before,
+        toml_after: std::fs::read(&toml).unwrap(),
+        state: machine(&f, "a"),
+    }
+}
+
+/// What every refusal of the crossing holds to, each before the bump:
+/// the factory undrained and running, nothing pushed, `factory.toml`
+/// byte for byte as it was, no bump and no fetch said, and the road's
+/// gate standing behind the read of the machine.
+fn nothing_was_touched(u: &Crossing) {
+    assert!(
+        !u.calls.iter().any(|c| c.contains("tehas@a drain")),
+        "never drained: {:#?}",
+        u.calls
+    );
+    assert!(u.pushed.is_empty(), "nothing pushed: {:#?}", u.pushed);
+    assert_eq!(
+        u.toml_after, u.toml_before,
+        "factory.toml is left byte for byte as it was"
+    );
+    assert!(
+        !u.said.iter().any(|l| l.contains("now says")),
+        "the refusal comes before the bump, so no bump is said: {:?}",
+        u.said
+    );
+    assert!(
+        !u.said.iter().any(|l| l.starts_with("download tehas")),
+        "the refusal comes before the release fetch: {:?}",
+        u.said
+    );
+    assert!(
+        u.cred_calls.is_empty(),
+        "the read of the machine stands before the road's gate: {:?}",
+        u.cred_calls
+    );
+    assert_eq!(u.state, Ok(Machine::Running), "the factory keeps running");
+}
+
+/// The crossing this release does not take: a factory that ran plain, its
+/// settings naming the pair, is refused before the bump as a settings
+/// refusal, exit 78, the factory's name opening the sentence that says
+/// the release does not move a running factory to the gateway, what to do
+/// instead, and that nothing was changed. The factory keeps running.
+#[tokio::test]
+async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
+    let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
+    assert_eq!(u.code, 78, "a settings refusal, having written nothing: {}", u.e);
+    assert!(u.e.starts_with("a: "), "the factory's name opens it: {}", u.e);
+    assert!(
+        u.e.contains("does not move a running factory to the gateway"),
+        "(i) the release does not carry it over: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("adapter_client_cert")
+            && u.e.contains("adapter_client_key")
+            && u.e.contains("App key"),
+        "(ii) what to do, and what the upgrade then keeps: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("no bump, no drain, no archive, no push"),
+        "(iii) nothing was changed: {}",
+        u.e
+    );
+    nothing_was_touched(&u);
+}
+
+/// The factory already on the road is asked its lines with the other
+/// pre-bump checks: one cat of its `instance.env` for the whole run,
+/// before the drain, and the push before `tehas update` writes those
+/// lines back byte for byte from that one read.
+#[tokio::test]
+async fn an_on_the_road_upgrade_is_asked_its_lines_before_the_bump() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let cat = format!("cat -- {INSTANCE_ENV}");
+    let asked: Vec<&String> = u.calls.iter().filter(|c| c.contains(&cat)).collect();
+    assert_eq!(asked.len(), 1, "the machine is asked its lines once: {:#?}", u.calls);
+    in_order(&u.calls, &[&cat, "tehas@a drain --wait"]);
+    assert!(
+        u.envs[0].ends_with(&upstream_block()),
+        "the push before the update writes the lines of that one read back: {}",
+        u.envs[0]
+    );
+}
+
+/// A file that sets some of the four and not the others is the read's own
+/// refusal, in its own words, and it stops the upgrade before the bump:
+/// industry would not give the factory back what it does not run on.
+#[tokio::test]
+async fn an_upstream_file_that_sets_some_of_the_four_lines_stops_the_upgrade_before_the_bump() {
+    let part = format!(
+        "TEHAS_ADAPTER_UPSTREAM=\"{URL}\"\nTEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n",
+        "11".repeat(32),
+        "22".repeat(32)
+    );
+    let u = crossing(Some(&part)).await;
+    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert!(
+        u.e.starts_with("read the adapter upstream the factory runs on: "),
+        "the read's own words, no new ones: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("sets some of the adapter upstream's four lines and not the others"),
+        "{}",
+        u.e
+    );
+    assert!(u.e.contains(INSTANCE_ENV), "the refusal names the file: {}", u.e);
+    nothing_was_touched(&u);
+}
+
+/// A line written otherwise than industry writes it is the read's other
+/// own refusal, in its own words, and it too stops the upgrade before
+/// the bump.
+#[tokio::test]
+async fn an_upstream_line_written_otherwise_than_industry_writes_it_stops_the_upgrade_before_the_bump(
+) {
+    let written = upstream_block().replace(
+        &format!("TEHAS_ADAPTER_UPSTREAM_CERT=\"{CERT}\""),
+        &format!("TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/${{HOME}}.pem\""),
+    );
+    let u = crossing(Some(&written)).await;
+    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert!(
+        u.e.starts_with("read the adapter upstream the factory runs on: "),
+        "the read's own words, no new ones: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("sets TEHAS_ADAPTER_UPSTREAM_CERT otherwise than industry writes it"),
+        "{}",
+        u.e
+    );
+    nothing_was_touched(&u);
+}
+
+/// The machine, or its file, that cannot be read: the refusal says the
+/// read failed, in the read's own words, and stops before the bump. It
+/// never calls such a factory one that holds no lines.
+#[tokio::test]
+async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read() {
+    let u = crossing(None).await;
+    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert!(
+        u.e.starts_with("read the adapter upstream the factory runs on: "),
+        "the refusal says the read failed: {}",
+        u.e
+    );
+    assert!(
+        !u.e.contains("does not move a running factory"),
+        "a file that does not read is never called a factory that holds no lines: {}",
+        u.e
+    );
+    assert!(
+        !u.e.contains("none of the four"),
+        "the refusal never says the factory holds no lines: {}",
+        u.e
+    );
+    nothing_was_touched(&u);
+}
+
+/// The mirror of [`an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key`]
+/// from the newest published release of this line, which already takes
+/// the upstream: a factory naming neither half of the pair keeps the App
+/// key through it. Nothing of it is taken away: the pushes carry no
+/// upstream line, setup is given the key, no step removes it, and the
+/// plugins call is made once with `--upstream direct` and the repository.
+#[tokio::test]
+async fn an_upgrade_from_two_point_one_with_no_pair_keeps_the_app_key() {
+    let kit = kit_tag();
+    let u = upgraded_no_pair("v2.1.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    for env in &u.envs {
+        assert!(
+            !env.contains("TEHAS_ADAPTER_UPSTREAM"),
+            "no upstream line is written: {env}"
+        );
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    assert!(
+        setup_of(&u.calls)
+            .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "setup is given the App key: {}",
+        setup_of(&u.calls)
+    );
+    assert!(
+        !u.calls.iter().any(|c| {
+            c.contains("rm -f") && (c.contains("github-app.pem ") || c.ends_with("github-app.pem"))
+        }),
+        "the App key itself is never taken away: {:#?}",
+        u.calls
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, " --upstream direct", REPO_ON)
+    );
+}
+
 // --- The labels of an upstream factory, made through industry's App (#2685) ----
 
 /// An upgrade on the adapter upstream's path makes the factory's labels

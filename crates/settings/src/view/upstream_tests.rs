@@ -1260,3 +1260,124 @@ fn the_walk_refusal_from_the_root_has_no_doubled_slash() {
     assert!(why.starts_with(&format!("/etc/{missing}")), "{why}");
     assert!(!why.contains("//"), "{why}");
 }
+
+// --- The block the push writes: the four, and the fifth when the kit loads it ---
+
+const UPSTREAM_CERT: &str = "TEHAS_ADAPTER_UPSTREAM_CERT";
+const UPSTREAM_CERT_KEY: &str = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY";
+const BOT_LOGIN: &str = "TEHAS_BOT_LOGIN";
+const PIN_B: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+/// The four lines of the adapter upstream's block as the view gives them
+/// to [`super::Pushed::upstream`]: the address's, the pins' and the
+/// client certificate's pair.
+fn the_four() -> [String; 4] {
+    [
+        format!("{UPSTREAM}=https://gw.example.org:8481"),
+        format!("{UPSTREAM_SPKI}={PIN_A} {PIN_B}"),
+        format!("{UPSTREAM_CERT}=/etc/tehas/upstream/tehas/client.pem"),
+        format!("{UPSTREAM_CERT_KEY}=/etc/tehas/upstream/tehas/client.key"),
+    ]
+}
+
+/// `instance.env` as the push gives the four to a factory on the road,
+/// with the login the gateway's minted tokens act as when `login` names
+/// one: what the kit's word decides.
+fn push_the_four(login: Option<&str>) -> Result<String, String> {
+    super::instance_env(
+        "TEHAS_REPO=acme/a\n",
+        &super::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 3,
+            slice_containers: None,
+            plugins: &[],
+            upstream: Some(&the_four()),
+            bot_login: login,
+        },
+    )
+}
+
+/// A kit that loads the fifth line gets it with the four, under the
+/// comment that names the login: the login sits after the certificate's
+/// pair, quoted as the four are, and the size's line stays the last of
+/// the file.
+#[test]
+fn the_fifth_line_goes_with_the_four_when_the_kit_loads_it() {
+    let out = push_the_four(Some("acme-industry[bot]")).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    let key = format!("{UPSTREAM_CERT_KEY}=\"/etc/tehas/upstream/tehas/client.key\"");
+    let at = lines
+        .iter()
+        .position(|l| *l == key)
+        .expect("the four lines are there, quoted");
+    assert_eq!(
+        lines[at - 4],
+        "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as."
+    );
+    assert_eq!(lines[at + 1], format!("{BOT_LOGIN}=\"acme-industry[bot]\""));
+    assert_eq!(lines[at + 2], "# Set by industry from the factory's size.");
+    assert_eq!(lines[at + 3], "TEHAS_MAX_CYCLES=3");
+}
+
+/// The block is the four lines with the login, or the four alone: the
+/// four are byte for byte what they were either way, only the
+/// five-line comment names the login, and a push with none writes no
+/// fifth line at all.
+#[test]
+fn the_block_is_the_four_lines_with_the_login_or_the_four_alone() {
+    let with = push_the_four(Some("acme-industry[bot]")).unwrap();
+    let alone = push_the_four(None).unwrap();
+    fn four(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .collect()
+    }
+    assert_eq!(four(&alone).len(), 4, "{alone}");
+    assert_eq!(
+        four(&with),
+        four(&alone),
+        "the four lines stay byte for byte what they were"
+    );
+    assert!(!alone.contains(BOT_LOGIN), "the four alone write no fifth line: {alone}");
+    assert!(
+        alone.contains("# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n"),
+        "{alone}"
+    );
+    assert!(!alone.contains("the login its tokens act as"), "{alone}");
+    assert!(with.contains("the login its tokens act as"), "{with}");
+    assert!(
+        with.contains(&format!("{BOT_LOGIN}=\"acme-industry[bot]\"")),
+        "{with}"
+    );
+}
+
+/// A login the factory's rule refuses stops the whole block: the push
+/// says why and writes none of the five. With no upstream the login
+/// writes nothing, whatever it holds.
+#[test]
+fn a_login_the_factory_rule_refuses_stops_the_block() {
+    for (login, why) in [
+        ("acme-industry", "is not a bot login: a login a mint acts as ends [bot]"),
+        ("acme industry[bot]", "its slug is not one the queue takes"),
+    ] {
+        let e = push_the_four(Some(login)).unwrap_err();
+        assert!(e.contains(why), "{login}: {e}");
+    }
+    let none = super::instance_env(
+        "",
+        &super::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 3,
+            slice_containers: None,
+            plugins: &[],
+            upstream: None,
+            bot_login: Some("acme-industry"),
+        },
+    )
+    .unwrap();
+    assert!(!none.contains(BOT_LOGIN), "{none}");
+}
