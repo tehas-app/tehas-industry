@@ -392,6 +392,9 @@ pub async fn keep_milestones(
                 if let Some(r) = refilled {
                     app.refilled(&setup.factory, r);
                 }
+                if let Some(why) = &view.dropped {
+                    app.note(&setup.factory, why);
+                }
                 if let Err(e) = crate::milestones::write_extra(&state, &setup, &view) {
                     eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
