@@ -171,9 +171,8 @@ fn folder_endures(dir: &Path, pin: &Pin) -> bool {
         if member.ends_with(".wasm") || member.ends_with(".json") {
             return true;
         }
-        std::fs::symlink_metadata(dir.join(member)).is_ok_and(|m| {
-            std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-        })
+        std::fs::symlink_metadata(dir.join(member))
+            .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
     })
 }
 

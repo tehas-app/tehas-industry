@@ -3596,8 +3596,7 @@ fn the_keeping_of_the_adapter_folder_travels_with_the_other_keeps() {
         .display()
         .to_string();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |_| {})
-        .unwrap_err();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |_| {}).unwrap_err();
     let calls = h.calls.borrow().clone();
     let pos = |line: &str| {
         calls
@@ -3645,8 +3644,7 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
         "the unrunnable fixture does not answer the pin"
     );
     let made =
-        industry_host::adapter::place_program(&l, &pin, None, Some(&pin.tag), &mut |_| {})
-            .unwrap();
+        industry_host::adapter::place_program(&l, &pin, None, Some(&pin.tag), &mut |_| {}).unwrap();
     assert!(made, "the folder that could not run was left unrunnable");
     for name in pin.files.keys() {
         let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();

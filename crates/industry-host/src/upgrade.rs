@@ -1135,7 +1135,10 @@ fn swap(
             keep.push(Step::new(
                 "keep the adapter folder that stood",
                 "mv",
-                vec![path(&i.installed), format!("{}.prev", i.installed.display())],
+                vec![
+                    path(&i.installed),
+                    format!("{}.prev", i.installed.display()),
+                ],
             ));
         }
         put.push(Step::new(
