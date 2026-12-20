@@ -153,8 +153,8 @@ fn settings_check_lists_every_refused_secrets_line() {
     assert_eq!(code, Some(78), "{said}");
     for want in [
         "industry.env: line 2: ",
-        "industry.env: line 3: B: ",
-        "acme-web.env: line 1: C: ",
+        "industry.env: line 3: more after the value",
+        "acme-web.env: line 1: a \\, $ or backquote",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");
     }
@@ -173,7 +173,7 @@ fn settings_check_lists_every_refused_secrets_line() {
     let (code, said) = run();
     assert_eq!(code, Some(78), "{said}");
     for want in [
-        "millwright.env: line 1: D: ",
+        "millwright.env: line 1: more after the value",
         "acme-web.env: readable by others",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");

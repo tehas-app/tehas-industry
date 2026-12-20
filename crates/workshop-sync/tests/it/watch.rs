@@ -227,7 +227,7 @@ async fn a_failed_history_read_hides_every_sample_on_the_board() {
     for sample in redact::secret_samples() {
         let why = history_failure(&s, &scrub, &sample.text).await;
         assert!(
-            !why.contains(&sample.value),
+            !sample.shows_in(&why),
             "{:?} reached the board: {why}",
             sample.shape
         );

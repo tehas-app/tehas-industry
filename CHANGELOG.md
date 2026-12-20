@@ -4,6 +4,24 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.6 (2026-12-20)
+
+Take this release soon. It has two changes, in what Industry writes to its logs and answers.
+
+These versions belong together: industry v2.1.6, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.5, so a factory may run any 2.1 release.
+
+### Adopter action
+
+Only if a command or the gateway's log has told you `line N: <text>: ...` about a secrets file:
+
+- Put that line right before you upgrade. The upgrade stops on it, and the version you have says its text once more.
+- If you had put a bare value there, change that secret: a part of it stands in the journal.
+
+### Changes
+
+- Industry hides a token also where it stands right behind a written escape, as in raw JSON. What files a ticket and the check of the settings read it the same way, so a settings file with such a token is refused, with a line that names the place.
+- A line of a secrets file that Industry refuses is told by its number and the reason alone.
+
 ## v2.1.5 (2026-12-20)
 
 Take this release soon. It has one change, in how Industry hides tokens.

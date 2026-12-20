@@ -2115,7 +2115,8 @@ fn the_tokens_files_are_read_through_the_grammar() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
     assert!(
-        e.contains("industry.env: line 2: ") && e.contains("industry.env: line 3: B: "),
+        e.contains("industry.env: line 2: ")
+            && e.contains("industry.env: line 3: more after the value"),
         "{e}"
     );
     let own = d.secrets.join("acme-web.env");
@@ -2135,7 +2136,7 @@ fn the_tokens_files_are_read_through_the_grammar() {
         "{refused:#?}"
     );
     assert!(
-        refused[3].contains("acme-web.env: line 2: C: "),
+        refused[3].contains("acme-web.env: line 2: a \\, $ or backquote"),
         "{refused:#?}"
     );
     std::fs::write(&shared, "GH2=x\n").unwrap();

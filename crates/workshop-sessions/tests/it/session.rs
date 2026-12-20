@@ -607,9 +607,9 @@ async fn a_reply_shows_and_answers_no_secret_of_any_shape() {
         .filter(|l| l.kind == Kind::Millwright)
         .collect();
     for s in &samples {
-        assert!(!answer.contains(&s.value), "{:?}: {answer}", s.shape);
+        assert!(!s.shows_in(&answer), "{:?}: {answer}", s.shape);
         for l in &lines {
-            assert!(!l.text.contains(&s.value), "{:?}: {l:?}", s.shape);
+            assert!(!s.shows_in(&l.text), "{:?}: {l:?}", s.shape);
         }
     }
     assert!(answer.contains(redact::HIDDEN), "{answer}");

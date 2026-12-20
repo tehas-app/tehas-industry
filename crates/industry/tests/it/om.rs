@@ -325,7 +325,7 @@ fn a_draft_that_holds_a_secret_is_refused() {
         ] {
             let why = om::text(&d, REPO).expect_err(&format!("{:?}", s.shape));
             assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-            assert!(!why.contains(&s.value), "{why}");
+            assert!(!s.shows_in(&why), "{why}");
         }
     }
 }
@@ -347,7 +347,7 @@ fn a_secret_split_by_a_hidden_character_is_refused() {
                 draft_with(&text, "## What the live product shows\n"),
             ] {
                 let why = om::text(&d, REPO).expect_err(&format!("{:?} {hidden:?}", s.shape));
-                assert!(!why.contains(&s.value), "{why}");
+                assert!(!s.shows_in(&why), "{why}");
             }
         }
     }
@@ -382,7 +382,7 @@ async fn a_pass_files_no_draft_that_holds_a_secret() {
         let mut st = State::default();
         let r = pass(std::slice::from_ref(&e), &mut st, site(&w)).await;
         assert_eq!(r.problems.len(), 1, "{:?}: {:?}", s.shape, r.problems);
-        assert!(!r.problems[0].contains(&s.value), "{:?}", r.problems);
+        assert!(!s.shows_in(&r.problems[0]), "{:?}", r.problems);
         assert!(writes(&w).is_empty(), "{:?}", s.shape);
         let r = pass(&[e], &mut st, site(&w)).await;
         assert!(r.problems.is_empty(), "{:?}", r.problems);

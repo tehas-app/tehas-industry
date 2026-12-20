@@ -260,7 +260,7 @@ async fn retry_comment(why: &str) -> String {
 async fn a_decision_comment_hides_every_secret_the_model_quotes() {
     for s in redact::secret_samples() {
         let text = retry_comment(&s.text).await;
-        assert!(!text.contains(&s.value), "{:?}: {text}", s.shape);
+        assert!(!s.shows_in(&text), "{:?}: {text}", s.shape);
         assert!(text.contains(redact::HIDDEN), "{:?}: {text}", s.shape);
     }
     let plain = redact::plain_lines().join("\n");

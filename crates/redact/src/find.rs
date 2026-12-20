@@ -21,6 +21,12 @@
 //! dots in it. So a `ghs_` token alone runs on over dots ([`token_len`]).
 //! GitHub's other tokens kept their form, and a dot after one ends it: what
 //! stands there is a file's ending or the next sentence.
+//!
+//! Text that a program wrote, such as raw JSON, a debug line or an address,
+//! holds escapes, and some end in a letter or a digit: `\n`, `%3D`, a colour
+//! code. Such a letter is the escape's and not the word's, so what follows it
+//! starts a word ([`after_escape`]). That holds for the known token shapes and
+//! JWTs. A private key block is found anywhere in a line.
 
 use std::ops::Range;
 
@@ -505,6 +511,56 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
     out
 }
 
+/// The character ESC as it stands, and as JSON, Rust, C and a shell write it.
+const ESC: [&str; 9] = [
+    "\u{1b}", r"\x1b", r"\x1B", r"\u001b", r"\u001B", r"\u{1b}", r"\u{1B}", r"\033", r"\e",
+];
+
+/// Where the text after an escape starts, when the first letters and digits
+/// of the word at `start` are the end of one: a backslash and one of
+/// `nrtbf0`, `\u` or `\x` and its hex digits, `%` and two, or a terminal's
+/// sequence (`ESC [`, any of the characters from space to `?`, which are its
+/// numbers and marks, and a letter). An escape that ends in any other
+/// character, as `\"` and `\u{7f}` do, ends no word's first letters, so what
+/// follows it starts a word as it is.
+fn after_escape(line: &str, start: usize) -> Option<usize> {
+    let (before, word) = line.split_at(start);
+    let word = word.as_bytes();
+    let hex = |from: usize, to: usize| {
+        word.get(from..to)
+            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    };
+    let len = if before.ends_with('\\') {
+        match word.first()? {
+            b'n' | b'r' | b't' | b'b' | b'f' | b'0' => 1,
+            b'u' if hex(1, 5) => 5,
+            b'x' if hex(1, 3) => 3,
+            _ => return None,
+        }
+    } else if before.ends_with('%') && hex(0, 2) {
+        2
+    } else {
+        let digits = word.iter().take_while(|b| b.is_ascii_digit()).count();
+        if !word.get(digits)?.is_ascii_alphabetic() {
+            return None;
+        }
+        let sequence = before
+            .trim_end_matches(|c: char| matches!(c, ' '..='?'))
+            .strip_suffix('[')?;
+        if !ESC.iter().any(|esc| sequence.ends_with(esc)) {
+            return None;
+        }
+        digits + 1
+    };
+    Some(start + len)
+}
+
+/// The places in the word at `start` where a secret may start: the word's
+/// own, and the one after an escape that it begins with.
+fn starts(line: &str, start: usize) -> impl Iterator<Item = usize> {
+    std::iter::once(start).chain(after_escape(line, start))
+}
+
 /// What follows the name of an ssh key type of OpenSSH's own, such as
 /// `sk-ecdsa-sha2-nistp256@openssh.com`. A word that starts `sk-` there is
 /// a public key's kind, not a model key. Only `sk-` gives way: no other
@@ -534,9 +590,11 @@ fn token_len(prefix: &str, rest: &str, min: usize) -> Option<usize> {
 }
 
 /// Words in a known token shape, whole, an App's token with the dots in it.
+/// A word starts after an escape too ([`starts`]).
 fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
     words(line, is_word)
         .into_iter()
+        .flat_map(|r| starts(line, r.start).map(move |start| start..r.end))
         .filter(|r| {
             !(line[r.clone()].starts_with(SSH_SECURITY_KEY)
                 && line[r.end..].starts_with(SSH_KEY_TYPE))
@@ -561,6 +619,7 @@ fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
 fn jwts(line: &str) -> Vec<Range<usize>> {
     words(line, |c| is_word(c) || c == '.')
         .into_iter()
+        .flat_map(|r| starts(line, r.start).map(move |start| start..r.end))
         .filter_map(|r| {
             let run = line[r.clone()].trim_end_matches('.');
             let parts: Vec<&str> = run.split('.').collect();
