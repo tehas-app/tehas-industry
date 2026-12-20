@@ -7374,6 +7374,83 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
     assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
 }
 
+/// The upgrade's twin of
+/// [`with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back`]:
+/// an on the road upgrade whose setup refuses the new files gets its
+/// previous client files back, as root's, with the rest. The App key the
+/// run took away goes with them, and the words say the previous files
+/// are back.
+#[test]
+fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    fake.exits(SETUP, 78, REFUSED);
+    // The release of the factory's tag as the upgrade would have fetched
+    // and checked it before its bump, in a folder of this test's own.
+    let (files, _key) = common::signed_release(PAST_THE_KIT);
+    let checked = testing::TestDir::new("industry-upgrade-apply-refused");
+    for (name, bytes) in &files {
+        std::fs::write(checked.join(name), bytes).unwrap();
+    }
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        // This run saw its own `tehas update` of the tag exit 0: the
+        // install works from the checked release, and setup refuses.
+        true,
+        INDUSTRY_VERSION,
+        // The upgrade asked the road's calls itself before its bump, and
+        // the gate found no push owed the fifth line.
+        Some(None),
+        Some(&checked),
+        None,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(
+        fake.files_under(CLIENT_DIR),
+        before,
+        "the client's files are as they were"
+    );
+    assert!(
+        fake.files_under(CONFIG)
+            .iter()
+            .any(|(p, t)| p.ends_with("github-app.pem") && t == APP_KEY),
+        "the App key the run removed is back with the rest: {:#?}",
+        fake.files_under(CONFIG)
+    );
+    assert!(
+        fake.files_under("/etc/tehas/upstream-kept").is_empty(),
+        "the root's copies go after"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    assert!(
+        kept < at(&format!(" acme-web{CLIENT_KEY} as 0:0")),
+        "{calls:#?}"
+    );
+    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    assert!(
+        at(SETUP) < back,
+        "the previous files go back after the refusal: {calls:#?}"
+    );
+}
+
 /// From a release, the client's files are in place before the release's
 /// installer runs, which refuses a credential file that is not there
 /// (tehas-app/tehas-factory#4677, part E): the parents step, root's
