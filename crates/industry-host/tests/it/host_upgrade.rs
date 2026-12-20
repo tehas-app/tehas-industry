@@ -1991,7 +1991,7 @@ fn replay(l: &Layout, lines: &[String]) {
             continue;
         }
         let words: Vec<&str> = line.split(' ').collect();
-        if !["cp", "install", "rm"].contains(&words[0]) {
+        if !["cp", "install", "rm", "mv"].contains(&words[0]) {
             continue;
         }
         let out = std::process::Command::new(words[0])
@@ -3653,6 +3653,122 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
             assert_eq!(mode & 0o777, 0o644, "{name}");
         } else {
             assert_ne!(mode & 0o111, 0, "{name} cannot run");
+        }
+    }
+}
+
+/// The first law of the disk, seen on the disk and not from any list of
+/// steps: an upgrade from one new-shape release to another whose pin
+/// differs ends with the program folder of the new pin standing there
+/// after the init of the new program ran its placing. The fixture program
+/// is bytes on a shelf, no binary to run, so the placing that the init's
+/// units step calls runs as that step calls it, whole, over what the
+/// replayed swap left on the disk.
+#[test]
+fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let first_units = calls.iter().position(|c| c == &units).unwrap();
+    let keep = calls
+        .iter()
+        .position(|c| c.starts_with("cp -p "))
+        .unwrap();
+    replay(&l, &calls[keep..first_units]);
+    let stood = industry_host::adapter::program_dir(&l, "v9.0.0");
+    assert!(
+        stood.is_dir(),
+        "the replayed swap left no adapter folder of the tag on the disk"
+    );
+    let pin = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    assert_ne!(pin.tag, "v9.0.0", "the law reads the differing pin");
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    let _ = std::fs::remove_dir_all(&home);
+    let made = industry_host::adapter::place_program(&l, &pin, None, Some("v9.0.0"), &mut |_| {})
+        .unwrap();
+    assert!(made, "the placing made nothing: the new init had no adapter files");
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(home.join(name))
+            .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
+        if name.ends_with(".wasm") || name.ends_with(".json") {
+            assert!(meta.is_file(), "{name}");
+        } else {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
+        }
+    }
+}
+
+/// The second law of the disk: a failed check puts the folder that stood
+/// back exactly where it stood, its own bytes whole, and leaves nothing of
+/// ours behind, the copy made beside the place and the kept folder alike.
+#[test]
+fn a_failed_check_leaves_the_old_folder_on_disk_and_nothing_of_ours() {
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    replay(&l, &calls[keep..]);
+    assert_eq!(
+        std::fs::read(installed.join("the-old-one")).unwrap(),
+        b"the folder that stood",
+        "the folder that stood did not come back whole"
+    );
+    let fresh = format!("{}.new", installed.display());
+    let aside = format!("{}.prev", installed.display());
+    assert!(!std::path::Path::new(&fresh).exists(), "our copy beside the place stayed: {fresh}");
+    assert!(!std::path::Path::new(&aside).exists(), "the kept folder stayed aside: {aside}");
+}
+
+/// The third law of the disk, by name: back to a flat release the adapter
+/// tar travels into the programs folder with the added programs and stands
+/// there when the init of that release runs its placing, and the placing
+/// reads it from there and ends the pinned folder runnable.
+#[test]
+fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
+    let (_r, l, h) = host();
+    let programs: Vec<String> = industry_host::host_programs()
+        .unwrap()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let carried: Vec<String> = programs
+        .iter()
+        .cloned()
+        .chain([industry_host::adapter::ADAPTER_FILES.to_owned()])
+        .collect();
+    in_files(&l, &programs, &work(&l).join("new"), &carried, false);
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let first_units = calls.iter().position(|c| c == &units).unwrap();
+    let keep = calls
+        .iter()
+        .position(|c| c.starts_with("cp -p "))
+        .unwrap();
+    replay(&l, &calls[keep..first_units]);
+    let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    assert!(
+        tar.is_file(),
+        "the tar did not travel into the programs folder with the added ones"
+    );
+    let pin = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    let _ = std::fs::remove_dir_all(&home);
+    let made = industry_host::adapter::place_program(&l, &pin, None, Some("v1.0.0"), &mut |_| {})
+        .unwrap();
+    assert!(made, "the placing read nothing from the tar that stands in bin");
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(home.join(name))
+            .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
         }
     }
 }
