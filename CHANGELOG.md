@@ -4,7 +4,21 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.1.4 (2026-12-21)
+## v2.1.5 (2026-12-20)
+
+Take this release soon. It has one change, in how Industry hides tokens.
+
+These versions belong together: industry v2.1.5, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.4, so a factory may run any 2.1 release.
+
+### Adopter action
+
+None.
+
+### Changes
+
+- Industry hides a token of a GitHub App whole, also in the form GitHub gives them since October 2026: the App's number and a signed part with two dots. What files a ticket for a person or a program, and the check of the settings, read that form the same way.
+
+## v2.1.4 (2026-12-20)
 
 Take this release soon. A host that copies the history of its factories (`[archive]` in `industry.toml`) needs Incus 7.7 or newer for that copy, and 7.8 or newer is advised. With an older Incus `industry factory archive`, its timer, and `industry factory upgrade` stop until Incus is upgraded, and say so. A host without `[archive]` needs nothing new.
 

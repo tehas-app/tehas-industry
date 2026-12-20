@@ -437,6 +437,7 @@ pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     for s in secrets.iter().filter(|s| !s.is_empty()) {
         out = out.replace(s.as_str(), SCRUBBED);
     }
+    out = scrub_dotted(&out);
     for prefix in redact::GITHUB_PREFIXES {
         out = scrub_words(&out, prefix);
     }
@@ -463,6 +464,23 @@ pub(crate) fn scrub_shapes(text: &str) -> String {
         let kept = shape == redact::Shape::NamedValue && matches!(span, "null" | "true" | "false");
         out.push_str(if kept { span } else { SCRUBBED });
         at = r.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Each GitHub token with a dot in it, as [`redact::inside_words`] spans it:
+/// an App's token that holds a JWT. It goes before [`scrub_words`], whose
+/// word ends at a dot and would take the prefix off the rest of it.
+fn scrub_dotted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (_, r) in redact::inside_words(text) {
+        if r.start >= at && text[r.clone()].contains('.') {
+            out.push_str(&text[at..r.start]);
+            out.push_str(SCRUBBED);
+            at = r.end;
+        }
     }
     out.push_str(&text[at..]);
     out
