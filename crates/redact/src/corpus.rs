@@ -27,6 +27,19 @@ fn alone(shape: Shape, value: String) -> Sample {
     sample(shape, format!("found {value} in the log"), &value)
 }
 
+/// A made-up App's token with a JWT in it: `ghs_<app id>_` and three parts,
+/// {"typ":"JWT","alg":"RS256"}, {"iss":"made-up"} and a signature as long as
+/// a true one's.
+fn app_token() -> String {
+    format!(
+        "{}1234567_eyJ{}.eyJ{}.{}",
+        crate::GITHUB_PREFIXES[3],
+        "0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9",
+        "pc3MiOiJtYWRlLXVwIn0",
+        "Made_Up-5ignature".repeat(20)
+    )
+}
+
 /// Samples of every shape.
 pub fn secret_samples() -> Vec<Sample> {
     let mut out = Vec::new();
@@ -40,6 +53,10 @@ pub fn secret_samples() -> Vec<Sample> {
         Shape::GithubToken,
         format!("{}{}", crate::GITHUB_PREFIXES[0], "x".repeat(16)),
     ));
+    // An App's token in its form of October 2026: the App's id and a JWT.
+    let app = app_token();
+    out.push(alone(Shape::GithubToken, app.clone()));
+    out.push(sample(Shape::GithubToken, format!("(\"{app}\")."), &app));
     out.push(alone(
         Shape::GithubFineGrained,
         format!(
@@ -170,6 +187,7 @@ pub fn plain_lines() -> Vec<String> {
         "risk-free sk-short task-runner",
         "the bearer of news",
         "theghs_word and ghp_short",
+        "ghs_short.example.com and theghs_word.txt",
         "sk-ssh-ed25519@openssh.com AAAAmadeup someone@host",
         "sk-ecdsa-sha2-nistp256@openssh.com AAAAmadeup someone@host",
         "git@github.com:o/r",

@@ -15,6 +15,12 @@
 //! audit's own: it reads a clone's git configuration, where any trace of a
 //! token is one too many. github-client's replay takes [`GITHUB_PREFIXES`]
 //! since S4 and keeps its own rule after them.
+//!
+//! An App's installation token has two forms: `ghs_` and 36 letters and
+//! digits, and since October 2026 `ghs_<app id>_<JWT>`, with the JWT's two
+//! dots in it. So a `ghs_` token alone runs on over dots ([`token_len`]).
+//! GitHub's other tokens kept their form, and a dot after one ends it: what
+//! stands there is a file's ending or the next sentence.
 
 use std::ops::Range;
 
@@ -23,7 +29,8 @@ use crate::{GITHUB_PREFIXES, HIDDEN};
 /// A shape of secret, for a refusal that says which kind without the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
-    /// `ghp_`, `gho_`, `ghu_`, `ghs_` or `ghr_` and 16 or more after it.
+    /// `ghp_`, `gho_`, `ghu_`, `ghs_` or `ghr_` and 16 or more after it. An
+    /// App's `ghs_` token may hold a JWT, and its dots are the token's.
     GithubToken,
     /// `github_pat_` and 16 or more after it.
     GithubFineGrained,
@@ -84,6 +91,15 @@ const TOKENS: [(&str, usize, Shape); 11] = [
     ("sk-", 16, Shape::ModelKey),
     ("AKIA", 16, Shape::AwsKeyId),
 ];
+
+/// The prefix of an App's installation token, the one GitHub token that may
+/// hold dots.
+const APP_TOKEN: &str = GITHUB_PREFIXES[3];
+
+/// How many letters and digits follow [`APP_TOKEN`] in its older form. It is
+/// also the least length GitHub's own pattern asks of either form, with the
+/// dots counted: `ghs_[A-Za-z0-9\.\-_]{36,}`.
+const APP_TOKEN_LEN: usize = 36;
 
 /// The last words of a name that names a secret: `GITHUB_TOKEN`, `apiKey`,
 /// `"password"`, `--secret`.
@@ -239,9 +255,10 @@ fn quoted_value(text: &str, start: usize) -> bool {
 
 /// Each GitHub token's or model key's prefix anywhere, inside a word too,
 /// with 20 or more word characters after it: the shape and the span from
-/// the prefix to the end of the word. This is what [`holds_secret`] takes
-/// beyond [`find`], for a check that refuses and needs the place, such as
-/// settings' value check, which reads an expansion out of a span.
+/// the prefix to the end of the token ([`token_len`]). This is what
+/// [`holds_secret`] takes beyond [`find`], for a check that refuses and needs
+/// the place, such as settings' value check, which reads an expansion out of
+/// a span.
 pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
     let mut out = Vec::new();
     for (prefix, _, shape) in TOKENS {
@@ -252,10 +269,9 @@ pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
             continue;
         }
         for (i, _) in text.match_indices(prefix) {
-            let rest = &text[i + prefix.len()..];
-            let tail = rest.len() - rest.trim_start_matches(is_word).len();
-            if tail >= INSIDE_MIN {
-                out.push((shape, i..i + prefix.len() + tail));
+            let from = i + prefix.len();
+            if let Some(len) = token_len(prefix, &text[from..], INSIDE_MIN) {
+                out.push((shape, i..from + len));
             }
         }
     }
@@ -496,7 +512,28 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
 const SSH_KEY_TYPE: &str = "@openssh.com";
 const SSH_SECURITY_KEY: &str = "sk-";
 
-/// Words in a known token shape, whole.
+/// How much of `rest`, the text after a token's `prefix`, is the token's:
+/// the word there, when it is `min` long or more. An App's token runs on
+/// over dots to the last character that is none, so a JWT in it goes whole,
+/// also one cut off in any of its parts, and the full stop after it stays.
+/// It counts too when its first word is short and all of it is as long as
+/// GitHub's pattern asks. In the older form, which holds no dot, it ends at
+/// its word: `.txt` after it is text. A word that holds `eyJ`, how a JWT
+/// starts, is not read as that form, whatever its length.
+fn token_len(prefix: &str, rest: &str, min: usize) -> Option<usize> {
+    let run = |part: fn(char) -> bool| rest.find(|c| !part(c)).unwrap_or(rest.len());
+    let word = run(is_word);
+    let older = word == APP_TOKEN_LEN
+        && rest[..word].bytes().all(|b| b.is_ascii_alphanumeric())
+        && !rest[..word].contains("eyJ");
+    if prefix != APP_TOKEN || older {
+        return (word >= min).then_some(word);
+    }
+    let whole = rest[..run(is_name)].trim_end_matches('.').len();
+    (word >= min || whole >= APP_TOKEN_LEN).then_some(whole)
+}
+
+/// Words in a known token shape, whole, an App's token with the dots in it.
 fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
     words(line, is_word)
         .into_iter()
@@ -505,11 +542,11 @@ fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
                 && line[r.end..].starts_with(SSH_KEY_TYPE))
         })
         .filter_map(|r| {
-            let word = &line[r.clone()];
-            TOKENS
-                .iter()
-                .find(|(p, min, _)| word.strip_prefix(p).is_some_and(|rest| rest.len() >= *min))
-                .map(|(_, _, shape)| (*shape, r))
+            TOKENS.iter().find_map(|(prefix, min, shape)| {
+                let rest = line[r.start..].strip_prefix(prefix)?;
+                let len = token_len(prefix, rest, *min)?;
+                Some((*shape, r.start..r.start + prefix.len() + len))
+            })
         })
         .collect()
 }

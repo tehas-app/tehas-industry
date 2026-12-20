@@ -148,6 +148,26 @@ fn every_credential_is_scrubbed() {
     );
 }
 
+/// An App's token that holds a JWT goes whole, bare in a text and where a
+/// name or a scheme stands before it, and the full stop after it stays.
+#[test]
+fn an_app_token_with_a_jwt_in_it_is_scrubbed_whole() {
+    let token = format!(
+        "{}1234567_eyJ{}.eyJ{}.{}",
+        redact::GITHUB_PREFIXES[3],
+        "MadeUpHead0".repeat(3),
+        "MadeUpClaims".repeat(3),
+        "Made_Up-5ignature".repeat(3)
+    );
+    for around in ["see {} here", "see {}.", "{} and {}", "the token: {}"] {
+        assert_eq!(
+            scrub(&around.replace("{}", &token), &[]),
+            around.replace("{}", SCRUBBED),
+            "{around}"
+        );
+    }
+}
+
 /// The recordings take GitHub's prefixes from redact and keep their own
 /// rule after them: any length goes, where redact's finder takes 16 or
 /// more, and a token ends at `-`, where redact's runs on.
