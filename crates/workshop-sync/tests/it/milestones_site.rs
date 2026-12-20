@@ -15,8 +15,9 @@ use tehas_ports::{
     ChangeNo, Check, CheckStatus, Cite, Cites, CloseReason, CodeHost, CodeHostWrites, Comment,
     CommentId, Conclusion, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Identity,
     Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow,
-    NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
-    Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    Named, NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
+    SitePage, Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest,
     TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
     WithCloser, Within, Write,
 };
@@ -203,6 +204,12 @@ impl Site for Numbered {
             made: Arc::clone(&self.made),
             hooks: Arc::clone(&self.hooks),
         })
+    }
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("Numbered: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("Numbered: read_page is never asked of this fake")
     }
 }
 

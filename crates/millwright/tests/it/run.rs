@@ -948,6 +948,12 @@ impl Site for Standings {
             seen: Arc::clone(&self.seen),
         })
     }
+    fn read_names(&self, _text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        panic!("Standings: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &tehas_ports::SitePage) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        panic!("Standings: read_page is never asked of this fake")
+    }
 }
 
 /// An identity handle that keeps whose standing it read.

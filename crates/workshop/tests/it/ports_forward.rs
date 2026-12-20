@@ -18,7 +18,8 @@ use tehas_ports::{
     AccountId, Actor, At, Blocker, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller,
     ChangeAsk, ChangeItem, Cite, Cites, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Mark, MarkHeld,
-    Marker, MarkerKey, MarkerKind, MeterRow, OpenWork, Outcome, Part, Realm, Report, Reports, Site,
+    Marker, MarkerKey, MarkerKind, MeterRow, Named, OpenWork, Outcome, Part, Realm, Report,
+    Reports, Site, SitePage,
     Target, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
     Tickets, Took, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
@@ -156,6 +157,12 @@ impl Site for PassSite {
             Some(f) => f(self, until),
             None => self.inner.until(until),
         }
+    }
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("PassSite: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("PassSite: read_page is never asked of this fake")
     }
 }
 

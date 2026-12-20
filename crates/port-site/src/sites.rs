@@ -18,8 +18,8 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Credentials,
-    Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site,
-    TicketWrites, Tickets, Token,
+    Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing, Realm, Scope, Sent, Site,
+    SitePage, TicketWrites, Tickets, Token, WebLink,
 };
 
 use crate::entry::Adapter;
@@ -561,6 +561,18 @@ impl Site for RepoSite {
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         self.through(by, caller, |s, b, c| s.board(b, c))
     }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        match self.ask() {
+            Some(site) => site.read_names(text),
+            None => Err(UNREACHABLE),
+        }
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        match self.ask() {
+            Some(site) => site.read_page(page),
+            None => Err(UNREACHABLE),
+        }
+    }
     fn meter(&self) -> Vec<MeterRow> {
         self.ask().map(|site| site.meter()).unwrap_or_default()
     }
@@ -702,6 +714,18 @@ impl Site for PassSite {
     }
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         self.through(by, caller, |s, b, c| s.board(b, c))
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        match self.site_for(&Actor::Ours(Scope::Read)) {
+            Ok(site) => site.read_names(text),
+            Err(outcome) => Err(outcome),
+        }
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        match self.site_for(&Actor::Ours(Scope::Read)) {
+            Ok(site) => site.read_page(page),
+            Err(outcome) => Err(outcome),
+        }
     }
     fn meter(&self) -> Vec<MeterRow> {
         let mut rows = Vec::new();

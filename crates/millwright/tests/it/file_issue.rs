@@ -22,8 +22,8 @@ use tehas_ports::fake::{CodeHostOp, Wrote};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CloseReason, CodeHost,
-    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Outcome, Passing,
-    Realm, Sent, Site, TicketKey, TicketWrites, Tickets, Write,
+    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Named, Outcome,
+    Passing, Realm, Sent, Site, SitePage, TicketKey, TicketWrites, Tickets, WebLink, Write,
 };
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
@@ -551,6 +551,12 @@ impl Site for LostPass {
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.0.until(until)
+    }
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("LostPass: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("LostPass: read_page is never asked of this fake")
     }
 }
 

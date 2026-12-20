@@ -601,6 +601,13 @@ impl Site for TwoFakes {
     fn until(&self, until: At) -> Arc<dyn Site> {
         Arc::new(TwoFakes(self.0.until(until)))
     }
+    fn read_names(&self, _text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        panic!("TwoFakes: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &tehas_ports::SitePage)
+    -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        panic!("TwoFakes: read_page is never asked of this fake")
+    }
 }
 
 /// I4's done test (c): the queue runs with its tickets from one fake and

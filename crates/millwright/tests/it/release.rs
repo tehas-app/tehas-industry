@@ -21,8 +21,8 @@ use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, T
 use crate::seam;
 use tehas_ports::{
     Act, Actor, At, BlueprintWrites, Blueprints, Board, Caller, ChangeState, CloseReason, CodeHost,
-    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Site, State, TicketKey, TicketWrites,
-    Tickets,
+    CodeHostWrites, Got, Identity, Mark, MeterRow, Named, Realm, Site, SitePage, State, TicketKey,
+    TicketWrites, Tickets, WebLink,
 };
 use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
@@ -522,6 +522,12 @@ impl Site for Racing {
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         self.inner.code_host(by, caller)
     }
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("Racing: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("Racing: read_page is never asked of this fake")
+    }
 }
 
 impl Site for Between {
@@ -536,6 +542,12 @@ impl Site for Between {
             (self.then)();
         }
         self.inner.code_host(by, caller)
+    }
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("Between: read_names is never asked of this fake")
+    }
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("Between: read_page is never asked of this fake")
     }
 }
 

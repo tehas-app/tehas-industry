@@ -358,7 +358,8 @@ use std::sync::{Arc, Mutex};
 use tehas_ports::{
     AccountId, Actor, Applied, At, Blocker, Bound, Caller, ClosedTicket, Comment, CommentId,
     Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted, Realm,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, Named, NewTicket, Part, Posted,
+    Realm, SitePage,
     Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
     TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
     Window, WithCloser, Within,
@@ -535,6 +536,14 @@ impl Site for LabelsSite {
         Arc::new(LabelsSite {
             log: self.log.clone(),
         })
+    }
+
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        panic!("LabelsSite: read_names is never asked of this fake")
+    }
+
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        panic!("LabelsSite: read_page is never asked of this fake")
     }
 }
 
