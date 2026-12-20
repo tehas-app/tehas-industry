@@ -60,6 +60,17 @@ Every pull request passes `scripts/verify.sh` before it opens, including a
 version bump and one that changes only documentation. The gate also checks
 names and vendored files, which a docs-only change can break.
 
+## The changelog
+
+A change people notice gets an entry, but not in `CHANGELOG.md`, where two
+open pull requests conflict. Add
+`changelog.d/<issue>.md`, or with no issue the branch's name with each `/`
+a `-`, under `### Changes` or `### Known issues`,
+or `### Adopter action` when a host's owner has something to do, as in tehas-factory.
+The pull request that opens a release runs `python3 -I
+scripts/collect_changelog.py`, which moves the entries under
+`## Unreleased` and removes their files.
+
 ## Questions about a factory
 
 A question about a factory's queue or a stopped run (why a factory starts
