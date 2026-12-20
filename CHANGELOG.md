@@ -4,6 +4,35 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.4 (2026-12-21)
+
+Take this release soon. A host that copies the history of its factories (`[archive]` in `industry.toml`) needs Incus 7.7 or newer for that copy, and 7.8 or newer is advised. With an older Incus `industry factory archive`, its timer, and `industry factory upgrade` stop until Incus is upgraded, and say so. A host without `[archive]` needs nothing new.
+
+These versions belong together: industry v2.1.4, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0: neither tehas v2.1.3 nor v2.1.4 changes any of its API or kit files, so a factory may run any 2.1 release.
+
+### Adopter action
+
+- With `[archive]`, look at `incus --version` before you upgrade a factory. Older than 7.7: upgrade Incus while no command of industry runs, because the upgrade cuts every command that works in a machine. There is no way back to an older Incus after it. Where you do not use the archive timer, leave its name out of the last line; with more than one factory, do the steps before and after the `apt-get` line for each.
+
+  ```
+  P=<project>
+  sudo systemctl stop industry-loop.service industry-archive@$P.timer &&
+  sudo industry factory drain $P &&
+  sudo industry factory stop $P &&
+  sudo apt-get update &&
+  sudo apt-get install --only-upgrade incus &&
+  sudo industry factory start $P &&
+  sudo industry factory undrain $P &&
+  sudo systemctl start industry-loop.service industry-archive@$P.timer
+  ```
+
+- Zabbly's stable packages, which `industry init` sets up, have it for Debian 12 and 13 and for Ubuntu 22.04, 24.04 and 26.04. They have none for Ubuntu 25.10: move that host to 26.04 first. "[Upgrading Incus](https://github.com/tehas-app/tehas-industry/blob/v2.1.4/deploy/README.md#upgrading-incus)" has the rest.
+
+### Changes
+
+- `industry factory archive` keeps every cycle of a factory in one folder, `<dir>/history/<project>/cycles`. Releases up to 2.1.3 left the first copy there and all later ones in `cycles/cycles`: the next run moves those up and says so, and where both hold the same file the later one stays. A copy comes down into a folder of the run's own and moves into the history once it is whole. The history takes folders and plain files: a copy that holds anything else fails the run, which names it, and the cursor stays. A run also stops when something else stands at a name it needs, and names it: put that somewhere else, then run it again.
+- The first `sudo industry workshop create` after the update, which `sudo industry upgrade` runs by itself, applies all of the workshop's files, programs, skills and units once and restarts the workshop, also when nothing in the settings changed. A run after it applies them only when something changed, as before.
+
 ## v2.1.3 (2026-12-17)
 
 The last planned patch of industry 2.1: the 2.1 line takes critical fixes only after it. These versions belong together: industry v2.1.3, tehas v2.1.3 and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0: tehas v2.1.3 changes none of its API or kit files, so a factory may run any 2.1 release.

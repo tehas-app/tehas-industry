@@ -99,7 +99,7 @@ fn root_dir(r: &Recipe, path: &str, group: &str, mode: &str) -> Built<Step> {
 }
 
 /// The container, its packages, its user and its directories: no shell for
-/// its user, and no setuid file left.
+/// its user, and no setuid file left but in the service's own directory.
 pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Built<Vec<Step>> {
     let on = r.service;
     let pinned = machine::pinned(address);
@@ -136,8 +136,8 @@ pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Bui
             "leave no setuid file in the container",
             on,
             &[
-                "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
-                "{}", "+",
+                "find", "/", "-xdev", "-path", r.state, "-prune", "-o", "-type", "f", "-perm",
+                "/6000", "-exec", "chmod", "ug-s", "{}", "+",
             ],
         )?,
         unless(

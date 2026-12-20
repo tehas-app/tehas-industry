@@ -46,9 +46,32 @@ fn user(cwd: &str, cmd: &str) -> String {
     )
 }
 
-/// A file pushed to the factory's user, mode 0600.
+/// Words for the shell, each quoted.
+fn quoted(line: &str) -> String {
+    line.split(' ')
+        .map(|w| format!("'{w}'"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A file of the factory's user, written as that user, mode 0600.
 fn pushed(from: &str, to: &str) -> String {
-    format!("incus file push {from} a{to} --uid 1001 --gid 1002 --mode 0600")
+    format!(
+        "bash -c exec incus {} '{}' {} < '{from}'",
+        quoted("exec a --cwd / -- runuser -u tehas -- sh -c"),
+        provision::PUT_AS_USER_SH,
+        quoted(&format!("put {to} 0600"))
+    )
+}
+
+/// A checkout put in `to` as the factory's user.
+fn pushed_tree(to: &str) -> String {
+    format!(
+        "bash -c set -o pipefail; tar -cf - -C '/tmp/x' -- 'platform' | incus {}",
+        quoted(&format!(
+            "exec a --cwd / -- runuser -u tehas -- tar -xpf - -C {to}"
+        ))
+    )
 }
 
 /// Lines with what each was given on its standard input.
@@ -203,9 +226,22 @@ fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
 }
 
 const NO_CHECKOUT: &str = "incus exec a -- test -d /home/tehas/tehas/platform/.git";
-const MAKE_CONFIG: &str = "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o tehas -g tehas \
-                           /home/tehas/.config /home/tehas/.config/tehas \
-                           /home/tehas/.config/tehas/instance";
+
+/// The folders of the instance, made by the factory's user.
+fn make_config() -> String {
+    user(
+        HOME,
+        "timeout --kill-after=30s 1710 install -d -m 700 -- /home/tehas/.config \
+         /home/tehas/.config/tehas /home/tehas/.config/tehas/instance",
+    )
+}
+
+fn make_tehas() -> String {
+    user(
+        HOME,
+        "timeout --kill-after=30s 1710 install -d -- /home/tehas/tehas",
+    )
+}
 const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enabled --plain \
                            --no-legend 'tehas-*.timer' 'tehas-*.path' | cut -d' ' -f1 \
                            | xargs -r systemctl --user start";
@@ -264,20 +300,10 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     let said = run_parts(&r, &parts);
     let mut want = vec![
-        (
-            S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
-        ),
+        (S_RUN, make_tehas()),
         ("ask", NO_CHECKOUT.to_owned()),
-        (
-            PUSH_RUN,
-            "incus file push --recursive /tmp/x/platform a/home/tehas/tehas/".to_owned(),
-        ),
-        (
-            S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
-        ),
-        (S_RUN, MAKE_CONFIG.to_owned()),
+        (PUSH_RUN, pushed_tree("/home/tehas/tehas/")),
+        (S_RUN, make_config()),
     ];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem")));
     want.extend([
@@ -304,7 +330,6 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         [
             "make ~/tehas",
             "push the platform checkout",
-            "give the checkout to the factory user",
             "make ~/.config/tehas",
             "push instance.env",
             "push models.json",
@@ -328,7 +353,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let (done, said) = run_saying(&r, &parts.prepare);
     done.unwrap();
     assert_eq!(said[1], "push the platform checkout: already done");
-    assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
+    assert!(r.take().iter().all(|(_, l, _)| !l.contains("platform' |")));
 
     let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
@@ -336,19 +361,15 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         &all,
         base,
         &[
+            (&make_tehas(), "make ~/tehas"),
+            ("bash -c set -o pipefail; tar", "push the platform checkout"),
+            (&make_config(), "make ~/.config/tehas"),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o",
-                "make ~/tehas",
+                &pushed("/tmp/x/env", &format!("{CONFIG}/env")),
+                "push the tokens",
             ),
-            ("incus file push --recursive", "push the platform checkout"),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 chown",
-                "give the checkout to the factory user",
-            ),
-            (MAKE_CONFIG, "make ~/.config/tehas"),
-            ("incus file push /tmp/x/env", "push the tokens"),
-            (
-                "incus file push /tmp/x/github-app.pem",
+                &pushed("/tmp/x/github-app.pem", &format!("{CONFIG}/github-app.pem")),
                 "push the app's key",
             ),
             (
@@ -389,38 +410,29 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
     let r = Rec::default();
     let (done, said) = run_saying(&r, &parts.prepare);
     done.unwrap();
+    let step = |cmd: &str| user(HOME, &format!("timeout --kill-after=30s 1710 {cmd}"));
     assert_eq!(
         r.take(),
-        by(&[
+        owned(&[
+            (S_RUN, make_tehas()),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas"
+                format!(
+                    "incus exec a -- timeout --kill-after=30s 1710 sh -c {} clear /home/tehas tehas-upgrade",
+                    create::CLEAR_SH
+                )
             ),
+            (S_RUN, step("install -d -- /home/tehas/tehas-upgrade")),
+            (PUSH_RUN, pushed_tree("/home/tehas/tehas-upgrade/")),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 rm -rf -- /home/tehas/tehas-upgrade"
-            ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
-            ),
-            (
-                PUSH_RUN,
-                "incus file push --recursive /tmp/x/platform a/home/tehas/tehas-upgrade/"
+                step("mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old")
             ),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
+                step("mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform")
             ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
-            ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform"
-            ),
-            (S_RUN, MAKE_CONFIG),
+            (S_RUN, make_config()),
         ])
     );
     assert_eq!(
@@ -432,7 +444,6 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
             "push the new platform checkout",
             "set the old checkout aside",
             "put the new checkout in place",
-            "give the checkout to the factory user",
             "make ~/.config/tehas",
         ]
     );
@@ -475,13 +486,16 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     );
     let r = Rec::default();
     let said = run_parts(&r, &parts);
-    let mut want = vec![(S_RUN, MAKE_CONFIG.to_owned())];
+    let mut want = vec![(S_RUN, make_config())];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
     want.extend([
         (LAST_RUN, user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"))),
         (
             S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
+            user(
+                HOME,
+                "timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup",
+            ),
         ),
         (
             S_RUN,
@@ -560,7 +574,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             ),
             (&user(HOME, FOLLOW_UPS), create::FOLLOW_UPS),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 rm -f",
+                &user(HOME, "timeout --kill-after=30s 1710 rm -f"),
                 "remove the app key setup was given",
             ),
             (

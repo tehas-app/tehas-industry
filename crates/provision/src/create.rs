@@ -38,8 +38,8 @@ use crate::incus::transport::Local;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
-    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
-    Refusal, Run, Secret, Size, Target, UserName, Who,
+    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Owner, Presence, ProgramName, PutFile,
+    Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
@@ -879,9 +879,21 @@ fn root_step_env(
     ))
 }
 
-/// `from`, a directory of the host, put in `to` on the machine.
+/// Takes $2 with all it holds out of the folder $1. $2 is a name in it: an
+/// empty one, `.`, `..` and one with a slash are refused.
+pub const CLEAR_SH: &str = "case \"$2\" in \"\"|.|..|*/*) echo \"$2 is no name in $1\" >&2; exit 1;; esac; \
+    cd -- \"$1\" && [ \"$(pwd -P)\" = \"$1\" ] && exec rm -rf -- \"./$2\"; \
+    echo \"$1 is not that folder itself, so $2 stays\" >&2; exit 1";
+
+/// The command that takes `name` out of `dir` by [`CLEAR_SH`].
+pub fn clear_cmd<'a>(dir: &'a str, name: &'a str) -> [&'a str; 6] {
+    ["sh", "-c", CLEAR_SH, "clear", dir, name]
+}
+
+/// `from`, a directory of the host, put in `to` on the machine, a folder of
+/// root's.
 fn push_tree(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step, String> {
-    push_step(m, what, from, to, None, true)
+    push_step(m, what, from, to, None, None, true)
 }
 
 /// `from`, a file of the host, put at `to` on the machine, root's and of
@@ -893,22 +905,20 @@ fn push_root(
     to: &str,
     mode: u32,
 ) -> Result<Step, String> {
-    push_step(m, what, from, to, Some((ROOT_IDS, mode)), false)
+    push_step(m, what, from, to, Some(Owner::Root), Some(mode), false)
 }
 
-/// Root's ids on every machine.
-const ROOT_IDS: Ids = Ids { uid: 0, gid: 0 };
+/// `from`, a file of the host, written at `to` on the machine by the
+/// factory's user, mode 0600.
+fn push_private(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step, String> {
+    push_step(m, what, from, to, Some(own(m, what)?), Some(0o600), false)
+}
 
-/// `from`, a file of the host, put at `to` on the machine, the factory
-/// user's and mode 0600.
-fn push_private(
-    m: &Machine<'_>,
-    ids: Ids,
-    what: &str,
-    from: &Path,
-    to: &str,
-) -> Result<Step, String> {
-    push_step(m, what, from, to, Some((ids, 0o600)), false)
+/// The factory's user as the owner of a file.
+fn own(m: &Machine<'_>, what: &str) -> Result<Owner, String> {
+    UserName::new(m.user)
+        .map(Owner::User)
+        .map_err(|e| format!("{what}: {e}"))
 }
 
 fn push_step(
@@ -916,17 +926,15 @@ fn push_step(
     what: &str,
     from: &Path,
     to: &str,
-    owner: Option<(Ids, u32)>,
+    owner: Option<Owner>,
+    mode: Option<u32>,
     tree: bool,
 ) -> Result<Step, String> {
     let bad = |e: Invalid| format!("{what}: {e}");
     let to = GuestFile {
         path: GuestPath::new(to).map_err(bad)?,
-        owner: owner.map(|(ids, _)| ids),
-        mode: owner
-            .map(|(_, mode)| Mode::new(mode))
-            .transpose()
-            .map_err(bad)?,
+        owner,
+        mode: mode.map(Mode::new).transpose().map_err(bad)?,
     };
     let from = HostPath::new(from).map_err(bad)?;
     Ok(Step::machine(
@@ -1909,7 +1917,27 @@ impl UpstreamClient<'_> {
 /// Where an upgrade from a checkout stages the new checkout and keeps the
 /// old one: beside `~/tehas`, not in it, as `install.sh` owns what is in it.
 pub fn staging(user: &str) -> String {
-    format!("/home/{user}/tehas-upgrade")
+    format!("/home/{user}/{STAGING}")
+}
+
+/// The name of [`staging`] in the home of the factory's user.
+pub(crate) const STAGING: &str = "tehas-upgrade";
+
+/// The step that moves the old checkout into [`staging`].
+const ASIDE: &str = "set the old checkout aside";
+
+/// `e`, and where it is [`ASIDE`]'s, what gives the checkout back to the user
+/// `m` runs as: an older release that was cut half way left it root's.
+fn aside_failed(m: &Machine<'_>, e: String) -> String {
+    if !e.starts_with(ASIDE) {
+        return e;
+    }
+    let (at, user, name) = (m.platform(), m.user, m.name);
+    format!(
+        "{e}. Where an older release was cut half way, {at} is still root's: \
+         sudo incus exec {name} -- chown -R {user}:{user} {at} gives it back to {user}, \
+         then run the same command again"
+    )
 }
 
 /// Where tehas keeps a factory's app key on the machine (tehas
@@ -2093,11 +2121,7 @@ pub struct InstancePush<'a> {
 /// image on what the factory's files say now and not on what they said
 /// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
-pub fn instance_push_steps(
-    m: &Machine<'_>,
-    ids: Ids,
-    push: &InstancePush<'_>,
-) -> Result<Vec<Step>, String> {
+pub fn instance_push_steps(m: &Machine<'_>, push: &InstancePush<'_>) -> Result<Vec<Step>, String> {
     let instance = instance_on_machine(m.user);
     push.files
         .iter()
@@ -2108,13 +2132,7 @@ pub fn instance_push_steps(
                 (settings::MODELS, Some(models)) => models.to_path_buf(),
                 _ => push.dir.join(f),
             };
-            push_private(
-                m,
-                ids,
-                &format!("push {f}"),
-                &from,
-                &format!("{instance}/{f}"),
-            )
+            push_private(m, &format!("push {f}"), &from, &format!("{instance}/{f}"))
         })
         .collect()
 }
@@ -2298,10 +2316,9 @@ impl UpgradeFiles {
             instance_env: &self.work.0.join("instance.env"),
             models: None,
         };
-        let mut steps = instance_push_steps(m, ids, &instance)?;
+        let mut steps = instance_push_steps(m, &instance)?;
         steps.push(push_private(
             m,
-            ids,
             "push the tokens",
             &self.work.0.join("env"),
             &format!("{}/.config/tehas/env", m.home()),
@@ -2312,7 +2329,6 @@ impl UpgradeFiles {
             // machine on the App key path and wants it there.
             steps.push(push_private(
                 m,
-                ids,
                 "push the app's key",
                 key,
                 &app_key_on_machine(m.user),
@@ -2336,7 +2352,6 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     let current = m.current();
     let config = format!("{home}/.config/tehas");
     let instance = instance_on_machine(m.user);
-    let owner = format!("{}:{}", m.user, m.user);
     let root = |what: &str, cmd: &[&str]| root_step(m, what, cmd);
     let user = |cwd: &str, what: &str, cmd: &[&str]| as_user(m, ids, cwd, what, cmd);
 
@@ -2346,36 +2361,39 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         replace,
     } = &src.from
     {
-        let push_checkout = |what: &str, to: &str| push_tree(m, what, from, &format!("{to}/"));
+        let push_checkout = |what: &str, to: &str| {
+            push_step(
+                m,
+                what,
+                from,
+                &format!("{to}/"),
+                Some(own(m, what)?),
+                None,
+                true,
+            )
+        };
         let staging = staging(m.user);
-        steps.push(root(
+        steps.push(user(
+            &home,
             "make ~/tehas",
-            &[
-                "install",
-                "-d",
-                "-o",
-                m.user,
-                "-g",
-                m.user,
-                &format!("{home}/tehas"),
-            ],
+            &["install", "-d", "--", &format!("{home}/tehas")],
         )?);
         if *replace {
             steps.extend([
-                root(
-                    "clear the staging directory",
-                    &["rm", "-rf", "--", &staging],
-                )?,
-                root(
+                root("clear the staging directory", &clear_cmd(&home, STAGING))?,
+                user(
+                    &home,
                     "make the staging directory",
-                    &["install", "-d", "-o", m.user, "-g", m.user, &staging],
+                    &["install", "-d", "--", &staging],
                 )?,
                 push_checkout("push the new platform checkout", &staging)?,
-                root(
-                    "set the old checkout aside",
+                user(
+                    &home,
+                    ASIDE,
                     &["mv", "-T", &platform, &format!("{staging}/old")],
                 )?,
-                root(
+                user(
+                    &home,
                     "put the new checkout in place",
                     &["mv", "-T", &format!("{staging}/platform"), &platform],
                 )?,
@@ -2387,22 +2405,16 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                     .unless_in(m.name, there),
             );
         }
-        steps.push(root(
-            "give the checkout to the factory user",
-            &["chown", "-R", &owner, &platform],
-        )?);
     }
-    steps.push(root(
+    steps.push(user(
+        &home,
         "make ~/.config/tehas",
         &[
             "install",
             "-d",
             "-m",
             "700",
-            "-o",
-            m.user,
-            "-g",
-            m.user,
+            "--",
             &format!("{home}/.config"),
             &config,
             &instance,
@@ -2483,16 +2495,15 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         instance_env: src.instance_env,
         models: src.models,
     };
-    steps.extend(instance_push_steps(m, ids, &instance)?);
+    steps.extend(instance_push_steps(m, &instance)?);
     steps.extend([
         push_private(
             m,
-            ids,
             "point tehas at the instance",
             src.instance_dir,
             &format!("{config}/instance-dir"),
         )?,
-        push_private(m, ids, "push the tokens", src.env, &format!("{config}/env"))?,
+        push_private(m, "push the tokens", src.env, &format!("{config}/env"))?,
     ]);
     if let Some(key) = src.app_key {
         // From a release, tehas setup installs the key; from a checkout
@@ -2501,7 +2512,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(push_private(m, ids, "push the app's key", key, &to)?);
+        steps.push(push_private(m, "push the app's key", key, &to)?);
     }
     if !client_first(src) {
         steps.extend(client_push_steps(m, src.upstream)?);
@@ -2612,7 +2623,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                     .last_line(),
             );
             if src.app_key.is_some() {
-                finish.push(root(
+                finish.push(user(
+                    &home,
                     "remove the app key setup was given",
                     &["rm", "-f", "--", &app_key_for_setup(m.user)],
                 )?);
@@ -3271,7 +3283,7 @@ fn plan_apply<R: Runner>(
     let parts = install_parts(m, ids, src)?;
     // Asked before the prepare steps make it (tehas-app/tehas-industry#2797).
     let made = !home_there(runner, m)?;
-    run_steps(runner, &parts.prepare, say)?;
+    run_steps(runner, &parts.prepare, say).map_err(|e| aside_failed(m, e))?;
     let kept = previous(runner, m, ids)?;
     let first = client_first(src);
     let restore = [

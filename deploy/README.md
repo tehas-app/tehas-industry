@@ -540,16 +540,21 @@ What it does, in order:
 1. takes `archive.lock` in the project's history directory, so only one run
    of a project copies its history at a time; a run that finds it held exits
    75 and is worth running again later;
-2. reads the cursor from `<dir>/history/<project>/cursor`, or tehas's own
-   start when there is no file (the value is `FIRST_CURSOR` in
-   `crates/provision/src/archive.rs`, and the command refuses a line that is
-   not a cursor); then asks the machine for its ids, so a factory that is not
-   up is said before anything is written here;
+2. asks which Incus client the host has, and stops there with exit 1 when it
+   is older than 7.7 or does not say: nothing is asked of the machine and the
+   cursor stays (see "Upgrading Incus"). Then it reads the cursor from
+   `<dir>/history/<project>/cursor`, or tehas's own start when there is no
+   file (the value is `FIRST_CURSOR` in `crates/provision/src/archive.rs`, and
+   the command refuses a line that is not a cursor); then asks the machine for
+   its ids, so a factory that is not up is said before anything is written
+   here;
 3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
    factory's user, and runs `tehas export --json --after <cursor> <tmp>`
    there as that user. `tehas export` writes nothing under the factory's
    home, so the machine keeps nothing of the factory once the copy is down;
-4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
+4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into a new
+   folder of the run's own, `<dir>/history/<project>/.cycles.new.<pid>`, at
+   mode 700, checks it, moves it by renames into
    `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
 5. writes the export's `next` as the new cursor, only after the copy is in
    place, and by a temporary file of the run's own renamed over the name;
@@ -577,11 +582,23 @@ before it touches the machine when there is none.
 
 So a run that fails at the export or the copy leaves the cursor where it was
 and those cycles are copied again next time; it never skips a cycle. What a
-pull that died partway leaves under `cycles` is not claimed to be whole: the
-next run copies those cycles again over it. An export that found nothing new
-prints no `next` and leaves the cursor as it was. A directory `rm` cannot
-take off the machine is said and not fatal: the copy has arrived and the
-cursor has moved.
+pull that died partway brought goes with the run's own folder, and a folder
+that a cut run left is cleared by the next one. A run cut during the move
+leaves the cycles moved so far, and the next run copies them again over
+those. An export that found nothing new prints no `next` and leaves the
+cursor as it was. A directory `rm` cannot take off the machine is said and
+not fatal: the copy has arrived and the cursor has moved.
+
+The history takes folders and plain files. A copy that holds anything else
+fails the run, which names it, and none of that copy is kept. In the history a
+cycle's folder is joined by a later copy of the same cycle, and a later file
+takes the place of the earlier one. When something else stands at a name the
+copy needs (a file where a folder goes, say), the run fails, names it and
+leaves it as it is: put it somewhere else and run the archive again. `cycles`
+itself is a folder too, on the same file system as the folder it stands in.
+Releases up to 2.1.3 left the first copy of a factory in `cycles` and all
+later ones in `cycles/cycles`: the next run moves those up into `cycles` and
+says so, and where both hold the same file the later one stays.
 
 The export is not given the 20 seconds a factory API command has: it runs
 with no time bound, as `tehas update` does during an upgrade, because a
@@ -596,7 +613,9 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-`industry factory upgrade` runs it too, before it moves the factory.
+`industry factory upgrade` runs it too, before it moves the factory. With
+`[archive]` set it asks for Incus 7.7 before it writes the tag or drains the
+factory, so a host with an older one stops there with nothing changed.
 
 #### On a timer
 
@@ -628,9 +647,10 @@ The journal holds the job's lines: how many cycles the export wrote, the
 cursor it moved to, and each analytics copy posted or left waiting. A run
 that found `archive.lock` held (a run by hand or an upgrade of that factory)
 exits 75 and counts as a success: the other run does the same work. A
-missing `[archive]` (78) or a failed export or copy (1) leaves the service
-failed until the next run. `industry status` shows a last copy older than
-seven days, as above, so a timer that stopped running is seen there too.
+missing `[archive]` (78), an Incus older than 7.7 or a failed export or copy
+(1) leaves the service failed until the next run. `industry status` shows a
+last copy older than seven days, as above, so a timer that stopped running is
+seen there too.
 
 Stop it for a factory with `sudo systemctl disable --now
 industry-archive@acme-web.timer`. A factory removed from the settings
@@ -1222,6 +1242,50 @@ industry factory upgrade <project>` when its tag moves; at the tag it runs,
 an upgrade does nothing, so drain it, run `sudo industry factory create
 <project>`, then undrain it. Industry does not push the files again on its
 own when they change.
+
+## Upgrading Incus
+
+Copying a factory's history needs Incus 7.7 or newer. `incus --version` says
+which one a host has. With an older one `industry factory archive` and its
+timer stop before they copy anything, and `industry factory upgrade` with
+`[archive]` set stops before it changes or drains anything, until Incus is
+upgraded. Everything else here takes Incus 7.2 or newer.
+
+On Debian 12 and 13 and Ubuntu 22.04, 24.04 and 26.04 the newest comes from
+Zabbly's stable packages, which `init` sets up on a host without Incus:
+
+```
+P=<project>
+sudo systemctl stop industry-loop.service industry-archive@$P.timer &&
+sudo industry factory drain $P &&
+sudo industry factory stop $P &&
+sudo apt-get update &&
+sudo apt-get install --only-upgrade incus &&
+sudo industry factory start $P &&
+sudo industry factory undrain $P &&
+sudo systemctl start industry-loop.service industry-archive@$P.timer
+```
+
+Do this only while no command of industry runs: the upgrade cuts every command
+that works in a machine at that moment, an upgrade, a create or an archive of a
+factory among them. With more than one factory, do the steps before and after
+the two `apt-get` lines for each. Where you do not use the archive timer, leave
+its name out of the last line. apt names the packages and asks once. Incus
+itself is away for a few seconds and comes back by itself; the host needs no
+restart. There is no way back: an older Incus does not start on what a newer
+one has stored.
+
+A command that was cut is run again. `industry factory upgrade` leaves the
+factory drained and says where it stopped, and the same command goes on from
+there. An archive keeps its cursor, and the next run copies those cycles again.
+
+That repository has no Incus for Ubuntu 25.10: move the host to 26.04 first.
+
+When `incus --version` still says an older one, the host takes Incus from its
+distribution or from Zabbly's `lts` packages. Add Zabbly's stable repository
+as https://github.com/zabbly/incus says under "Stable repository", and run
+the steps again. On any other system take Incus from the system's own packages, or
+as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 ## Upgrading industry
 
@@ -2237,9 +2301,9 @@ apply` refuses anything else before it touches a machine.
 `workshop create` gives the workshop the key. `annex apply obeya`, run as root
 with millwright's layer, makes the container `obeya`:
 
-- one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
-  its fixed address on the bridge (the third of the bridge's top
-  addresses), pinned and filtered;
+- one CPU and 1 GiB, port isolated, no nesting, no setuid file left but in
+  Obeya's own state, at its fixed address on the bridge (the third of the
+  bridge's top addresses), pinned and filtered;
 - its trusted roots and nothing else: Obeya keeps no checkout;
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under

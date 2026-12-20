@@ -102,8 +102,25 @@ pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
-/// The digest of what the last run wrote, last of all.
-const APPLIED: &str = "/var/lib/industry-workshop/applied";
+/// The digest of what the last run wrote, last of all: root's, in a folder
+/// of root's.
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// Where a release up to 2.1.3, and an alpha of 2.2, keeps its own digest, in
+/// the folder of the workshop's user. Each ends its run with that write, and
+/// from 2.1.0 on takes the file away before its first file. So the last run
+/// leaves [`MOVED`] there, as that user, and [`APPLIED`] counts only while it
+/// stands.
+const APPLIED_BEFORE: &str = "/var/lib/industry-workshop/applied";
+/// The word at [`APPLIED_BEFORE`]. It is no digest, so a release that looks
+/// there for its own finds none and writes everything.
+const MOVED: &str = "moved";
+/// Says `yes` where the file `$1` is the one line `$2` and `no` where it is
+/// not, and nothing of the file itself.
+const IS_LINE_SH: &str = "if [ -f \"$1\" ] && echo \"$2\" | cmp -s - \"$1\"; \
+    then echo yes; else echo no; fi";
+/// The skills from other repositories, root's and read only, in a folder of
+/// root's. The user's own skills folder names each one's place here.
+const REPO_SKILLS: &str = "/var/lib/industry-workshop-skills";
 /// The gate's private key, as serve reads it.
 pub const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 /// The user of the relay, which alone holds the gateway key.
@@ -319,8 +336,23 @@ fn user_step(what: &str, cwd: &str, env: &[(&str, &str)], cmd: &[&str]) -> Built
     step(what, ON, as_user(cwd, env, cmd)?, STEP_BOUND)
 }
 
+/// A directory in one of the user's, made by the user.
 fn dir(path: &str, mode: &str) -> Built<Step> {
-    dir_in(ON, USER, path, mode)
+    Ok(unless(
+        user_step(
+            &format!("make {path}"),
+            HOME,
+            &[],
+            &["install", "-d", "-m", mode, "--", path],
+        )?,
+        ON,
+        root(&["test", "-d", path])?,
+    ))
+}
+
+/// `paths`, in folders of the user's, taken away by the user.
+fn user_rm(what: &str, how: &str, paths: &[&str]) -> Built<Step> {
+    user_step(what, HOME, &[], &[&["rm", how, "--"], paths].concat())
 }
 
 fn dir_of(owner: &str, path: &str, mode: &str) -> Built<Step> {
@@ -361,20 +393,19 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
     // notes at its top. The last test makes the step fail when node is not
     // the pinned one, whatever the image had.
     let node_install = format!(
-        "curl -fsSL --proto =https -o /tmp/node.tar.xz {node_url} \
-         && echo '{node_sha}  /tmp/node.tar.xz' | sha256sum -c --quiet \
-         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+        "d=\"$(mktemp -d)\" && curl -fsSL --proto =https -o \"$d/node.tar.xz\" {node_url} \
+         && echo \"{node_sha}  $d/node.tar.xz\" | sha256sum -c --quiet \
+         && tar -xJf \"$d/node.tar.xz\" -C /usr/local --strip-components=1 --no-same-owner \
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
-         --exclude={top}/LICENSE && rm -f /tmp/node.tar.xz && {node_at}"
+         --exclude={top}/LICENSE && rm -rf \"$d\" && {node_at}"
     );
     let bun_at = format!("test \"$(bun --version)\" = {}", t.bun);
     let (bun_url, bun_sha) = c.bun;
     let bun_install = format!(
-        "curl -fsSL --proto =https -o /tmp/bun.zip {bun_url} \
-         && echo '{bun_sha}  /tmp/bun.zip' | sha256sum -c --quiet \
-         && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun \
-         && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
-         && {bun_at}"
+        "d=\"$(mktemp -d)\" && curl -fsSL --proto =https -o \"$d/bun.zip\" {bun_url} \
+         && echo \"{bun_sha}  $d/bun.zip\" | sha256sum -c --quiet \
+         && unzip -q -j \"$d/bun.zip\" '*/bun' -d \"$d\" \
+         && install -m 0755 \"$d/bun\" /usr/local/bin/bun && rm -rf \"$d\" && {bun_at}"
     );
     // No Docker runs here, so pi-rukas has no sandbox image and nothing in
     // the container can start one: no nesting.
@@ -395,7 +426,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
             ON,
             root(&["id", "-u", USER])?,
         ),
-        dir(STATE, "0750")?,
+        dir_of(USER, STATE, "0750")?,
         dir(SECRETS, "0700")?,
         dir(GH, "0700")?,
         dir(PULL_GH, "0700")?,
@@ -754,38 +785,40 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         .puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
-    // Cleared before the first file and written after the last step, so a
-    // run that stops between them is taken as nothing applied, by the next
-    // run of any release.
+    // Both cleared before the first file and written after the last step, so
+    // a run that stops between them is taken as nothing applied by the next
+    // one, of this release or of an earlier. An earlier one, from 2.1.0 on,
+    // takes what stands at the second place away before its first file: the
+    // run of this release after it, whole or cut, finds nothing applied
+    // either.
     steps.push(exec(
         "forget what was applied before",
         &["rm", "-f", "--", APPLIED],
+    )?);
+    steps.push(user_rm(
+        "forget what an earlier release applied",
+        "-f",
+        &[APPLIED_BEFORE],
     )?);
     for p in files {
         steps.push(put(p)?);
     }
     // A run before the relay left the key where pi can read it.
-    steps.push(exec(
+    steps.push(user_rm(
         "take the gateway key out of workshop's secrets",
-        &[
-            "rm",
-            "-f",
-            "--",
-            &format!(
-                "{SECRETS}/{}",
-                settings::gateway_key_env(settings::MILLWRIGHT)
-            ),
-        ],
+        "-f",
+        &[&format!(
+            "{SECRETS}/{}",
+            settings::gateway_key_env(settings::MILLWRIGHT)
+        )],
     )?);
     // The sign-in stands in root's KEYS folder: a run that writes takes the
     // three files out of the secrets, with the name a put writes first.
     for (what, name) in SIGN_IN {
-        steps.push(exec(
+        steps.push(user_rm(
             &format!("take the App's {what} out of workshop's secrets"),
+            "-f",
             &[
-                "rm",
-                "-f",
-                "--",
                 &format!("{SECRETS}/{name}"),
                 &format!("{SECRETS}/.{name}.new"),
             ],
@@ -805,7 +838,27 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     {
         steps.push(exec(
             &format!("clear the skill {s} of before"),
-            &["rm", "-rf", "--", &format!("{skills}/{s}")],
+            &create::clear_cmd(&skills, s),
+        )?);
+    }
+    steps.push(exec(
+        "clear the other repositories' skills",
+        &["rm", "-rf", "--", REPO_SKILLS],
+    )?);
+    if !c.repo_skills.is_empty() {
+        steps.push(exec(
+            "make the folder of the other repositories' skills, root's",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "0755",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                REPO_SKILLS,
+            ],
         )?);
     }
     let repo_skill = |s: &str| c.repo_skills.iter().any(|r| r == s);
@@ -814,23 +867,19 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         .chain(c.repo_skills.clone())
     {
         let s = s.as_str();
-        let at = format!("{skills}/{s}");
+        let (push, from) = (format!("push the skill {s}"), c.skills.join(s));
         // Cleared first, so a file a release removed does not stay.
-        steps.extend([
-            exec(&format!("clear the skill {s}"), &["rm", "-rf", "--", &at])?,
-            machine::push(
-                &format!("push the skill {s}"),
-                ON,
-                &c.skills.join(s),
-                &format!("{skills}/"),
-                true,
-            )?,
-        ]);
+        steps.push(exec(
+            &format!("clear the skill {s}"),
+            &create::clear_cmd(&skills, s),
+        )?);
         if repo_skill(s) {
             // Read only to industry: root's, and no one may write it, so
             // nothing the millwright runs, an evolving skill's writer among
             // them, changes another repository's skill.
+            let at = format!("{REPO_SKILLS}/{s}");
             steps.extend([
+                machine::push(&push, ON, &from, &format!("{REPO_SKILLS}/"))?,
                 exec(
                     &format!("keep the skill {s} root's"),
                     &["chown", "-R", "root:root", &at],
@@ -839,11 +888,20 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
                     &format!("keep the skill {s} read only"),
                     &["chmod", "-R", "a-w", &at],
                 )?,
+                user_step(
+                    &format!("name the skill {s} among {USER}'s"),
+                    HOME,
+                    &[],
+                    &["ln", "-s", "-T", "--", &at, &format!("{skills}/{s}")],
+                )?,
             ]);
         } else {
-            steps.push(exec(
-                &format!("give the skill {s} to {USER}"),
-                &["chown", "-R", &format!("{USER}:{USER}"), &at],
+            steps.push(machine::push_as(
+                &push,
+                ON,
+                USER,
+                &from,
+                &format!("{skills}/"),
             )?);
         }
     }
@@ -854,21 +912,15 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         (settings::SKILL_REPOS_FILE, "the skills repositories"),
     ] {
         let at = format!("{skills}/{file}");
-        steps.push(exec(&format!("clear {what}"), &["rm", "-f", "--", &at])?);
+        steps.push(user_rm(&format!("clear {what}"), "-f", &[&at])?);
         if c.skills.join(file).is_file() {
-            steps.extend([
-                machine::push(
-                    &format!("push {what}"),
-                    ON,
-                    &c.skills.join(file),
-                    &at,
-                    false,
-                )?,
-                exec(
-                    &format!("give {what} to {USER}"),
-                    &["chown", &format!("{USER}:{USER}"), &at],
-                )?,
-            ]);
+            steps.push(machine::push_as(
+                &format!("push {what}"),
+                ON,
+                USER,
+                &c.skills.join(file),
+                &format!("{skills}/"),
+            )?);
         }
     }
     for p in units {
@@ -913,11 +965,23 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
             &systemd_argv("restart", &[], "industry-workshop.service"),
         )?,
         patrol_left_in_container()?,
+        user_rm(
+            "take away the token of 1.x's patrol",
+            "-rf",
+            &[&format!("{STATE}/patrol-gh")],
+        )?,
         put(&Put {
             path: APPLIED.to_owned(),
             owner: "root",
             mode: "0600",
             text: format!("{}\n", f.digest),
+        })?,
+        // Last, since the digest counts only with it.
+        put(&Put {
+            path: APPLIED_BEFORE.to_owned(),
+            owner: USER,
+            mode: "0600",
+            text: format!("{MOVED}\n"),
         })?,
     ]);
     Ok(steps)
@@ -963,7 +1027,6 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
             ON,
             copy,
             &format!("{beside}/"),
-            true,
         )?,
         exec(
             &format!("keep {annex}'s view copy root's"),
@@ -1094,11 +1157,12 @@ const PATROL_SCAN: &str = "patrol-scan";
 
 /// What 1.x's night guard left in the workshop's container, which 2.0 has
 /// no use for: its sudoers rule and the copy a run left beside it,
-/// `industry-patrol`, its folder, the patrol's token directory, and the scan
-/// user with its home and group. It runs after the workshop's restart:
-/// until then a 1.x workshop renews the patrol's token and writes the
-/// directory again. So the sudoers rule and the 1.x program also stay until
-/// just after the restart, a few seconds that 1.x itself already had. Each
+/// `industry-patrol`, its folder, and the scan user with its home and group.
+/// The patrol's token directory, the workshop user's, goes in a step of its
+/// own. Both run after the workshop's restart: until then a 1.x workshop
+/// renews the patrol's token and writes the directory again. So the sudoers
+/// rule and the 1.x program also stay until just after the restart, a few
+/// seconds that 1.x itself already had. Each
 /// part is skipped when it is not there, so a
 /// container that never ran 1.x passes. Delete this and
 /// [`patrol_left_on_host`] once no 1.x host remains.
@@ -1108,7 +1172,6 @@ fn patrol_left_in_container() -> Built<Step> {
         "/etc/sudoers.d/.industry-patrol.new",
         "/usr/local/bin/industry-patrol",
         "/var/lib/industry-patrol",
-        &format!("{STATE}/patrol-gh"),
         "/var/lib/patrol-scan",
     ]
     .join(" ");
@@ -1431,15 +1494,28 @@ fn repo_skills_before<R: Runner>(r: &R) -> Vec<String> {
 }
 
 /// The digest the container has applied: `None` when it has applied
-/// nothing yet. A read that fails for any other reason stops the verb,
-/// since taking it as "nothing applied" would push every file again to a
-/// container that may well be live.
+/// nothing yet, or when [`MOVED`] does not stand where it was left, as after
+/// a run of an earlier release. A read that fails for any other reason stops
+/// the verb, since taking it as "nothing applied" would push every file again
+/// to a container that may well be live.
 fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
-    machine::read(r, ON, APPLIED).map_err(|e| {
+    let digest = machine::read(r, ON, APPLIED).map_err(|e| {
         Stop::Failed(format!(
             "workshop's container did not answer what it has applied ({APPLIED}): {e}"
         ))
-    })
+    })?;
+    if digest.is_none() {
+        return Ok(None);
+    }
+    let ask = ["sh", "-c", IS_LINE_SH, "sh", APPLIED_BEFORE, MOVED];
+    let ask = as_user(HOME, &[], &ask).map_err(Stop::Failed)?;
+    match machine::asked(r, ON, &ask).as_deref() {
+        Some("yes") => Ok(digest),
+        Some(_) => Ok(None),
+        None => Err(Stop::Failed(format!(
+            "workshop's container did not answer what stands at {APPLIED_BEFORE}"
+        ))),
+    }
 }
 
 /// Whether one of the three [`SIGN_IN`] files stands in [`SECRETS`], a link
@@ -1799,4 +1875,49 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
         .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The script on real files: the one line is told from every other
+    /// thing that can stand at the path, a folder and a pipe that no one
+    /// writes among them, and nothing of the file is said.
+    #[test]
+    fn one_line_is_told_from_all_else_that_can_stand_there() {
+        use std::process::Command;
+        let dir = testing::TestDir::new("workshop-is-line");
+        let at = dir.join("applied");
+        let says = || {
+            let out = Command::new("sh")
+                .args(["-c", IS_LINE_SH, "sh"])
+                .arg(&at)
+                .arg(MOVED)
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(says(), "no\n", "nothing there");
+        for (text, want) in [
+            (format!("{MOVED}\n"), "yes\n"),
+            (String::new(), "no\n"),
+            (MOVED.to_owned(), "no\n"),
+            (format!("{MOVED}\n{MOVED}\n"), "no\n"),
+            (format!("{}\n", "ab".repeat(32)), "no\n"),
+            ("x".repeat(1 << 20), "no\n"),
+        ] {
+            std::fs::write(&at, &text).unwrap();
+            assert_eq!(says(), want, "{:.80}", text);
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert_eq!(says(), "no\n", "a folder");
+        std::fs::remove_dir(&at).unwrap();
+        assert!(Command::new("mkfifo").arg(&at).status().unwrap().success());
+        assert_eq!(says(), "no\n", "a pipe");
+        // What an earlier release compares it with is a digest in hex.
+        assert!(MOVED.bytes().any(|b| !b.is_ascii_hexdigit()));
+    }
 }

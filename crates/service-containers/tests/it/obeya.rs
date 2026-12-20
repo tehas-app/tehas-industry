@@ -1289,6 +1289,21 @@ fn the_unit_runs_tehas_obeya_serve_in_its_sandbox() {
     assert!(drop_in.contains("NoNewPrivileges=yes\nProtectProc=invisible\n"));
 }
 
+/// Files of a user are written as that user: asked of every step that makes
+/// the container and applies its files.
+#[test]
+fn files_of_a_user_are_written_as_that_user() {
+    let w = world();
+    let f = fake();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let lines = f.guest_lines();
+    let owned = provision::users_folders(&lines);
+    assert_eq!(owned, ["/var/lib/tehas-obeya"]);
+    let roots = provision::roots_in(&lines, &owned, &[]);
+    assert!(roots.is_empty(), "{roots:#?}");
+}
+
 #[test]
 fn no_secret_is_on_a_command_line() {
     let w = world();

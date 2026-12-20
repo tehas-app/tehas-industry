@@ -28,8 +28,8 @@ use provision::create::{
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
-    HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Presence, Ran, Refusal, Run,
-    Said, Size, Target, Times, UserName, Who, odd,
+    HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Owner, Presence, Ran, Refusal,
+    Run, Said, Size, Target, Times, UserName, Who, odd,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -398,11 +398,20 @@ fn exec_text(on: &str, run: &Run) -> String {
     format!("{at}: {}", command_line(run))
 }
 
+/// A file's owner as these tests show it: `<user>:<group>`.
+fn owner_text(owner: &Owner) -> String {
+    match owner {
+        Owner::Root => "root:root".to_owned(),
+        Owner::User(u) => format!("{0}:{0}", u.as_str()),
+        Owner::Group(g) => format!("root:{}", g.as_str()),
+    }
+}
+
 /// A push to machine `on` as these tests show it: `port push[ --recursive]
-/// <from> <on><to>[ as <uid>:<gid> mode <mode>]`.
+/// <from> <on><to>[ as <user>:<group> mode <mode>]`.
 fn push_text(on: &str, from: &HostPath, to: &GuestFile, tree: bool) -> String {
-    let owned = match (to.owner, to.mode) {
-        (Some(ids), Some(mode)) => format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits()),
+    let owned = match (&to.owner, to.mode) {
+        (Some(owner), Some(mode)) => format!(" as {} mode {:04o}", owner_text(owner), mode.bits()),
         _ => String::new(),
     };
     format!(
@@ -737,7 +746,7 @@ fn run_of(step: &Step) -> &Run {
 }
 
 /// A push step's source, its destination with the machine's name in front,
-/// and its owner and mode (`uid:gid mode`), or none.
+/// and its owner and mode (`user:group mode`), or none.
 fn push_of(step: &Step) -> (String, String, String) {
     let Act::Machine {
         on,
@@ -746,8 +755,8 @@ fn push_of(step: &Step) -> (String, String, String) {
     else {
         panic!("{}: not a push", step.what);
     };
-    let owned = match (to.owner, to.mode) {
-        (Some(ids), Some(mode)) => format!("{}:{} {:04o}", ids.uid, ids.gid, mode.bits()),
+    let owned = match (&to.owner, to.mode) {
+        (Some(owner), Some(mode)) => format!("{} {:04o}", owner_text(owner), mode.bits()),
         _ => String::new(),
     };
     (
@@ -932,7 +941,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         std::fs::metadata(&from).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(owned, "1001:1002 0600");
+    assert_eq!(owned, "tehas:tehas 0600");
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive. The prefix is the temp
     // directory the code under test writes into, which is what `create` uses
@@ -1087,10 +1096,6 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
         .collect();
     let steps = instance_push_steps(
         &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
         &InstancePush {
             dir: Path::new("/repo/factories/acme-web"),
             files: &files,
@@ -1116,7 +1121,7 @@ fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
             format!("acme-web{instance}/{file}"),
             "the instance directory tehas reads"
         );
-        assert_eq!(owned, "1001:1002 0600", "the factory's own user and mode");
+        assert_eq!(owned, "tehas:tehas 0600", "the factory's own user and mode");
     }
     // The pushed source of each: the sized copy for instance.env, the
     // factory's own file for the rest.
@@ -1152,10 +1157,6 @@ fn a_name_that_is_not_an_instance_file_is_never_pushed() {
     .collect();
     let steps = instance_push_steps(
         &machine(),
-        Ids {
-            uid: 1001,
-            gid: 1002,
-        },
         &InstancePush {
             dir: Path::new("/repo/factories/acme-web"),
             files: &files,
@@ -1215,23 +1216,23 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
     assert_eq!(
         find("push the tokens"),
         "port push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("push instance.env"),
         "port push /tmp/x/instance.env \
-         acme-web/home/tehas/.config/tehas/instance/instance.env as 1001:1002 mode 0600",
+         acme-web/home/tehas/.config/tehas/instance/instance.env as tehas:tehas mode 0600",
         "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
         find("push models.json"),
         "port push /repo/factories/acme-web/models.json \
-         acme-web/home/tehas/.config/tehas/instance/models.json as 1001:1002 mode 0600"
+         acme-web/home/tehas/.config/tehas/instance/models.json as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("point tehas at the instance"),
         "port push /tmp/x/instance-dir acme-web/home/tehas/.config/tehas/instance-dir \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert_eq!(
         find("push the platform checkout"),
@@ -1852,6 +1853,168 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
         );
         assert!(at("systemctl restart ssh") < at("install.sh --check"));
     }
+}
+
+/// Files of a user are written as that user: asked of every step of a
+/// create, from a checkout and from a release, on the upstream's path and
+/// off it, the first time, again over what is there, and where one fails and
+/// the previous files go back.
+#[test]
+fn files_of_a_user_are_written_as_that_user() {
+    let d = Dirs::new();
+    let with_extra = |mut s: settings::Settings| {
+        s.factories.get_mut("acme-web").unwrap().machine = settings::FactoryMachine {
+            packages: vec!["sqlite3".into()],
+            ssh_keys: vec!["ssh-ed25519 AAAA millwright".into()],
+        };
+        s
+    };
+    let on_path = beside(&d, named_listener());
+    let kinds = [
+        ("a checkout", d.settings(), closed_words()),
+        ("a release", d.release(), closed_words()),
+        ("a release on the path", on_path, upstream_open()),
+    ];
+    for (what, s, words) in kinds {
+        let s = with_extra(s);
+        let setup = "/home/tehas/tehas/current/bin/tehas setup";
+        for fails in [None, Some("./bootstrap.sh user"), Some(setup)] {
+            for fake in [fresh_machine(), Fake::default()] {
+                for tag in ["v2.0.0", s.factories["acme-web"].tag.as_str()] {
+                    publish_signed(&fake, tag);
+                }
+                fake.exits("dpkg -s", 1, "");
+                *fake.words.borrow_mut() = Some(words.clone());
+                if let Some(step) = fails {
+                    fake.exits(step, 1, "refused");
+                }
+                let _ = run_create(&fake, &d, &s);
+                let lines = common::guest_lines(&fake.port);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.join(" ").contains("/home/tehas/.config/tehas/env")),
+                    "{what}: the files were not reached: {lines:#?}"
+                );
+                let roots = common::roots_at_home(&fake.port);
+                assert!(roots.is_empty(), "{what}, {fails:?}: {roots:#?}");
+            }
+        }
+    }
+}
+
+/// The two scripts that write a file of a user and take one away, as a plain
+/// user runs them: the bytes, the mode and the owner are those asked for,
+/// over a file that is there and over what a run that was cut left beside
+/// it, and nothing else in the folder is touched.
+#[test]
+fn a_file_of_a_user_has_its_bytes_its_mode_and_its_owner() {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = testing::TestDir::new("industry-user-put");
+    let home = std::fs::canonicalize(&dir).unwrap();
+    let mine = std::fs::metadata(&home).unwrap().uid();
+    let at = home.join("a file");
+    let beside = home.join(".a file.new");
+    for (before, mode) in [(None, 0o600), (Some(0o644), 0o640), (Some(0o400), 0o644)] {
+        if let Some(left) = before {
+            std::fs::write(&beside, "what a cut run left, longer than the file\n").unwrap();
+            std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(left)).unwrap();
+        }
+        let mut child = Command::new("sh")
+            .args(["-c", provision::PUT_AS_USER_SH, "put"])
+            .arg(&at)
+            .arg(format!("{mode:04o}"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let body = format!("value {mode:o}\n");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "{mode:o}");
+        let meta = std::fs::metadata(&at).unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), body);
+        assert_eq!((meta.mode() & 0o7777, meta.uid()), (mode, mine));
+        assert!(!beside.exists(), "nothing is left beside it");
+    }
+    std::fs::create_dir_all(home.join("tree/deep")).unwrap();
+    std::fs::write(home.join("tree/deep/x"), "x").unwrap();
+    let clear_name = |folder: &Path, name: &str| {
+        let folder = folder.to_str().unwrap();
+        let [sh, args @ ..] = provision::create::clear_cmd(folder, name);
+        Command::new(sh).args(args).output().unwrap()
+    };
+    // Only a name in the folder is taken: each of these is refused in the
+    // script's own words, and all of it stands.
+    let inner = home.join("tree");
+    for name in ["deep/x", "deep/", "./deep", "../a file", "/", "", ".", ".."] {
+        let out = clear_name(&inner, name);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{name:?}: {said}");
+        assert!(inner.join("deep/x").exists() && at.exists(), "{name:?}");
+        assert!(said.contains(" is no name in "), "{name:?}: {said}");
+    }
+    let clear = |folder: &Path| clear_name(folder, "tree");
+    assert!(clear(&home).status.success());
+    assert!(!home.join("tree").exists() && at.exists());
+    assert!(
+        clear(&home).status.success(),
+        "nothing there is nothing to clear"
+    );
+    assert!(!clear(&home.join("no folder")).status.success());
+}
+
+/// A tree of the host in a user's folder keeps its bytes and its modes, and
+/// is that user's, a run that sees none of the host's ids.
+#[test]
+fn a_tree_of_a_user_has_the_modes_of_the_host() {
+    let dir = testing::TestDir::new("industry-user-tree");
+    let (from, to) = (dir.join("from here/tree"), dir.join("to"));
+    std::fs::create_dir_all(from.join("bin")).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    for (name, mode) in [("bin/run", 0o755), ("text", 0o640), ("closed", 0o600)] {
+        std::fs::write(from.join(name), name).unwrap();
+        std::fs::set_permissions(from.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    std::fs::set_permissions(from.join("bin"), std::fs::Permissions::from_mode(0o750)).unwrap();
+    let port = FakeMachines::new();
+    port.machine(&target(), Presence::Running);
+    let file = GuestFile {
+        path: GuestPath::new(to.to_str().unwrap()).unwrap(),
+        owner: Some(Owner::User(tehas())),
+        mode: None,
+    };
+    port.push(&target(), &HostPath::new(&from).unwrap(), &file, true)
+        .unwrap();
+    let lines = common::guest_lines(&port);
+    let [line] = lines.as_slice() else {
+        panic!("{lines:#?}");
+    };
+    // Who runs it in the machine is cut out: the rest runs here.
+    let script = line.last().unwrap();
+    let (feed, into) = script.split_once(" | ").unwrap();
+    let (_, take) = into.split_once("'runuser' '-u' 'tehas' '--' ").unwrap();
+    let here = format!("{feed} | {take}");
+    let ended = Command::new("bash")
+        .args(["-c", "umask 077; eval \"$1\"", "x", &here])
+        .status();
+    assert!(ended.unwrap().success(), "{here}");
+    let mode = |at: &str| {
+        let meta = std::fs::metadata(to.join("tree").join(at)).unwrap();
+        meta.permissions().mode() & 0o7777
+    };
+    assert_eq!(
+        std::fs::read_to_string(to.join("tree/text")).unwrap(),
+        "text"
+    );
+    assert_eq!(
+        ["bin", "bin/run", "text", "closed"].map(mode),
+        [0o750, 0o755, 0o640, 0o600]
+    );
 }
 
 // --- Through the model gateway ----------------------------------------------
@@ -3132,7 +3295,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     assert_eq!(
         args(push),
         "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     let rm = steps
         .iter()
@@ -3140,7 +3303,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         .unwrap();
     assert_eq!(
         args(rm),
-        "port exec acme-web: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
+        "port exec acme-web in /home/tehas as tehas: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
     );
     // On the upstream path setup is given no key, so none is pushed and
     // none removed (#1773).
@@ -3185,7 +3348,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
     assert_eq!(
         args(push),
         "port push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
-         as 1001:1002 mode 0600"
+         as tehas:tehas mode 0600"
     );
     assert!(
         !steps
@@ -6895,8 +7058,8 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_t
     assert_eq!(
         client_pushes(&calls),
         [
-            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
-            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+            format!("acme-web{CLIENT_CERT} as root:root mode 0644"),
+            format!("acme-web{CLIENT_KEY} as root:root mode 0600"),
         ],
         "{calls:#?}"
     );
@@ -7178,8 +7341,8 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
     assert_eq!(
         client_pushes(&calls),
         [
-            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
-            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+            format!("acme-web{CLIENT_CERT} as root:root mode 0644"),
+            format!("acme-web{CLIENT_KEY} as root:root mode 0600"),
         ],
         "{calls:#?}"
     );
@@ -7207,7 +7370,7 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
         1,
         "{calls:#?}"
     );
-    let push = |to: &str| at(&format!(" acme-web{to} as 0:0"));
+    let push = |to: &str| at(&format!(" acme-web{to} as root:root"));
     assert!(at(CLIENT_DIR_MADE) < push(CLIENT_CERT), "{calls:#?}");
     assert!(push(CLIENT_CERT) < push(CLIENT_KEY), "{calls:#?}");
     assert!(push(CLIENT_KEY) < at(SETUP), "{calls:#?}");
@@ -7385,8 +7548,8 @@ fn from_a_release_the_client_files_are_in_place_before_the_installer() {
     let parents = at(" sh -c for d in ");
     let dir = at(CLIENT_DIR_MADE);
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
-    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as root:root"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let install = at(&installer());
     assert!(
         parents < dir && dir < kept && kept < cert && cert < key && key < install,
@@ -7420,8 +7583,8 @@ fn from_a_checkout_the_client_files_are_in_place_before_bootstrap_root() {
     let dir = at(CLIENT_DIR_MADE);
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
     let env = at("instance/instance.env");
-    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as root:root"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let root = at("./bootstrap.sh root");
     assert!(
         parents < dir && dir < kept && kept < env && env < cert && cert < key && key < root,
@@ -7464,7 +7627,7 @@ fn a_failed_installer_puts_the_previous_client_files_back() {
         let calls = fake.calls();
         let at = |part: &str| call_at(&calls, part);
         assert!(
-            at(&format!(" acme-web{CLIENT_KEY} as 0:0")) < at(&installer()),
+            at(&format!(" acme-web{CLIENT_KEY} as root:root")) < at(&installer()),
             "{calls:#?}"
         );
         assert!(
@@ -8240,7 +8403,7 @@ fn at_its_tag_a_create_on_the_path_runs_the_installer_with_the_four_values() {
     // is said while the run is still on its own folder.
     let at = |part: &str| call_at(&calls, part);
     let checked = at("said: check the tarball of tehas");
-    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as root:root"));
     let made = at("mktemp -d /root/tehas-release.XXXXXXXXXX");
     let pushed = at(&format!(" acme-web{RELEASE_WORK}/"));
     let installed = at(&format!("sh {RELEASE_FOLDER}/install"));

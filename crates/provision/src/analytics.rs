@@ -98,8 +98,8 @@ pub fn pending_at(project: &str, name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The waiting copies of `project`, oldest first. A directory not there yet
-/// holds none.
+/// The waiting copies of `project`, oldest first, each a plain file. A
+/// directory not there yet holds none.
 pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String> {
     let at = pending_dir(dir);
     let entries = match std::fs::read_dir(&at) {
@@ -111,7 +111,11 @@ pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String>
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", at.display()))?;
         let name = entry.file_name();
-        if let Some(t) = name.to_str().and_then(|n| pending_at(project, n)) {
+        let plain = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", at.display()))?
+            .is_file();
+        if plain && let Some(t) = name.to_str().and_then(|n| pending_at(project, n)) {
             out.push((t, entry.path()));
         }
     }
