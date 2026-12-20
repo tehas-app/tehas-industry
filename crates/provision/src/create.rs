@@ -38,8 +38,8 @@ use crate::incus::transport::Local;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
-    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
-    Refusal, Run, Secret, Size, Target, UserName, Who,
+    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Owner, Presence, ProgramName, PutFile,
+    Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
@@ -410,6 +410,21 @@ pub trait Runner {
         crate::github::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
 
+    /// The App's own calls for `repo` where no row of the host answers
+    /// them, for `industry github setup` and `check`: the credential port
+    /// of a child host of the pinned release on the host `l`, `proof`
+    /// answering for the App. A test gives tehas's fake world in its
+    /// place, so no law starts a child. Err, fail-closed: no child stands
+    /// without the pinned program and an account that is not root's.
+    fn app_port(
+        &self,
+        l: &crate::layout::Layout,
+        repo: &str,
+        proof: &crate::github::Proof,
+    ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        crate::github::child_credentials(l, repo, proof)
+    }
+
     /// The code host site the labels pass opens for `repo`
     /// (`owner/name`): the row's socket of the adapter host of the
     /// release the pin names, taken through port-site's rows and vetted
@@ -588,12 +603,7 @@ impl Runner for System {
     /// from port-site, so the create names the command that makes them
     /// stand instead of claiming they stand.
     fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
-        let adapter = port_site::entry::adapter(
-            port_site::entry::SHIPPED_LIST,
-            port_site::entry::SHIPPED_PIN,
-            port_site::entry::SHIPPED_WORLD,
-        )
-        .map_err(|e| format!("{repo}: {e}"))?;
+        let adapter = crate::github::vetted_entry().map_err(|e| format!("{repo}: {e}"))?;
         port_site::sites::Sites::open_credentials(repo, &adapter)
     }
 
@@ -934,9 +944,21 @@ fn root_step_env(
     ))
 }
 
-/// `from`, a directory of the host, put in `to` on the machine.
+/// Takes $2 with all it holds out of the folder $1. $2 is a name in it: an
+/// empty one, `.`, `..` and one with a slash are refused.
+pub const CLEAR_SH: &str = "case \"$2\" in \"\"|.|..|*/*) echo \"$2 is no name in $1\" >&2; exit 1;; esac; \
+    cd -- \"$1\" && [ \"$(pwd -P)\" = \"$1\" ] && exec rm -rf -- \"./$2\"; \
+    echo \"$1 is not that folder itself, so $2 stays\" >&2; exit 1";
+
+/// The command that takes `name` out of `dir` by [`CLEAR_SH`].
+pub fn clear_cmd<'a>(dir: &'a str, name: &'a str) -> [&'a str; 6] {
+    ["sh", "-c", CLEAR_SH, "clear", dir, name]
+}
+
+/// `from`, a directory of the host, put in `to` on the machine, a folder of
+/// root's.
 fn push_tree(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step, String> {
-    push_step(m, what, from, to, None, true)
+    push_step(m, what, from, to, None, None, true)
 }
 
 /// `from`, a file of the host, put at `to` on the machine, root's and of
@@ -948,22 +970,20 @@ fn push_root(
     to: &str,
     mode: u32,
 ) -> Result<Step, String> {
-    push_step(m, what, from, to, Some((ROOT_IDS, mode)), false)
+    push_step(m, what, from, to, Some(Owner::Root), Some(mode), false)
 }
 
-/// Root's ids on every machine.
-const ROOT_IDS: Ids = Ids { uid: 0, gid: 0 };
+/// `from`, a file of the host, written at `to` on the machine by the
+/// factory's user, mode 0600.
+fn push_private(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step, String> {
+    push_step(m, what, from, to, Some(own(m, what)?), Some(0o600), false)
+}
 
-/// `from`, a file of the host, put at `to` on the machine, the factory
-/// user's and mode 0600.
-fn push_private(
-    m: &Machine<'_>,
-    ids: Ids,
-    what: &str,
-    from: &Path,
-    to: &str,
-) -> Result<Step, String> {
-    push_step(m, what, from, to, Some((ids, 0o600)), false)
+/// The factory's user as the owner of a file.
+fn own(m: &Machine<'_>, what: &str) -> Result<Owner, String> {
+    UserName::new(m.user)
+        .map(Owner::User)
+        .map_err(|e| format!("{what}: {e}"))
 }
 
 fn push_step(
@@ -971,17 +991,15 @@ fn push_step(
     what: &str,
     from: &Path,
     to: &str,
-    owner: Option<(Ids, u32)>,
+    owner: Option<Owner>,
+    mode: Option<u32>,
     tree: bool,
 ) -> Result<Step, String> {
     let bad = |e: Invalid| format!("{what}: {e}");
     let to = GuestFile {
         path: GuestPath::new(to).map_err(bad)?,
-        owner: owner.map(|(ids, _)| ids),
-        mode: owner
-            .map(|(_, mode)| Mode::new(mode))
-            .transpose()
-            .map_err(bad)?,
+        owner,
+        mode: mode.map(Mode::new).transpose().map_err(bad)?,
     };
     let from = HostPath::new(from).map_err(bad)?;
     Ok(Step::machine(
@@ -1814,7 +1832,7 @@ const KEY_WHAT: &str = "the app's private key";
 /// the reader the built-in client carried, in its own words. The answer
 /// is the decoded text, for the staged file of mode 0600 alone: it
 /// never stands in an argument, a log or an error.
-fn pem_of_base64(b64: &str) -> Result<String, String> {
+pub(crate) fn pem_of_base64(b64: &str) -> Result<String, String> {
     use base64::Engine as _;
     let pem = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
@@ -1829,7 +1847,7 @@ fn pem_of_base64(b64: &str) -> Result<String, String> {
 
 /// The RSA key of a PEM file, as GitHub hands it out (`BEGIN RSA PRIVATE
 /// KEY`, PKCS#1) or converted to PKCS#8 (`BEGIN PRIVATE KEY`).
-fn key_pair(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
+pub(crate) fn key_pair(pem: &str) -> Result<ring::signature::RsaKeyPair, String> {
     use base64::Engine as _;
     let block = |label: &str| {
         let begin = format!("-----BEGIN {label}-----");
@@ -2089,7 +2107,27 @@ impl UpstreamClient<'_> {
 /// Where an upgrade from a checkout stages the new checkout and keeps the
 /// old one: beside `~/tehas`, not in it, as `install.sh` owns what is in it.
 pub fn staging(user: &str) -> String {
-    format!("/home/{user}/tehas-upgrade")
+    format!("/home/{user}/{STAGING}")
+}
+
+/// The name of [`staging`] in the home of the factory's user.
+pub(crate) const STAGING: &str = "tehas-upgrade";
+
+/// The step that moves the old checkout into [`staging`].
+const ASIDE: &str = "set the old checkout aside";
+
+/// `e`, and where it is [`ASIDE`]'s, what gives the checkout back to the user
+/// `m` runs as: an older release that was cut half way left it root's.
+fn aside_failed(m: &Machine<'_>, e: String) -> String {
+    if !e.starts_with(ASIDE) {
+        return e;
+    }
+    let (at, user, name) = (m.platform(), m.user, m.name);
+    format!(
+        "{e}. Where an older release was cut half way, {at} is still root's: \
+         sudo incus exec {name} -- chown -R {user}:{user} {at} gives it back to {user}, \
+         then run the same command again"
+    )
 }
 
 /// Where tehas keeps a factory's app key on the machine (tehas
@@ -2273,11 +2311,7 @@ pub struct InstancePush<'a> {
 /// image on what the factory's files say now and not on what they said
 /// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
-pub fn instance_push_steps(
-    m: &Machine<'_>,
-    ids: Ids,
-    push: &InstancePush<'_>,
-) -> Result<Vec<Step>, String> {
+pub fn instance_push_steps(m: &Machine<'_>, push: &InstancePush<'_>) -> Result<Vec<Step>, String> {
     let instance = instance_on_machine(m.user);
     push.files
         .iter()
@@ -2288,13 +2322,7 @@ pub fn instance_push_steps(
                 (settings::MODELS, Some(models)) => models.to_path_buf(),
                 _ => push.dir.join(f),
             };
-            push_private(
-                m,
-                ids,
-                &format!("push {f}"),
-                &from,
-                &format!("{instance}/{f}"),
-            )
+            push_private(m, &format!("push {f}"), &from, &format!("{instance}/{f}"))
         })
         .collect()
 }
@@ -2477,10 +2505,9 @@ impl UpgradeFiles {
             instance_env: &self.work.0.join("instance.env"),
             models: None,
         };
-        let mut steps = instance_push_steps(m, ids, &instance)?;
+        let mut steps = instance_push_steps(m, &instance)?;
         steps.push(push_private(
             m,
-            ids,
             "push the tokens",
             &self.work.0.join("env"),
             &format!("{}/.config/tehas/env", m.home()),
@@ -2491,7 +2518,6 @@ impl UpgradeFiles {
             // machine on the App key path and wants it there.
             steps.push(push_private(
                 m,
-                ids,
                 "push the app's key",
                 key,
                 &app_key_on_machine(m.user),
@@ -2515,7 +2541,6 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     let current = m.current();
     let config = format!("{home}/.config/tehas");
     let instance = instance_on_machine(m.user);
-    let owner = format!("{}:{}", m.user, m.user);
     let root = |what: &str, cmd: &[&str]| root_step(m, what, cmd);
     let user = |cwd: &str, what: &str, cmd: &[&str]| as_user(m, ids, cwd, what, cmd);
 
@@ -2525,36 +2550,39 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         replace,
     } = &src.from
     {
-        let push_checkout = |what: &str, to: &str| push_tree(m, what, from, &format!("{to}/"));
+        let push_checkout = |what: &str, to: &str| {
+            push_step(
+                m,
+                what,
+                from,
+                &format!("{to}/"),
+                Some(own(m, what)?),
+                None,
+                true,
+            )
+        };
         let staging = staging(m.user);
-        steps.push(root(
+        steps.push(user(
+            &home,
             "make ~/tehas",
-            &[
-                "install",
-                "-d",
-                "-o",
-                m.user,
-                "-g",
-                m.user,
-                &format!("{home}/tehas"),
-            ],
+            &["install", "-d", "--", &format!("{home}/tehas")],
         )?);
         if *replace {
             steps.extend([
-                root(
-                    "clear the staging directory",
-                    &["rm", "-rf", "--", &staging],
-                )?,
-                root(
+                root("clear the staging directory", &clear_cmd(&home, STAGING))?,
+                user(
+                    &home,
                     "make the staging directory",
-                    &["install", "-d", "-o", m.user, "-g", m.user, &staging],
+                    &["install", "-d", "--", &staging],
                 )?,
                 push_checkout("push the new platform checkout", &staging)?,
-                root(
-                    "set the old checkout aside",
+                user(
+                    &home,
+                    ASIDE,
                     &["mv", "-T", &platform, &format!("{staging}/old")],
                 )?,
-                root(
+                user(
+                    &home,
                     "put the new checkout in place",
                     &["mv", "-T", &format!("{staging}/platform"), &platform],
                 )?,
@@ -2566,22 +2594,16 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                     .unless_in(m.name, there),
             );
         }
-        steps.push(root(
-            "give the checkout to the factory user",
-            &["chown", "-R", &owner, &platform],
-        )?);
     }
-    steps.push(root(
+    steps.push(user(
+        &home,
         "make ~/.config/tehas",
         &[
             "install",
             "-d",
             "-m",
             "700",
-            "-o",
-            m.user,
-            "-g",
-            m.user,
+            "--",
             &format!("{home}/.config"),
             &config,
             &instance,
@@ -2662,16 +2684,15 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         instance_env: src.instance_env,
         models: src.models,
     };
-    steps.extend(instance_push_steps(m, ids, &instance)?);
+    steps.extend(instance_push_steps(m, &instance)?);
     steps.extend([
         push_private(
             m,
-            ids,
             "point tehas at the instance",
             src.instance_dir,
             &format!("{config}/instance-dir"),
         )?,
-        push_private(m, ids, "push the tokens", src.env, &format!("{config}/env"))?,
+        push_private(m, "push the tokens", src.env, &format!("{config}/env"))?,
     ]);
     if let Some(key) = src.app_key {
         // From a release, tehas setup installs the key; from a checkout
@@ -2680,7 +2701,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(push_private(m, ids, "push the app's key", key, &to)?);
+        steps.push(push_private(m, "push the app's key", key, &to)?);
     }
     if !client_first(src) {
         steps.extend(client_push_steps(m, src.upstream)?);
@@ -2791,7 +2812,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                     .last_line(),
             );
             if src.app_key.is_some() {
-                finish.push(root(
+                finish.push(user(
+                    &home,
                     "remove the app key setup was given",
                     &["rm", "-f", "--", &app_key_for_setup(m.user)],
                 )?);
@@ -3350,8 +3372,16 @@ fn apply<R: Runner>(
     // ends green having installed nothing, and the setup is left without
     // the adapter host it mints its token through
     // (tehas-app/tehas-industry#2803).
+    // The user manager is restarted after the part, which makes the
+    // instance's group and puts the user in it (#2682): the installer
+    // before it found no instance, and the setup starts the dispatcher
+    // under that manager.
     if let Some(p) = &plugins {
-        if let Err(e) = plugins_step(runner, m, p, say) {
+        let stood = plugins_step(runner, m, p, say).and_then(|()| {
+            p.ran.set(true);
+            restart_user_manager(runner, m, say)
+        });
+        if let Err(e) = stood {
             return Err(put_back(
                 runner,
                 m,
@@ -3362,7 +3392,6 @@ fn apply<R: Runner>(
                 say,
             ));
         }
-        p.ran.set(true);
     }
     if let Err(e) = run_steps(runner, &parts.setup, say) {
         return Err(put_back(
@@ -3450,7 +3479,7 @@ fn plan_apply<R: Runner>(
     let parts = install_parts(m, ids, src)?;
     // Asked before the prepare steps make it (tehas-app/tehas-industry#2797).
     let made = !home_there(runner, m)?;
-    run_steps(runner, &parts.prepare, say)?;
+    run_steps(runner, &parts.prepare, say).map_err(|e| aside_failed(m, e))?;
     let kept = previous(runner, m, ids)?;
     let first = client_first(src);
     let restore = [
@@ -4177,7 +4206,7 @@ fn client_dir(user: &str) -> String {
 }
 
 /// Where the client certificate goes on the machine, root's and mode 0644.
-fn client_cert_on_machine(user: &str) -> String {
+pub fn client_cert_on_machine(user: &str) -> String {
     format!("{}/client.pem", client_dir(user))
 }
 
@@ -4285,8 +4314,26 @@ pub(crate) fn refuse_own_upstream_lines(
     let Ok(text) = std::fs::read_to_string(f.dir.join("instance.env")) else {
         return Ok(());
     };
+    push_refuses(&text, None, None)
+        .map_err(|why| format!("{}: {why}", f.dir.join("instance.env").display()))
+}
+
+/// Refuse a `login` the push would refuse as the fifth line of the adapter
+/// upstream's block: asked before an upgrade
+/// bumps or drains anything, in the push's own words.
+pub(crate) fn refuse_bot_login(login: &str) -> Result<(), String> {
+    push_refuses("", Some(&Default::default()), Some(login))
+}
+
+/// The refusals of the push of `text` with the upstream's lines and login
+/// given, the push itself thrown away.
+fn push_refuses(
+    text: &str,
+    upstream: Option<&[String; 4]>,
+    bot_login: Option<&str>,
+) -> Result<(), String> {
     settings::view::instance_env(
-        &text,
+        text,
         &settings::view::Pushed {
             models: &[],
             app_id: 0,
@@ -4294,12 +4341,11 @@ pub(crate) fn refuse_own_upstream_lines(
             concurrency: 0,
             slice_containers: None,
             plugins: &[],
-            upstream: None,
-            bot_login: None,
+            upstream,
+            bot_login,
         },
     )
     .map(|_| ())
-    .map_err(|why| format!("{}: {why}", f.dir.join("instance.env").display()))
 }
 
 /// The adapter upstream's four lines the machine's `instance.env` carries
@@ -4378,11 +4424,12 @@ enum Plugins<'a> {
 /// with no plugins part ([`has_plugins_part`]) gets no step: its script
 /// ends the call with 64. What the root's part of a 2.1 release left on the
 /// machine stays, and 2.0 reads none of it. With the word closed there is
-/// no step. A create runs it
-/// only on the adapter upstream's path, between the instance files and
+/// no step. A create runs it on the adapter upstream's path, and off it
+/// for a release of the 2.2 line ([`crosses_2_2`]), whose every call to
+/// its site goes through the adapter host: between the instance files and
 /// `tehas setup`, so the adapter host stands when the setup mints its
-/// token (tehas-app/tehas-industry#2803); off that path a create runs
-/// none of it: its installer renders the root's unit itself. What the
+/// token (tehas-app/tehas-industry#2803). A create of an older release
+/// off the path runs none of it. What the
 /// machine's own record of the setting says is not asked: a file the
 /// factory's user can write does not decide what root runs.
 fn plugins_due<'a>(open: bool, now: Option<&'a Upstream>, release: &str) -> Option<Plugins<'a>> {
@@ -4628,39 +4675,42 @@ fn user_manager_unit(uid: u32) -> String {
 /// alone may open the adapter host's sockets of the instance.
 const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
 
-/// Restart the factory user's systemd manager after the install's step
-/// that puts the factory's user in the instance group, on the adapter
-/// upstream's path (#2682): the release's installer on a create, the
-/// root step on an upgrade. That step has just put the user in the
+/// Restart the factory user's systemd manager after the root step that
+/// puts the factory's user in the instance group (#2682), on the adapter
+/// upstream's path and off it for a release of the 2.2 line
+/// ([`crosses_2_2`]). That step has just put the user in the
 /// group, which a step run with `runuser` takes fresh but the manager
 /// keeps from its own start: a manager that started before it leaves
 /// every user unit of the factory outside the group, unable to reach
-/// the adapter host. A
-/// create restarts the manager whenever it runs: on a machine the create
-/// has just made this stops nothing of value, and it is the same whether
-/// linger is on or off. The upgrade restarts it only when it runs and
-/// does not hold the group of the factory's own instance, the one the
-/// machine records at the factory's instance path: that group is what the
-/// root step has just made, and a manager that holds it needs nothing.
+/// the adapter host. A create and an upgrade alike restart it only when it
+/// runs and does not hold the group of the factory's own instance, the one
+/// the machine records at the factory's instance path: that group is what
+/// the root step has just made, and a manager that holds it needs nothing.
 /// The group of another instance never asks for a restart. A manager that
-/// does not run is left alone on both paths: a unit takes its groups when
-/// it starts, and nothing here starts a manager. A restart that fails
-/// stops the command, naming the unit.
+/// does not run is left alone: a unit takes its groups when it starts, and
+/// nothing here starts a manager. A restart ends every unit of the manager,
+/// so none is made while a cycle runs (AGENTS.md rule 3): the command stops
+/// and says to drain the factory first. A restart that fails stops the
+/// command, naming the unit.
 fn restart_user_manager<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
-    upgrade: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let ids = ids(runner, m)?;
     let unit = user_manager_unit(ids.uid);
-    let restart = if upgrade {
-        manager_lacks_the_group(runner, m, &unit)?
-    } else {
-        manager_is_running(runner, m, &unit)?
-    };
-    if !restart {
+    if !manager_lacks_the_group(runner, m, &unit)? {
         return Ok(());
+    }
+    let name = m.name;
+    let cycles = running_cycles(runner, m, ids)?;
+    if !cycles.is_empty() {
+        return Err(format!(
+            "{name}: {} at work, and {unit} runs without the group of the factory's instance: \
+             only a restart gives it that group, and it would end them. Drain the factory first \
+             (sudo industry factory drain {name}), run this again, then undrain it",
+            cycles.join(", ")
+        ));
     }
     let words = argv_owners::systemd_argv("restart", &[], &unit);
     let step = root_step(
@@ -4671,16 +4721,25 @@ fn restart_user_manager<R: Runner>(
     run_steps(runner, &[step], say)
 }
 
-/// Whether the machine says the factory user's manager runs now. The word
-/// decides, not the exit: `is-active` says `inactive` and answers its own
-/// code with it, and a manager that does not run is none to restart.
-fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<bool, String> {
-    let asked = format!("ask whether {unit} is active");
-    let words = argv_owners::systemd_argv("is-active", &[], unit);
-    let ran = m
-        .ask_root(runner, words[0], &words[1..])
-        .map_err(|e| format!("{asked}: {e}"))?;
-    Ok(ran.stdout.trim_ascii() == b"active")
+/// The units of the cycles that run now, by the factory user's own manager.
+/// No answer is an error: a cycle may run.
+fn running_cycles<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
+    let words = argv_owners::systemd_user_argv(
+        "list-units",
+        &[
+            "--plain",
+            "--no-legend",
+            "--state=active,activating,deactivating,reloading",
+        ],
+        &["tehas-cycle@*.service"],
+    );
+    let what = format!("ask which cycles of {} run", m.name);
+    let said = ask_as_user(runner, m, ids, &m.home(), &what, &words)?;
+    Ok(String::from_utf8_lossy(&said)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Whether the factory user's manager runs and does not hold the group of
@@ -4850,7 +4909,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
 /// of the first release that takes a thing, never the vendored kit's: the
 /// kit moves with every release of industry, and a factory on an earlier
 /// release that takes the thing would be left out.
-fn at_or_past(release: &str, since: &str) -> bool {
+pub fn at_or_past(release: &str, since: &str) -> bool {
     match (
         queue::milestone::Tag::parse(release),
         queue::milestone::Tag::parse(since),
@@ -4858,6 +4917,18 @@ fn at_or_past(release: &str, since: &str) -> bool {
         (Some(release), Some(since)) => release >= since,
         _ => false,
     }
+}
+
+/// The first tehas release that reaches its site through the adapter host
+/// alone: the built-in client left its tree with this tag. The eight alphas
+/// before it carry that client still and work without the host.
+const HOST_ROAD_SINCE: &str = "v2.2.0-alpha.9";
+
+/// Whether a factory at `release` is of the 2.2 line or later, so that each
+/// of its calls goes through its adapter host. A pre-release sorts before
+/// its final: the line is never asked for by `v2.2.0`.
+pub fn crosses_2_2(release: &str) -> bool {
+    at_or_past(release, HOST_ROAD_SINCE)
 }
 
 /// The first tehas release whose `bootstrap.sh` has the `plugins` part.
@@ -4958,8 +5029,9 @@ exit 0
 /// `create`, and with `upgrade` a factory moved to its tag: from a
 /// checkout, the checkout at the factory's tag is put in place of the one
 /// on the machine; from a release, the create always installs the release
-/// with its installer, and the upgrade's `tehas update --to` has moved the
-/// machine already (lifecycle), so the install applies the files and runs
+/// with its installer and runs its plugins part where the factory needs an
+/// adapter host ([`plugins_due`]), and the upgrade's `tehas update --to`
+/// has moved the machine already (lifecycle), so the install applies the files and runs
 /// `tehas setup` again and installs nothing. With the word open the
 /// upgrade gets the root step of that release
 /// ([`plugins_due`]) after the client files and before the new
@@ -4980,7 +5052,6 @@ exit 0
 /// link is under the factory's own home, which the login user can write;
 /// its tehas runs the update whose exit tells when root runs, and root's
 /// step never works from the link itself (tehas-app/tehas-industry#2667).
-/// A create's installer renders the root's unit itself.
 /// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
@@ -5122,9 +5193,10 @@ pub fn install<R: Runner>(
         None => None,
     };
     // The fifth line goes with the four only when the kit's words open
-    // the word that loads it; and the upgrade's gate and this install's
+    // the word that loads it and the factory's release reads it; and the upgrade's gate and this install's
     // may not disagree, for nothing here can say which side is wrong.
-    let writes_line = upstream.is_some() && words.contains(&crate::github::LOGIN_WORD);
+    let writes_line =
+        upstream.is_some() && words.contains(&crate::github::LOGIN_WORD) && takes_login(&f.tag);
     let bot_login = match (&asked, writes_line) {
         (None, true) => {
             return Err(format!(
@@ -5339,7 +5411,9 @@ pub fn install<R: Runner>(
             // what the vendored script is built for. The upgrade installs
             // nothing: its update moved the machine, and the root step
             // renders the root's unit from the release.
-            let plugins = plugins_due(client.touched(), upstream.as_ref(), &f.tag);
+            let host_road = crosses_2_2(&f.tag);
+            let plugins = plugins_due(client.touched(), upstream.as_ref(), &f.tag)
+                .filter(|_| upgrade || client.on() || host_road);
             if upgrade && plugins.is_some() && !updated {
                 return Err(format!(
                     "the upgrade ran no `tehas update` of {name} to {} that exited 0: \
@@ -5368,9 +5442,7 @@ pub fn install<R: Runner>(
             // option refuses it with 64 and is given none
             // ([`takes_repo`]). A factory whose settings name none is
             // refused here, with its name, before anything is pushed.
-            let on_path = upstream.is_some() && takes_upstream(&f.tag);
-            let runs = if upgrade { plugins.is_some() } else { on_path };
-            let repo = if runs && takes_repo(&f.tag) {
+            let repo = if plugins.is_some() && takes_repo(&f.tag) {
                 if f.repo.trim().is_empty() {
                     return Err(format!(
                         "{name}: its settings name no TEHAS_REPO, so the plugins call of \
@@ -5416,8 +5488,9 @@ pub fn install<R: Runner>(
             // and the lines but not the unit: the error says so.
             let rendered = std::cell::Cell::new(false);
             let plugins_ran = std::cell::Cell::new(false);
-            // On the upstream's path the create runs the release's plugins
-            // part itself, which the installer's bootstrap work leaves out,
+            // On the upstream's path, and off it for a release of the 2.2
+            // line, the create runs the release's plugins part itself,
+            // which the installer's bootstrap work leaves out,
             // and it runs inside the apply below: the pushes there make the
             // instance directory and put its pointer where that bootstrap
             // looks it up, so a plugins part run before them found no
@@ -5427,15 +5500,13 @@ pub fn install<R: Runner>(
             // upgrade's own, proven shape: plugins_step unpacks a fresh
             // root's own copy of the release this run fetched and checked,
             // checks it root's alone and removes it after, with the
-            // upstream values the run already derives for the factory. Off
-            // that path nothing changes: the filter leaves every plain
-            // create as it was, its plugins_due or none, and a failure of
-            // the part puts the pushed files back as a failure of the
-            // pushes themselves does.
+            // upstream values the run already derives for the factory, or
+            // none. A failure of the part puts the pushed files back as a
+            // failure of the pushes themselves does.
             let plugins_run = if upgrade {
                 None
             } else {
-                plugins.filter(|_| on_path).map(|p| PluginsRun {
+                plugins.map(|p| PluginsRun {
                     dir,
                     tag: &f.tag,
                     p,
@@ -5462,21 +5533,23 @@ pub fn install<R: Runner>(
                             },
                             say,
                         )?;
+                        if first || host_road {
+                            // The root step has just put the factory's
+                            // user in the instance group, which alone may
+                            // open the adapter host's sockets of the
+                            // instance. The user's own systemd manager
+                            // keeps the groups it started with, so its
+                            // units (the dispatcher, the cycles, the MCP
+                            // server and the plugin gate) reach none of
+                            // them until it runs again (#2682). It runs
+                            // before the ids are asked and before any step
+                            // runs as the user. A create does the same
+                            // after its own plugins part ([`apply`]).
+                            restart_user_manager(runner, &m, say)?;
+                        }
                     }
                 } else {
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
-                }
-                if first {
-                    // The release's installer, or on an upgrade the root
-                    // step, has just put the factory's user in the
-                    // instance group, which alone may open the adapter
-                    // host's sockets of the instance. The user's own
-                    // systemd manager keeps the groups it started with,
-                    // so its units (the dispatcher, the cycles, the MCP
-                    // server and the plugin gate) reach none of them
-                    // until it runs again (#2682). It runs before the ids
-                    // are asked and before any step runs as the user.
-                    restart_user_manager(runner, &m, upgrade, say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)

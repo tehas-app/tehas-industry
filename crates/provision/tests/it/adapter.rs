@@ -4,9 +4,10 @@
 //! machine's adapter hosts and the workshop container's call the one copy.
 
 use crate::common;
+use provision::layout::Layout;
 use provision::{
-    ADAPTER_PIN, CertSpec, Listener, RowEntry, RowsDoc, ensure_cert, is_hex64, parse_pin,
-    parse_rows, pin_of, render_rows, shift_pins,
+    ADAPTER_PIN, CertSpec, Listener, RowEntry, RowsDoc, change_rows, ensure_cert, is_hex64,
+    parse_pin, parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins,
 };
 
 /// A certificate stands until its days run low: made once, asked about
@@ -121,7 +122,7 @@ fn the_rows_file_refuses_a_key_it_does_not_know() {
 #[test]
 fn the_adapter_pin_reads_and_names_every_member() {
     let pin = parse_pin(ADAPTER_PIN).unwrap();
-    assert_eq!(pin.tag, "v2.2.0-alpha.16");
+    assert_eq!(pin.tag, "v2.2.0-beta.1");
     let members: Vec<&str> = pin.files.keys().map(String::as_str).collect();
     assert_eq!(
         members,
@@ -171,4 +172,103 @@ fn pins_are_pins_and_they_shift_by_keeping_the_old_one_run() {
         vec![b.clone(), a.clone()]
     );
     assert_eq!(shift_pins(&[b.clone(), a.clone()], &b), vec![b.clone()]);
+    // The old key back within the run of its renewal: each pin once, since
+    // the writer refuses a file that holds one twice.
+    assert_eq!(shift_pins(&[b.clone(), a.clone()], &a), vec![a, b]);
+}
+
+/// The example's settings, its factory acme-web given the pin `pin`.
+fn settings_with(dir: &std::path::Path, pin: u8) -> settings::Settings {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let at = dir.join("settings");
+    testing::copy_example(&example, &at, settings::adapter_cert_set);
+    let mut s = settings::load(&at).unwrap();
+    s.factories.get_mut("acme-web").unwrap().adapter_spki = vec![[pin; 32]];
+    s
+}
+
+/// What the writer takes the gateway takes: the gateway reads the same
+/// table in its rows laws, and refuses each file of it. A file it refuses
+/// keeps it from starting, so none is ever put in place.
+#[test]
+fn what_the_writer_takes_the_gateway_takes() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/rows-refused.json")).unwrap();
+    let d = testing::TestDir::new("rows-refused");
+    let l = Layout::under(&d);
+    let s = settings_with(d.path(), 0xcc);
+    assert_eq!(table["settings"], "c".repeat(64));
+    let write = |text: &str| change_rows(&l, &s, |_| parse_rows(text));
+    let good = table["good"].as_str().unwrap();
+    write(good).expect("the good file is written");
+    let stood = std::fs::read(rows_file(&l)).unwrap();
+    let refused = table["refused"].as_array().unwrap();
+    assert!(refused.len() >= 14, "{}", refused.len());
+    for case in refused {
+        let (from, to) = (case["from"].as_str().unwrap(), case["to"].as_str().unwrap());
+        assert!(good.contains(from), "{from}");
+        assert!(write(&good.replace(from, to)).is_err(), "{}", case["why"]);
+        assert_eq!(
+            std::fs::read(rows_file(&l)).unwrap(),
+            stood,
+            "{}",
+            case["why"]
+        );
+    }
+    // The gateway reads past a pin of its own listener, which no client may
+    // have all the same.
+    let own = good.replace(&"d".repeat(64), &"a".repeat(64));
+    let e = write(&own).unwrap_err();
+    assert!(e.contains("acme/web") && e.contains("listener"), "{e}");
+    assert_eq!(std::fs::read(rows_file(&l)).unwrap(), stood);
+}
+
+/// Runs that write at one time lose no row of each other: each changes the
+/// file as it stands under the lock. The file is never read half written,
+/// and every reader of the host may read it.
+#[test]
+fn two_writers_lose_no_row() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = testing::TestDir::new("rows-writers");
+    let l = Layout::under(&d);
+    let s = settings_with(d.path(), 0xcc);
+    let empty = RowsDoc {
+        listener: Listener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            addresses: vec!["192.0.2.1".to_owned()],
+            spki: vec!["a".repeat(64)],
+        },
+        also: Vec::new(),
+        rows: Vec::new(),
+        factories: Vec::new(),
+    };
+    change_rows(&l, &s, |_| Ok(empty)).unwrap();
+    const WRITERS: usize = 8;
+    const ROWS: usize = 12;
+    std::thread::scope(|on| {
+        for w in 0..WRITERS {
+            let (l, s) = (&l, &s);
+            on.spawn(move || {
+                for n in 0..ROWS {
+                    let id = format!("{:08x}", w * ROWS + n);
+                    change_rows(l, s, |standing| {
+                        let mut d = standing.expect("the file stands");
+                        d.rows.push(RowEntry {
+                            repository: format!("acme/r{id}"),
+                            place: "workshop".to_owned(),
+                            spki: vec![format!("{id:0>64}")],
+                            id,
+                        });
+                        Ok(d)
+                    })
+                    .unwrap();
+                }
+            });
+        }
+    });
+    let stands = read_rows(&l).unwrap().unwrap();
+    assert_eq!(stands.rows.len(), WRITERS * ROWS);
+    let mode = std::fs::metadata(rows_file(&l)).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o444, 0o444, "the gateway is no root");
 }

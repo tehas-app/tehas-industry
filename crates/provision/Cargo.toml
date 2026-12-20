@@ -24,6 +24,9 @@ blake2 = { workspace = true, optional = true }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+# The lock and the whole write of the adapter rows file, which `init` and
+# `workshop create` both change (tehas-app/tehas-industry#3113).
+files = { path = "../files" }
 # tehas_member unpacks a tehas release tarball in process, as an annex's does.
 # The zlib-rs backend, not the default one: it refuses a deflate back
 # reference that points further back than the bytes written, as zlib does,

@@ -9,10 +9,10 @@
 //! be asked this stops with exit 1 rather than report the service as absent.
 //! Each step comes off the record only after it has run.
 
-use super::host::ROOT_COPY;
 use super::leftovers;
 use super::push;
 use super::release;
+use super::root;
 use super::steps::{self, read_record, record_file, sorted, write_record};
 use super::{host_or_refuse, output, say, tell, timed, Host, Mode, Plan};
 use crate::poll_timer;
@@ -127,6 +127,28 @@ fn report(out: &[u8]) -> Vec<u8> {
     shown
 }
 
+/// What is shown of install.sh's text, and root's step out of it: the line of
+/// [`PLUGINS_RUN`] with the commands under it, which the run says once the
+/// follow-ups are done, so that they do not scroll it away.
+fn root_step_apart(shown: &[u8]) -> (Vec<u8>, Option<String>) {
+    let (mut rest, mut step) = (Vec::new(), String::new());
+    let mut within = false;
+    for line in shown.split_inclusive(|b| *b == b'\n') {
+        let text = String::from_utf8_lossy(line);
+        within = (within && text.starts_with("  "))
+            || (text.starts_with("later: ") && text.contains(PLUGINS_RUN));
+        if within {
+            step.push_str(&text);
+        } else {
+            rest.extend_from_slice(line);
+        }
+    }
+    (
+        rest,
+        Some(trimmed(&step).to_string()).filter(|s| !s.is_empty()),
+    )
+}
+
 /// Whether install.sh already printed the follow-up about the clone.
 fn asked_for_bootstrap(out: &str) -> bool {
     out.find("later: ")
@@ -147,6 +169,11 @@ const PLUGIN_CALLERS: [&str; 4] = [
 /// The name the socket file is said by when it is the one missing.
 const SOCKET_FILE: &str = "adapter-sock.env";
 
+/// What the later line of install.sh and the one here say alike: where
+/// install.sh said it, this run does not say the same step again.
+const PLUGINS_RUN: &str =
+    "the callers' drop ins and the person's socket file are what a plugins run writes for this account";
+
 /// The plugins run this account still owes, as a `later:` line: the four
 /// drop ins of the callers and the person's own socket file, under their
 /// home. A factory that has stood alone since 2.1 reaches GitHub only once
@@ -157,14 +184,10 @@ const SOCKET_FILE: &str = "adapter-sock.env";
 /// folder that cannot be read answers the same way as a file that is not
 /// there. Only this account's own files answer for it: units of another
 /// account on the host say nothing about this one, so no unit is read here.
-/// The command names the place of the releases with `--repo` when the
-/// instance's settings carry `TEHAS_REPO`, since bootstrap.sh needs it
-/// where no unit holds one; a run of an instance whose adapter host's unit
-/// already holds the same name keeps its upstream, as that run writes its
-/// files only where their text differs. The command is root's, so the
-/// update says it and runs nothing, as the other `later:` lines say
-/// commands they cannot run.
-fn plugins_later(home: &Path, user: &str, repo: Option<&str>) -> Option<String> {
+/// The step is root's, so the update says its commands, in order and as
+/// src/update/root.rs words them for the tree it installed from, and runs
+/// nothing, as the other `later:` lines say commands they cannot run.
+fn plugins_later(home: &Path, step: &str) -> Option<String> {
     let mut missing: Vec<String> = PLUGIN_CALLERS
         .iter()
         .copied()
@@ -185,40 +208,25 @@ fn plugins_later(home: &Path, user: &str, repo: Option<&str>) -> Option<String> 
         missing.push(SOCKET_FILE.to_string());
     }
     (!missing.is_empty()).then(|| {
-        let repo = repo
-            .map(|name| format!(" --repo {name}"))
-            .unwrap_or_default();
         format!(
-            "later: sudo {ROOT_COPY}/bootstrap.sh plugins {user}{repo}   (the callers' drop ins and the person's socket file are what a plugins run writes for this account, and these are missing: {}; until that run goes, no call of the factory reaches GitHub)",
+            "later: {PLUGINS_RUN}, and these are missing: {}; until that run goes, no call of the factory reaches GitHub and the factory starts nothing. Root's step:\n{step}",
             missing.join(", ")
         )
     })
 }
 
 /// The plugins line of a run whose account comes from the environment: the
-/// home of the person, their login name and the repository the instance's
-/// settings name under `TEHAS_REPO`, carried to bootstrap.sh as `--repo`.
+/// home of the person, their login name and the instance's settings.
 /// No home in the environment says nothing: the account of this run is
-/// unknown. No feature switch gates the line: since 2.2 every factory
-/// needs the adapter host, and the plugins switch speaks of third party
-/// plugins.
-fn plugins_later_in(get: &dyn Fn(&str) -> String) -> Option<String> {
+/// unknown. Neither does a run whose install.sh said the step already. No
+/// feature switch gates the line: since 2.2 every factory needs the adapter
+/// host, and the plugins switch speaks of third party plugins.
+fn plugins_later_in(out: &str, tree: &Path, get: &dyn Fn(&str) -> String) -> Option<String> {
     let home = get("HOME");
-    if home.is_empty() {
+    if home.is_empty() || out.contains(PLUGINS_RUN) {
         return None;
     }
-    let name = get("USER");
-    let user = if super::host::login_name(&name) {
-        name
-    } else {
-        "<tehas user>".to_string()
-    };
-    let repo = get("TEHAS_REPO");
-    plugins_later(
-        Path::new(&home),
-        &user,
-        (!repo.is_empty()).then_some(repo.as_str()),
-    )
+    plugins_later(Path::new(&home), &root::plugins(tree, &get("USER"), get))
 }
 
 struct Run<'a> {
@@ -638,13 +646,16 @@ fn poll_interval() -> Result<Option<String>, String> {
 
 /// The follow-ups of a run: the lines install.sh printed and the ones its record
 /// holds, which are not the same list, since a run that died partway records
-/// what it copied and prints no report.
+/// what it copied and prints no report. `owed` is root's step out of that text:
+/// it is said after the last of them, and left there for the caller when one
+/// of them stopped the run.
 fn follow_ups(
     run: &mut Run,
     plan: &Plan,
     out: &str,
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
+    owed: &mut Option<String>,
 ) -> u8 {
     let mut given: Vec<String> = Vec::new();
     let mut add = |line: &str| {
@@ -762,8 +773,10 @@ fn follow_ups(
         // The line asks only the five files of this account, so no feature
         // switch gates it: since 2.2 every factory needs the adapter host,
         // and the plugins switch speaks of third party plugins.
-        if let Some(line) = plugins_later_in(&|name| std::env::var(name).unwrap_or_default()) {
-            say(&line);
+        if let Some(line) = plugins_later_in(out, Path::new(&plan.tree), &|name| {
+            std::env::var(name).unwrap_or_default()
+        }) {
+            *owed = Some(line);
         }
     }
     if status == 0 && plan.from == "release" {
@@ -771,6 +784,9 @@ fn follow_ups(
     }
     if status != 0 || plan.mode != Mode::Update {
         return status;
+    }
+    if let Some(step) = owed.take() {
+        say(&step);
     }
     // The last line of a real update: a version installed into a factory that
     // `tehas drain` stopped is installed but never proven, because nothing
@@ -788,6 +804,46 @@ fn follow_ups(
         say(DRAINED_LINE);
     }
     u8::from(plugins_refused)
+}
+
+/// The owed steps of these ids, run as tehas update runs them and in its
+/// order, each taken off the record once it ran. tehas setup runs with this
+/// the follow-ups its install recorded that it does not do itself. An
+/// unreadable record runs nothing: read_record said so, and tehas update
+/// reports it. Err names the step that failed, which stays owed with the
+/// ones after it.
+pub(crate) fn run_owed(home: &Path, ids: &[&str]) -> Result<(), String> {
+    let host = Host {
+        home: home.to_path_buf(),
+        image: String::new(),
+        from: String::new(),
+    };
+    let mut run = Run {
+        host: &host,
+        file: record_file(home).display().to_string(),
+        built: false,
+    };
+    let Ok(owed) = read_record(home) else {
+        return Ok(());
+    };
+    let picked = sorted(&owed)
+        .into_iter()
+        .filter(|l| ids.iter().any(|id| steps::is_id(l, id)) && steps::valid(l));
+    for line in picked {
+        if !run.step(&line) {
+            return Err(format!(
+                "the follow-up \"{line}\" did not finish; it stays owed in {}, and tehas update --pending runs it",
+                run.file
+            ));
+        }
+        if steps::take_off(home, |l| l == line).is_err() {
+            return Err(format!(
+                "the follow-up \"{line}\" ran but could not be taken off {}",
+                run.file
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `console update finish --plan <file> --install-out <file> --install-err
@@ -837,11 +893,17 @@ pub fn main(given: &[String], fetch: &crate::ListFetch, check: &crate::ListCheck
             .iter()
             .map(|l| format!("next: {l}\n"))
             .collect();
-        return follow_ups(&mut run, &plan, trimmed(&lines), fetch, check);
+        return follow_ups(&mut run, &plan, trimmed(&lines), fetch, check, &mut None);
     }
     let rc: i32 = rc.and_then(|n| n.parse().ok()).unwrap_or(1);
     let raw = out.and_then(|f| fs::read(f).ok()).unwrap_or_default();
-    let _ = io::stdout().write_all(&report(&raw));
+    let shown = report(&raw);
+    // A run that stops here has nothing after its text.
+    let (shown, mut owed) = match rc {
+        0 => root_step_apart(&shown),
+        _ => (shown, None),
+    };
+    let _ = io::stdout().write_all(&shown);
     if let Some(words) = err.and_then(|f| fs::read(f).ok()) {
         let _ = io::stderr().write_all(&words);
     }
@@ -851,7 +913,11 @@ pub fn main(given: &[String], fetch: &crate::ListFetch, check: &crate::ListCheck
         let unknown = plan.unknown.clone();
         return install_failed(&run, &plan, rc, text, &unknown);
     }
-    follow_ups(&mut run, &plan, text, fetch, check)
+    let status = follow_ups(&mut run, &plan, text, fetch, check, &mut owed);
+    if let Some(step) = owed {
+        say(&step);
+    }
+    status
 }
 
 #[cfg(test)]
@@ -888,6 +954,27 @@ mod tests {
         assert!(
             run.contains("record_the_owed_pin()"),
             "the poll start stopped paying the mark of the owed pin"
+        );
+    }
+
+    #[test]
+    fn setup_runs_only_the_owed_steps_it_names_and_a_failed_one_stays_owed() {
+        let d = dir("run-owed");
+        let home = d.0.path();
+        steps::record_lines(
+            home,
+            &["sandbox".to_string(), "docs --force-recreate".to_string()],
+        )
+        .unwrap();
+        // Nothing of these ids is owed: nothing runs and the record stays.
+        assert_eq!(run_owed(home, &["units", "edge"]), Ok(()));
+        // No docs compose file is installed, so the step fails before it
+        // asks Docker anything, and its line stays.
+        let failed = run_owed(home, &["docs"]).unwrap_err();
+        assert!(failed.contains("docs --force-recreate"));
+        assert_eq!(
+            read_record(home).unwrap(),
+            vec!["sandbox".to_string(), "docs --force-recreate".to_string()]
         );
     }
 
@@ -947,10 +1034,14 @@ mod tests {
             ("USER", "boss"),
             ("TEHAS_REPO", "tehas-app/tehas-factory"),
         ]);
-        let said = plugins_later_in(&get).unwrap();
-        assert!(said.starts_with(
-            "later: sudo <root-owned copy>/bootstrap.sh plugins boss --repo tehas-app/tehas-factory"
-        ));
+        let said = plugins_later_in("", &d.0, &get).unwrap();
+        assert!(said.starts_with("later: "), "{said}");
+        assert!(
+            said.contains(
+                " && sudo /opt/tehas/bootstrap.sh plugins boss --repo tehas-app/tehas-factory\n"
+            ),
+            "{said}"
+        );
         // The five files of the account are the whole question: none
         // stands, all five are named, and no unit of the host was read.
         for want in [
@@ -972,7 +1063,7 @@ mod tests {
             d.0.join("home/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"),
         )
         .unwrap();
-        let said = plugins_later(&d.0.join("home"), "boss", None).unwrap();
+        let said = plugins_later(&d.0.join("home"), "  sudo it").unwrap();
         assert!(
             said.contains("tehas-mcp"),
             "the missing one is named: {said}"
@@ -987,7 +1078,7 @@ mod tests {
             d.0.join("home/.config/systemd/user/tehas-plugin-gate.service.d/tehas-adapter.conf"),
         )
         .unwrap();
-        let said = plugins_later(&d.0.join("home"), "boss", None).unwrap();
+        let said = plugins_later(&d.0.join("home"), "  sudo it").unwrap();
         assert!(said.contains("tehas-mcp") && said.contains("tehas-plugin-gate"));
     }
 
@@ -996,7 +1087,7 @@ mod tests {
         let d = dir("plugins-socket-missing");
         all_five(&d);
         std::fs::remove_file(d.0.join("home/.config/tehas/adapter-sock.env")).unwrap();
-        let said = plugins_later(&d.0.join("home"), "boss", None).unwrap();
+        let said = plugins_later(&d.0.join("home"), "  sudo it").unwrap();
         assert!(
             said.contains(SOCKET_FILE),
             "the missing socket file is named: {said}"
@@ -1011,7 +1102,7 @@ mod tests {
     fn all_five_files_of_the_account_ask_nothing() {
         let d = dir("plugins-complete");
         all_five(&d);
-        assert_eq!(plugins_later(&d.0.join("home"), "boss", None), None);
+        assert_eq!(plugins_later(&d.0.join("home"), "  sudo it"), None);
     }
 
     #[test]
@@ -1025,7 +1116,7 @@ mod tests {
             ("USER", "boss"),
             ("TEHAS_PLUGIN", "off"),
         ]);
-        let said = plugins_later_in(&get).unwrap();
+        let said = plugins_later_in("", &d.0, &get).unwrap();
         assert!(
             said.contains("tehas-dispatch"),
             "the line is said with the switch off: {said}"
@@ -1051,7 +1142,7 @@ mod tests {
         let held = d.0.join("home/.config/systemd/user/tehas-cycle@.service.d");
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
         let _back = ReadableAgain(held);
-        let said = plugins_later(&d.0.join("home"), "boss", None).unwrap();
+        let said = plugins_later(&d.0.join("home"), "  sudo it").unwrap();
         assert!(
             said.contains("tehas-cycle@"),
             "the unreadable one is named: {said}"
@@ -1063,12 +1154,39 @@ mod tests {
         let d = dir("plugins-no-repo");
         let home = d.0.join("home");
         let get = env_of(&[("HOME", home.to_str().unwrap()), ("USER", "boss")]);
-        let said = plugins_later_in(&get).unwrap();
+        let said = plugins_later_in("", &d.0, &get).unwrap();
         assert!(
-            said.starts_with("later: sudo <root-owned copy>/bootstrap.sh plugins boss   ("),
+            said.contains(" && sudo /opt/tehas/bootstrap.sh plugins boss\n"),
             "the bare command: {said}"
         );
         assert!(!said.contains("--repo"), "no setting, no option: {said}");
+    }
+
+    #[test]
+    fn roots_step_is_taken_out_of_install_shs_text_whole_and_nothing_else_is() {
+        let step =
+            format!("later: the unit, {PLUGINS_RUN}; x. Root's step:\n  sudo one\n  then two");
+        let text = format!("installed: a\n{step}\nlater: b\n  of b\n");
+        let (rest, said) = root_step_apart(text.as_bytes());
+        assert_eq!(
+            String::from_utf8(rest).unwrap(),
+            "installed: a\nlater: b\n  of b\n"
+        );
+        assert_eq!(said, Some(step));
+        let none = b"later: b\n  of b\n";
+        assert_eq!(root_step_apart(none), (none.to_vec(), None));
+    }
+
+    #[test]
+    fn the_step_install_sh_said_is_not_said_again() {
+        let script = include_str!("../../../../install.sh");
+        let d = dir("plugins-once");
+        let get = env_of(&[("HOME", d.0.join("home").to_str().unwrap())]);
+        assert!(plugins_later_in("later: x", &d.0, &get).is_some());
+        let said = script
+            .lines()
+            .find(|l| l.contains("echo \"later: the adapter host's unit"));
+        assert_eq!(plugins_later_in(said.unwrap(), &d.0, &get), None);
     }
 
     #[test]

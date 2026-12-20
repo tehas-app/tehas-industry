@@ -135,8 +135,8 @@ pub fn fill(
             (None, _) => return Err(Unfilled::Args),
             (Some(Var::Instance(_)), Some(_)) => return Err(Unfilled::Host),
             (Some(Var::Instance(v)), None) => v.as_str(),
-            (Some(Var::Intent(v)), Some(g)) if g != v => return Err(Unfilled::Host),
-            (Some(Var::Intent(v)), _) => v.as_str(),
+            (Some(Var::Intent(_, v)), Some(g)) if g != v => return Err(Unfilled::Host),
+            (Some(Var::Intent(_, v)), _) => v.as_str(),
             (Some(Var::Adapter(ty)), Some(g)) if typed(g, *ty) => g,
             (Some(Var::Adapter(_)), _) => return Err(Unfilled::Value),
             (Some(Var::Adapters(..)), _) => return Err(Unfilled::Value),
@@ -155,6 +155,23 @@ pub fn fill(
                 .map(|part| segment_of(part).ok_or(Unfilled::Value))
                 .collect::<Result<Vec<String>, Unfilled>>()?
                 .join("/")
+        } else if matches!(source, Some(Var::Intent(Type::Ref, _))) && Some(segment) == last {
+            // The last segments of a write: the branch of the call goes
+            // out whole. The load admits a ref intent nowhere else, so
+            // here the whole stands held to the ref rules and every
+            // part through segment_of as it stands, joined with a slash.
+            if !typed(value, Type::Ref) {
+                return Err(Unfilled::Value);
+            }
+            value
+                .split('/')
+                .map(|part| segment_of(part).ok_or(Unfilled::Value))
+                .collect::<Result<Vec<String>, Unfilled>>()?
+                .join("/")
+        } else if matches!(source, Some(Var::Adapter(Type::Label))) {
+            // The mark of a proposal: its slash and space encoded inside
+            // one segment, the dot standing.
+            label_segment(value).ok_or(Unfilled::Value)?
         } else {
             segment_of(value).ok_or(Unfilled::Value)?
         };
@@ -186,16 +203,24 @@ pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
             return decode(x).is_some_and(|want| want == got);
         };
         match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
-            Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
+            Some(Var::Instance(v)) | Some(Var::Intent(_, v)) => got == *v,
+            Some(Var::Adapter(Type::Label)) => {
+                typed(&got, Type::Label) && label_segment(&got).is_some()
+            }
             Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
             Some(Var::Adapters(..) | Var::Argument(..) | Var::Arguments(..)) | None => false,
         }
     };
-    // The tail of a file's path: where the template's last segment is
-    // the adapter's text, the rest of the path, one segment or more,
+    // The tail of a file's path, and the last segments of a write: where
+    // the template's last segment is the adapter's text or the ref
+    // intent of the call, the rest of the path, one segment or more,
     // holds the fill's rules: the whole is of its type and every part
     // goes through segment_of as it stands. Everywhere else the number
     // of segments stays equal.
+    enum Tail {
+        Text(Type),
+        Ref(String),
+    }
     let tail = t
         .last()
         .and_then(|s| variable(s))
@@ -204,14 +229,15 @@ pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v)
                 .and_then(|v| match v {
-                    Var::Adapter(ty @ Type::Text(_)) => Some(*ty),
+                    Var::Adapter(ty @ Type::Text(_)) => Some(Tail::Text(*ty)),
+                    Var::Intent(Type::Ref, whole) => Some(Tail::Ref(whole.clone())),
                     _ => None,
                 })
         })
         .map(|ty| (t.len() - 1, ty));
     match tail {
         None => t.len() == p.len() && t.iter().zip(&p).all(|(x, y)| one(x, y)),
-        Some((k, ty)) => {
+        Some((k, Tail::Text(ty))) => {
             p.len() > k
                 && t.iter().take(k).zip(&p).all(|(x, y)| one(x, y))
                 && p[k..]
@@ -221,6 +247,23 @@ pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
                     .is_some_and(|parts| {
                         typed(&parts.join("/"), ty) && parts.iter().all(|s| segment_of(s).is_some())
                     })
+        }
+        Some((k, Tail::Ref(whole))) => {
+            // The last segments of a write: the filled path is exactly
+            // the parts of the call's own branch, each in the form
+            // segment_of gives it, the whole held to the ref rules. No
+            // other word of a ref fits, so no other branch moves.
+            let want: Option<Vec<String>> = whole.split('/').map(segment_of).collect();
+            typed(&whole, Type::Ref)
+                && p.len() > k
+                && t.iter().take(k).zip(&p).all(|(x, y)| one(x, y))
+                && want.is_some_and(|want| {
+                    p.len() == k + want.len()
+                        && p[k..]
+                            .iter()
+                            .zip(&want)
+                            .all(|(y, w)| decode(y).is_some_and(|got| got == *w))
+                })
         }
     }
 }
@@ -273,6 +316,21 @@ pub fn segment_of(value: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// `value` percent-encoded as one segment for the label kind: the slash
+/// of a mark's name speaks its percent form inside the one segment and
+/// the space its, the dot stands; every other byte as `segment_of`
+/// speaks it. A value with an empty part, or a part that is a dot or two
+/// dots (a leading or trailing slash is an empty part), is None.
+pub fn label_segment(value: &str) -> Option<String> {
+    Some(
+        value
+            .split('/')
+            .map(segment_of)
+            .collect::<Option<Vec<String>>>()?
+            .join("%2F"),
+    )
 }
 
 /// Whether a type may fill a path segment: text and a branch name may not
@@ -492,8 +550,8 @@ mod tests {
             (Type::Tag, &["v1.0.0"], &["v1/0", "v1..0"]),
             (
                 Type::Label,
-                &["kind:bug", "a_b-c"],
-                &["a b", &"a".repeat(51), ""],
+                &["kind:bug", "a_b-c", "a b", "kind/bug", "a.b"],
+                &[&"a".repeat(51), ""],
             ),
             (
                 Type::Login,
@@ -572,7 +630,7 @@ mod tests {
             (
                 "label",
                 Type::Label,
-                &["kind:bug", "a b", &"a".repeat(51), ""],
+                &["kind:bug", "a b", "kind/bug", "a.b", &"a".repeat(51), ""],
             ),
             (
                 "login",
@@ -617,7 +675,10 @@ mod tests {
     fn a_template_is_filled_by_the_host_and_the_adapter() {
         let vars = vec![
             ("space".to_string(), Var::Instance("acme".to_string())),
-            ("item".to_string(), Var::Intent("7".to_string())),
+            (
+                "item".to_string(),
+                Var::Intent(Type::Number, "7".to_string()),
+            ),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
         let t = "/r/{space}/items/{item}/marks/{mark}";
@@ -633,7 +694,6 @@ mod tests {
         let cases = [
             (vec![arg("mark", "x"), arg("space", "acme")], Unfilled::Host),
             (vec![arg("mark", "x"), arg("item", "8")], Unfilled::Host),
-            (vec![arg("mark", "a/b")], Unfilled::Value),
             (vec![arg("mark", "kind%3Abug")], Unfilled::Value),
             (vec![], Unfilled::Value),
             (vec![arg("mark", "x"), arg("other", "y")], Unfilled::Args),
@@ -646,10 +706,128 @@ mod tests {
     }
 
     #[test]
+    fn an_intent_ref_goes_out_as_the_last_segments_of_a_write() {
+        // The branch of the call moves its own ref: the load admits a
+        // ref intent as the last segments of a write alone, and here
+        // the whole stands held to the ref rules, each part encoded as
+        // it stands (tehas-app/tehas-factory#5609).
+        let vars = vec![
+            ("repo".to_string(), Var::Instance("acme".to_string())),
+            (
+                "ref".to_string(),
+                Var::Intent(Type::Ref, "heads/feat/x".to_string()),
+            ),
+        ];
+        let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let t = "/repos/{repo}/git/refs/{ref}";
+        assert_eq!(
+            fill(t, &vars, &[arg("ref", "heads/feat/x")]).as_deref(),
+            Ok("/repos/acme/git/refs/heads/feat/x")
+        );
+        assert_eq!(
+            fill(t, &vars, &[]).as_deref(),
+            Ok("/repos/acme/git/refs/heads/feat/x")
+        );
+        assert_eq!(fill(t, &vars, &[arg("ref", "main")]), Err(Unfilled::Host));
+        for whole in ["heads/ma..in", "/heads/x", "heads/x/", ""] {
+            let bad = vec![
+                ("repo".to_string(), Var::Instance("acme".to_string())),
+                ("ref".to_string(), Var::Intent(Type::Ref, whole.to_string())),
+            ];
+            assert_eq!(fill(t, &bad, &[]), Err(Unfilled::Value), "{whole:?}");
+        }
+        // The middle of a template is no place for the branch: one
+        // segment, and the slash falls.
+        let mid = "/repos/{repo}/git/{ref}/move";
+        assert_eq!(fill(mid, &vars, &[]), Err(Unfilled::Value));
+        assert!(fits(t, &vars, "/repos/acme/git/refs/heads/feat/x"));
+        assert!(!fits(t, &vars, "/repos/acme/git/heads/feat/x"));
+    }
+
+    fn branch_vars() -> Vec<(String, Var)> {
+        vec![
+            ("owner".to_string(), Var::Instance("acme".to_string())),
+            ("repo".to_string(), Var::Instance("widgets".to_string())),
+            (
+                "ref".to_string(),
+                Var::Intent(Type::Ref, "issue-5/a-b".to_string()),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_path_with_the_branch_of_the_call_fits() {
+        // Law 1: the filled path that is exactly the parts of the call's
+        // own branch fits (tehas-app/tehas-factory#5609).
+        let t = "/repos/{owner}/{repo}/git/refs/{ref}";
+        assert!(fits(
+            t,
+            &branch_vars(),
+            "/repos/acme/widgets/git/refs/issue-5/a-b"
+        ));
+    }
+
+    #[test]
+    fn no_other_word_fits_the_branch_of_the_call() {
+        // Law 2: every other word is refused by itself. The wall is the
+        // decoded equality alone (tehas-app/tehas-factory#5609).
+        let t = "/repos/{owner}/{repo}/git/refs/{ref}";
+        for other in [
+            "heads/main",     // heads/main in its place
+            "issue-9/z-y",    // another branch, same number of parts
+            "issue-5/x",      // the same first part, another second
+            "issue-5/a-b/c",  // a part too many at the end
+            "issue-5",        // a part too few
+            "issue%2F5/a-b",  // a part in percent signs that decodes to a slash
+            "issue-5/%2Ea-b", // a part in percent signs that decodes to a dot
+            "Issue-5/A-B",    // the same name in other letters, large for small
+        ] {
+            assert!(
+                !fits(
+                    t,
+                    &branch_vars(),
+                    &format!("/repos/acme/widgets/git/refs/{other}")
+                ),
+                "{other} must not fit"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_goes_out_encoded_inside_one_segment() {
+        let vars = vec![("mark".to_string(), Var::Adapter(Type::Label))];
+        let arg = |v: &str| vec![("mark".to_string(), v.to_string())];
+        let t = "/r/marks/{mark}";
+        assert_eq!(
+            fill(t, &vars, &arg("kind/bug")).as_deref(),
+            Ok("/r/marks/kind%2Fbug")
+        );
+        assert_eq!(
+            fill(t, &vars, &arg("my mark")).as_deref(),
+            Ok("/r/marks/my%20mark")
+        );
+        // The ruling's words name the slash and the space alone; the
+        // colon keeps the percent form it has always kept on the road.
+        assert_eq!(
+            fill(t, &vars, &arg("a.b-c:d_e")).as_deref(),
+            Ok("/r/marks/a.b-c%3Ad_e")
+        );
+        for bad in ["/x", "x/", "a//b", "a/./b", "a/../b", ""] {
+            assert_eq!(fill(t, &vars, &arg(bad)), Err(Unfilled::Value), "{bad:?}");
+        }
+        assert_eq!(fill(t, &vars, &arg(&"l".repeat(51))), Err(Unfilled::Value));
+        assert!(fits(t, &vars, "/r/marks/kind%2Fbug"));
+        assert!(!fits(t, &vars, "/r/marks/a%2F..%2Fb"));
+    }
+
+    #[test]
     fn a_filled_path_fits_its_template_by_the_fill_rules() {
         let vars = vec![
             ("space".to_string(), Var::Instance("acme".to_string())),
-            ("item".to_string(), Var::Intent("7".to_string())),
+            (
+                "item".to_string(),
+                Var::Intent(Type::Number, "7".to_string()),
+            ),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
         let t = "/r/{space}/items/{item}/marks/{mark}";
@@ -659,7 +837,6 @@ mod tests {
         for p in [
             "/r/other/items/7/marks/x",
             "/r/acme/items/8/marks/x",
-            "/r/acme/items/7/marks/a%20b",
             "/r/acme/items/7/marks/",
             "/r/acme/items/7/marks/x/y",
             "/r/acme/things/7/marks/x",

@@ -1,6 +1,6 @@
 //! What the industry's web servers share, so each piece has one
 //! definition: the reply helpers, bearer parsing, the path segments a
-//! server routes on and HTML escaping, in [`theme`] the factory's theme,
+//! server routes on, the address a sign-in comes back to and HTML escaping, in [`theme`] the factory's theme,
 //! fonts and favicon, in [`gzip`] the compressed form of the scripts and
 //! styles, in [`modules`] how the pages' scripts are found, and in
 //! [`markdown`] the one Markdown renderer. The connector and the clock are
@@ -162,6 +162,12 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
 pub fn bearer_value(value: &HeaderValue) -> Option<&str> {
     let key = value.to_str().ok()?.strip_prefix("Bearer ")?.trim();
     (!key.is_empty()).then_some(key)
+}
+
+/// Where a person who signs in to the workshop on `origin` is sent back to:
+/// the address the App registers and the workshop answers.
+pub fn callback(origin: &str) -> String {
+    format!("{}/auth/callback", origin.trim_end_matches('/'))
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.

@@ -29,8 +29,8 @@
 
 mod adapter;
 
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 
 use gateway::config::Config;
 use gateway::live::InFlight;
@@ -81,6 +81,34 @@ fn args() -> Option<Source> {
     }
 }
 
+/// The `owner/name` the settings checkout at `repo` was cloned from, read
+/// as the workshop reads its own: the one repository whose rows may mint
+/// the files reads. None, and said, where the checkout names none: those
+/// mints are refused then, and so is every row of the workshop, since its row
+/// of that repository cannot be told from the others.
+fn settings_repository(repo: &Path) -> Option<String> {
+    let dir = repo.to_string_lossy();
+    let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
+    let asked = Command::new(words[0])
+        .args(&words[1..])
+        .stdin(Stdio::null())
+        .output();
+    let name = asked
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let url = String::from_utf8_lossy(&out.stdout);
+            tehas_ports::remote_repo(&url, "github.com", Some("ssh.github.com"))
+        });
+    if name.is_none() {
+        eprintln!(
+            "{}: its origin names no settings repository: no row may mint the files reads, and no row of the workshop is served",
+            repo.display()
+        );
+    }
+    name.map(|name| name.as_str().to_owned())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let Some(source) = args() else {
@@ -120,7 +148,8 @@ async fn main() -> ExitCode {
                         None => env(v),
                     };
                     // Every industry has the adapter listener.
-                    let setup = adapter::Setup::of(&s, secret)?;
+                    let setup = adapter::Setup::of(&s, secret)?
+                        .with_settings(settings_repository(&repo));
                     match Config::from_settings(&s, secret) {
                         Ok(c) => Ok(Plan {
                             records: c.records.clone(),
@@ -288,7 +317,37 @@ fn serve_stopped(why: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExitCode, serve_exit, serve_stopped, stop_line};
+    use super::{Command, ExitCode, serve_exit, serve_stopped, settings_repository, stop_line};
+
+    /// The settings repository is the one the checkout was cloned from,
+    /// asked from the folder of the settings inside it too, and none where
+    /// the checkout says none or is no checkout.
+    #[test]
+    fn the_settings_repository_is_the_checkouts_own_origin() {
+        let dir = testing::TestDir::new("gateway-settings-repo");
+        let settings = dir.path().join("settings");
+        std::fs::create_dir(&settings).unwrap();
+        let root = dir.path().to_string_lossy();
+        let git = |args: &[&str]| {
+            let words = argv_owners::git_argv(&[&["-C", root.as_ref()], args].concat());
+            let out = Command::new(words[0]).args(&words[1..]).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "--quiet"]);
+        assert_eq!(settings_repository(&settings), None, "no origin yet");
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:acme/settings.git",
+        ]);
+        assert_eq!(
+            settings_repository(&settings).as_deref(),
+            Some("acme/settings")
+        );
+        git(&["remote", "set-url", "origin", "/srv/settings"]);
+        assert_eq!(settings_repository(&settings), None, "no site's address");
+    }
 
     /// A gateway whose serving stopped without answering says the failed
     /// step and exits failed (#2182). The dead socket behind the failed

@@ -555,6 +555,29 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// The doctor names a key no developer uses, but never what stands before
+/// the `=` of a refused line, which may be a part of a value.
+#[test]
+fn doctor_names_no_refused_line_of_the_secrets_as_a_key() {
+    let (_r, l, h) = ready();
+    let s = with_millwright(&l, &["acme-web"]);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "{SECRETS}INDUSTRY_GATEWAY_KEY_DEV_OLD=a\nINDUSTRY_GATEWAY_KEY_DEV_c2VjcmV0=x$y\n"
+        ),
+    );
+    let mut said = Vec::new();
+    let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
+    assert!(
+        said.iter()
+            .any(|x| x.starts_with("INDUSTRY_GATEWAY_KEY_DEV_OLD is a key no developer")),
+        "{said:#?}"
+    );
+    assert!(!said.iter().any(|x| x.contains("c2VjcmV0")), "{said:#?}");
+}
+
 /// Who runs the workshop's unit is not what the check asks: `doctor` reads
 /// the host's units and the container's files, and never a unit's User=
 /// line. The workshop's unit starts as root and becomes the workshop's user

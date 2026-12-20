@@ -645,6 +645,9 @@ impl Keys for NoKeys {
     fn secret_in(&self, _: &[u8]) -> bool {
         false
     }
+    fn longest_secret(&self) -> usize {
+        0
+    }
 }
 
 /// The most bytes of one text or body the two operation readers take.

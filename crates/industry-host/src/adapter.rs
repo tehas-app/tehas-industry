@@ -33,8 +33,12 @@ pub const ADAPTER_FILES: &str = "industry-adapter-files";
 /// every caller keeps asking them of this module.
 pub use provision::{
     ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, ensure_cert, parse_pin,
-    parse_rows, render_rows, shift_pins, spki,
+    parse_rows, read_rows, render_rows, rows_file, shift_pins, spki,
 };
+
+/// Whether a factory's tag is of the 2.2 line or later, pre-releases and
+/// all: provision's one answer, which the create and the upgrade ask too.
+pub use provision::create::crosses_2_2;
 
 /// Where the adapter's folders live under a layout's root.
 fn at(l: &Layout, path: &str) -> PathBuf {
@@ -55,11 +59,6 @@ pub fn program_dir(l: &Layout, tag: &str) -> PathBuf {
 /// The folder of the rows file and of the rows' client files.
 pub fn etc(l: &Layout) -> PathBuf {
     at(l, "etc/industry/adapter")
-}
-
-/// The rows file.
-pub fn rows_file(l: &Layout) -> PathBuf {
-    etc(l).join("rows.json")
 }
 
 /// The client pair of one row.
@@ -455,31 +454,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Write the rows file whole and rename it into place, never fill it in.
-pub fn write_rows(l: &Layout, d: &RowsDoc) -> Result<(), String> {
-    let at = rows_file(l);
-    if let Some(p) = at.parent() {
-        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    let text = render_rows(d);
-    // Read back what was rendered: a shape this program cannot read again
-    // never goes into place.
-    parse_rows(&text).map_err(|e| format!("{}: {e}", at.display()))?;
-    let fresh = at.with_extension("json.new");
-    std::fs::write(&fresh, &text).map_err(|e| format!("{}: {e}", fresh.display()))?;
-    std::fs::rename(&fresh, &at).map_err(|e| format!("{}: {e}", at.display()))?;
-    Ok(())
-}
-
-/// Read the rows file as it stands: absent rows are the empty document.
-pub fn read_rows(l: &Layout) -> Result<Option<RowsDoc>, String> {
-    match std::fs::read_to_string(rows_file(l)) {
-        Ok(text) => parse_rows(&text).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", rows_file(l).display())),
-    }
-}
-
 /// The pins of a listener whose certificate `[gateway]` names: the server
 /// keys the load read from `adapter_cert` and `adapter_cert_next`.
 fn hex32(bytes: &[u8; 32]) -> String {
@@ -757,7 +731,14 @@ pub fn sync<R: Runner>(
         if !keep.contains(gone.as_str()) {
             factory_spki.remove(&gone);
             out.changed = true;
-            out.cleanup.push(upstream_dir(l, &gone));
+            // A factory that names a pair of its own keeps the two files in
+            // this very folder, the one place the settings take them from.
+            if s.factories
+                .get(&gone)
+                .is_none_or(|f| f.adapter_client_cert.is_none())
+            {
+                out.cleanup.push(upstream_dir(l, &gone));
+            }
         }
     }
 
@@ -820,7 +801,7 @@ pub fn sync<R: Runner>(
     // pins, new first with the old beside after a renewal; the rows' own
     // client pins stand in the entries below alone.
     let unit_pins = listener_spki.clone();
-    let doc = RowsDoc {
+    let mut doc = RowsDoc {
         listener: Listener {
             name: name.clone(),
             port,
@@ -845,7 +826,58 @@ pub fn sync<R: Runner>(
             })
             .collect(),
     };
-    write_rows(l, &doc)?;
+    // The workshop's rows are `workshop create`'s to write, and their pins
+    // are in the container: each one that still stands is kept, from the
+    // file as it is under the lock. A container that is not there has no
+    // row, but one made since the question has pins of its own, so only
+    // what was read before the question goes. The host's own entries come
+    // first: a row of the workshop that clashes with one is left out, so
+    // the container cannot hold them up.
+    let before: Vec<RowEntry> = had
+        .map(|h| h.rows)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row.place == Place::Workshop.word())
+        .collect();
+    let away =
+        !before.is_empty() && matches!(service_containers::workshop::has_container(r), Ok(false));
+    let shown =
+        provision::workshop_rows(s, named.settings).map_err(|e| format!("the rows: {e}"))?;
+    let mut left = Vec::new();
+    provision::change_rows(l, s, |standing| {
+        for row in standing.map(|d| d.rows).unwrap_or_default() {
+            if row.place != Place::Workshop.word() {
+                continue;
+            }
+            let Some(x) = shown.iter().find(|x| x.id.as_str() == row.id) else {
+                left.push(format!(
+                    "{}: the workshop's row is taken out: the settings give it none",
+                    row.repository
+                ));
+                continue;
+            };
+            let repository = x.repository.clone();
+            if away && before.contains(&row) {
+                left.push(format!(
+                    "{repository}: the workshop's row is taken out: its container is gone"
+                ));
+                continue;
+            }
+            doc.rows.push(RowEntry {
+                repository: repository.clone(),
+                ..row
+            });
+            if let Err(e) = provision::check_rows(&doc, s) {
+                doc.rows.pop();
+                left.push(format!(
+                    "{repository}: the workshop's row is taken out: {e}"
+                ));
+            }
+        }
+        Ok(doc)
+    })?;
+    out.changed |= !left.is_empty();
+    left.iter().for_each(|line| say(line));
 
     // The units, one per row, each with its drop-in. The credential host is
     // gone: a machine that still carries its unit loses it below, beside
@@ -1016,17 +1048,6 @@ fn uid_of(r: &impl Runner, l: &Layout) -> Result<u32, String> {
         })
 }
 
-/// Whether a factory's tag is 2.2 or later.
-pub fn crosses_2_2(tag: &str) -> bool {
-    let (Some(now), Some(low)) = (
-        queue::milestone::Tag::parse(tag),
-        queue::milestone::Tag::parse("v2.2.0"),
-    ) else {
-        return false;
-    };
-    now >= low
-}
-
 /// The unit name of one row.
 pub fn adapter_unit_name(id: &str) -> String {
     provision::layout::adapter_unit_name(id)
@@ -1042,25 +1063,6 @@ fn put(path: &Path, text: &str) -> Result<bool, String> {
     }
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(true)
-}
-
-/// Each row the rows file names, for the check to open.
-pub fn openable_rows(l: &Layout) -> Vec<(String, PathBuf)> {
-    read_rows(l)
-        .ok()
-        .flatten()
-        .map(|d| {
-            d.rows
-                .iter()
-                .map(|r| {
-                    (
-                        r.repository.clone(),
-                        sock_dir(l, &r.id).join("console.sock"),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The credential host's socket, beside the rows'.

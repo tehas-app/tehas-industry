@@ -12,6 +12,8 @@ name = "industry-gateway"
 path = "src/main.rs"
 
 [dependencies]
+# Git's words, from their owner: the settings checkout names its repository.
+argv-owners = { path = "../argv-owners" }
 # The route table of #2091 answers from axum (proxy.rs).
 axum.workspace = true
 bytes.workspace = true
@@ -48,6 +50,8 @@ site = { path = "../site" }
 
 [dev-dependencies]
 decision = { path = "../decision" }
+# The bench lends a person's token as the workshop's lender does.
+tehas-adapter-api.workspace = true
 # testing's plain web server, a web root that answers as the laws say.
 testing = { path = "../testing", features = ["fakes"] }
 # A paused clock for routes.rs's `start_paused` test.

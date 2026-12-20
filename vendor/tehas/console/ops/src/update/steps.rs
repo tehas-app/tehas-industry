@@ -305,6 +305,22 @@ pub(crate) fn write_record(home: &Path, lines: &[String]) -> Result<(), ()> {
     Ok(())
 }
 
+/// Take the lines `gone` picks off the record: their step ran, so tehas
+/// update must not run it again. The other lines stay as they were.
+pub(crate) fn take_off(home: &Path, gone: impl Fn(&str) -> bool) -> Result<(), ()> {
+    let lines = read_record(home)?;
+    let rest: Vec<String> = lines.iter().filter(|l| !gone(l)).cloned().collect();
+    if rest.len() == lines.len() {
+        return Ok(());
+    }
+    write_record(home, &rest)
+}
+
+/// Whether this line is a step of the id.
+pub(crate) fn is_id(line: &str, id: &str) -> bool {
+    line_id(line) == id
+}
+
 fn is_units(line: &str) -> bool {
     line.split(' ').next() == Some("units")
 }
@@ -525,6 +541,22 @@ mod tests {
     }
 
     #[test]
+    fn the_pins_of_the_image_ask_for_the_build_and_the_labels_table_for_the_labels() {
+        assert_eq!(asked(&["versions.env"]), ["sandbox"]);
+        // The table of the labels is the one thing whose own change owes
+        // them: a release that adds one ends with it on GitHub.
+        assert_eq!(asked(&["labels.tsv"]), ["labels"]);
+        assert_eq!(asked(&["labels.tsv", "libexec/dispatch"]), ["labels"]);
+    }
+
+    #[test]
+    fn the_units_step_names_both_preview_timers() {
+        for unit in ["tehas-preview.timer", "tehas-preview-sweep.timer"] {
+            assert!(UNITS.contains(&unit), "{unit}");
+        }
+    }
+
+    #[test]
     fn the_plugins_gate_is_restarted_as_the_feature_is_on() {
         let on = |name: &str| {
             match name {
@@ -614,6 +646,22 @@ mod tests {
                 "docs --force-recreate"
             ])
         );
+        // The same from the changed sources of two installs.
+        let d = dir("record-sources");
+        for sources in [
+            ["edge/docs.Caddyfile", "libexec/tehas-mcp"],
+            ["sandbox/Dockerfile", "edge/docs.compose.yaml"],
+        ] {
+            record_lines(&d.0, &asked(&sources)).unwrap();
+        }
+        assert_eq!(
+            read_record(&d.0).unwrap(),
+            lines(&[
+                "units tehas-mcp.service",
+                "sandbox",
+                "docs --force-recreate"
+            ])
+        );
     }
 
     #[test]
@@ -678,6 +726,23 @@ mod tests {
             read_record(&d.0).unwrap(),
             lines(&["sandbox", "renew-dashboard --now"])
         );
+    }
+
+    #[test]
+    fn taking_a_step_off_leaves_the_others_and_the_last_takes_the_record() {
+        let d = dir("take-off");
+        record_lines(
+            &d.0,
+            &lines(&["units tehas-dispatch.timer", "sandbox", "labels"]),
+        )
+        .unwrap();
+        take_off(&d.0, |l| is_id(l, "labels")).unwrap();
+        assert_eq!(
+            read_record(&d.0).unwrap(),
+            lines(&["units tehas-dispatch.timer", "sandbox"])
+        );
+        take_off(&d.0, |_| true).unwrap();
+        assert!(!record_file(&d.0).exists());
     }
 
     #[test]

@@ -42,12 +42,43 @@ pub struct Adapter {
     pub docs: Option<String>,
     /// The hosts a request may cross, with their ids.
     pub origins: Vec<Origin>,
+    /// The one address git may reach, `https://<host>/`, when the entry
+    /// names one.
+    pub git_root: Option<String>,
     /// What the adapter may ask of its origin, fenced by the ports.
     pub reach: Reach,
     /// The released queries of the plugin, by name: the sha256 of each
     /// one's text, 64 lower case hex digits. The persisted document of
     /// the reach is served from these names alone.
     pub operations: BTreeMap<String, String>,
+}
+
+impl Adapter {
+    /// The host git may reach, and the origin its credential helper answers
+    /// for, which is [`Adapter::git_root`] without its last `/`.
+    pub fn git_origin(&self) -> Option<(&str, &str)> {
+        let origin = self.git_root.as_deref()?.strip_suffix('/')?;
+        Some((origin.strip_prefix("https://")?, origin))
+    }
+}
+
+/// The two files git's credential helper reads in its folder, the name git
+/// says and the token.
+pub const GIT_FILES: [&str; 2] = ["user", "token"];
+/// The name git says beside a token of an App, as the factory says it.
+const GIT_USER: &str = "x-access-token";
+
+/// [`GIT_FILES`] for `token`, each name with its text. A token that is empty,
+/// or holds a space or a control character, is refused.
+pub fn git_files(token: &str) -> Result<[(&'static str, String); 2], String> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("the token is empty or not one word".to_owned());
+    }
+    let [user, secret] = GIT_FILES;
+    Ok([
+        (user, format!("{GIT_USER}\n")),
+        (secret, format!("{token}\n")),
+    ])
 }
 
 /// One origin of the entry: an id the rows name it by, a host, and
@@ -187,6 +218,18 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
             credential: origin.credential,
         });
     }
+    // git is sent a token there, so it is https and one host the entry's
+    // origins name: no port, no user and no path.
+    if let Some(root) = &entry.git_root
+        && !root
+            .strip_prefix("https://")
+            .and_then(|rest| rest.strip_suffix('/'))
+            .is_some_and(|host| hosts.iter().any(|h| h == host))
+    {
+        return Err(format!(
+            "{name}: its git root is not https and one of its origins"
+        ));
+    }
     let reach = entry
         .reach
         .clone()
@@ -213,6 +256,7 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
         label: entry.label.clone(),
         docs,
         origins,
+        git_root: entry.git_root.clone(),
         reach,
         operations: entry.operations.clone(),
     })
@@ -324,6 +368,7 @@ struct VettedEntry {
     state: String,
     wasm: BTreeMap<String, WasmFile>,
     origins: Vec<EntryOrigin>,
+    git_root: Option<String>,
     label: String,
     docs: String,
     reach: Option<Reach>,
@@ -344,7 +389,9 @@ struct EntryOrigin {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultList, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter};
+    use super::{
+        DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
+    };
 
     /// The world a fixture list speaks, as its vendored WIT would.
     const WORLD: &str = "package tehas:adapter@3.0.0;\n";
@@ -671,6 +718,63 @@ mod tests {
         )]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("one host twice is held");
         assert!(why.contains("two origins carry the host"), "{why}");
+    }
+
+    /// The vendored helper reads these two names, and it is given no token
+    /// of two lines.
+    #[test]
+    fn gits_two_files_are_the_ones_its_helper_reads() {
+        let helper = include_str!("../../../vendor/tehas/host/sandbox/tehas-git-credential");
+        let files = git_files("a-token").expect("one word");
+        assert_eq!(files.each_ref().map(|(name, _)| *name), GIT_FILES);
+        for ((name, text), (its, said)) in files.iter().zip([
+            ("user_file", "x-access-token\n"),
+            ("token_file", "a-token\n"),
+        ]) {
+            assert!(helper.contains(&format!("{its}=$dir/{name}\n")), "{name}");
+            assert_eq!(text, said);
+        }
+        for bad in ["", "two words", "two\nlines", "two\n"] {
+            let why = git_files(bad).expect_err(bad);
+            assert!(why.contains("not one word"), "{why}");
+        }
+    }
+
+    /// git is sent a token at its root: one that is not https, or names a
+    /// user, a port, a path or a host the origins lack, is held. An entry
+    /// may name none.
+    #[test]
+    fn a_git_root_is_one_https_origin_of_the_entry() {
+        let read = |root: &str| {
+            let fields = format!(r#"{},"git_root":{root}"#, full());
+            let one = list(&[entry("fixture", ADAPTER_3, HASH, &fields)]);
+            adapter(&one, &pin(HASH), WORLD)
+        };
+        let good = read(r#""https://api.test/""#).expect("one https origin");
+        assert_eq!(
+            good.git_origin(),
+            Some(("api.test", "https://api.test")),
+            "the host and the origin"
+        );
+        assert_eq!(read("null").expect("none named").git_origin(), None);
+        for bad in [
+            "http://api.test/",
+            "https://api.test",
+            "https://api.test/acme/",
+            "https://api.test:443/",
+            "https://someone@api.test/",
+            "https://other.test/",
+            "https:///",
+            "",
+        ] {
+            let why = read(&format!("{bad:?}")).expect_err(bad);
+            assert!(why.contains("git root"), "{bad}: {why}");
+        }
+        let shipped = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
+        assert_eq!(
+            shipped.git_origin().map(|(host, _)| host),
+            Some("github.com")
+        );
     }
 
     /// An entry that names no released query is held: the persisted

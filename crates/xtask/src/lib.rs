@@ -107,7 +107,10 @@ pub const INDUSTRY_BRANCH: &str = "v22_riphub";
 /// reads the update module [`from_source`] takes, tehas's
 /// `console/ops/src/update/`, whose `release.rs` the pull's own
 /// `check_source` holds it to.
-pub const RELEASE_FILES: [&str; 12] = [
+/// `host/sandbox/tehas-git-credential` is git's credential helper, which the
+/// workshop's container gets to fetch the settings with
+/// (tehas-app/tehas-industry#2923).
+pub const RELEASE_FILES: [&str; 13] = [
     "host/labels.tsv",
     "host/markers.tsv",
     "host/versions.env",
@@ -119,6 +122,7 @@ pub const RELEASE_FILES: [&str; 12] = [
     "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",
     "host/release/install",
+    "host/sandbox/tehas-git-credential",
     "bootstrap.sh",
 ];
 

@@ -169,7 +169,7 @@ async fn a_released_query_walks_the_persisted_address_to_the_wire() {
 /// and a list among them — walks the persisted address to the wire: the
 /// board reads the whole shape the host composes and refuses none of the
 /// release for the kinds its variables carry. The fixture is the
-/// operations file of tehas-app/tehas-plugin-github@v2.0.0-alpha.11,
+/// operations file of tehas-app/tehas-plugin-github@v2.0.0-beta.1,
 /// the release the vendored pin names, byte for byte as that release
 /// composes it, and the entry's map is its only authority: each text
 /// must hash to the hash the entry holds for its name before a byte
@@ -415,6 +415,55 @@ async fn a_slow_body_on_the_persisted_address_is_cut_at_its_time() {
         sup.got.lock().unwrap().is_empty(),
         "a body cut at its time minted nothing and sent nothing"
     );
+}
+
+/// The adapter host names no kind on a stored query, and it is read as the
+/// JSON it is: what leaves is the body as it came. A body that names none
+/// is judged as one that does, so a changed text and a body that is no
+/// JSON are refused, and so is a kind named twice, or a coding beside none.
+#[tokio::test]
+async fn a_released_query_that_names_no_kind_is_read_as_json_and_judged_alike() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let text = released_text("Repository");
+    let own = r#"{"owner":"acme","name":"web"}"#;
+    let good = board_body("Repository", &text, own);
+    let post = |kind: &str, body: &str| {
+        let extra = format!("Tehas-Scope: read\r\n{kind}");
+        request_v2("POST", "adapter", &persisted_target(), &extra, body, FAR)
+    };
+    for (kind, body, why) in [
+        ("", "not json".to_owned(), "no kind named, and no JSON"),
+        (
+            "",
+            board_body("Repository", &format!("{text} "), own),
+            "no kind named, and a text with one byte more",
+        ),
+        (
+            "",
+            board_body("Repository", &text, r#"{"owner":"other","name":"web"}"#),
+            "no kind named, and another owner's project",
+        ),
+        ("Content-Type:\r\n", good.clone(), "an empty kind"),
+        (
+            "Content-Type: application/json\r\nContent-Type: application/json\r\n",
+            good.clone(),
+            "a kind named twice",
+        ),
+        (
+            "Content-Encoding: gzip\r\n",
+            good.clone(),
+            "no kind named, and a coding",
+        ),
+    ] {
+        let got = send_a(&run, &post(kind, &body)).await;
+        refused_board(&got, &sup, why);
+    }
+    let got = send_a(&run, &post("", &good)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1, "the one good query left");
+    assert_eq!(out[0].body, good.as_bytes(), "byte for byte");
 }
 
 /// The kind of the body is pinned by the gateway: a `Content-Type` of

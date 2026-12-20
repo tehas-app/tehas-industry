@@ -348,7 +348,7 @@ pub fn run<R: HostRunner, P: Prompt>(
         } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
             let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
-                &format!("restart {u} for its new keys"),
+                &format!("restart {u} for its new keys or program"),
                 again[0],
                 strs(&again[1..]),
             ));

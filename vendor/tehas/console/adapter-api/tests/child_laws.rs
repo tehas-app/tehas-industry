@@ -142,8 +142,8 @@ fn a_child_that_says_another_thing_is_down() {
 }
 
 /// Dropping the child removes its directory: the caller held the pipe
-/// the child served until, the child ends with it, and nothing of the
-/// child is left standing.
+/// the child served until, the child ends with it and takes its directory
+/// away as the real one does, and nothing of the child is left standing.
 #[test]
 fn dropping_the_child_removes_its_directory() {
     let dir = temp();
@@ -151,7 +151,7 @@ fn dropping_the_child_removes_its_directory() {
     let program = stub(
         &dir,
         &format!(
-            "mkdir -p '{w}/a/b'\necho \"ready {w}\"\ncat >/dev/null || true\n",
+            "mkdir -p '{w}/a/b'\necho \"ready {w}\"\ncat >/dev/null || true\nrm -rf '{w}'\n",
             w = work.display()
         ),
     );

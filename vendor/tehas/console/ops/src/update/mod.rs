@@ -4,6 +4,7 @@
 //!
 //!   console update run <console> <arguments>
 //!   console update api
+//!   console update adapter wait <home> <seconds>
 //!   console update assets <host dir> <stage dir>
 //!   console update carry
 //!   console update finish --plan <file> --install-out <file> \
@@ -18,6 +19,7 @@
 //!   console update cycles <home>
 //!   console update units
 //!   console update login <root> <login command> <marker>
+//!   console update root-step <root>
 //!   console update pi <instance> <generic settings> <provider> <model> <out>
 //!   console update programs <home> release|build|lab <tree> <program>...
 //!   console update programs stamp <installed program> release|<source sum>
@@ -46,7 +48,8 @@
 //! src/update/programs.rs. `findings` is what install.sh finds
 //! wrong with the instance before it changes anything, see
 //! src/update/findings.rs. `keeps`, `units` and `login` are three questions
-//! about the host, see src/update/host.rs. `pi` makes Pi's settings and model list from the
+//! about the host, see src/update/host.rs. `root-step` words what a person does
+//! as root, see src/update/root.rs. `pi` makes Pi's settings and model list from the
 //! instance, see src/update/pi.rs. `retired` names the files an older tehas
 //! installed, `report` is the --check report and `notes` what a real run says
 //! about the slice and the sandbox image, see src/update/report.rs. `sandbox`
@@ -59,7 +62,8 @@
 //! `sources`
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
-//! for, see src/update/wait.rs. `files` makes install.sh's copies, see
+//! for, see src/update/wait.rs. `adapter` waits for the adapter host's socket
+//! after install.sh restarted its unit, see src/update/adapter.rs. `files` makes install.sh's copies, see
 //! src/update/files.rs. `carry` is install.sh's one call of the pause carry,
 //! under the dispatcher's hold before the first copy of a program, see
 //! src/update/carry.rs; `finish` holds back a `--pending` run whose carry
@@ -73,14 +77,16 @@
 //! Exit: as each verb says; 64 usage, 69 a pause which could not be
 //! carried, 78 a setting is missing.
 
+mod adapter;
 mod assets;
 pub mod carry;
 mod checkout;
 pub mod entry;
 mod files;
 pub(crate) mod findings;
-mod finish;
+pub(crate) mod finish;
 pub(crate) mod host;
+mod judge;
 #[cfg(test)]
 mod kit;
 mod leftovers;
@@ -94,6 +100,7 @@ pub(crate) mod push;
 mod rehearsal;
 pub mod release;
 mod report;
+pub(crate) mod root;
 mod run;
 mod sandbox;
 mod sources;
@@ -710,6 +717,7 @@ pub fn main(
         Some((verb, rest)) if verb == "units" => host::units_verb(rest),
         Some((verb, rest)) if verb == "featured" => host::featured_verb(rest),
         Some((verb, rest)) if verb == "login" => host::login_verb(rest),
+        Some((verb, rest)) if verb == "root-step" => root::verb(rest),
         Some((verb, rest)) if verb == "pi" => pi::verb(rest),
         Some((verb, rest)) if verb == "programs" => programs::verb(rest),
         Some((verb, rest)) if verb == "retired" => report::retired_verb(rest),
@@ -720,8 +728,9 @@ pub fn main(
         Some((verb, rest)) if verb == "sources" => sources::verb(rest),
         Some((verb, rest)) if verb == "steps" => steps::verb(rest),
         Some((verb, rest)) if verb == "wait" => wait::verb(rest),
+        Some((verb, rest)) if verb == "adapter" => adapter::verb(rest),
         _ => {
-            tell("console update: usage: run <console> <arguments> | api | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
+            tell("console update: usage: run <console> <arguments> | api | adapter wait <home> <seconds> | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | root-step <root> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
             64
         }
     }

@@ -33,6 +33,9 @@ command industry factory upgrade
 command industry fleet
 command industry fleet status
 command industry fleet unlock
+command industry github
+command industry github check
+command industry github setup
 command industry init
 command industry loop
 command industry millwright
@@ -675,6 +678,13 @@ flag industry factory upgrade --repo
 flag industry factory upgrade --secrets
 flag industry factory upgrade --tag
 flag industry fleet unlock --force
+flag industry github check --factory
+flag industry github setup --app-id
+flag industry github setup --app-key-file
+flag industry github setup --existing
+flag industry github setup --factory
+flag industry github setup --name
+flag industry github setup --owner
 flag industry init --dump
 flag industry init --preseed
 flag industry init --units-only

@@ -22,7 +22,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use port_site::pass;
+use port_site::pass::{self, ASKABLE, Marked, marked};
 use queue::ticket;
 use tehas_ports::{
     Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, PortName, Priority,
@@ -227,6 +227,12 @@ impl Stop {
             why,
         }
     }
+
+    /// A text refused before any request for its markers, at the exit of
+    /// [`MARKER`].
+    fn marker(why: String) -> Stop {
+        Stop { code: MARKER, why }
+    }
 }
 
 /// A finding to file in the backlog.
@@ -361,6 +367,29 @@ fn reach(at: &impl Places, repo: &str) -> Result<Arc<dyn Site>, Stop> {
     at.site(repo).map_err(Stop::gh)
 }
 
+/// Why writing `texts` to `site` is refused: the site answers for each
+/// text, before any search, label or write, and nothing else of a text is
+/// asked. A site that cannot tell refuses too (rule 2), and so does a text
+/// too long to be asked about, each in words of its own.
+fn marker_stop(site: &dyn Site, place: &str, not: &str, texts: &[&str]) -> Option<Stop> {
+    texts.iter().find_map(|text| {
+        if text.len() > ASKABLE {
+            return Some(Stop::marker(format!(
+                "{place} is too long to be asked about markers of tehas or industry; not {not}"
+            )));
+        }
+        match marked(site, text) {
+            Marked::No => None,
+            Marked::Yes => Some(Stop::marker(format!(
+                "{place} holds a marker of tehas or industry; not {not}"
+            ))),
+            Marked::Untold => Some(Stop::marker(format!(
+                "{place}: the site could not be asked about markers of tehas or industry; not {not}"
+            ))),
+        }
+    })
+}
+
 /// Why a repository's search found nothing to give: its site could not
 /// be made, or what the site answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,7 +480,8 @@ pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>,
 
 /// Files `f` in the backlog. Refused first: a component the settings do
 /// not name, a severity, an empty title, a body or a title that looks like
-/// it holds a token or key. Then an open backlog issue of the same title
+/// it holds a token or key, a body or a title the backlog's site reads
+/// as holding a marker of ours. Then an open backlog issue of the same title
 /// stops it ([`ALREADY_OPEN`]); then the component's label is made or put
 /// back in its colour, and the issue is filed with its labels, which are
 /// asked for, not promised. The issue's link, or why not. A filing whose answer
@@ -477,6 +507,10 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
     }
     let text = filed_body(&f.text, s, &f.component);
     let backlog = s.backlog.as_str();
+    let site = reach(at, backlog)?;
+    if let Some(stop) = marker_stop(&site, "the body", "filed", &[&text, &f.title]) {
+        return Err(stop);
+    }
     let open = search_repo(
         at,
         backlog,
@@ -514,7 +548,6 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         target: None,
         parent: None,
     };
-    let site = reach(at, backlog)?;
     let filed = match on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let made = w.ensure_mark(&spec).map_err(|o| (o, true));
@@ -552,7 +585,9 @@ fn may_have_filed(backlog: &str, lost: &Outcome) -> Stop {
 }
 
 /// Comments on backlog issue `issue` with `text`, never anywhere else; the
-/// comment's link. A comment whose answer was lost is not posted again.
+/// comment's link. A text the backlog's site reads as holding a marker of
+/// ours is refused before the first request. A comment whose answer was
+/// lost is not posted again.
 pub async fn comment(
     s: &Settings,
     at: &impl Places,
@@ -562,14 +597,17 @@ pub async fn comment(
     if let Some(stop) = secret("the body", text, "posted") {
         return Err(stop);
     }
+    let backlog = s.backlog.as_str();
+    let site = reach(at, backlog)?;
+    if let Some(stop) = marker_stop(&site, "the body", "posted", &[text]) {
+        return Err(stop);
+    }
     let Some(key) = std::num::NonZeroU64::new(issue).map(TicketKey::Number) else {
         return Err(Stop {
             code: BAD_USAGE,
             why: USAGE.to_owned(),
         });
     };
-    let backlog = s.backlog.as_str();
-    let site = reach(at, backlog)?;
     let body = text.to_owned();
     let posted = on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
@@ -665,6 +703,12 @@ pub async fn run(
             if let Some(why) = secret(&body.display().to_string(), &text, "filed") {
                 return stop(err, why);
             }
+            match reach(at, s.backlog.as_str())
+                .map(|site| marker_stop(&site, &body.display().to_string(), "filed", &[&text]))
+            {
+                Ok(Some(why)) | Err(why) => return stop(err, why),
+                Ok(None) => {}
+            }
             let finding = Finding {
                 component: component.clone(),
                 severity: severity.clone(),
@@ -686,6 +730,12 @@ pub async fn run(
             };
             if let Some(why) = secret(&body.display().to_string(), &text, "posted") {
                 return stop(err, why);
+            }
+            match reach(at, s.backlog.as_str())
+                .map(|site| marker_stop(&site, &body.display().to_string(), "posted", &[&text]))
+            {
+                Ok(Some(why)) | Err(why) => return stop(err, why),
+                Ok(None) => {}
             }
             match comment(s, at, *issue, &text).await {
                 Ok(link) => {

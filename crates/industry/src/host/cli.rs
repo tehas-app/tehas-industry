@@ -10,6 +10,7 @@ use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
 use industry_host::upgrade;
+use industry_host::{GithubOptions, GithubStop, On, RealClock};
 use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
@@ -24,6 +25,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
+       industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
+       industry github check [--factory F]
        industry settings check --repo DIR [--secrets DIR]
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
@@ -55,6 +58,17 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
                   one is not a name or the layer does not set it
+  github setup    make the industry's one app for the adapter from a
+                  manifest (one link to open, one code to paste back), or
+                  take one with --existing; its key, client ID and secret
+                  go into industry.env. Prints the [adapter] lines for
+                  industry.toml. On a host that has its app it only checks.
+                  --factory does it for an app of that factory alone, with
+                  <factory>.env and the factory's factory.toml
+  github check    the app's login and permissions, one token made, and
+                  whether it reaches every repository the settings name;
+                  then each factory with an app of its own, on its own
+                  repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -91,7 +105,9 @@ pub const EX_CONFIG: u8 = 78;
 fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
-    eprintln!("industry: {line}");
+    // The App setup's link is pasted into a browser whole: no prefix.
+    let whole = line.starts_with("data:text/html;base64,");
+    eprintln!("{}{line}", if whole { "" } else { "industry: " });
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -246,9 +262,9 @@ fn waiting(needs: &Needs) {
         );
     } else if needs.github {
         say(
-            "waiting for [adapter] app_id in industry.toml: add [adapter] app_id in the settings \
-             repository and let the merge reach this host \
-             (sudo systemctl start industry-pull)",
+            "waiting for [adapter] app_id in industry.toml: sudo industry github setup makes or \
+             takes the app and prints the lines; merge them in the settings repository and let \
+             the merge reach this host (sudo systemctl start industry-pull)",
         );
     }
     if !needs.nothing() {
@@ -526,18 +542,119 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
                 }
             }
         }
-        "list" => match creds::read(&r, &l, &creds::layer(factory.as_deref())) {
-            Ok(text) => {
-                creds::names(&text).iter().for_each(|n| println!("{n}"));
-                code(0)
+        "list" => {
+            let mut show = |name: &str| println!("{name}");
+            match creds::list(&r, &l, factory.as_deref(), &mut show, &mut say) {
+                Ok(()) => code(0),
+                Err(e) => {
+                    say(&e);
+                    code(1)
+                }
             }
-            Err(e) => {
-                say(&e);
-                code(1)
-            }
-        },
+        }
         _ => None,
     }
+}
+
+/// `industry github setup …` and `industry github check`.
+fn github(args: &[String]) -> Option<ExitCode> {
+    let (sub, rest) = args.split_first()?;
+    let mut o = GithubOptions::default();
+    let (mut existing, mut id, mut key) = (false, None, None);
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--factory" => o.factory = Some(it.next()?.clone()),
+            _ if sub != "setup" => return None,
+            "--existing" => existing = true,
+            "--app-id" => id = Some(it.next()?.parse::<u64>().ok()?),
+            "--app-key-file" => key = Some(PathBuf::from(it.next()?)),
+            "--owner" => o.owner = Some(it.next()?.clone()),
+            "--name" => o.name = Some(it.next()?.clone()),
+            _ => return None,
+        }
+    }
+    match (existing, id, key) {
+        (true, Some(id), Some(key)) => o.existing = Some((id, key)),
+        (false, None, None) => {}
+        _ => return None,
+    }
+    if sub != "setup" && sub != "check" {
+        return None;
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let stop = |e: &str, status| {
+        e.lines().for_each(say);
+        code(status)
+    };
+    let (l, r) = (host(), System);
+    let a = match provision::layout::load(&l) {
+        Ok(Some(a)) => a,
+        Ok(None) => return stop("init has not run on this host", EX_CONFIG),
+        Err(e) => return stop(&e, EX_CONFIG),
+    };
+    let loaded = match industry_host::load(&l, &industry_host::settings_dir(&l, &a)) {
+        Ok(loaded) => loaded,
+        Err(e) => return stop(&e, EX_CONFIG),
+    };
+    let secrets = match creds::read(&r, &l, &creds::layer(None)) {
+        Ok(t) => t,
+        Err(e) => return stop(&e, EX_FAILED),
+    };
+    let refused = settings::refused_secrets(&secrets);
+    if !refused.is_empty() {
+        return stop(&refused.join("\n"), EX_CONFIG);
+    }
+    let on = On {
+        r: &r,
+        l: &l,
+        s: &loaded.settings,
+        dir: loaded.dir(),
+        settings_url: &a.settings_url,
+    };
+    if sub == "check" {
+        return code(github_check(&on, &secrets, o.factory.as_ref()));
+    }
+    match industry_host::github_setup(&on, &o, &mut Terminal, &mut RealClock, &mut say) {
+        Ok(_) => code(0),
+        Err(GithubStop::NoOne(e)) => stop(&e, EX_CONFIG),
+        Err(GithubStop::Failed(e)) => stop(&e, EX_FAILED),
+    }
+}
+
+/// `industry github check`, said, and its status: every app, or `factory`'s.
+fn github_check(on: &On<System>, secrets: &str, factory: Option<&String>) -> u8 {
+    let industry = factory
+        .is_none()
+        .then(|| industry_host::github_check(on, secrets));
+    let own = on.s.factories.iter().filter(|(_, f)| f.app.is_some());
+    let own: Vec<&String> = match factory {
+        Some(name) => vec![name],
+        None => own.map(|(name, _)| name).collect(),
+    };
+    let own = own.into_iter().map(|name| {
+        creds::read(on.r, on.l, &creds::layer(Some(name)))
+            .map_err(GithubStop::Failed)
+            .and_then(|text| industry_host::github_check_factory(on, name, &text))
+    });
+    let mut status = 0;
+    for report in industry.into_iter().chain(own) {
+        match report {
+            Ok(report) => {
+                report.lines.iter().for_each(|l| say(l));
+                if !report.ok() && status == 0 {
+                    status = EX_FAILED;
+                }
+            }
+            Err(e) => {
+                e.to_string().lines().for_each(say);
+                status = EX_CONFIG;
+            }
+        }
+    }
+    status
 }
 
 fn developer(args: &[String]) -> Option<ExitCode> {
@@ -1180,6 +1297,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "doctor" => doctor(rest),
         "secrets" => secrets(rest),
         "developer" => developer(rest),
+        "github" => github(rest),
         "settings" if rest.first().map(String::as_str) == Some("check") => {
             check_settings(&rest[1..])
         }
@@ -1289,6 +1407,18 @@ mod tests {
             "{said:#?}"
         );
         assert!(said.iter().any(|l| l.contains(LINK)), "{said:#?}");
+    }
+
+    #[test]
+    fn github_check_loads_the_settings_as_root() {
+        let (code, said) = on_linked_host(|_| github(&args(&["check"])));
+        stopped_on_the_link(code, &said);
+    }
+
+    #[test]
+    fn github_setup_loads_the_settings_as_root() {
+        let (code, said) = on_linked_host(|_| github(&args(&["setup"])));
+        stopped_on_the_link(code, &said);
     }
 
     #[test]

@@ -50,15 +50,18 @@ pub(crate) fn stands(reach: &Reach, method: &Method, host: &str, path: &str) -> 
         })
 }
 
-/// The kind of body the entry speaks, pinned: one `Content-Type` line
-/// of `application/json`, and nothing but `identity` as an encoding.
-/// The gateway pins it before a byte of the body is read.
+/// The kind of body the entry speaks, pinned: JSON, named by one
+/// `Content-Type` line of `application/json` or by none, as the adapter
+/// host sends a stored query, and nothing but `identity` as an encoding.
+/// Any other name, and a second line, is refused before a byte of the body
+/// is read; what is read is judged by [`read`] alike, named or not.
 pub(crate) fn speaks_json(headers: &HeaderMap) -> bool {
     let mut types = headers.get_all(CONTENT_TYPE).iter();
     let pinned = match (types.next(), types.next()) {
         (Some(value), None) => value
             .to_str()
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("application/json")),
+        (None, _) => true,
         _ => false,
     };
     pinned && forward::identity_body(headers)

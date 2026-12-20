@@ -14,12 +14,12 @@ pub struct Ids {
     pub gid: u32,
 }
 
-/// Who owns a file put in a machine: root, numeric ids, a user and its
-/// group of the same name, or root with a group that reads it.
+/// Who owns a file put in a machine: root, a user and its group of the same
+/// name, or root with a group that reads it. A user's file is written as
+/// that user.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
     Root,
-    Ids(Ids),
     User(UserName),
     Group(UserName),
 }
@@ -45,12 +45,13 @@ impl Mode {
     }
 }
 
-/// Where a pushed file goes in a machine, and whose it is there. A push
-/// names its owner by numeric ids only, as Incus takes them.
+/// Where a pushed file goes in a machine, and whose it is there: with no
+/// owner, the ids it has on the host. A push is root's or a user's, and a
+/// file that is a user's names its mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestFile {
     pub path: GuestPath,
-    pub owner: Option<Ids>,
+    pub owner: Option<Owner>,
     pub mode: Option<Mode>,
 }
 

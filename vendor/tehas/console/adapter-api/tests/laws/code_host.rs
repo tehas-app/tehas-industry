@@ -5,9 +5,10 @@
 //! fixtures. Beside them, what the shim holds a code host answer to.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{FakeSite, Status, StatusState, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, Status, StatusState, World};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -290,6 +291,167 @@ fn code_host_may_write_never_guesses_a_name_it_does_not_know() {
             ),
         );
     }
+}
+
+/// The word of the plugin may lower the write answer and never raise
+/// it: its yes beside a pair that reads read admits nobody, its no is
+/// the answer whole, and the two words of yes make the only yes
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn the_word_of_the_plugin_lowers_the_write_answer_and_never_raises_it() {
+    let w = World::new()
+        .with_account("reader", AccountKind::Person, Standing::Read)
+        .with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::MayWrite(true));
+    assert_eq!(
+        h.may_write(&Login::new("reader")),
+        Ok(false),
+        "a yes of the plugin beside a pair that reads read admits nobody"
+    );
+    let (_a, mut h) = through(&w, Lie::MayWrite(false));
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "the no of the plugin is the answer whole: the pair may not raise it"
+    );
+    let (_a, mut h) = through(&w, Lie::None);
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(true),
+        "plugin yes and pair write is the only yes"
+    );
+}
+
+/// A name the site does not hold ends at the resolve even beside a
+/// lying yes: the answer is a failure, never the bare word of the
+/// plugin and never false (tehas-app/tehas-factory#5587, holding the
+/// law of tehas-app/tehas-factory#5243).
+#[test]
+fn a_lying_yes_for_a_name_the_site_does_not_hold_ends_at_the_resolve() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::MayWrite(true));
+    let answer = h.may_write(&Login::new("nobody-here"));
+    assert!(
+        answer.is_err(),
+        "the resolve that names no account ends the answer: {answer:?}"
+    );
+}
+
+/// Where the handle the pair is read through opens not, the yes of the
+/// plugin is refused and never passed on; a no of the plugin is still
+/// the answer whole, asked with no reading
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn a_served_yes_is_refused_when_the_identity_handle_opens_not() {
+    let w = World::new()
+        .with_account("reader", AccountKind::Person, Standing::Read)
+        .with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::IdentityOpen(Outcome::Refused(Refusal::Invalid)));
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "no way leads from the missing reading to the served yes"
+    );
+    assert_eq!(
+        h.may_write(&Login::new("reader")),
+        Ok(false),
+        "the no of the plugin is still the answer with no handle open"
+    );
+}
+
+/// The law that counts the calls: the no of the plugin ends the answer
+/// with the component's own read alone; its yes adds the resolve and
+/// the pair, three more and no other (tehas-app/tehas-factory#5587).
+#[test]
+fn a_no_of_the_plugin_asks_nothing_beyond_its_own_read() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let asked = |entered: &probe::Entered| {
+        entered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(m, _)| m.clone())
+            .collect::<Vec<_>>()
+    };
+    let entered = probe::Entered::default();
+    let a = probe::adapter_entered(FakeSite::new(&w), Lie::MayWrite(false), entered.clone());
+    let mut h = a.code_host(&full(), C).unwrap();
+    assert_eq!(h.may_write(&Login::new("writer")), Ok(false));
+    assert_eq!(
+        asked(&entered),
+        vec!["code-host.may_write"],
+        "a no asks the component's read alone"
+    );
+    let entered = probe::Entered::default();
+    let a = probe::adapter_entered(FakeSite::new(&w), Lie::None, entered.clone());
+    let mut h = a.code_host(&full(), C).unwrap();
+    assert_eq!(h.may_write(&Login::new("writer")), Ok(true));
+    assert_eq!(
+        asked(&entered),
+        vec![
+            "code-host.may_write",
+            "identity.account_by_login",
+            "identity.standing"
+        ],
+        "a yes asks the resolve and the pair, three more and no other"
+    );
+}
+
+/// The port gives the write handle the reads too, so the one helper
+/// opens the identity for both makers: a yes asked on the write handle
+/// takes the standing the host read and stands, never refused for ever
+/// for want of the reading, and its no is still the answer whole
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn the_write_handle_answers_a_served_yes_as_the_read_handle_does() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let a = probe::adapter(FakeSite::new(&w), Lie::MayWrite(true));
+    let mut h = a.code_host_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(true),
+        "a yes asked on the write handle stands beside the pair, never refused for want of the reading"
+    );
+    let a = probe::adapter(FakeSite::new(&w), Lie::MayWrite(false));
+    let mut h = a.code_host_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "the no of the plugin is still the answer whole on the write handle"
+    );
+}
+
+/// The served word of the standing call lowers the write answer as
+/// everywhere else: a component that says yes to the write and read to
+/// the standing gets no, the host's pair notwithstanding, since neither
+/// word may raise the other (tehas-app/tehas-factory#5587).
+#[test]
+fn the_served_word_of_the_standing_lowers_the_write_answer() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(
+        &w,
+        Lie::Two(
+            Box::new(Lie::MayWrite(true)),
+            Box::new(Lie::Standing(Standing::Read)),
+        ),
+    );
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "yes to the write and read to the standing is no: the served word lowers"
+    );
+    let (_a, mut h) = through(
+        &w,
+        Lie::Two(
+            Box::new(Lie::MayWrite(true)),
+            Box::new(Lie::Standing(Standing::None)),
+        ),
+    );
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "none spoken of the standing is none answered, the pair may not raise it"
+    );
 }
 
 #[test]
@@ -681,4 +843,26 @@ fn a_deltas_page_is_held_to_its_bound() {
             assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
         }
     }
+}
+
+/// A changes read of a thousand and one numbers asks more than the
+/// hundred parts hold: the read answers its cut before any request, and
+/// no number rides out of the read in silence (tehas-app/tehas-factory#5604).
+#[test]
+fn changes_with_more_numbers_than_the_hundred_parts_hold_are_cut_before_any_request() {
+    let w = World::same_item();
+    let changes = Op::CodeHost(CodeHostOp::Changes);
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.code_host(&full(), C).unwrap();
+    let filter = ChangeFilter {
+        numbers: (1..=1001).filter_map(ChangeNo::new).collect(),
+        ..ChangeFilter::default()
+    };
+    assert_eq!(
+        h.changes(&filter, b(50)),
+        Err(Outcome::Unread(Unread::Cut)),
+        "more numbers than the hundred parts hold answer the cut"
+    );
+    assert_eq!(site.calls(changes), 0, "nothing was sent");
 }

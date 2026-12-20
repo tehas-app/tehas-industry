@@ -285,6 +285,19 @@ async fn search_prints_the_items_holding_the_words_open_and_closed() {
     assert_eq!(out.lines().count(), 2, "{out}");
     assert!(out.contains("#7 state=open Skill review: one\n"), "{out}");
     assert!(out.contains("#9 state=closed Skill review: two\n"), "{out}");
+    assert_eq!(err, "", "a whole answer says nothing of more");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn search_asks_for_no_more_than_the_site_gives_at_once() {
+    let w = (1..=101).fold(World::new().named(REPO), |w, n| {
+        w.blueprint(n, |b| b.title("Skill review"))
+    });
+    let (code, out, err) = run(&w, &["search", "o/backlog", "Skill", "review"]).await;
+    assert_eq!(code, 0, "{err}");
+    // GitHub refuses a search that asks for more than a hundred.
+    assert_eq!(out.lines().count(), 100, "{out}");
+    assert!(err.contains("more items hold these words"), "{err}");
 }
 
 #[tokio::test(flavor = "current_thread")]

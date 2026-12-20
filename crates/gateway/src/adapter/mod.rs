@@ -24,6 +24,9 @@
 //! refused; a pin that is gone between the reads ends the connections it
 //! stands for, and a file that does not read keeps the old rows and says
 //! so. A pin the settings and the file both claim stops the start.
+//! A row speaks version 2 alone, and it is given no raw token but the
+//! host's own `read` and the settings repository's files reads
+//! ([`mint::Minter::may_raw`]).
 //!
 //! A connection carries one request: keep alive is off. Its first line is
 //! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
@@ -50,8 +53,11 @@
 //! the App's token for one call at a time, and trades a sign-in's code
 //! ([`signin`]). An `adapter` request is fenced by the reach, and not by a
 //! route table of its own: its path must be an exact row of the reach of
-//! the request's class, and the minted token is narrowed to the
-//! certificate's one repository. Without an App nothing is minted, without
+//! the request's class, or lie on the root of the own project, and the
+//! minted token is narrowed to the certificate's one repository. A
+//! `person` request stands on the exact rows of its class, and from a row
+//! of the workshop on that project's root too, as far as [`person`] opens
+//! it. Without an App nothing is minted, without
 //! a client no sign-in is made, and without the entry's reach nothing is
 //! forwarded in the `adapter` class: each such route is answered `503` and
 //! `not-served`. The one `POST` the class does take is to the persisted
@@ -109,6 +115,7 @@ mod mint;
 // compiler sees no production caller of it yet.
 #[cfg(test)]
 mod open;
+mod person;
 mod signin;
 mod tls;
 
@@ -209,9 +216,20 @@ pub(crate) struct Setup {
     /// The reader brings them with the table; a listener without them
     /// serves the persisted document to no one.
     operations: Option<Arc<BTreeMap<String, String>>>,
+    /// The settings repository, `owner/name`: its rows alone may mint the
+    /// files reads. None where its checkout names none.
+    settings_repo: Option<String>,
 }
 
 impl Setup {
+    /// The same setup, with the settings repository its rows pull from.
+    pub(crate) fn with_settings(self, settings_repo: Option<String>) -> Setup {
+        Setup {
+            settings_repo,
+            ..self
+        }
+    }
+
     /// The adapter listener `settings` set up, with industry's App when
     /// `[adapter]` names it and `secret`, industry's secrets, holds its key
     /// ([`settings::GITHUB_APP_KEY`]), and the App's sign-in client when
@@ -281,7 +299,8 @@ impl Setup {
             }
         };
         let app = app_of(settings.github, &secret)?;
-        let client = client_of(settings.github, &secret)?;
+        let url = settings.workshop.as_ref().and_then(|w| w.url.as_deref());
+        let client = client_of(settings.github, &secret)?.map(|c| c.with_sites(url));
         let key_missing = match (settings.github, &app) {
             (Some(_), None) => Some(MISSING_KEY),
             _ => None,
@@ -295,6 +314,7 @@ impl Setup {
                 origins: f.adapter_origins.clone(),
                 own_app: f.app.is_some(),
                 row: false,
+                workshop: false,
             };
             by_factory.insert(f.name.clone(), bound.clone());
             for pin in &f.adapter_spki {
@@ -315,6 +335,7 @@ impl Setup {
             table: Some(Arc::new(vetted.reach)),
             entry_origins: Some(Arc::new(entry_origins)),
             operations: Some(Arc::new(vetted.operations)),
+            settings_repo: None,
         })
     }
 
@@ -325,6 +346,10 @@ impl Setup {
     /// said with its path: a pin two places claim stops the start.
     pub(crate) fn ready(self, records: &Path) -> Result<Ready, String> {
         let (chain, key) = tls::read_identity(&self.cert, &self.key)?;
+        // What the workshop shows, and the annex that takes its reports.
+        let annex = settings::view::annex::spec(settings::view::annex::NAME);
+        let factories = self.by_factory.values().map(|f| f.repo.clone());
+        let projects = factories.chain(annex.map(|a| a.repo.to_owned())).collect();
         let live = Arc::new(LivePins::new(self.pins, self.by_factory, self.rows)?);
         let config = tls::server_config(chain, key, Arc::clone(&live))?;
         if records.file_name().is_some_and(|n| n == RECORDS) {
@@ -349,7 +374,9 @@ impl Setup {
             tls: Arc::new(config),
             records,
             supplier: Arc::new(supplier),
-            minter: Arc::new(Minter::new(Arc::clone(&holder), api)),
+            minter: Arc::new(
+                Minter::new(Arc::clone(&holder), api).with_settings(self.settings_repo, projects),
+            ),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             key_missing: self.key_missing,
             table: self.table,
@@ -890,11 +917,7 @@ async fn handle(
             }
         }
         Work::Mint(scope, deadline) => {
-            match reach
-                .minter
-                .raw(supplier, (&bound.factory, &bound.repo), &scope, deadline)
-                .await
-            {
+            match reach.minter.raw(supplier, bound, &scope, deadline).await {
                 Ok(minted) => {
                     held.supplier_request_id(minted.supplier_request_id.clone());
                     mint_answer(&minted, &scope).map(boxed_body)
@@ -999,14 +1022,15 @@ fn cycle_answer(minted: &Minted) -> Response<Full<Bytes>> {
 
 /// The answer of `POST /v2/mint/<scope>`: exactly four keys, in this
 /// order: `token` and `expires_at` as GitHub wrote them, `scope` the one
-/// asked, and `project` as one object of `id` and `name`, the factory's
-/// repository as GitHub named it. As JSON, never to be kept by a cache,
-/// with GitHub's request id.
+/// asked, and `project` as one object of `id` and `name`: the id GitHub
+/// gives the factory's repository, as text, and its name as `owner/name`.
+/// The adapter host takes no other form of either. As JSON, never to be
+/// kept by a cache, with GitHub's request id.
 fn mint_answer(minted: &Minted, scope: &str) -> Response<Full<Bytes>> {
-    let (id, name, _) = minted.repository();
+    let (id, _, full_name) = minted.repository();
     let mut project = serde_json::Map::new();
-    project.insert("id".to_owned(), serde_json::json!(id));
-    project.insert("name".to_owned(), serde_json::json!(name));
+    project.insert("id".to_owned(), serde_json::json!(id.to_string()));
+    project.insert("name".to_owned(), serde_json::json!(full_name));
     let mut body = serde_json::Map::new();
     body.insert("token".to_owned(), serde_json::json!(minted.token.value));
     body.insert(
@@ -1209,6 +1233,15 @@ const REPOSITORY: Failure = Failure::of(
     "the request is not an exact row of the reach of the factory's class, on the factory's own repository",
 );
 
+/// A version 1 request of a row. Version 1 is served for the factories of
+/// 2.1 alone: it hands out a raw token and forwards `person` and `none`
+/// without the reach, and no row ever spoke it.
+const VERSION: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "version",
+    "a row of the rows file speaks version 2 alone",
+);
+
 /// 10.4's destinations: `person` and `adapter` reach a host whose
 /// `credential` is true, `none` one whose `credential` is false, and any
 /// other host is refused. The hosts are the origins of the vetted entry.
@@ -1270,12 +1303,14 @@ pub(crate) fn origin_hosts(origins: &[Origin]) -> BTreeMap<String, Origin> {
         .collect()
 }
 
-/// One request's question to the entry, handed whole: the instance it
-/// belongs to, its class of the reach, and the call it asks, with its
-/// method, host, path and query.
+/// One request's question to the entry, handed whole: what its
+/// certificate is bound to, its class of the reach, the port method it
+/// says it is of, and the call it asks, with its method, host, path and
+/// query.
 struct ReachAsk<'a> {
-    repo: &'a str,
+    bound: &'a Bound,
     class: ReachClass,
+    port_method: Option<&'a str>,
     method: &'a str,
     host: &'a str,
     path: &'a str,
@@ -1288,9 +1323,10 @@ struct ReachAsk<'a> {
 /// the instance fills the row on the factory's one repository, and no
 /// row of a `credentials.*` method is reached except by an open call
 /// ([`open`], version 2 alone) — or the root, which stands for the
-/// factory's class alone: `filled` gives the root without asking the
-/// class, so the gateway asks it here, and a person and none stand on
-/// no root. The persisted fit stays as it was: the document answers the
+/// factory's class, and for a person from a row of the workshop as far
+/// as [`person`] opens it: `filled` gives the root without asking the
+/// class, so the gateway asks it here, and none stands on no root. The
+/// persisted fit stays as it was: the document answers the
 /// row that names it, not this door. Several rows may share a path; the
 /// gateway looks among those of the request's class and method alone.
 /// Without the entry's reach nothing reaches: the listener is not
@@ -1312,7 +1348,7 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
         query: ask.query,
     };
     table
-        .filled(ask.repo, ask.class, &asked)
+        .filled(&ask.bound.repo, ask.class, &asked)
         .into_iter()
         .any(|fit| match fit {
             ReachFit::Exact(row) => !credentials(row),
@@ -1320,8 +1356,13 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
             // says what it may do; the factory's token is made
             // for its one repository, its list fixed and no
             // administration in it, so the root opens to the
-            // factory alone and to no other class.
-            ReachFit::Root => ask.class == ReachClass::Factory,
+            // factory whole. A person's token is made for no one
+            // project, so the root opens to it in part.
+            ReachFit::Root => match ask.class {
+                ReachClass::Factory => true,
+                ReachClass::Person => person::opens(table, &origin.id, ask),
+                _ => false,
+            },
             _ => false,
         })
 }
@@ -1397,6 +1438,20 @@ fn answer<B>(
         Some(failure) => refuse(failure),
         None => refuse(NOT_SERVED),
     };
+    if bound.row && p.route.version() == Version::One {
+        return refuse(VERSION);
+    }
+    // Before any road is looked at, so none opens to it, for a scope or as a
+    // person.
+    if reach.minter.files_alone(bound)
+        && !matches!(&p.route, Route::Core(_, Core::MintScope(s)) if s == mint::FILES_SCOPE)
+    {
+        return refuse(mint::FILES_ALONE);
+    }
+    let port_method = req
+        .headers()
+        .get(gate::PORT_METHOD)
+        .and_then(|v| v.to_str().ok());
     match &p.route {
         Route::Origin {
             version,
@@ -1434,7 +1489,8 @@ fn answer<B>(
                         || adapter_reaches(
                             reach,
                             &ReachAsk {
-                                repo: &bound.repo,
+                                bound,
+                                port_method,
                                 class: if *class == Class::Person {
                                     ReachClass::Person
                                 } else {
@@ -1462,7 +1518,8 @@ fn answer<B>(
                     if adapter_reaches(
                         reach,
                         &ReachAsk {
-                            repo: &bound.repo,
+                            bound,
+                            port_method,
                             class: ReachClass::Factory,
                             method: req.method().as_str(),
                             host: host.as_str(),
@@ -1497,7 +1554,8 @@ fn answer<B>(
                     if adapter_reaches(
                         reach,
                         &ReachAsk {
-                            repo: &bound.repo,
+                            bound,
+                            port_method,
                             class: ReachClass::Factory,
                             method: req.method().as_str(),
                             host: host.as_str(),
@@ -1528,6 +1586,12 @@ fn answer<B>(
             }
             _ => keyless(),
         },
+        // Asked before the mint, so a refusal takes no minute of a scope.
+        Route::Core(Version::Two, Core::MintScope(scope))
+            if bound.row && !reach.minter.may_raw(bound, scope) =>
+        {
+            refuse(mint::SCOPE)
+        }
         Route::Core(Version::Two, Core::MintScope(scope)) if reach.minter.mints() => {
             Answer::Work(Work::Mint(scope.clone(), p.deadline), line(0))
         }

@@ -326,8 +326,10 @@ fn a_program_that_is_gone_is_no_hosts() {
 mod adapter_hosts {
     use super::*;
     use crate::common;
+    use industry_host::adapter::{RowEntry, read_rows};
     use provision::layout::Layout;
-    use provision::{GuestPath, MachineName, Target};
+    use provision::{GuestPath, MachineName, Service, Target};
+    use settings::view::Place;
 
     /// `from`'s tree under `to`.
     fn copy(from: &Path, to: &Path) {
@@ -802,11 +804,11 @@ mod adapter_hosts {
     }
 
     /// The check opens every row and says which do not answer; a factory
-    /// of 2.2 or later whose machine still holds the App's key fails it,
-    /// naming the file.
+    /// of 2.2 or later on the gateway whose machine still holds the App's
+    /// key fails it, naming the file.
     #[test]
     fn the_check_names_the_rows_that_do_not_answer_and_a_machine_that_keeps_the_key() {
-        let (d, at, s) = example("adapter-check", "v2.2.0");
+        let (d, at, mut s) = example("adapter-check", "v2.2.0");
         let l = Layout::under(&d);
         std::fs::create_dir_all(l.settings()).unwrap();
         copy(&at, &l.settings());
@@ -842,15 +844,10 @@ mod adapter_hosts {
             said.iter().all(|e| !e.contains("the credential host")),
             "the check still says a word about the credential host: {said:?}"
         );
-        // The App's key on a 2.2 factory's machine fails the check, named.
-        let user = match &s.backend {
-            settings::Backend::Incus { user, .. } => user.clone(),
-        };
-        let path = provision::create::app_key_on_machine(&user);
-        let acme = Target::Factory(MachineName::new("acme-web").unwrap());
-        h.port().machine(&acme, provision::Presence::Running);
-        h.port()
-            .file(&acme, &GuestPath::new(&path).unwrap(), b"the App's key");
+        // The App's key on the machine of a 2.2 factory on the gateway
+        // fails the check, named.
+        name_pair(&l, &mut s);
+        let path = machine_with(&h, &s, &[Holds::Client, Holds::Key]);
         let outcome =
             industry_host::check_run(&h, &l, &s, &mut |_| {}).expect_err("a kept key passed");
         assert!(
@@ -860,6 +857,200 @@ mod adapter_hosts {
             "the kept key is not named: {outcome:?}"
         );
         // Without the key the check says nothing about it.
+    }
+
+    /// The 2.2 line starts where tehas lost its built-in client: the ninth
+    /// alpha. A pre-release sorts before its final, so the bar is that tag
+    /// and the beta is on the line.
+    #[test]
+    fn the_2_2_line_holds_its_betas_and_candidates() {
+        for (tag, crosses) in [
+            ("v2.1.3", false),
+            ("v2.2.0-alpha.1", false),
+            ("v2.2.0-alpha.8", false),
+            ("v2.2.0-alpha.9", true),
+            ("v2.2.0-alpha.10", true),
+            ("v2.2.0-beta.1", true),
+            ("v2.2.0-rc.1", true),
+            ("v2.2.0", true),
+            ("v2.3.0-alpha.1", true),
+            ("main", false),
+        ] {
+            assert_eq!(industry_host::adapter::crosses_2_2(tag), crosses, "{tag}");
+        }
+    }
+
+    /// A factory of the beta is given its client pair, pinned in the rows
+    /// file as one of the final is; a factory of 2.1 is given none.
+    #[test]
+    fn a_factory_of_the_beta_gets_its_client_pair() {
+        for (tag, pinned) in [("v2.1.3", false), ("v2.2.0-beta.1", true), ("v2.2.0", true)] {
+            let (d, _at, s) = example("adapter-beta-pair", tag);
+            let l = Layout::under(&d);
+            let h = common::Host::default();
+            let pair = industry_host::adapter::upstream_dir(&l, "acme-web");
+            std::fs::create_dir_all(&pair).unwrap();
+            std::fs::write(pair.join("client.pem"), "a certificate").unwrap();
+            pin_answer(&h, &pair.join("client.pem"), &fake_pin('c'));
+            rows_sync(&h, &l, &s);
+            let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+            let pins: Vec<(&str, &[String])> = doc
+                .factories
+                .iter()
+                .map(|f| (f.factory.as_str(), f.spki.as_slice()))
+                .collect();
+            let want = [fake_pin('c')];
+            let want: &[(&str, &[String])] = if pinned { &[("acme-web", &want)] } else { &[] };
+            assert_eq!(pins, want, "{tag}");
+        }
+    }
+
+    /// A factory that names a pair of its own keeps the folder the two
+    /// files stand in: the settings take them from that folder alone, the
+    /// same one industry made its pair in before. Only the pin of
+    /// industry's own pair leaves the rows file.
+    #[test]
+    fn a_factory_that_names_its_own_pair_keeps_its_folder() {
+        let (d, _at, mut s) = example("adapter-named-pair", "v2.2.0-beta.1");
+        let l = Layout::under(&d);
+        let h = common::Host::default();
+        let pair = industry_host::adapter::upstream_dir(&l, "acme-web");
+        pin_answer(&h, &pair.join("client.pem"), &fake_pin('c'));
+        rows_sync(&h, &l, &s);
+        let cert = pair.join("client.pem");
+        s.factories.get_mut("acme-web").unwrap().adapter_client_cert = Some(cert);
+        let out = rows_sync(&h, &l, &s);
+        assert!(
+            !out.cleanup.contains(&pair),
+            "the named pair is taken away: {:?}",
+            out.cleanup
+        );
+        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
+        assert!(doc.factories.is_empty(), "{:?}", doc.factories);
+    }
+
+    /// What a law puts on acme-web's machine.
+    #[derive(Clone, Copy)]
+    enum Holds {
+        /// The client certificate an install on the gateway puts there.
+        Client,
+        Key,
+    }
+
+    /// acme-web's machine, running, with `holds`: the path of the App's key.
+    fn machine_with(h: &common::Host, s: &settings::Settings, holds: &[Holds]) -> String {
+        let settings::Backend::Incus { user, .. } = &s.backend;
+        let path = provision::create::app_key_on_machine(user);
+        let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+        h.port().machine(&acme, provision::Presence::Running);
+        for held in holds {
+            let (at, bytes): (_, &[u8]) = match held {
+                Holds::Client => (
+                    provision::create::client_cert_on_machine(user),
+                    b"a certificate",
+                ),
+                Holds::Key => (path.clone(), b"the App's key"),
+            };
+            h.port().file(&acme, &GuestPath::new(&at).unwrap(), bytes);
+        }
+        path
+    }
+
+    /// acme-web's settings name its client pair: it asks for the gateway.
+    fn name_pair(l: &Layout, s: &mut settings::Settings) {
+        let pair = industry_host::adapter::upstream_dir(l, "acme-web");
+        let f = s.factories.get_mut("acme-web").unwrap();
+        f.adapter_client_cert = Some(pair.join("client.pem"));
+        f.adapter_client_key = Some(pair.join("client.key"));
+    }
+
+    /// The lines of a check, failed and said, that speak of acme-web's
+    /// machine or of the key at `path`.
+    fn key_lines(
+        h: &common::Host,
+        l: &Layout,
+        s: &settings::Settings,
+        path: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut said = Vec::new();
+        let mut failed = industry_host::check_run(h, l, s, &mut |e| said.push(e.to_owned()))
+            .err()
+            .unwrap_or_default();
+        for lines in [&mut failed, &mut said] {
+            lines.retain(|e| e.contains(path) || e.starts_with("acme-web:"));
+        }
+        (failed, said)
+    }
+
+    /// A plain create and a plain upgrade give a factory the App's key, so
+    /// one off the gateway that holds it fails no check, on the beta or the
+    /// final: a failed check rolls `industry upgrade` back. One whose
+    /// settings name a pair its machine was never given is off it still.
+    #[test]
+    fn a_factory_off_the_gateway_keeps_the_key_it_was_given() {
+        for tag in ["v2.2.0-beta.1", "v2.2.0"] {
+            let (d, _at, mut s) = example("adapter-plain-key", tag);
+            let l = Layout::under(&d);
+            let h = common::Host::default();
+            rows_sync(&h, &l, &s);
+            let path = machine_with(&h, &s, &[Holds::Key]);
+            let none = (Vec::new(), Vec::new());
+            assert_eq!(key_lines(&h, &l, &s, &path), none, "{tag}, plain");
+            name_pair(&l, &mut s);
+            assert_eq!(key_lines(&h, &l, &s, &path), none, "{tag}, not moved");
+        }
+    }
+
+    /// A factory on the gateway needs no key, so one left on its machine
+    /// fails the check from the first tag of the 2.2 line on, and the same
+    /// machine without the key passes. A factory of 2.1 is not asked.
+    #[test]
+    fn a_factory_on_the_gateway_that_still_holds_the_key_fails_the_check() {
+        for (tag, asked) in [
+            ("v2.1.3", false),
+            ("v2.2.0-alpha.9", true),
+            ("v2.2.0-beta.1", true),
+            ("v2.2.0", true),
+        ] {
+            let (d, _at, mut s) = example("adapter-gateway-key", tag);
+            let l = Layout::under(&d);
+            let h = common::Host::default();
+            rows_sync(&h, &l, &s);
+            name_pair(&l, &mut s);
+            let path = machine_with(&h, &s, &[Holds::Client]);
+            let (failed, _) = key_lines(&h, &l, &s, &path);
+            assert!(failed.is_empty(), "{tag}, no key: {failed:?}");
+            machine_with(&h, &s, &[Holds::Key]);
+            let (failed, _) = key_lines(&h, &l, &s, &path);
+            assert_eq!(failed.len(), usize::from(asked), "{tag}: {failed:?}");
+            // An upgrade to the tag the machine runs installs nothing: the
+            // way out is a create.
+            let named = |f: &String| f.contains(&path) && f.contains("factory create acme-web");
+            assert!(failed.iter().all(named), "{tag}: {failed:?}");
+        }
+    }
+
+    /// A factory whose settings name its pair before its create has no
+    /// machine to ask, and a stopped machine cannot be read: neither fails
+    /// the check `init` and `upgrade` end with.
+    #[test]
+    fn a_gateway_factory_whose_machine_does_not_run_fails_no_check() {
+        let (d, _at, mut s) = example("adapter-gateway-stopped", "v2.2.0");
+        let l = Layout::under(&d);
+        let h = common::Host::default();
+        rows_sync(&h, &l, &s);
+        name_pair(&l, &mut s);
+        let acme = Target::Factory(MachineName::new("acme-web").unwrap());
+        h.port().machine(&acme, provision::Presence::Missing);
+        let none = (Vec::new(), Vec::new());
+        assert_eq!(key_lines(&h, &l, &s, "github-app.pem"), none, "not made");
+        h.port().machine(&acme, provision::Presence::Stopped);
+        let (failed, said) = key_lines(&h, &l, &s, "github-app.pem");
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(
+            said.iter().any(|e| e.contains("is not checked")),
+            "a machine nobody read is not said: {said:?}"
+        );
     }
 
     /// The pack builds the one uncompressed adapter tar from the factory's
@@ -927,6 +1118,12 @@ mod adapter_hosts {
         (0..64).map(|_| c).collect()
     }
 
+    /// The pin a row answers with when its run is given `pin`: each row
+    /// has a key of its own, and the rows file takes no pin twice.
+    fn row_pin(pin: &str, id: &str) -> String {
+        format!("{}{id}", &pin[id.len()..])
+    }
+
     /// The pin question of one certificate file, and its answer.
     fn pin_answer(h: &common::Host, file: &Path, pin: &str) {
         h.answer(
@@ -938,7 +1135,7 @@ mod adapter_hosts {
 
     /// The answers a rows run gives: no user stands, nothing is enabled,
     /// the listener's certificate answers with `listener` and every row's
-    /// client certificate with `row`.
+    /// client certificate with its own [`row_pin`] of `row`.
     fn dial_answers(
         h: &common::Host,
         l: &Layout,
@@ -960,7 +1157,7 @@ mod adapter_hosts {
             pin_answer(
                 h,
                 &industry_host::adapter::cert_dir(l, x.id.as_str()).join("client.pem"),
-                row,
+                &row_pin(row, x.id.as_str()),
             );
         }
     }
@@ -1077,7 +1274,11 @@ mod adapter_hosts {
         assert_eq!(doc.listener.spki, [fake_pin('b'), fake_pin('a')]);
         for row in &doc.rows {
             assert_eq!(unit_dial(&l, &row.id), doc.listener.spki.join(" "));
-            assert_eq!(row.spki, [fake_pin('e')], "the row's own pin moved");
+            assert_eq!(
+                row.spki,
+                [row_pin(&fake_pin('e'), &row.id)],
+                "the row's own pin moved"
+            );
         }
         // The run after: the old pin has served its one run and is gone.
         let _ = rows_sync(&h, &l, &s);
@@ -1098,7 +1299,12 @@ mod adapter_hosts {
         let _ = rows_sync(&h, &l, &s);
         let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
         for row in &doc.rows {
-            assert_eq!(row.spki, [fake_pin('e')], "the entry of {}", row.repository);
+            assert_eq!(
+                row.spki,
+                [row_pin(&fake_pin('e'), &row.id)],
+                "the entry of {}",
+                row.repository
+            );
             assert!(
                 !row.spki.contains(&doc.listener.spki[0]),
                 "a listener pin moved into the entry of {}",
@@ -1292,6 +1498,259 @@ mod adapter_hosts {
             at_gateway < at_row,
             "the rows were told before the listener served: {said:?}"
         );
+    }
+
+    // The workshop's rows in the machine's file: `workshop create` writes
+    // them, and the sync of every five minutes keeps those that stand.
+
+    const WORKSHOP: Target = Target::Service(Service::Workshop);
+
+    /// The example with a workshop that shows acme-web, and the machine's
+    /// rows standing from a first sync.
+    fn workshop_example(
+        what: &str,
+    ) -> (testing::TestDir, Layout, settings::Settings, common::Host) {
+        let (d, l, _, _) = dial_example(what);
+        let toml = l.settings().join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
+        std::fs::write(
+            l.settings().join("factories/acme-web/millwright.env"),
+            "MW_FACTORY=acme-web\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &toml,
+            format!(
+                "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+                 model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+                 url = \"http://industry.lan\"\n"
+            ),
+        )
+        .unwrap();
+        let s = settings::load(&l.settings()).unwrap_or_else(|e| panic!("{e}"));
+        let h = common::Host::default();
+        h.port().machine(&WORKSHOP, provision::Presence::Running);
+        dial_answers(&h, &l, &s, &fake_pin('a'), &fake_pin('e'));
+        let _ = rows_sync(&h, &l, &s);
+        (d, l, s, h)
+    }
+
+    /// A row of the workshop for `repository`, with the pin `pin`.
+    fn workshop_row(repository: &str, pin: &str) -> RowEntry {
+        RowEntry {
+            id: settings::view::row_id(Place::Workshop, repository)
+                .as_str()
+                .to_owned(),
+            place: "workshop".to_owned(),
+            repository: repository.to_owned(),
+            spki: vec![pin.to_owned()],
+        }
+    }
+
+    /// The write `workshop create` makes: its rows in place of the old.
+    fn create_writes(l: &Layout, s: &settings::Settings, rows: &[RowEntry]) {
+        provision::change_rows(l, s, |standing| {
+            let mut d = standing.expect("the machine's rows stand");
+            d.rows.retain(|row| row.place == "host");
+            d.rows.extend_from_slice(rows);
+            Ok(d)
+        })
+        .unwrap();
+    }
+
+    /// The workshop's rows of the file as it stands.
+    fn workshop_rows(l: &Layout) -> Vec<RowEntry> {
+        let mut rows = read_rows(l).unwrap().unwrap().rows;
+        rows.retain(|row| row.place == "workshop");
+        rows
+    }
+
+    const WEB: &str = "example-org/acme-web";
+
+    #[test]
+    fn the_settings_pull_keeps_the_workshops_rows() {
+        let (_d, l, mut s, h) = workshop_example("adapter-workshop-kept");
+        let web = workshop_row(WEB, &fake_pin('d'));
+        let both = [web.clone(), workshop_row("acme/settings", &fake_pin('2'))];
+        create_writes(&l, &s, &both);
+        let stood = read_rows(&l).unwrap().unwrap();
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(read_rows(&l).unwrap().unwrap(), stood);
+        // Rows the settings do not name: out.
+        create_writes(
+            &l,
+            &s,
+            &[
+                workshop_row("acme/other", &fake_pin('1')),
+                both[0].clone(),
+                both[1].clone(),
+            ],
+        );
+        let out = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), both);
+        assert!(out.changed);
+        // The repository of a kept row is the settings', never the file's.
+        let mut bent = web.clone();
+        bent.repository = "acme/other".to_owned();
+        create_writes(&l, &s, &[bent]);
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), std::slice::from_ref(&web));
+        // No `[workshop]` any more, so no row of it.
+        s.workshop = None;
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), []);
+    }
+
+    /// A pin that becomes the host's after the workshop's row was written:
+    /// the host's entry is written, and the row that clashes goes. The
+    /// container cannot keep the machine's rows from standing.
+    #[test]
+    fn a_row_of_the_workshop_never_holds_the_hosts_own_up() {
+        let (_d, l, mut s, h) = workshop_example("adapter-workshop-clash");
+        create_writes(&l, &s, &[workshop_row(WEB, &fake_pin('d'))]);
+        s.factories.get_mut("acme-web").unwrap().adapter_spki = vec![[0xdd; 32]];
+        let mut said = Vec::new();
+        industry_host::adapter::sync(
+            &h,
+            &l,
+            &s,
+            &named("acme/settings"),
+            &common::carried_pin(),
+            None,
+            &mut |line| said.push(line.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(workshop_rows(&l), []);
+        assert_eq!(read_rows(&l).unwrap().unwrap().rows.len(), 2);
+        assert!(
+            said.iter()
+                .any(|e| e.contains(WEB) && e.contains("taken out")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_container_that_is_gone_takes_its_pins_with_it() {
+        let (_d, l, s, h) = workshop_example("adapter-workshop-gone");
+        let web = workshop_row(WEB, &fake_pin('d'));
+        create_writes(&l, &s, std::slice::from_ref(&web));
+        // No answer is no word that it is gone.
+        let lost = provision::times_out(provision::Op::State);
+        h.port().exists_as(&WORKSHOP, Err(lost));
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), std::slice::from_ref(&web));
+        h.port().exists_as(&WORKSHOP, Ok(false));
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), []);
+    }
+
+    /// The host, with one write by another run in the middle of the sync:
+    /// after it read the file and before it writes it.
+    struct Between<'a, F: Fn()> {
+        host: &'a common::Host,
+        write: F,
+        done: std::cell::Cell<bool>,
+    }
+
+    impl<F: Fn()> provision::create::Runner for Between<'_, F> {
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            self.host.machine_host()
+        }
+
+        fn machines(&self) -> impl provision::Machines + '_ {
+            self.host.machines()
+        }
+
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            if program == "install" && !self.done.replace(true) {
+                (self.write)();
+            }
+            self.host.ask(program, args)
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            self.host.run(program, args)
+        }
+    }
+
+    /// A sync that read the file before a create wrote and writes after it:
+    /// the create's rows stand, also where the container was not there when
+    /// the sync asked.
+    #[test]
+    fn a_sync_loses_no_row_a_create_wrote_meanwhile() {
+        let (_d, l, s, h) = workshop_example("adapter-workshop-race");
+        let synced = |fresh: &RowEntry| {
+            let between = Between {
+                host: &h,
+                write: || create_writes(&l, &s, std::slice::from_ref(fresh)),
+                done: std::cell::Cell::new(false),
+            };
+            industry_host::adapter::sync(
+                &between,
+                &l,
+                &s,
+                &named("acme/settings"),
+                &common::carried_pin(),
+                None,
+                &mut |_| {},
+            )
+            .unwrap();
+            assert!(between.done.get(), "the create never wrote");
+            assert_eq!(workshop_rows(&l), std::slice::from_ref(fresh));
+        };
+        synced(&workshop_row(WEB, &fake_pin('d')));
+        h.port().exists_as(&WORKSHOP, Ok(false));
+        synced(&workshop_row(WEB, &fake_pin('1')));
+    }
+
+    #[test]
+    fn the_check_knocks_at_the_hosts_rows_alone() {
+        let (_d, l, s, h) = workshop_example("adapter-workshop-check");
+        let answers = provision::layout::Answers {
+            settings_url: "git@github.com:acme/settings.git".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &answers).unwrap();
+        let said = || {
+            let mut said = Vec::new();
+            let _ = industry_host::check_run(&h, &l, &s, &mut |e| said.push(e.to_owned()));
+            said
+        };
+        let unknown = format!(
+            "the gateway does not know the workshop's certificate for {WEB}: \
+             sudo industry workshop create"
+        );
+        let words = |said: &[String]| -> Vec<String> {
+            let about = said.iter().filter(|e| e.contains("workshop's certificate"));
+            about.cloned().collect()
+        };
+        // No row, and a row with no pin: said once each, and of the settings
+        // repository's too.
+        let of_settings = unknown.replace(WEB, "acme/settings");
+        assert_eq!(words(&said()), [unknown.as_str(), of_settings.as_str()]);
+        let own = workshop_row("acme/settings", &fake_pin('2'));
+        let mut web = workshop_row(WEB, &fake_pin('d'));
+        web.spki.clear();
+        create_writes(&l, &s, &[web.clone(), own.clone()]);
+        assert_eq!(words(&said()), [unknown.as_str()]);
+        // Its pin is there: no word of it, nor of its socket.
+        web.spki.push(fake_pin('d'));
+        create_writes(&l, &s, &[web.clone(), own.clone()]);
+        let told = said();
+        assert_eq!(words(&told), Vec::<String>::new());
+        let knocked = told.iter().filter(|e| e.contains("does not answer"));
+        assert_eq!(knocked.count(), 2, "{told:?}");
+        for row in [&web, &own] {
+            assert!(told.iter().all(|e| !e.contains(&row.id)), "{told:?}");
+        }
+        // No container, nothing to know.
+        create_writes(&l, &s, &[]);
+        h.port().exists_as(&WORKSHOP, Ok(false));
+        assert_eq!(words(&said()), Vec::<String>::new());
     }
 }
 

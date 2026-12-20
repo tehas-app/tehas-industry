@@ -2,6 +2,132 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+## v2.2.0-beta.1 (2026-12-20)
+
+The first beta of the 2.2 line. Industry no longer talks to GitHub itself: the GitHub plugin that comes with tehas does, through the gateway and an adapter host of its own beside industry. The commands, the workshop and your settings work as in 2.1. These versions belong together: industry v2.2.0-beta.1 and tehas v2.2.0-beta.1. For test hosts only. What has not been tried on a real host yet: a person signing in to the workshop, `industry github setup` making the App, and `industry factory create` against GitHub.
+
+### Changes
+
+- The gateway gives industry's own repositories less: each is served by version 2 of the protocol alone, the host is handed a token of its own for reading only, and the workshop is handed none (tehas-app/tehas-industry#3113)
+- `industry factory create` stands the adapter host of every new factory on tehas v2.2.0-alpha.9 or later, also of one that uses its App key and not the gateway. Such a factory started nothing after its creation, because each of its calls to GitHub goes through that host. Off the gateway take tehas v2.2.0-alpha.16 or later: it is the first release that also tells the factory's own units where the host is, and an earlier one still starts nothing. `industry factory create` and `industry factory upgrade` then restart the factory user's systemd manager where it lacks the group that may reach the host. They never do so while a cycle runs: the command stops and says to drain the factory first. A factory of an older release is created and upgraded as before (tehas-app/tehas-industry#3121)
+- A factory on a beta or a release candidate of tehas 2.2 is taken for one of 2.2: `industry init` and `industry upgrade` make its client pair, which only a factory on the final got. The line starts at tehas v2.2.0-alpha.9, the first without the built-in GitHub client. A factory whose `factory.toml` names a client pair of its own keeps the files in `/etc/industry/upstream/<factory>/`; they were removed when industry had made a pair for that factory before
+- The check that `industry init`, `industry upgrade` and `industry doctor` end with says nothing of the App's key on the machine of a factory off the gateway, which a create and an upgrade give it. It failed for such a factory on the final of tehas 2.2, and `industry upgrade` then put itself back. A factory on the gateway that still holds the key fails the check from tehas v2.2.0-alpha.9 on, and the check names the way out (tehas-app/tehas-industry#3121)
+- `industry factory upgrade` stops before it changes the settings or drains the factory when the App's login has a shape a factory refuses, as in 2.1.3. It stopped after the drain and left the factory drained. A factory on the gateway that still runs tehas v2.1.0-beta.3 is no longer given the login's line before its update, which that release stops on
+- The gateway knows the workshop. Nothing the workshop sent to a project got through on a 2.2 host, since nobody told the gateway the certificates of its container: now `sudo industry workshop create` does, and `industry upgrade` runs it where the workshop stands. When `workshop create` finds the container gone, it takes the old certificates out before it makes a new one. The certificates of a container that was deleted and not made again go at the next pull of the settings that succeeds, which is tried every five minutes. `industry doctor` names each project whose certificate the gateway does not know. `workshop create` stops when the gateway does not listen for the adapter hosts at the bridge's address: set `adapter_listen` to that address. It stops too when it cannot read a certificate of the container, and changes nothing the gateway knows. The workshop still reaches the settings repository with nothing (tehas-app/tehas-industry#3113)
+- `industry github setup` and `industry github check` are back: they make the App of the industry or of one factory, or take one that exists, and check that it reaches every repository. They ask GitHub through the adapter's own program, which must be of a tehas newer than v2.2.0-alpha.16; with an older one they stop before anything is made and name its release. The wait for the installation lasts its ten minutes within GitHub's limit on questions with no credential, and the `[adapter]` lines are printed before it. An App's name with `_` or `.` is refused before the page (tehas-app/tehas-industry#2930)
+- Industry's programs name the scope of their calls to the adapter host: the reads on the reading socket, the whole of what the App may do on the other. The host sent nothing before, so no read and no write of industry's own reached GitHub through the gateway
+- The gateway names the project of a token it hands out as the adapter host reads it: the id as text, and the name as `owner/name`. The host refused every such token before, so a factory behind the gateway started no cycle, and `industry factory create` and `upgrade` stopped at their first question
+- The gateway counts the minute between two tokens it hands out for each factory and scope. It counted one minute for all of them together, so two factories that started or renewed in the same minute stood in each other's way
+- The gateway takes a stored query of the adapter host, which names no content type, for the JSON it is. It refused every one of them before. Any other type is refused as it was, and so is a body in a coding, and what the body holds is judged as strictly as before
+- The gateway hands out a token that reads the files of the settings repository and does nothing else, to the adapter host of that repository alone. It takes the repository's name from the origin of the settings checkout, and says so on its log when the checkout names none. The adapter host that asks for it comes with the next release of the factory
+- This release carries the adapter host and the `tehas` command of tehas v2.2.0-beta.1. The alpha before it carried those of tehas v2.2.0-alpha.16. `industry init` and `industry upgrade` put them on the host, and `industry workshop create` puts the adapter host into the workshop (tehas-app/tehas-industry#2903)
+- The sweep names the stopped issues of a factory again, and `factory stale` and `factory overlap` of the millwright answer again. Each asks for the open issues with a given label, and in the 2.2 alphas the adapter host sent nothing for that question (tehas-app/tehas-industry#2903)
+- The files of a release can be downloaded through the gateway. The alphas did not let the host go to the store where GitHub keeps them (tehas-app/tehas-industry#2903)
+- Industry's programs wait for the adapter host as long as it may work on a question, about half a minute. They gave up after 5 seconds, so a read of many pages ended as a timeout while its answer was on the way (tehas-app/tehas-industry#2903)
+- Two commands that ask GitHub at the same moment, such as `industry github check` and `industry factory create`, no longer disturb each other. The one that ended first could take away the folder of the other, which then said that the site could not be reached (tehas-app/tehas-industry#2903)
+- `industry github setup` and `industry github check` take a repository whose owner and name are long together. The adapter host of the alphas did not start for one (tehas-app/tehas-industry#2903)
+- A text that holds a marker of tehas or industry is no longer sent to GitHub, as in 2.1.3. Such a marker steers a factory, so a copy of it in another text could hold an issue or let it go. This goes for `file-issue` of the millwright and for the field reports of `industry om intake`. The adapter host says what a marker is, and it is asked before anything is searched or written. `file-issue` ends with exit 65 and says whether the text holds a marker, the host could not be asked, or the text is too long (tehas-app/tehas-industry#2920)
+- A field report that quotes an older report with its marker is skipped, and the log names the file once. It went out with the older report's mark on it, and that older report could then be taken for filed and never reach GitHub. When the adapter host does not answer, no report is filed, the log says so, and the next pass tries again (tehas-app/tehas-industry#2920)
+- `industry workshop create` makes the workshop's checkout of the settings again. On a fresh machine it made none and said nothing, so no new workshop started. It clones with git's own credential helper and a token that reads the settings repository alone, which needs the adapter host of tehas v2.2.0-beta.1, for a public settings repository too. This release brings it. A clone that fails stops the command and says why, and one that is cut never counts as a checkout: a folder there with no commit or no `industry.toml` stops the command, which names it and leaves it. A checkout that 2.1 made is kept, and a run brings it forward when the host's checkout is at another commit. When it cannot, the workshop goes on with the settings it has, the command says so, and the next run that can restarts the workshop on the new ones (tehas-app/tehas-industry#2923)
+- The workshop pulls a private settings repository again, every five minutes, with the same helper in place of `gh` and a token that it keeps fresh. That needs the same adapter host. A workshop made by 2.1 is moved over by the `workshop create` that `industry upgrade` runs, and needs no step of yours. The gateway gives the workshop's certificate for the settings repository that one token and refuses it all else, also as a signed-in person (tehas-app/tehas-industry#2923)
+- `deploy/install` on a host that runs already marks the gateway, and the `industry init` after it restarts it. Before, the old gateway went on until somebody restarted it (tehas-app/tehas-industry#2923)
+- A person signs in again to a workshop on plain http, as the guide sets one up with `url = "http://industry.tehas"`. The alphas of 2.2 named GitHub an https address that is not registered for the App, so GitHub refused the sign-in. The gateway reads `[workshop] url` when it starts: restart it when the address changes between http and https. It needs the adapter host of tehas v2.2.0-beta.1, which this release brings (tehas-app/tehas-industry#2926)
+- `industry github setup` registers both callback URLs of the workshop's sign-in on the App it makes, the landing site's and the chat's, on `http` or `https` as `[workshop] url` has it. Before, it registered the chat's alone, and a person could not sign in on the landing site until the other was added by hand. An App that stands already is not changed: add what it lacks in its settings on GitHub (tehas-app/tehas-industry#2926)
+- What a signed-in person presses in the workshop gets through the gateway, with that person's own token and for the project of the workshop's row alone: the project's facts, a ticket filed, edited, moved or given a part, a milestone edited, and a change proposed or merged. The project's own address is read and never changed, and no search and no stored query goes out as a person. A factory and the host's own rows reach nothing more as a person than before. It needs the adapter host of tehas v2.2.0-beta.1, which this release brings: the one of v2.2.0-alpha.16 sends nothing as a person (tehas-app/tehas-industry#3113)
+- `industry workshop create` starts an adapter host of the workshop that should run and does not, also when no file changed. One that runs and is unchanged is told nothing (tehas-app/tehas-industry#3113)
+- The certificate of each adapter host of the workshop carries the name of the host's user. The first `industry workshop create` of this release makes each one anew, with a new key, tells the gateway its pin and restarts the adapter host, with no step by hand. Later runs keep it (tehas-app/tehas-industry#3113)
+- `industry init` and `industry workshop create` make a certificate of industry's again when the key beside it is not its own, as after a run that was cut. Such a pair stayed as it was (tehas-app/tehas-industry#3113)
+- While pull requests are refreshed, the workshop again reads which files each of them changes, and holds back only the tickets that name one of those files. In the 2.2 alphas the adapter host sent nothing for that read, so every ticket that names a file waited until the refreshes were over, and the log said that the files could not be read. A pull request of more than 100 files, or one whose files cannot be read, still holds every ticket that names a file (tehas-app/tehas-industry#3113)
+- `industry factory archive` keeps every cycle of a factory in one folder, `<dir>/history/<project>/cycles`. Until now the first copy stood there and all later ones in `cycles/cycles`: the next run moves those up and says so, and where both hold the same file the later one stays. A copy comes down into a folder of the run's own and moves into the history once it is whole, so a pull that dies on its way leaves nothing there. The cursor is written once the copy is on the disk. What a run brings belongs to the owner of the archive, also when root runs it with `--repo`, so the timer's next run works on with it. The history takes folders and plain files: a copy that holds anything else fails the run, which names it, and the cursor stays (tehas-app/tehas-industry#3113)
+- `industry-millwright search` asks for the first 100 hits, the most that GitHub gives in one answer, and says on stderr when there are more. The alphas of 2.2 asked for 200, and GitHub refused the search (tehas-app/tehas-industry#3117)
+- A line of a secrets file that Industry refuses is told by its number and the reason alone, as in v2.1.6
+- Industry hides a token also where it stands right behind a written escape, as in raw JSON
+- Industry hides a token of a GitHub App whole, also in the form GitHub gives them since October 2026: the App's number and a signed part with two dots. What files a ticket for a person or a program, and the check of the settings, read that form the same way
+- `industry secrets list` tells a line of a secrets file that it refuses by its number and the reason alone, on standard error, and lists the names of the other lines as before
+
+### Adopter action
+
+- Upgrade the industry first, then its factories of 2.2, one after the other: set `tag = "v2.2.0-beta.1"` in the `factory.toml` of the factory, merge that, and run `sudo industry factory upgrade <project>`. A factory on tehas v2.2.0-alpha.16 starts no work, because it cannot read its queue. Read the notes of tehas v2.2.0-beta.1 before you move a factory from 2.1 (tehas-app/tehas-industry#2903)
+- Before that upgrade, look for `PI_RUKAS_FOLLOW` in the `instance.env` of each factory in your settings. tehas v2.2.0-beta.1 refuses `release`, `release:1` and every line from `release:1.1` on. Write `PI_RUKAS_FOLLOW=release:1.0`, or take the line out to follow the version that tehas names (tehas-app/tehas-industry#2903)
+- After you take a factory out of `[workshop]`, run `sudo industry workshop create` and see that it ends well. An empty list is refused, and settings that are refused change nothing on the host: to take the last factory out, take the whole `[workshop]` section out with what needs it, such as `[annex.obeya]`, and let `industry settings check` pass before you merge. Then run `sudo systemctl start industry-pull.service` and see in `systemctl status industry-pull.service` that it ended well (tehas-app/tehas-industry#3113)
+- `<dir>/history/<project>/cycles` is a plain folder on the file system of the history: where yours is set up in another way, put the folder itself in its place before the next run. A run stops when something else stands at a name it needs, and names it, and `industry factory upgrade` asks it of `cycles` and `cycles/cycles` before it writes the tag or drains the factory (tehas-app/tehas-industry#3113)
+- Industry needs Incus 7.7 or newer, and 7.8 or newer is advised, above all to copy a factory's history: upgrade Incus before industry. `incus --version` says which one a host has. On Debian and Ubuntu, with Zabbly's stable packages, which `industry init` installs: `sudo apt-get update && sudo apt-get install --only-upgrade incus`, while no command of industry runs: it cuts every command that works in a machine, so stop the loop and the archive timers, and drain and stop each factory first ("Upgrading Incus" in `deploy/README.md`). There is no way back to an older Incus after it. Where Incus comes from the distribution or from Zabbly's `lts` packages, add Zabbly's stable repository first (https://github.com/zabbly/incus). On any other system take it from the system's own packages or as https://linuxcontainers.org/incus/docs/main/installing/ says. On an older Incus `industry factory archive`, its timer, and `industry factory upgrade` with `[archive]` set stop before they copy anything and say so, `industry init` stops, and `industry doctor` names it (tehas-app/tehas-industry#3113)
+- Where a run of root's by an earlier release left folders of its own in the archive, and a run stops with "Permission denied" or "Operation not permitted", give them back: `sudo chown -R industry:industry <dir>`, the `dir` of `[archive]` (tehas-app/tehas-industry#3113)
+- Only if a command or the gateway's log has told you `line N: <text>: ...` about a secrets file, under 2.1.5 or earlier or a 2.2 alpha: put that line right before you upgrade. If a bare value stood there, change that secret: a part of it stands in the journal.
+
+### Known issues
+
+- An agent session in the workshop may do more on GitHub than in 2.1. It runs as the same user as the workshop, so a program that it starts can use the workshop's own way to GitHub, which may also write code, merge and tag in the projects that the workshop shows. In 2.1 the session's token could write issues and pull requests alone. The sessions are told not to do it, but nothing stops them. The cure comes before the first release candidate. Until then run this release only on projects where that is acceptable, and protect the branches and tags that matter on GitHub (tehas-app/tehas-industry#2924)
+- A factory that reaches GitHub through the industry does not get the files and pictures of an issue, also not those of a public project. With `TEHAS_WORK_IMAGES=on` such an issue starts no cycle. Set `TEHAS_WORK_IMAGES=off` in the `instance.env` of the factory until a later 2.2 release; the cycle then works from the text of the issue alone (tehas-app/tehas-industry#3092)
+- A ticket that a person files as a problem in Obeya is filed, but Obeya then says that it could not be marked as a problem, and the ticket gets neither the label `bug` nor its release. Industry 2.1 did both. Put the label and the milestone on it on GitHub (tehas-app/tehas-industry#3113)
+- In the workshop's chat the Millwright's `stuck`, `titles` and `stale` stop and ask for `MW_FACTORY_LOGIN` for a factory that works with the industry's own App, so they find none of its pull requests. In 2.1 they did. Look at the pull requests on GitHub. For a factory with an App of its own they answer, but `stale` counts the Millwright's own touches as work on a pull request, which 2.1 did not, so such a pull request can stay off the list of stale ones (tehas-app/tehas-industry#3114)
+- `industry factory create` on a factory that is at work and not drained may end a cycle. Where the create has to restart the systemd manager of the factory's user, it stops when a cycle runs, but a cycle that starts right after it looked is ended by the restart. So drain the factory first with `sudo industry factory drain <project>`, which waits for its cycles, then create it and undrain it (tehas-app/tehas-industry#3121)
+- A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 went through `gh`, which does. Keep such a host on 2.1.
+- `industry secrets list` can show a line of a secrets file that is a bare value with no name, such as a key that ends in `=`, as if it were a name. Write each line of a secrets file as `NAME=value`.
+
+## v2.1.6 (2026-12-20)
+
+Take this release soon. It has two changes, in what Industry writes to its logs and answers.
+
+These versions belong together: industry v2.1.6, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.5, so a factory may run any 2.1 release.
+
+### Adopter action
+
+Only if a command or the gateway's log has told you `line N: <text>: ...` about a secrets file:
+
+- Put that line right before you upgrade. The upgrade stops on it, and the version you have says its text once more.
+- If you had put a bare value there, change that secret: a part of it stands in the journal.
+
+### Changes
+
+- Industry hides a token also where it stands right behind a written escape, as in raw JSON. What files a ticket and the check of the settings read it the same way, so a settings file with such a token is refused, with a line that names the place.
+- A line of a secrets file that Industry refuses is told by its number and the reason alone.
+
+## v2.1.5 (2026-12-20)
+
+Take this release soon. It has one change, in how Industry hides tokens.
+
+These versions belong together: industry v2.1.5, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.4, so a factory may run any 2.1 release.
+
+### Adopter action
+
+None.
+
+### Changes
+
+- Industry hides a token of a GitHub App whole, also in the form GitHub gives them since October 2026: the App's number and a signed part with two dots. What files a ticket for a person or a program, and the check of the settings, read that form the same way.
+
+## v2.1.4 (2026-12-20)
+
+Take this release soon. A host that copies the history of its factories (`[archive]` in `industry.toml`) needs Incus 7.7 or newer for that copy, and 7.8 or newer is advised. With an older Incus `industry factory archive`, its timer, and `industry factory upgrade` stop until Incus is upgraded, and say so. A host without `[archive]` needs nothing new.
+
+These versions belong together: industry v2.1.4, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0: neither tehas v2.1.3 nor v2.1.4 changes any of its API or kit files, so a factory may run any 2.1 release.
+
+### Adopter action
+
+- With `[archive]`, look at `incus --version` before you upgrade a factory. Older than 7.7: upgrade Incus while no command of industry runs, because the upgrade cuts every command that works in a machine. There is no way back to an older Incus after it. Where you do not use the archive timer, leave its name out of the last line; with more than one factory, do the steps before and after the `apt-get` line for each.
+
+  ```
+  P=<project>
+  sudo systemctl stop industry-loop.service industry-archive@$P.timer &&
+  sudo industry factory drain $P &&
+  sudo industry factory stop $P &&
+  sudo apt-get update &&
+  sudo apt-get install --only-upgrade incus &&
+  sudo industry factory start $P &&
+  sudo industry factory undrain $P &&
+  sudo systemctl start industry-loop.service industry-archive@$P.timer
+  ```
+
+- Zabbly's stable packages, which `industry init` sets up, have it for Debian 12 and 13 and for Ubuntu 22.04, 24.04 and 26.04. They have none for Ubuntu 25.10: move that host to 26.04 first. "[Upgrading Incus](https://github.com/tehas-app/tehas-industry/blob/v2.1.4/deploy/README.md#upgrading-incus)" has the rest.
+
+### Changes
+
+- `industry factory archive` keeps every cycle of a factory in one folder, `<dir>/history/<project>/cycles`. Releases up to 2.1.3 left the first copy there and all later ones in `cycles/cycles`: the next run moves those up and says so, and where both hold the same file the later one stays. A copy comes down into a folder of the run's own and moves into the history once it is whole. The history takes folders and plain files: a copy that holds anything else fails the run, which names it, and the cursor stays. A run also stops when something else stands at a name it needs, and names it: put that somewhere else, then run it again.
+- The first `sudo industry workshop create` after the update, which `sudo industry upgrade` runs by itself, applies all of the workshop's files, programs, skills and units once and restarts the workshop, also when nothing in the settings changed. A run after it applies them only when something changed, as before.
+
 ## v2.2.0-alpha.12 (2026-12-20)
 
 The twelfth alpha of the 2.2 line. A host that takes this release by its installer gets its adapter programs, and from here on `industry upgrade` goes from one 2.2 release to the next. It puts the `tehas` command of v2.2.0-alpha.16 on its host by itself, and its adapter hosts run on the files of the same release. Some things that are built do not work on a host yet, see below. This alpha is for looking, not for use: a factory behind a 2.2 industry does no work yet, and neither the workshop nor the millwright reads or writes anything on GitHub. Take it on a test host that carries no work. Its installation was tried in tests with the real adapter program and the real release of tehas, and not yet as root on a real host.

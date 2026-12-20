@@ -187,27 +187,14 @@ pub fn featured_verb(given: &[String]) -> u8 {
 fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
     let (mut programs, units) = features::installs_in(get);
     let at = |p: &str| Path::new("libexec").join(p);
-    // Only a release carries the adapter's component and the route table
-    // and operations the host reads beside it: a checkout builds none. The
-    // three go together: a host given the component alone has no wire and
-    // refuses every request of the component as off its routes, so an
-    // install that cannot give all three gives none (#5102).
+    // Only a release carries what the adapter host reads beside its program:
+    // a checkout builds none, and an install that cannot give all of it gives
+    // none of the adapter.
     let on = programs.contains(&"tehas-adapter");
     let refusal = on
-        .then(|| {
-            [
-                (features::ADAPTER_COMPONENT, features::ADAPTER_LEFT_OUT),
-                (features::ADAPTER_ROUTES, features::ADAPTER_TABLE_LEFT_OUT),
-                (
-                    features::ADAPTER_OPERATIONS,
-                    features::ADAPTER_TABLE_LEFT_OUT,
-                ),
-            ]
-            .into_iter()
-            .find(|(p, _)| !root.join(at(p)).is_file())
-            .map(|(_, why)| format!("refused adapter {why}"))
-        })
-        .flatten();
+        .then(|| features::adapter_left_out(root))
+        .flatten()
+        .map(|why| format!("refused adapter {why}"));
     if refusal.is_some() {
         programs.retain(|p| *p != "tehas-adapter");
     }
@@ -409,7 +396,7 @@ pub fn login_verb(given: &[String]) -> u8 {
     }
 }
 
-/// The command that brings the login command to this checkout's copy, or
+/// What root does to bring the login command to this checkout's copy, or
 /// nothing when it is that copy or this host never ran `bootstrap.sh dev`.
 /// The error is a file of the checkout that is not there.
 fn login_fix(root: &Path, bin: &Path, marker: &Path) -> Result<Option<String>, PathBuf> {
@@ -425,30 +412,12 @@ fn login_fix(root: &Path, bin: &Path, marker: &Path) -> Result<Option<String>, P
         }
     }
     let first = text.split(|b| *b == b'\n').next().unwrap_or_default();
-    let user = std::str::from_utf8(first)
-        .ok()
-        .filter(|u| login_name(u))
-        .unwrap_or("<tehas user>");
+    let user = std::str::from_utf8(first).unwrap_or_default();
     let same = match (fs::read(&ours), fs::read(bin)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
-    Ok((!same).then(|| format!("sudo {ROOT_COPY}/bootstrap.sh dev {user}")))
-}
-
-/// Where root runs bootstrap.sh from, in a printed command: a copy of the
-/// platform at this version that only root can write. The manual's bootstrap
-/// page says how to make one.
-pub(crate) const ROOT_COPY: &str = "<root-owned copy>";
-
-/// The shape of an account name bootstrap.sh dev accepts. Anything else is left
-/// for the person to fill in, since the name goes into a printed command.
-pub(crate) fn login_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    Ok((!same).then(|| super::root::dev(root, user)))
 }
 
 #[cfg(test)]
@@ -990,7 +959,11 @@ mod tests {
         let marker = d.0.join("etc/tehas/manager");
         assert_eq!(login_fix(&root, &bin, &marker), Ok(None));
         d.file("etc/tehas/manager", "boss\n");
-        let fix = "sudo <root-owned copy>/bootstrap.sh dev boss".to_string();
+        let fix = crate::update::root::dev(&root, "boss");
+        assert!(
+            fix.ends_with(" && sudo /opt/tehas/bootstrap.sh dev boss"),
+            "{fix}"
+        );
         assert_eq!(login_fix(&root, &bin, &marker), Ok(Some(fix.clone())));
         d.file("bin/tehas", "#!/bin/sh\nexec tehas\n");
         assert_eq!(login_fix(&root, &bin, &marker), Ok(None));
@@ -1006,21 +979,18 @@ mod tests {
         d.file("root/bootstrap.sh", "");
         let bin = d.0.join("bin/tehas");
         let marker = d.0.join("manager");
-        let fix = |user: &str| format!("sudo <root-owned copy>/bootstrap.sh dev {user}");
+        let fix = |user: &str| format!(" && sudo /opt/tehas/bootstrap.sh dev {user}");
         for (text, user) in [
             ("someone\nsecond line\n", "someone"),
             ("_svc-1", "_svc-1"),
-            ("", "<tehas user>"),
-            ("Boss\n", "<tehas user>"),
-            ("boss; rm -rf /\n", "<tehas user>"),
-            ("1boss\n", "<tehas user>"),
+            ("", "ACCOUNT_NAME"),
+            ("Boss\n", "ACCOUNT_NAME"),
+            ("boss; rm -rf /\n", "ACCOUNT_NAME"),
+            ("1boss\n", "ACCOUNT_NAME"),
         ] {
             d.file("manager", text);
-            assert_eq!(
-                login_fix(&root, &bin, &marker),
-                Ok(Some(fix(user))),
-                "{text:?}"
-            );
+            let said = login_fix(&root, &bin, &marker).unwrap().unwrap();
+            assert!(said.ends_with(&fix(user)), "{text:?}: {said}");
         }
     }
 

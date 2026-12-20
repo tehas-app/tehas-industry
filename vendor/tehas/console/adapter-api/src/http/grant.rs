@@ -216,8 +216,11 @@ pub enum Var {
     /// The host's instance, such as its repository: the adapter may not
     /// name it.
     Instance(String),
-    /// The port call's typed intent: what the adapter gives must equal it.
-    Intent(String),
+    /// The port call's typed intent: what the adapter gives must equal
+    /// it. The row's declared kind rides with it, so the fill holds a
+    /// ref intent to the ref rules where the write lets it stand as its
+    /// last segments.
+    Intent(Type, String),
     /// The adapter, a value of this type.
     Adapter(Type),
     /// The adapter, a list of values of this type. A body's alone: a
@@ -367,17 +370,38 @@ pub(crate) fn file_tail(r: &Route) -> bool {
             })
 }
 
+/// Whether route `r` is the other named shape of many segments: a WRITE
+/// whose last template segment is the ref intent of the call's own
+/// branch. The branch goes out whole as the last segments of the path
+/// (tehas-app/tehas-factory#5609); the fill and the fit hold it to the
+/// ref rules and every part to the segment rules, and the charging
+/// names the route by the whole path, as for the file tail.
+pub(crate) fn ref_tail(r: &Route) -> bool {
+    r.write
+        && writes(&r.method)
+        && r.path
+            .split('/')
+            .next_back()
+            .and_then(rules::variable)
+            .is_some_and(|name| {
+                matches!(
+                    r.vars.iter().find(|(k, _)| k == name).map(|(_, v)| v),
+                    Some(Var::Intent(Type::Ref, _))
+                )
+            })
+}
+
 /// Whether route `r` can name `path`: as the overlap reads two paths,
-/// or, for a file tail, with the path running on: at least as many
-/// segments as the template, every pair before the tail's last as the
-/// overlap pairs them, and no segment of the rest empty. It errs on
-/// the side of overlap, as the overlap itself must: a path another
-/// route names too is charged to both.
+/// or, for a file tail or a write's ref tail, with the path running on:
+/// at least as many segments as the template, every pair before the
+/// tail's last as the overlap pairs them, and no segment of the rest
+/// empty. It errs on the side of overlap, as the overlap itself must:
+/// a path another route names too is charged to both.
 pub(crate) fn names_path(r: &Route, path: &str) -> bool {
     if rules::overlap(&r.path, path) {
         return true;
     }
-    if !file_tail(r) {
+    if !(file_tail(r) || ref_tail(r)) {
         return false;
     }
     let t: Vec<&str> = r.path.split('/').collect();
@@ -804,6 +828,16 @@ impl Call {
             for n in &names {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
                     None => return Err(format!("{at}: {n} has no source")),
+                    // The named shape beside the file tail: the ref
+                    // intent of the call's own branch stands as the
+                    // LAST segments of a write alone, nowhere else.
+                    Some(Var::Intent(Type::Ref, _))
+                        if !(r.write && r.path.ends_with(&format!("{{{n}}}"))) =>
+                    {
+                        return Err(format!(
+                            "{at}: a ref intent stands only as the last segments of a write"
+                        ));
+                    }
                     Some(Var::Adapter(ty)) if !rules::segment_type(*ty) => {
                         let at_tail = file_tail(r)
                             && r.path.ends_with(&format!("{{{n}}}"))
@@ -984,7 +1018,7 @@ fn persisted_ok(
             Var::Instance(_) => true,
             Var::Argument(..) | Var::Arguments(..) => !super::locator(reach, k),
             Var::Adapter(ty) | Var::Adapters(ty) => adapter_ok(op, reach, k, *ty),
-            Var::Intent(_) => false,
+            Var::Intent(..) => false,
         };
         if !host || r.vars[..n].iter().any(|(j, _)| j == k) {
             return Err("the host fills each variable once, a repository's from the instance");
@@ -1259,5 +1293,85 @@ mod tests {
             variables: vec![],
         });
         assert!(call(persisted).check(&grant).is_err());
+    }
+
+    #[test]
+    fn a_ref_intent_stands_only_as_the_last_segments_of_a_write() {
+        // The named shape beside the file tail's mercy (tehas-app/
+        // tehas-factory#5609): the branch of the proposal moves its own
+        // ref, as the last segments of a write and nowhere else; the
+        // wall of the chosen writes stays whole around it.
+        let o = || {
+            Origin::new(
+                "api",
+                "https://a.example",
+                true,
+                &["GET", "POST", "PATCH"],
+                Body::Bounded(1024),
+            )
+            .unwrap()
+        };
+        let reach = tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "api".to_string(),
+                path: "/repos/{owner}/{repo}".to_string(),
+                barred: vec![],
+            }],
+            locators: vec![],
+            exact: vec![],
+            chosen: vec![],
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let grant = Grant::with_reach(vec![o()], &[], &[], reach).unwrap();
+        let moved = |method: &str, path: &str, write: bool, body: Option<u32>| Route {
+            origin: "api".to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            vars: vec![
+                ("owner".to_string(), Var::Instance("acme".to_string())),
+                ("repo".to_string(), Var::Instance("widgets".to_string())),
+                (
+                    "ref".to_string(),
+                    Var::Intent(Type::Ref, "heads/feat/x".to_string()),
+                ),
+            ],
+            query: vec![],
+            body,
+            write,
+            idempotent: false,
+            persisted: None,
+        };
+        let call = |r: Route| Call {
+            method: "code-host-writes.propose".to_string(),
+            credential: Credential::Factory,
+            routes: vec![r],
+            writes: 1,
+        };
+        let last = "/repos/{owner}/{repo}/git/refs/{ref}";
+        let good = call(moved("PATCH", last, true, Some(512))).check(&grant);
+        assert!(good.is_ok(), "{good:?}");
+        for (m, p, w) in [
+            ("PATCH", "/repos/{owner}/{repo}/git/{ref}/update", true),
+            ("PATCH", last, false),
+            ("GET", last, false),
+        ] {
+            assert!(
+                call(moved(m, p, w, Some(512))).check(&grant).is_err(),
+                "{m} {p} write={w} is no last segment of a write"
+            );
+        }
+        let mut adapter_word = moved("PATCH", last, true, Some(512));
+        adapter_word.path = "/repos/{owner}/{repo}/git/refs/{ref}/{extra}".to_string();
+        adapter_word
+            .vars
+            .push(("extra".to_string(), Var::Adapter(Type::Number)));
+        assert!(
+            call(adapter_word).check(&grant).is_err(),
+            "an adapter's word on the moved-ref road stays refused whole"
+        );
     }
 }

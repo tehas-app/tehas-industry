@@ -99,6 +99,9 @@ impl Keys for FakeKeys {
             .windows(FACTORY.len())
             .any(|w| w == FACTORY.as_bytes())
     }
+    fn longest_secret(&self) -> usize {
+        FACTORY.len()
+    }
     fn stamp(&self) -> Stamp {
         self.stamp.lock().expect("one lock").clone()
     }
@@ -219,6 +222,11 @@ fn routes() -> Vec<Route> {
         route("api", "GET", "/moved", false),
         route("api", "POST", "/items", true),
         route("api", "POST", "/moved", true),
+        // The query road: a POST of a route that writes nothing.
+        Route {
+            body: Some(1024),
+            ..route("api", "POST", "/gql", false)
+        },
         route("objects", "GET", "/blobs", false),
     ]
 }
@@ -704,6 +712,120 @@ fn an_upstream_fault_before_the_first_byte_is_sent_no_and_after_a_hop_maybe() {
     );
 }
 
+/// An upstream answer that refuses: its word beside limit words and bytes of its own.
+fn refusal(status: u16, word: &str) -> Incoming {
+    Incoming {
+        status,
+        headers: vec![
+            (s("tehas-upstream-error"), s(word)),
+            (s("retry-after"), s("30")),
+            (s("x-ratelimit-remaining"), s("0")),
+        ],
+        body: b"twelve bytes".to_vec(),
+        peer: None,
+    }
+}
+
+/// The site's four refusal words are refusals, not failures of the way
+/// out: every road, the streamed download among them, answers with a
+/// plain denial, an empty json object under a 403 with no limit word
+/// and no budget header, so the plugin never waits. The record keeps
+/// the told status, the wire's bytes and which refusal it was. A write
+/// of them ends not sent: the call may write again.
+#[test]
+fn the_refusal_words_of_an_upstream_answer_end_as_a_plain_denial() {
+    for word in ["absent", " SCOPE ", "Permissions", "code"] {
+        let cause = Cause::named(&[(s("Tehas-Upstream-Error"), s(word))]).expect("named");
+        for road in ["rest", "query", "write", "sink"] {
+            let mut g = begun(true, Credential::Factory, full());
+            let out = match road {
+                "rest" | "sink" => get("api", "/items"),
+                "query" => Outbound {
+                    body: Some(b"{}".to_vec()),
+                    ..post("/gql")
+                },
+                _ => post("/items"),
+            };
+            let told = if road == "sink" { FINE } else { GATEWAY };
+            script(&mut g, vec![Ok(refusal(told, word))]);
+            let what = format!("{word} {road}");
+            let mut file = Vec::new();
+            let a = if road == "sink" {
+                g.request_sink(out, 1 << 20, &mut file)
+            } else {
+                g.request(out)
+            }
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(
+                (a.status, a.body.as_slice(), a.headers.as_slice()),
+                (DESTINATION, &b"{}"[..], &[][..]),
+                "{what}: a plain denial, no limit word crosses: {a:?}"
+            );
+            let r = g.records().last().expect("recorded");
+            assert_eq!(
+                r.decision,
+                Decision::Failed(Fault::Upstream(Sent::Maybe, cause)),
+                "{what}: the record keeps which refusal it was"
+            );
+            // What the keys hold back of a refused answer never
+            // reaches the file of the caller: the sink road streams its
+            // twelve bytes whole into the checker's hold-back and the
+            // refusal drops the tail, while the read roads answer whole.
+            assert_eq!(
+                (r.status, r.got),
+                (Some(told), if road == "sink" { 0 } else { 12 }),
+                "{what}"
+            );
+            assert!(file.is_empty(), "{what}: no held byte reached the file");
+            assert_eq!(g.keys().failed, [cause], "{what}");
+            if road == "write" {
+                script(&mut g, vec![Ok(ok())]);
+                let again = g.request(post("/items")).map(|w| w.status);
+                assert_eq!(again, Ok(FINE), "{what}: the call may write again");
+            }
+        }
+    }
+}
+
+/// A word nobody knows, a non-ascii word among them, names none of the
+/// site's refusals: it stays the catch-all and ends unavailable.
+#[test]
+fn an_unknown_word_names_no_refusal_and_ends_unavailable() {
+    for word in ["not-installed", "abst\u{e9}n"] {
+        let mut g = begun(true, Credential::Factory, full());
+        script(&mut g, vec![Ok(refusal(UNSERVED, word))]);
+        let got = g.request(get("api", "/items")).map(|_| ());
+        assert_eq!(got, Err(Error::Unavailable(WSent::Maybe)), "{word}");
+    }
+}
+
+/// A plain 404 names no refusal: the site's own word that it lacks the thing.
+#[test]
+fn a_plain_not_found_answer_stands_as_the_sites_own_word() {
+    let mut g = begun(true, Credential::Factory, full());
+    script(
+        &mut g,
+        vec![Ok(answer(404, &[("Content-Type", "application/json")]))],
+    );
+    let got = g
+        .request(get("api", "/items"))
+        .map(|a| (a.status, last(&g)));
+    assert_eq!(got, Ok((404, Decision::Answered)));
+}
+
+/// The fold is upstream-road only: on the direct wire the header means nothing.
+#[test]
+fn a_direct_answer_naming_a_site_refusal_stands_as_it_came() {
+    for word in ["absent", "scope", "code"] {
+        let mut g = begun(false, Credential::Factory, full());
+        script(&mut g, vec![Ok(refusal(GATEWAY, word))]);
+        let got = g
+            .request(get("api", "/items"))
+            .map(|a| (a.status, last(&g)));
+        assert_eq!(got, Ok((GATEWAY, Decision::Answered)), "{word}");
+    }
+}
+
 #[test]
 fn a_suppliers_error_upstream_passes_as_the_suppliers() {
     for told in [FORM, DESTINATION, GATEWAY, UNSERVED, LATE] {
@@ -856,6 +978,15 @@ fn each_cause_says_its_10_7_words() {
     );
     assert_eq!(Cause::MintFailed.to_string(), "mint failed");
     assert_eq!(Cause::Down.to_string(), "upstream down");
+    // Each true cause keeps its own whole sentence, the host's own words.
+    assert_eq!(
+        Cause::NotInstalled.to_string(),
+        "the app is not installed on this project"
+    );
+    assert_eq!(
+        Cause::NotAllowed.to_string(),
+        "the app is installed and may not do this"
+    );
     let all = [
         Cause::KeyMismatch,
         Cause::CertificateMissing,
@@ -865,6 +996,8 @@ fn each_cause_says_its_10_7_words() {
         Cause::NoAddress,
         Cause::Unformed,
         Cause::Destination,
+        Cause::NotInstalled,
+        Cause::NotAllowed,
         Cause::NotServed,
         Cause::Busy,
         Cause::Supplier,

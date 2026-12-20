@@ -474,7 +474,7 @@ struct Ready {
     passed: mpsc::UnboundedReceiver<Passed>,
 }
 
-/// The settings pull's gh directory under the state, as
+/// The settings pull's folder under the state, as
 /// `industry-workshop-pull.service` names it.
 const PULL_GH: &str = "pull-adapter";
 
@@ -851,7 +851,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
         workshop_sync::TOKEN_EVERY,
     ));
-    // The settings pull has a gh directory and a token of its own, which only
+    // The settings pull has a folder and a token of its own, which only
     // reads the settings repository: pi's token covers the factories alone.
     match settings_repo(&s.repo) {
         Ok(repo) => {

@@ -1,6 +1,7 @@
 //! The rules the adapter hosts stand by: the certificate making and
 //! renewal, the pin shape and the one run shift, and the rules a rows
-//! file must pass before it goes into place.
+//! file must pass before it goes into place, with the one writer of the
+//! machine's, which both sides change.
 //!
 //! The adapter hosts of a machine and the adapter hosts of the workshop's
 //! container stand their rows, certificates and pins by these rules and
@@ -12,9 +13,15 @@
 //! them.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use files::{Lock, Locked, write_atomic};
+use settings::Settings;
+use settings::view::{Named, Place, Row};
 
 use crate::create::Runner;
+use crate::layout::Layout;
 
 /// The pin compiled into this program: the tehas release its tag names,
 /// and the hash of each member of that release's adapter folder. Written
@@ -117,16 +124,21 @@ impl<'a> CertSpec<'a> {
 }
 
 /// The question a certificate still has its ten years' worth of days left,
-/// and the listener's name among its subject alternative names when one is
-/// asked: a certificate the industry made that stands without its name is
-/// made again, as one past its days is.
+/// its key is the one beside it, and the listener's name is among its
+/// subject alternative names when one is asked: a certificate the industry
+/// made that stands without its name or its key is made again, as one past
+/// its days is. The public half of both files is compared, so no private
+/// key is on a command line or in an output, and a key that does not read
+/// is no match. The password named is none: openssl asks for none.
 pub fn cert_probe(cert: &str, key: &str, name: Option<&str>) -> String {
-    let days = format!(
-        "test -f {cert} && test -f {key} && openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in {cert}"
+    let pair = format!(
+        "test -f {cert} && test -f {key} && openssl x509 -checkend {RENEW_AFTER_SECONDS} -noout -in {cert} \
+         && public=$(openssl pkey -in {key} -passin pass: -pubout 2>/dev/null) \
+         && test \"$public\" = \"$(openssl x509 -in {cert} -noout -pubkey)\""
     );
     match name {
-        None => days,
-        Some(name) => format!("{days} && {}", cert_names(cert, name)),
+        None => pair,
+        Some(name) => format!("{pair} && {}", cert_names(cert, name)),
     }
 }
 
@@ -155,8 +167,8 @@ pub fn cert_names(cert: &str, name: &str) -> String {
 }
 
 /// The listener's name as a certificate's alternative name: `IP:` for an
-/// address, `DNS:` for a name. The rows' and factories' certificates are
-/// known by their pins alone and carry no name.
+/// address, `DNS:` for a name. The host's rows and the factories have
+/// certificates known by their pins alone, which carry no name.
 fn san_of(name: &str) -> String {
     match name.parse::<std::net::IpAddr>() {
         Ok(_) => format!("IP:{name}"),
@@ -172,7 +184,8 @@ fn san_of(name: &str) -> String {
 /// name as a subject alternative name; None makes a certificate known by
 /// its pin alone. The pair is written beside the standing files and
 /// renamed into place, so a making that fails half way leaves the old
-/// pair standing.
+/// pair standing. One cut between the two renames leaves a key that is not
+/// the certificate's, which [`cert_probe`] refuses.
 pub fn cert_make(
     cert: &str,
     key: &str,
@@ -189,7 +202,7 @@ pub fn cert_make(
         "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
          -subj /CN={cn}{addext} -out {cert}.new -keyout {key}.new \
          && chmod 0644 {cert}.new && chmod {key_mode} {key}.new{group} \
-         && mv {cert}.new {cert} && mv {key}.new {key}",
+         && mv {key}.new {key} && mv {cert}.new {cert}",
         group = match group {
             Some(g) => format!(" && chgrp {g} {key}.new"),
             None => String::new(),
@@ -218,30 +231,35 @@ pub fn cert_pin(cert: &str) -> String {
     )
 }
 
+/// The SHA-256 of no bytes: what [`cert_pin`] prints, and ends well, where
+/// openssl read no key out of the certificate. It is no pin.
+const PIN_OF_NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 /// The pin from what `openssl dgst -sha256` printed: its last word, and
 /// none when the answer is not a pin.
 pub fn pin_of(said: &str) -> Option<String> {
     let hex = said.rsplit([' ', '=']).next().unwrap_or("").trim();
-    is_hex64(hex).then(|| hex.to_owned())
+    (is_hex64(hex) && hex != PIN_OF_NOTHING).then(|| hex.to_owned())
 }
 
 /// The shift of pins across a renewal: the new pin first, and the old one
-/// kept for exactly one run after it.
+/// kept for exactly one run after it. Each pin is there once, also where a
+/// key comes back that was the old one.
 pub fn shift_pins(have: &[String], now: &str) -> Vec<String> {
     if have.first().is_some_and(|p| p == now) {
         return vec![now.to_owned()];
     }
     let mut out = vec![now.to_owned()];
-    out.extend(have.iter().cloned());
+    out.extend(have.iter().filter(|p| *p != now).cloned());
     out
 }
 
 /// Stand one certificate and its key, made with the documented one-liner
-/// when the file is not there, holds fewer than four hundred days, or when
-/// the spec names a listener, carries no subject alternative name; true
-/// when it was made anew. A key that stands is kept: the certificate is
-/// made again from it, so its subject public key and every pin held of the
-/// old one stay good.
+/// when the file is not there, holds fewer than four hundred days, is not
+/// of the key beside it, or when the spec names a listener, carries no
+/// subject alternative name; true when it was made anew. A key that stands
+/// is kept: the certificate is made again from it, so every pin held of
+/// that key stays good.
 pub fn ensure_cert(
     r: &impl Runner,
     dir: &Path,
@@ -325,7 +343,7 @@ pub fn spki(r: &impl Runner, cert: &Path) -> Result<Option<String>, String> {
         .to_owned();
     let Some(hex) = pin_of(&said) else {
         return Err(format!(
-            "{}: its pin is not sixty-four hex digits: {said:?}",
+            "{}: what was read of it is no pin: {said:?}",
             cert.display()
         ));
     };
@@ -551,4 +569,140 @@ pub fn parse_rows(text: &str) -> Result<RowsDoc, String> {
         rows,
         factories,
     })
+}
+
+/// The rows file: the gateway and the seam of the host read it.
+pub fn rows_file(l: &Layout) -> PathBuf {
+    l.root.join("etc/industry/adapter/rows.json")
+}
+
+/// Read the rows file as it stands: absent rows are the empty document.
+pub fn read_rows(l: &Layout) -> Result<Option<RowsDoc>, String> {
+    match std::fs::read_to_string(rows_file(l)) {
+        Ok(text) => parse_rows(&text).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", rows_file(l).display())),
+    }
+}
+
+/// The rows of the workshop's container that the machine's rows file holds:
+/// none without a `[workshop]`. The settings repository's (`settings_repo`,
+/// `owner/name`) is one of them. The gateway gives that row the files reads
+/// and nothing else, since root on the host loads that repository and the
+/// container holds the row's key.
+pub fn workshop_rows(s: &Settings, settings_repo: &str) -> Result<Vec<Row>, String> {
+    if s.workshop.is_none() {
+        return Ok(Vec::new());
+    }
+    let named = Named {
+        settings: settings_repo,
+        backlog: None,
+        components: &[],
+    };
+    settings::view::rows(s, Place::Workshop, &named)
+}
+
+/// How long one run waits for another to write the rows file, and the
+/// pause between two tries. The lock is held for one read and one write,
+/// never while a command runs.
+const ROWS_WAIT: (Duration, Duration) = (Duration::from_secs(30), Duration::from_millis(50));
+
+/// The one way the rows file changes: under a lock beside it, `change` is
+/// given the file as it stands now and answers the whole new one, which is
+/// checked and renamed into place. `init` and `workshop create` are two
+/// processes that both write it, so what a run read before the lock is no
+/// ground to write on. An error leaves the old file as it was.
+pub fn change_rows(
+    l: &Layout,
+    s: &Settings,
+    change: impl FnOnce(Option<RowsDoc>) -> Result<RowsDoc, String>,
+) -> Result<(), String> {
+    let at = rows_file(l);
+    if let Some(p) = at.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    let _held = Lock::new()
+        .mode(0o600)
+        .refuse_links()
+        .wait(ROWS_WAIT.0, ROWS_WAIT.1)
+        .take(&at.with_extension("lock"))
+        .map_err(|e| match e {
+            Locked::Held(p) => format!("{p}: another run holds the rows file; run this again"),
+            Locked::Failed(e) => e,
+        })?;
+    let d = change(read_rows(l)?)?;
+    check_rows(&d, s)?;
+    let text = render_rows(&d);
+    // Read back what was rendered: a shape this program cannot read again
+    // never goes into place.
+    parse_rows(&text)?;
+    write_atomic(&at, text.as_bytes(), 0o644).map_err(|e| format!("{}: {e}", at.display()))
+}
+
+/// What the gateway refuses a whole rows file for, refused before it is
+/// written: the gateway keeps its last read of a file it refuses, and does
+/// not start on one. Beyond that, no row or factory has a pin of the
+/// listener. `s` gives the pins the gateway holds from the settings.
+pub fn check_rows(d: &RowsDoc, s: &Settings) -> Result<(), String> {
+    for a in &d.listener.addresses {
+        if a.parse::<std::net::IpAddr>().is_err() {
+            return Err(format!(
+                "rows.json: the listener address {a:?} is no address"
+            ));
+        }
+    }
+    // Whose each pin is. The listener's two certificates may share a key.
+    let mut whose: BTreeMap<String, String> = d
+        .listener
+        .spki
+        .iter()
+        .map(|p| (p.clone(), "the gateway's listener".to_owned()))
+        .collect();
+    let mut claim = |pin: String, who: &str| match whose.insert(pin, who.to_owned()) {
+        Some(other) => Err(format!(
+            "rows.json: {who} has a pin of {other}; a pin stands in one place"
+        )),
+        None => Ok(()),
+    };
+    for (name, f) in &s.factories {
+        for pin in &f.adapter_spki {
+            let pin = pin.iter().map(|b| format!("{b:02x}")).collect();
+            claim(pin, &format!("the factory {name} of the settings"))?;
+        }
+    }
+    for f in &d.factories {
+        for pin in &f.spki {
+            claim(pin.clone(), &format!("the factory {}", f.factory))?;
+        }
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for row in &d.rows {
+        let who = format!("the {}'s row of {}", row.place, row.repository);
+        if !is_row_id(&row.id) {
+            return Err(format!(
+                "rows.json: {who} has the id {:?}, which is not eight lower case hex digits",
+                row.id
+            ));
+        }
+        if ids.contains(&row.id.as_str()) {
+            return Err(format!("rows.json: {who} repeats the id {}", row.id));
+        }
+        ids.push(&row.id);
+        if !queue::login::is_repo(&row.repository) {
+            return Err(format!("rows.json: {who} names no owner/name"));
+        }
+        for pin in &row.spki {
+            claim(pin.clone(), &who)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id` is eight lower case hex digits, as the hosts' own reader
+/// counts it.
+pub fn is_row_id(id: &str) -> bool {
+    id.len() == 8
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

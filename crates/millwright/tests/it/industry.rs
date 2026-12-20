@@ -13,7 +13,7 @@ use std::sync::Arc;
 use port_site::testing::Hosts;
 use rusqlite::Connection;
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Op, World};
-use tehas_ports::{AccountKind, Site, Standing};
+use tehas_ports::{AccountKind, Item, Site, Standing, TicketKey};
 use testing::fake_http::{Answer, Fake};
 use testing::{TestDir, write_exe};
 
@@ -415,16 +415,26 @@ fn a_stop_that_is_not_a_pass_work_is_not_a_park() {
         "f1 park | free 0, queued 1; stopped #14",
         "a stop on a reserved issue is not a park"
     );
-    let down: Arc<dyn Site> = seam::faulty(
+    let down = seam::faulty(
         &plain,
         &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)],
     );
-    let _down = Hosts::of(&[("o/r", down)]);
+    let _down = Hosts::of(&[("o/r", down.clone() as Arc<dyn Site>)]);
     seam::point(&bin, &_down);
+    let o = sweep_with(&dir, &[], &["status"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
     assert_eq!(
-        f1(&dir),
+        line_of(&out(&o), "f1"),
         "f1 park | free 0, queued 1; stopped #14",
         "a stop whose hold was not read is a park"
+    );
+    let hold14 = std::num::NonZeroU64::new(14).map(|n| Item::Ticket(TicketKey::Number(n)));
+    assert!(
+        down.asked()
+            .iter()
+            .any(|c| c.op == Op::Board(BoardOp::WorkItem) && c.item == hold14),
+        "the sweep asked for the hold of #14 and was told nothing: the line alone passes with or without the fault: {:?}",
+        down.asked()
     );
     let hheld: Arc<dyn Site> = Arc::new(FakeSite::new(&held));
     let _hheld = Hosts::of(&[("o/r", hheld)]);

@@ -14,6 +14,13 @@
 //! login user, the holder of that group, can connect; the operator's user
 //! holds no such group and reaches none of them. A stale socket from a
 //! run that did not clean up is unlinked at start.
+//!
+//! Beside that folder stands the folder of the MCP server's own
+//! ([`MCP_DIR`]), which the instance's bootstrap makes and which holds
+//! the server's socket alone: the host binds it at bind time, answering
+//! it as it answers the server's socket of the five, and the server's
+//! container is given that folder, read only, and nothing of the folder
+//! the other four stand in.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -32,6 +39,14 @@ pub const NAMES: [&str; 5] = [
 /// folder of the agent's own beside it, and only where the unit names
 /// the agent's uid: the host admits that uid and root there alone.
 pub const AGENT_NAME: &str = "agent.sock";
+
+/// The folder of the MCP server's socket of its own, beside the socket
+/// folder and made by the instance's bootstrap with the instance's group
+/// and mode 2711. It holds `mcp.sock` alone, the one socket the server's
+/// container is given, and no other. Where the folder is not there, the
+/// host binds no such socket and the container is given no folder: the
+/// server's answers then carry no links, as they do with no adapter host.
+pub const MCP_DIR: &str = "mcp";
 
 /// The scope words the agent's socket knows, and no others. A frame on
 /// the agent's socket that carries a word outside this list is refused
@@ -376,7 +391,8 @@ pub fn opened_port(
     }
 }
 
-/// The listeners of the five sockets, in [`NAMES`]' order.
+/// The listeners of the five sockets, in [`NAMES`]' order, with the
+/// listener of the server's folder socket last where that folder stands.
 pub struct Listeners {
     bound: Vec<(Socket, std::os::unix::net::UnixListener)>,
 }
@@ -409,6 +425,12 @@ impl Listeners {
 /// 0700, given its mode there, and only then moved into place, so it is
 /// never reachable with the mode the umask gave it, and no link is
 /// followed when its mode is set.
+///
+/// Where the instance's bootstrap made the folder of the MCP server's
+/// own beside `dir`, the server's socket is bound in it at the same
+/// time, as [`bind_sole`] does for the agent's ([`MCP_DIR`]). A folder
+/// that is not there is not made here: it is the bootstrap's to make,
+/// and the host binds the five alone until it stands.
 pub fn bind(dir: &Path) -> io::Result<Listeners> {
     let refuse = |why: &str| {
         Err(io::Error::new(
@@ -432,7 +454,23 @@ pub fn bind(dir: &Path) -> io::Result<Listeners> {
     std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
     let bound = bind_staged(dir, &stage, meta.uid());
     let _ = std::fs::remove_dir_all(&stage);
-    bound
+    let mut bound = bound?;
+    // The server's folder of its own, beside this one: its one socket is
+    // bound at the same time as these, and answering it takes a thread of
+    // the host's own on the server's port set. The folder stays over a
+    // start of the host: only its socket is replaced, for the container
+    // holds the folder by its inode. The folder is sought only beside a
+    // directory named `sock`, the one name the instance layout gives the
+    // socket folder: a child host, or a test one, binds where it is told
+    // and never in a folder that happens to stand beside it.
+    if dir.file_name().is_some_and(|name| name == "sock") {
+        if let Some(run) = dir.parent().filter(|run| !run.as_os_str().is_empty()) {
+            if let Some(listener) = bind_sole(&run.join(MCP_DIR), Socket::Mcp.name(), false)? {
+                bound.bound.push((Socket::Mcp, listener));
+            }
+        }
+    }
+    Ok(bound)
 }
 
 fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
@@ -478,16 +516,32 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
 }
 
 /// Binds the agent's socket in the folder of the agent's own, `dir`, the
-/// folder the host holds beside the socket folder. The folder is the
-/// host's: made 0711 here when the unit first names the agent, and
-/// refused when it stands as a link or a file, as a directory its group
-/// or others may write to, or as a directory another account owns. The
-/// file is made 0606: it stands reachable, and the host's peer check
-/// admits the agent's uid and root alone on it, so a connection of any
-/// other account is closed before it reads a frame. As [`bind`], the
-/// file is bound in a stage of the host's own and moved into place, a
-/// stale file is unlinked and a live host's is refused.
+/// folder the host holds beside the socket folder, making the folder
+/// when the unit first names the agent ([`bind_sole`]). The host's peer
+/// check admits the agent's uid and root alone on it.
 pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
+    bind_sole(dir, AGENT_NAME, true)
+        .map(|bound| bound.expect("the folder was made above when it was absent"))
+}
+
+/// Binds the one socket `name` in the folder `dir` of the host's own,
+/// beside the socket folder. The folder is refused when it stands as a
+/// link or a file, as a directory its group or others may write to, or as
+/// a directory another account owns. When it is nowhere to be seen,
+/// `make` says whether this command makes it, 0711: others may pass it
+/// on their way to a path they already know, and list nothing in it.
+/// With `make` off, a folder that is not there gives `None` and no
+/// socket is bound: such a folder is the instance's bootstrap's to make
+/// ([`MCP_DIR`]). The file is made 0606: it stands reachable, and the
+/// host's peer check admits its caller's accounts alone, so a connection
+/// of any other account is closed before it reads a frame. As [`bind`],
+/// the file is bound in a stage of the host's own and moved into place,
+/// a stale file is unlinked and a live host's is refused.
+fn bind_sole(
+    dir: &Path,
+    name: &str,
+    make: bool,
+) -> io::Result<Option<std::os::unix::net::UnixListener>> {
     let refuse = |why: &str| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -504,15 +558,16 @@ pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
             }
         }
         Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            if !make {
+                return Ok(None);
+            }
             std::fs::DirBuilder::new().mode(0o711).create(dir)?;
-            // The mode is set outright, whatever the umask gave: others
-            // may pass the folder on their way to a path they already
-            // know, and list nothing in it.
+            // The mode is set outright, whatever the umask gave.
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))?;
         }
         Err(why) => return Err(why),
     }
-    let path = dir.join(AGENT_NAME);
+    let path = dir.join(name);
     if std::fs::symlink_metadata(&path).is_ok() {
         // A socket another live host answers is not ours to unlink:
         // only a file whose process is gone is stale.
@@ -540,5 +595,187 @@ pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o606))?;
     std::fs::rename(&staged, &path)?;
     let _ = std::fs::remove_dir_all(&stage);
-    Ok(listener)
+    Ok(Some(listener))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::net::UnixStream;
+
+    /// A fresh instance directory of the host's own.
+    fn temp_run(name: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let run = std::env::temp_dir().join(format!(
+            "sk-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&run).expect("the instance directory is made");
+        run
+    }
+
+    /// The socket folder of a fresh instance, mode as the bootstrap gives
+    /// it. `folder` says whether the server's folder of its own stands
+    /// beside it, as the bootstrap makes it.
+    fn sockets(name: &str, folder: bool) -> PathBuf {
+        let run = temp_run(name);
+        let dir = run.join("sock");
+        for (d, mode) in [(dir.as_path(), 0o750), (run.join(MCP_DIR).as_path(), 0o711)] {
+            if d == run.join(MCP_DIR) && !folder {
+                continue;
+            }
+            std::fs::create_dir_all(d).expect("the directory is made");
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode))
+                .expect("its mode is set");
+        }
+        dir
+    }
+
+    #[test]
+    fn the_servers_folder_holds_its_one_socket_alone() {
+        let dir = sockets("one", true);
+        let run = dir.parent().unwrap();
+        let bound = bind(&dir).expect("the host binds");
+        assert_eq!(
+            bound.bound.len(),
+            NAMES.len() + 1,
+            "the five and the server's"
+        );
+        assert_eq!(
+            bound.socket(NAMES.len()),
+            Socket::Mcp,
+            "the sixth answers as the server's"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(run.join(MCP_DIR))
+            .expect("the folder lists")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [Socket::Mcp.name().to_string()],
+            "one socket and nothing else"
+        );
+        let file = run.join(MCP_DIR).join(Socket::Mcp.name());
+        assert!(std::fs::symlink_metadata(&file)
+            .expect("the socket")
+            .file_type()
+            .is_socket());
+        assert_eq!(
+            std::fs::metadata(run.join(MCP_DIR))
+                .expect("the folder")
+                .mode()
+                & 0o022,
+            0,
+            "written by no group or other"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&file).expect("the socket").mode() & 0o777,
+            0o606,
+            "the agent's road"
+        );
+        drop(bound);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn no_folder_binds_the_five_alone() {
+        let dir = sockets("five", false);
+        let bound = bind(&dir).expect("the host binds");
+        assert_eq!(
+            bound.bound.len(),
+            NAMES.len(),
+            "no sixth socket without the folder"
+        );
+        drop(bound);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_second_start_binds_the_same_path_again_and_reaches_it() {
+        let dir = sockets("again", true);
+        let run = dir.parent().unwrap();
+        let folder = run.join(MCP_DIR);
+        let held = std::fs::symlink_metadata(&folder)
+            .expect("the folder")
+            .ino();
+        let first = bind(&dir).expect("the host binds");
+        drop(first);
+        let again = bind(&dir).expect("the start again binds");
+        assert_eq!(again.socket(NAMES.len()), Socket::Mcp);
+        assert_eq!(
+            std::fs::symlink_metadata(&folder)
+                .expect("the folder")
+                .ino(),
+            held,
+            "the folder stands over a start: only its socket is replaced"
+        );
+        UnixStream::connect(folder.join(Socket::Mcp.name()))
+            .expect("the server reaches the socket");
+        drop(again);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn a_live_host_on_the_folder_socket_is_refused() {
+        let dir = sockets("live", true);
+        let bound = bind(&dir).expect("the host binds");
+        let again = bind_sole(
+            &dir.parent().unwrap().join(MCP_DIR),
+            Socket::Mcp.name(),
+            false,
+        );
+        let why = match again {
+            Err(why) => why,
+            Ok(_) => panic!("a live host's file is not ours to unlink"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
+        drop(bound);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_folder_written_by_its_group_is_refused() {
+        let dir = sockets("written", true);
+        let folder = dir.parent().unwrap().join(MCP_DIR);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770))
+            .expect("the folder is written by its group");
+        let why = match bind(&dir) {
+            Err(why) => why,
+            Ok(_) => panic!("a written folder is refused"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn the_folder_socket_writes_mints_and_credentials_nothing() {
+        // The folder's socket answers on the server's port set, so over
+        // it a write, a mint and a credential call are refused by the
+        // table of 10.5, each by its own line.
+        assert!(
+            !serves(Socket::Mcp, Port::TicketWrites),
+            "a ticket write reaches it not"
+        );
+        assert!(
+            !serves(Socket::Mcp, Port::BlueprintWrites),
+            "nor a blueprint write"
+        );
+        assert!(
+            !serves(Socket::Mcp, Port::CodeHostWrites),
+            "nor a code host write"
+        );
+        assert!(!serves(Socket::Mcp, Port::Mint), "nor a mint");
+        assert!(
+            !serves(Socket::Mcp, Port::Credential),
+            "nor a credential call"
+        );
+    }
 }

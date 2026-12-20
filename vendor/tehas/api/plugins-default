@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "3789293a6c835bcd8feeb41fe5d299a47a5016a8",
-        "version": "2.0.0-alpha.15",
-        "dist_sha256": "074e5324bbf46458660b69285fe497ddb2dad6cf15d1703f511a9f1250103ce0",
-        "manifest_sha256": "6f59716906205f0a47b2e796bc4e1d9271770aa7c54102c62a7dabc8878fcdce",
-        "routes_sha256": "20aecd545ee43c0c4161bc4abff6cfa8c65155902a2e301e08d5761474583aaa",
+        "commit": "159c6da4c756909443a88e1dcd162799687400cc",
+        "version": "2.0.0-beta.1",
+        "dist_sha256": "0ac1c1f82b316e115c74c7c2f525d755768c9a649e8a33b053d9ae5ff707666a",
+        "manifest_sha256": "b53684162370032942cb53426d1054a71722a0df9840cdf587f83622823f945b",
+        "routes_sha256": "c513551a63b763cac6bb4f2a0f63ad0e9844a2a406110b135bbbb4a3a649c65c",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "88ed0e352e921a2ff3871efb02c1e9f1693f84b6f009be204ec71edac9cde33c",
+            "sha256": "b7a7af1f32d19597db5ad3c058d3c8e134da878b5c7f7cf59d6da407fdf7256d",
             "rebuilt": true
           }
         },
@@ -74,7 +74,8 @@
           "ChangeEdits": "9ea2a7f94f2e933c52af3870b72ba4275352d3510a6b9ff47144186a4e61a56f",
           "ChangeRepository": "5183c850b28e959efeb0cb5d3300f7a467e17c2d75aa69c8eab757a077371139",
           "ClosedMarked": "0b251647613dd4c9a51ea282d50a07abc156e564ebc4d42bc7e1c404b6428a6d",
-          "ClosedSince": "b371bf5e27e0863fcc14474b5a660fa5506b9b2c6331d6adacbcedaaf14df659",
+          "ClosedSince": "f50d8dc485b7c68eb475179b97f58d7df9e27988af7a398e61aa127bb62113ca",
+          "ClosedSinceMarked": "428b31bb32d3982c100f95d92f671550728d79cd731ba6f3d1f2ece7989c9464",
           "DeltaIssues": "afa16225d8a91b232468e86b83e1ce0d1928679c14ef9d8d3cb8c642815be565",
           "DeltaPullsOldest": "bce2c97b7466aca7cb9a10600131c25b241bb4977f590817a0168e9e332f433a",
           "ForgeIssueTypes": "cc3504c80a39cf5a6fff0707de089ed0dc509e7cb82ced82e3bffe1d1eafcdf3",
@@ -86,24 +87,31 @@
           "IssueFirst": "f95214fa6492513c646e49cdee1fec3bc3d7c4e50e1a9db62a124689d59d7e15",
           "IssueFirstLast": "d6d14b07d071592e15b65d447113f2ba4aad588b899a3674784b73a44c14c337",
           "IssueFirstWhole": "f349ed81275888dfcb588d27cb83c19908d2154ba17ff55c373ed1482471e4b6",
-          "IssueList": "1433eb6050497298a54b0efbdc374d5ed621f7f34159b2c7be56a60bd4da2560",
+          "IssueList": "31f57bd85aedf2e0c3b9a58b831d9c8ddaf1de0b30f1ef9e4f720bf5bc1228c8",
+          "IssueListMarked": "c3bc00a3ce5e0c21d4320881d2c25b33b22a779e8e569e945e83f062548ec12c",
           "IssueMentions": "7290ba211a638ff5c8914e945b62ac3c7fc7478a908eb235e125486a4ad60ded",
           "IssueParents": "f19b47ccc7684913a603457090019354d9464b6a4a26147b3c635e860f16b27b",
           "IssueParts": "e462754b08dfe94f79ba7be4e2ace2f1689802b02422644c72e5a098a1a9d597",
           "IssueTypes": "59a623a45133e072faf3df14677f8333b31d61fcac79c831f8533e471bb1002f",
           "IssuesWithClosers": "69b9232ab1c42476fdddd1e3a8e25d01e771889e90348ddf53dfbbae303b9421",
           "Items": "8f222cf32d678444eb5d8aa38f8f3412a7b63d1969a65e8c1a8c7410b2ce0635",
-          "ItemsWithState": "762296b4b6838a6bba6e12948f0fdb61b0d091f778e7d023bd28826b726d9525",
+          "ItemsWithState": "848e76e309094628e16ba2876e761da2f52a3e0532cf58572d5e9de94af9a150",
           "Label": "f9b916451b9f7639d4ded1c9eb5ceca94350937ee4aa86ac9336c0f35dfbc763",
-          "LabelsHeld": "f7bb9cbde50b5f03810e421ee4a5a7a6fb464e9696df00e723098e712e9b633a",
-          "LabelsWithIds": "51178cab1f193c8da559e2a593cb6525f506e1d2303f01b2c8c689d0701c978e",
+          "LabelsHeld": "6f6eb5443f914b2c42194557d1d81570a5405c8e7906933fd7ed62f356ae31d7",
+          "LabelsWithIds": "fccd683760eff96d0fc43eac19c2fee3763ba870d75c10967804c9aeb70cbeab",
           "OneTag": "72d5a1bc8deeb4d45c7cab525a6917c9a905672495ba0b8a5ccf5bac58643afa",
+          "OneTicketClosers": "997a9cf2b61d5cb15bf2a379d143e4a1fa2a17dbbb820823336301edcdfd2275",
+          "OneTicketNotes": "d4fd3f239da0cc23d819907ae9971c9e42fd4c22dee0b5d27bdf000764d1f171",
           "OpenWork": "3f62185957c85dfb305ffd2ff0d872ee3ec9a391b3259b33c749aa4408b953c8",
           "OpenWorkChanges": "fcab5b8ce0ab9849e8df45829401c1e183e5abdcb644dfa2512ac64d1a51757a",
+          "OpenWorkChangesNotes": "b66033272dc30c075779c236e0733a3a33b8497b5dacd54a2f91ec2497ecc1c2",
           "OpenWorkEvents": "41438530e1ae00107f43c9eec8dc905f536be90e2cdb3af31e26cda8cce36135",
           "OpenWorkEventsChanges": "2e5dd163c7117914eff08737f3fd6c61291a826fd9dc29f4323dc498a1415e7e",
-          "PullEvents": "791d289593ccda232e31748729edae39eb0483ee453deb569d9f96e1692549e5",
-          "PullEventsLast": "bcde55decc2a1cf4bad0f687b24b03255c9c2a521110902899c373ac6ab11499",
+          "OpenWorkEventsChangesNotes": "75d28a0070c9fbfdca83fd923e62bdc4054d50661f05dff089f8594a66dae15c",
+          "OpenWorkEventsNotes": "bf35f149be6bc9ee33eb2fbba765d665b479de4a0a9200a1db3df823dd109027",
+          "OpenWorkNotes": "904b6239c61e65daa3155bbe2f4d84ea2f6b44a394182d9cae69fa39e55bfe7f",
+          "PullEvents": "41cd0ca4a07955d68a4d2e1ae1f91c721e6c2e1a0dd07efb33f332162c650f5a",
+          "PullEventsLast": "bcba8664a200a820f5089593f1f219e58136974253c151d80c33842cd2432c03",
           "PullsByNumber": "c7a7ca13150f37602fd5eae929b7dcaa534390f34b19bcafacb93641bcbc3cf4",
           "PullsByNumberBodies": "7db8deb2a8ffb24cf92b55ddcb5bdf008c3d516ac81c5f0198889316aa319772",
           "PullsByNumberViewer": "83736f0d40c08c5c2164c3340d51924fd3a0a078e5c81c93d4485cea4c270290",
@@ -115,9 +123,9 @@
           "Repository": "ff0ab818e2afe17c9cbeb7365464706c0c7d884e45e35c6d70bb87b4ff8703ca",
           "SearchCount": "f2a464c7088d7516deb7ac201a0817b8d10b01d6bbb622869a738134857689a1",
           "SearchIssues": "4e8ef4c1b1e27ba03e66aa99c2dafe85cd16eda94ef36bb60d434ddaaaefd582",
-          "SearchIssuesPage": "0d1719e3021099168ad740ad80b351edd2f42953175f40b171e9aa1992ebf45e",
+          "SearchIssuesPage": "7f6d574c17446283bd8407560feacaad5f6499c4f7be8691f8e5834967ebf476",
           "Tags": "057072724670f2f05e1c1d1dbf40ee49a75f7840ce07f7d1140019704f04514d",
-          "TagsByTime": "f9c19012183bd42136c704dd8270fdf5cd3ffb6f2426cf7c78c22b7f121ccb87",
+          "TagsByTime": "cb13dfd9d49894f82c97c51a06d6f2d04e742e21f72fb8f3c77cf00f1e1e4ce7",
           "Viewer": "0fb3950109bb135acb02589907cdb96c40440fef5b1eb70f83ff9ae659341cc8"
         },
         "reach": {
@@ -549,6 +557,18 @@
             },
             {
               "origin": "api",
+              "method": "GET",
+              "path": "/user",
+              "vars": {},
+              "keys": {},
+              "body": null,
+              "credential": "person",
+              "methods": [
+                "identity.me"
+              ]
+            },
+            {
+              "origin": "api",
               "method": "POST",
               "path": "/app-manifests/{code}/conversions",
               "vars": {
@@ -807,6 +827,52 @@
               "methods": [
                 "blueprints.fetch"
               ]
+            },
+            {
+              "origin": "assets",
+              "method": "GET",
+              "path": "/github-production-release-asset/{no}/{id}",
+              "vars": {
+                "id": {
+                  "ty": "tag",
+                  "source": "adapter"
+                },
+                "no": {
+                  "ty": "bigid",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "code-host.download"
+              ]
+            },
+            {
+              "origin": "codeload",
+              "method": "GET",
+              "path": "/{owner}/{name}/legacy.tar.gz/{sha}",
+              "vars": {
+                "name": {
+                  "ty": "tag",
+                  "source": "instance"
+                },
+                "owner": {
+                  "ty": "login",
+                  "source": "instance"
+                },
+                "sha": {
+                  "ty": "sha",
+                  "source": "adapter"
+                }
+              },
+              "keys": {},
+              "body": null,
+              "credential": "none",
+              "methods": [
+                "code-host.archive"
+              ]
             }
           ],
           "chosen": [
@@ -842,7 +908,9 @@
               "label",
               "no",
               "sort",
-              "state"
+              "state",
+              "type",
+              "milestone"
             ],
             "dated": [
               "closed",
@@ -1013,7 +1081,7 @@
           "codeload.github.com",
           "objects.githubusercontent.com"
         ],
-        "kit_sha256": "b036449f6decc9a56b2db5b6a17168b78d1d8be97aa1ade5f5cdc5959cc0c720",
+        "kit_sha256": "fe27938bd09243f5a4de33979bfcb5767879c7ed027134937f0af078adca6d06",
         "kit_names": [
           "gh",
           "gh-cli"

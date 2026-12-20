@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry_host::creds::{layer, names, set, set_value, unset};
+use industry_host::creds::{layer, list, names, set, set_value, unset};
 use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -529,6 +529,38 @@ fn a_restart_that_fails_for_another_reason_is_not_retried() {
 #[test]
 fn names_lists_names_only() {
     assert_eq!(names("A=secret\n# B=no\nexport C='x y'\n"), ["A", "C"]);
+}
+
+/// What `industry secrets list` of a layer with `text` shows, and says.
+fn listed(text: &str) -> (Vec<String>, Vec<String>) {
+    let r = Fake {
+        stored: RefCell::new(text.to_owned()),
+        ..Fake::default()
+    };
+    let (mut shown, mut said) = (Vec::new(), Vec::new());
+    list(
+        &r,
+        &host(),
+        Some("acme-web"),
+        &mut |n: &str| shown.push(n.to_owned()),
+        &mut |m: &str| said.push(m.to_owned()),
+    )
+    .unwrap();
+    (shown, said)
+}
+
+/// A value written by hand with no name may hold an `=`, and what stands
+/// before it is then a part of the value: the line is told by its number
+/// and the reason, and none of its text is shown or said.
+#[test]
+fn list_tells_a_refused_line_by_its_number_alone() {
+    let (shown, said) = listed("A_B=1\nc2VjcmV0LXZhbHVl=x$y\nC=2\n");
+    assert_eq!(shown, ["A_B", "C"]);
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(said[0].starts_with("acme-web.env: line 2: "), "{said:#?}");
+    for l in shown.iter().chain(&said) {
+        assert!(!l.contains("c2VjcmV0LXZhbHVl"), "{l}");
+    }
 }
 
 #[test]

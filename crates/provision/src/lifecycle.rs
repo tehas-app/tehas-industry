@@ -1024,8 +1024,26 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
             Some(from)
         }
+        // The archive's question below needs it from a checkout too.
+        None if job.is_some() => Some(installed_tag(backend, name).await.map_err(Stop::Failed)?),
         None => None,
     };
+    // Whether the host's Incus copies a history, and the history takes one,
+    // before the bump and the drain, and only of an upgrade that will copy:
+    // one at its tag already runs no archive.
+    if let Some(job) = &job
+        && !at_already(
+            runner,
+            name,
+            running.as_ref().and_then(Option::as_deref),
+            tag.unwrap_or(&f.tag),
+            target.no_drain,
+        )
+    {
+        archive::copies_here(runner)
+            .and_then(|()| archive::takes_copies(&job.dir, name))
+            .map_err(|e| Stop::Failed(format!("the archive before the upgrade: {e}")))?;
+    }
     // What both pushes after the bump will need, read here with the
     // other pre-bump checks: the Apps the factory's files name, read
     // from the settings and the tokens, the tokens they mint from, and
@@ -1113,7 +1131,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
         let mut bot_login = None;
         if on_road {
             let login = crate::github::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
-            bot_login = words.contains(&crate::github::LOGIN_WORD).then_some(login);
+            // The login is the fifth line of a push to a release that reads
+            // it, the one the machine runs or the one it will follow: one of
+            // a shape the line refuses stops the upgrade here, not in the
+            // push after the drain.
+            let reads = running.as_ref().and_then(|r| r.as_deref());
+            if words.contains(&crate::github::LOGIN_WORD)
+                && reads.into_iter().chain([to_now]).any(create::takes_login)
+            {
+                create::refuse_bot_login(&login).map_err(Stop::Failed)?;
+                bot_login = Some(login);
+            }
         }
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
@@ -1244,6 +1272,18 @@ fn no_drain_keeps_path(
     }
 }
 
+/// Whether `name`, which runs `from`, is at the tag `to` with nothing left to
+/// do. A factory at it under an upgrade's drain did not finish its upgrade.
+fn at_already<R: Runner>(
+    runner: &R,
+    name: &str,
+    from: Option<&str>,
+    to: &str,
+    no_drain: bool,
+) -> bool {
+    from == Some(to) && (no_drain || !upgrade_drained(runner, name))
+}
+
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
 /// the factory or its machine refusing the move, never a setting industry
 /// cannot read.
@@ -1299,7 +1339,7 @@ async fn move_at<R: Runner, B: Backend>(
     // says that one did not finish, and the retry runs the install again
     // instead of undraining.
     let resume = from.as_deref() == Some(to);
-    if resume && (no_drain || !upgrade_drained(runner, name)) {
+    if at_already(runner, name, from.as_deref(), to, no_drain) {
         say(&format!("already at {to}"));
         return Ok(());
     }
@@ -1538,8 +1578,13 @@ async fn move_at<R: Runner, B: Backend>(
                     (Some(lines), None) => Some(create::MachineTake::FourLines {
                         // The fifth line the road's gate named before
                         // the bump: this push writes no login of its own.
+                        // The tehas the machine runs reads this file, so
+                        // one that stops on the line is given the four.
                         lines,
-                        bot_login: pre.as_ref().and_then(|p| p.bot_login.as_deref()),
+                        bot_login: pre
+                            .as_ref()
+                            .and_then(|p| p.bot_login.as_deref())
+                            .filter(|_| from.as_deref().is_some_and(create::takes_login)),
                     }),
                     (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
                     (None, None) => None,
@@ -1645,7 +1690,7 @@ async fn move_at<R: Runner, B: Backend>(
     }
     if let settings::Source::Checkout { .. } = source {
         let staged = staging(user);
-        if let Some(why) = remove(runner, name, &staged)? {
+        if let Some(why) = clear_staging(runner, name, &m.home())? {
             say(&format!(
                 "the old checkout in {staged} was not removed: {why}"
             ));
@@ -1667,12 +1712,14 @@ async fn move_at<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// Remove `path` in `name`'s machine, as root: why it was not, if it was
-/// not. The upgrade is proven by then, so a machine that is gone, stopped
-/// or out of reach is said, as a failed removal is; only a call that got
-/// no answer or lost it stops the upgrade, as before.
-fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String>, String> {
-    let rm = GuestCommand::new("rm", &["-rf", "--", path]).map_err(|e| e.to_string())?;
+/// Take the staged checkout out of `home`, the factory user's in `name`'s
+/// machine: why it was not, if it was not. The upgrade is proven by then,
+/// so a machine that is gone, stopped or out of reach is said, as a failed
+/// removal is; only a call that got no answer or lost it stops the upgrade,
+/// as before.
+fn clear_staging<R: Runner>(runner: &R, name: &str, home: &str) -> Result<Option<String>, String> {
+    let [sh, args @ ..] = create::clear_cmd(home, create::STAGING);
+    let rm = GuestCommand::new(sh, &args).map_err(|e| e.to_string())?;
     match runner
         .machines()
         .exec(&found(name)?, &Run::new(Who::Root, rm, create::ASK_BOUND))

@@ -30,7 +30,8 @@
 #
 # Exit: 0 installed; 1 a download, a check, the unpack or bootstrap.sh failed,
 #       and nothing was put in the user's home; 64 usage, an upstream option
-#       out of its form or set, or not run as root.
+#       out of its form or set, or not run as root; 130 or 143 ended by
+#       SIGINT or SIGTERM, the staged tree removed.
 set -eu
 
 repo=tehas-app/tehas-factory
@@ -181,13 +182,23 @@ base_is_root_alone() { # <dir>
 # be root's alone to write on its way up to /, or the knob would point
 # the root part at a place others can write.
 stage=${TEHAS_INSTALL_STAGE:-/var/lib/tehas-install}
+# The walk up to / below never ends on a relative path: dirname . is .
+case $stage in /*) ;; *) die "the staging base $stage is not an absolute path: TEHAS_INSTALL_STAGE may name only an absolute path" ;; esac
 mkdir -p "$stage" || die "could not make the staging base $stage"
 base_is_root_alone "$stage" ||
   die "the staging base $stage is not root's alone to write, it or a directory above it: TEHAS_INSTALL_STAGE may name only such a place"
 chmod 755 "$stage" || die "could not set the staging base $stage root's alone to write"
+# A signal ends the run through its trap, not through EXIT, so each removes
+# the staged tree too, then ends the run by the same signal, the status its
+# caller expects of it.
+work=""
+trap 'rm -rf "$work"' EXIT
+for sig in INT TERM; do
+  # shellcheck disable=SC2064  # the signal's name is fixed when the trap is set
+  trap "rm -rf \"\$work\"; trap - EXIT $sig; kill -s $sig \$\$" "$sig"
+done
 work=$(mktemp -d "$stage/tehas-install.XXXXXX") || die "could not stage under $stage"
 chmod 755 "$work" || die "could not open the staged tree to the login user"
-trap 'rm -rf "$work"' EXIT
 
 if [ -z "$version" ]; then
   # The latest release's page redirects to its tag.

@@ -1,0 +1,680 @@
+{
+ "from": "The provider's answers to the adapter's calls, taken from the recordings the adapter plugin keeps (tehas-app/tehas-plugin-github, tests/recorded), the project restated to acme/web. The bench of the gateway serves them by method, host and path, and a stored query by its name. The open work and a change's files are written in the form their stored queries ask.",
+ "answers": [
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/graphql",
+   "operation": "Tags",
+   "status": 200,
+   "body": {
+    "data": {
+     "repository": {
+      "refs": {
+       "totalCount": 4,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "NA"
+       },
+       "nodes": [
+        {
+         "name": "v0.9.0",
+         "target": {
+          "__typename": "Tag",
+          "oid": "0cad5353f7600fc87f35016fcf71360dda896a44",
+          "tagger": {
+           "date": "2026-11-26T14:09:43Z"
+          },
+          "target": {
+           "__typename": "Tag",
+           "oid": "430bbb59826782b8e7ef96f17162f52814d77d0c",
+           "target": {
+            "__typename": "Commit",
+            "oid": "8291811765fd8c6bbcf77bca477ad3976046e86a"
+           }
+          }
+         }
+        },
+        {
+         "name": "v1.0.0",
+         "target": {
+          "__typename": "Commit",
+          "oid": "3b2bc922e522fe40d66ccf796c60593ace42d282"
+         }
+        },
+        {
+         "name": "v1.1.0",
+         "target": {
+          "__typename": "Tag",
+          "oid": "6223b38d60aaf9f0d173d1019a5206f3e8222193",
+          "tagger": {
+           "date": "2026-11-26T14:09:48Z"
+          },
+          "target": {
+           "__typename": "Commit",
+           "oid": "f703bfa5b38d4088f9235eed9fde20a16370e0ee"
+          }
+         }
+        },
+        {
+         "name": "v1.2.0",
+         "target": {
+          "__typename": "Tag",
+          "oid": "2a0ed25a1a0a30f4dde63249c5e48d36b511cb98",
+          "tagger": {
+           "date": "2026-11-26T14:09:50Z"
+          },
+          "target": {
+           "__typename": "Commit",
+           "oid": "e359d23e1d64c6b30b5d400efe3976b49df99a69"
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/user",
+   "status": 200,
+   "body": {
+    "login": "acme-dev",
+    "id": 7,
+    "node_id": "U_kgDO000102",
+    "avatar_url": "https://avatars.githubusercontent.com/u/102?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/acme-dev",
+    "html_url": "https://github.com/acme-dev",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false,
+    "name": null,
+    "company": null,
+    "blog": "",
+    "location": null,
+    "email": null,
+    "hireable": null,
+    "bio": null,
+    "twitter_username": null,
+    "public_repos": 2,
+    "public_gists": 0,
+    "followers": 1,
+    "following": 0,
+    "created_at": "2020-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z"
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web",
+   "status": 200,
+   "body": {
+    "id": 123456789,
+    "node_id": "R_kgDOAAAbWQ",
+    "name": "web",
+    "full_name": "acme/web",
+    "private": true,
+    "owner": {
+     "login": "acme",
+     "id": 4001,
+     "type": "Organization"
+    },
+    "html_url": "https://github.com/acme/web",
+    "description": "Widgets, made well.",
+    "fork": false,
+    "created_at": "2025-03-01T10:00:00Z",
+    "updated_at": "2026-01-06T12:00:00Z",
+    "pushed_at": "2026-01-06T12:00:00Z",
+    "default_branch": "trunk",
+    "has_issues": false,
+    "has_projects": false,
+    "has_wiki": false,
+    "archived": true,
+    "disabled": false,
+    "visibility": "private",
+    "open_issues_count": 12
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/issues/7",
+   "status": 200,
+   "body": {
+    "url": "https://api.github.com/repos/acme/web/issues/7",
+    "repository_url": "https://api.github.com/repos/acme/web",
+    "labels_url": "https://api.github.com/repos/acme/web/issues/7/labels{/name}",
+    "comments_url": "https://api.github.com/repos/acme/web/issues/7/comments",
+    "events_url": "https://api.github.com/repos/acme/web/issues/7/events",
+    "html_url": "https://github.com/acme/web/issues/7",
+    "id": 3001230007,
+    "node_id": "I_kwDOAbCdEf6zXyAb",
+    "number": 7,
+    "title": "Plan: the widget's settings page",
+    "user": {
+     "login": "tehas-bot[bot]",
+     "id": 100001,
+     "node_id": "BOT_kgDOAAGGoQ",
+     "type": "Bot",
+     "site_admin": false
+    },
+    "labels": [
+     {
+      "id": 9000001,
+      "node_id": "LA_kwDOAbCdEf8AAAABc",
+      "url": "https://api.github.com/repos/acme/web/labels/bug",
+      "name": "bug",
+      "color": "d73a4a",
+      "default": true,
+      "description": "Something isn't working"
+     }
+    ],
+    "state": "open",
+    "locked": false,
+    "assignee": null,
+    "assignees": [],
+    "milestone": null,
+    "comments": 2,
+    "created_at": "2026-11-20T09:00:00Z",
+    "updated_at": "2026-11-22T14:30:00Z",
+    "closed_at": null,
+    "author_association": "NONE",
+    "type": null,
+    "active_lock_reason": null,
+    "body": "One page for every setting.\r\n\r\n- read them\r\n- save them",
+    "closed_by": null,
+    "reactions": {
+     "url": "https://api.github.com/repos/acme/web/issues/7/reactions",
+     "total_count": 0,
+     "+1": 0,
+     "-1": 0,
+     "laugh": 0,
+     "hooray": 0,
+     "confused": 0,
+     "heart": 0,
+     "rocket": 0,
+     "eyes": 0
+    },
+    "timeline_url": "https://api.github.com/repos/acme/web/issues/7/timeline",
+    "performed_via_github_app": null,
+    "state_reason": null
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/issues/7/comments",
+   "status": 200,
+   "body": []
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/issues/7/comments",
+   "status": 201,
+   "body": {
+    "url": "https://api.github.com/repos/acme/web/issues/comments/2507654321",
+    "html_url": "https://github.com/acme/web/issues/7#issuecomment-2507654321",
+    "issue_url": "https://api.github.com/repos/acme/web/issues/7",
+    "id": 2507654321,
+    "node_id": "IC_kwDOAbCdEf6VeQ8x",
+    "user": {
+     "login": "tehas-bot[bot]",
+     "id": 100001,
+     "node_id": "BOT_kgDOAAGGoQ",
+     "type": "Bot",
+     "site_admin": false
+    },
+    "created_at": "2026-11-23T10:15:00Z",
+    "updated_at": "2026-11-23T10:15:00Z",
+    "author_association": "NONE",
+    "body": "Tehas cycle stopped.\n\n<!-- tehas:question kind=park issue=7 turn=1 -->",
+    "reactions": {
+     "url": "https://api.github.com/repos/acme/web/issues/comments/2507654321/reactions",
+     "total_count": 0,
+     "+1": 0,
+     "-1": 0,
+     "laugh": 0,
+     "hooray": 0,
+     "confused": 0,
+     "heart": 0,
+     "rocket": 0,
+     "eyes": 0
+    },
+    "performed_via_github_app": {
+     "id": 200001,
+     "slug": "tehas-bot",
+     "name": "tehas-bot"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/issues",
+   "status": 201,
+   "body": {
+    "url": "https://api.github.com/repos/acme/web/issues/42",
+    "repository_url": "https://api.github.com/repos/acme/web",
+    "labels_url": "https://api.github.com/repos/acme/web/issues/42/labels{/name}",
+    "comments_url": "https://api.github.com/repos/acme/web/issues/42/comments",
+    "events_url": "https://api.github.com/repos/acme/web/issues/42/events",
+    "html_url": "https://github.com/acme/web/issues/42",
+    "id": 3001234567,
+    "node_id": "I_kwDOAbCdEf6zXyZq",
+    "number": 42,
+    "title": "Plan: split the widget's parser",
+    "user": {
+     "login": "tehas-bot[bot]",
+     "id": 100001,
+     "node_id": "BOT_kgDOAAGGoQ",
+     "type": "Bot",
+     "site_admin": false
+    },
+    "labels": [],
+    "state": "open",
+    "locked": false,
+    "assignee": null,
+    "assignees": [],
+    "milestone": null,
+    "comments": 0,
+    "created_at": "2026-11-23T10:00:00Z",
+    "updated_at": "2026-11-23T10:00:00Z",
+    "closed_at": null,
+    "author_association": "NONE",
+    "type": null,
+    "active_lock_reason": null,
+    "sub_issues_summary": {
+     "total": 0,
+     "completed": 0,
+     "percent_completed": 0
+    },
+    "body": "Split the parser into a lexer and a reader.",
+    "closed_by": null,
+    "reactions": {
+     "url": "https://api.github.com/repos/acme/web/issues/42/reactions",
+     "total_count": 0,
+     "+1": 0,
+     "-1": 0,
+     "laugh": 0,
+     "hooray": 0,
+     "confused": 0,
+     "heart": 0,
+     "rocket": 0,
+     "eyes": 0
+    },
+    "timeline_url": "https://api.github.com/repos/acme/web/issues/42/timeline",
+    "performed_via_github_app": {
+     "id": 200001,
+     "slug": "tehas-bot",
+     "name": "tehas-bot"
+    },
+    "state_reason": null
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/releases/tags/v1.1.0",
+   "status": 200,
+   "body": {
+    "url": "https://api.github.com/repos/acme/web/releases/459501096",
+    "assets_url": "https://api.github.com/repos/acme/web/releases/459501096/assets",
+    "upload_url": "https://uploads.github.com/repos/acme/web/releases/459501096/assets{?name,label}",
+    "html_url": "https://github.com/acme/web/releases/tag/v1.1.0",
+    "id": 459501096,
+    "author": {
+     "login": "janit",
+     "id": 198965,
+     "node_id": "MDQ6VXNlcjE5ODk2NQ==",
+     "avatar_url": "https://avatars.githubusercontent.com/u/198965?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/janit",
+     "html_url": "https://github.com/janit",
+     "followers_url": "https://api.github.com/users/janit/followers",
+     "following_url": "https://api.github.com/users/janit/following{/other_user}",
+     "gists_url": "https://api.github.com/users/janit/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/janit/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/janit/subscriptions",
+     "organizations_url": "https://api.github.com/users/janit/orgs",
+     "repos_url": "https://api.github.com/users/janit/repos",
+     "events_url": "https://api.github.com/users/janit/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/janit/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "node_id": "RE_kwDOV8_-FM4bY24o",
+    "tag_name": "v1.1.0",
+    "target_commitish": "main",
+    "name": "v1.1.0",
+    "draft": false,
+    "immutable": false,
+    "prerelease": false,
+    "created_at": "2026-11-26T14:09:48Z",
+    "updated_at": "2026-11-26T14:09:55Z",
+    "published_at": "2026-11-26T14:09:53Z",
+    "assets": [
+     {
+      "url": "https://api.github.com/repos/acme/web/releases/assets/796197977",
+      "id": 796197977,
+      "node_id": "RA_kwDOV8_-FM4vdQRZ",
+      "name": "tehas-v1.1.0-linux-x86_64.tar.gz",
+      "label": "",
+      "uploader": {
+       "login": "janit",
+       "id": 198965,
+       "node_id": "MDQ6VXNlcjE5ODk2NQ==",
+       "avatar_url": "https://avatars.githubusercontent.com/u/198965?v=4",
+       "gravatar_id": "",
+       "url": "https://api.github.com/users/janit",
+       "html_url": "https://github.com/janit",
+       "followers_url": "https://api.github.com/users/janit/followers",
+       "following_url": "https://api.github.com/users/janit/following{/other_user}",
+       "gists_url": "https://api.github.com/users/janit/gists{/gist_id}",
+       "starred_url": "https://api.github.com/users/janit/starred{/owner}{/repo}",
+       "subscriptions_url": "https://api.github.com/users/janit/subscriptions",
+       "organizations_url": "https://api.github.com/users/janit/orgs",
+       "repos_url": "https://api.github.com/users/janit/repos",
+       "events_url": "https://api.github.com/users/janit/events{/privacy}",
+       "received_events_url": "https://api.github.com/users/janit/received_events",
+       "type": "User",
+       "user_view_type": "public",
+       "site_admin": false
+      },
+      "content_type": "application/x-gtar",
+      "state": "uploaded",
+      "size": 232,
+      "digest": "sha256:4d4f5f9b8689cbfaf6a87a352ae3ecdcbd4eaeb4b43ab32af8728d0b72c41388",
+      "download_count": 0,
+      "created_at": "2026-11-26T14:09:55Z",
+      "updated_at": "2026-11-26T14:09:55Z",
+      "browser_download_url": "https://github.com/acme/web/releases/download/v1.1.0/tehas-v1.1.0-linux-x86_64.tar.gz"
+     },
+     {
+      "url": "https://api.github.com/repos/acme/web/releases/assets/796197974",
+      "id": 796197974,
+      "node_id": "RA_kwDOV8_-FM4vdQRW",
+      "name": "tehas-v1.1.0-linux-x86_64.tar.gz.sha256",
+      "label": "",
+      "uploader": {
+       "login": "janit",
+       "id": 198965,
+       "node_id": "MDQ6VXNlcjE5ODk2NQ==",
+       "avatar_url": "https://avatars.githubusercontent.com/u/198965?v=4",
+       "gravatar_id": "",
+       "url": "https://api.github.com/users/janit",
+       "html_url": "https://github.com/janit",
+       "followers_url": "https://api.github.com/users/janit/followers",
+       "following_url": "https://api.github.com/users/janit/following{/other_user}",
+       "gists_url": "https://api.github.com/users/janit/gists{/gist_id}",
+       "starred_url": "https://api.github.com/users/janit/starred{/owner}{/repo}",
+       "subscriptions_url": "https://api.github.com/users/janit/subscriptions",
+       "organizations_url": "https://api.github.com/users/janit/orgs",
+       "repos_url": "https://api.github.com/users/janit/repos",
+       "events_url": "https://api.github.com/users/janit/events{/privacy}",
+       "received_events_url": "https://api.github.com/users/janit/received_events",
+       "type": "User",
+       "user_view_type": "public",
+       "site_admin": false
+      },
+      "content_type": "application/octet-stream",
+      "state": "uploaded",
+      "size": 99,
+      "digest": "sha256:481539e0d221916a85ad8d464fc3adc9a2b998f3d29394554a22a8b61a2cc0e8",
+      "download_count": 0,
+      "created_at": "2026-11-26T14:09:55Z",
+      "updated_at": "2026-11-26T14:09:55Z",
+      "browser_download_url": "https://github.com/acme/web/releases/download/v1.1.0/tehas-v1.1.0-linux-x86_64.tar.gz.sha256"
+     }
+    ],
+    "tarball_url": "https://api.github.com/repos/acme/web/tarball/v1.1.0",
+    "zipball_url": "https://api.github.com/repos/acme/web/zipball/v1.1.0",
+    "body": "The notes of the release."
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/releases/assets/796197974",
+   "status": 302,
+   "location": "https://release-assets.githubusercontent.com/github-production-release-asset/212613049/547c02e8-7776-4811-9a41-92b9623dc9dc?sp=r&se=2999-01-01T00%3A00%3A00Z&sig=abc%2Bdef%3D",
+   "body": null
+  },
+  {
+   "method": "GET",
+   "host": "release-assets.githubusercontent.com",
+   "path": "/github-production-release-asset/212613049/547c02e8-7776-4811-9a41-92b9623dc9dc",
+   "status": 200,
+   "text": "4d4f5f9b8689cbfaf6a87a352ae3ecdcbd4eaeb4b43ab32af8728d0b72c41388  tehas-v1.1.0-linux-x86_64.tar.gz\n"
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/graphql",
+   "operation": "OpenWorkEventsChanges",
+   "status": 200,
+   "body": {
+    "data": {
+     "repository": {
+      "databaseId": 123456789,
+      "issues": {
+       "totalCount": 2,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "NB"
+       },
+       "nodes": [
+        {
+         "number": 7,
+         "title": "Plan: the widget's settings page",
+         "body": "Nothing stopped this one.",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/web/issues/7",
+         "createdAt": "2026-01-03T00:00:00Z",
+         "updatedAt": "2026-01-03T02:00:00Z",
+         "author": {
+          "__typename": "User",
+          "login": "acme-dev",
+          "databaseId": 7
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 1,
+          "nodes": [
+           {
+            "id": "LA_tehas:ready",
+            "name": "tehas:ready"
+           }
+          ]
+         },
+         "parent": null,
+         "lastEditedAt": null,
+         "editor": null,
+         "comments": {
+          "totalCount": 0
+         },
+         "assignees": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "blockedBy": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         },
+         "mentions": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         },
+         "events": {
+          "totalCount": 1,
+          "pageInfo": {
+           "hasPreviousPage": false,
+           "startCursor": null
+          },
+          "nodes": [
+           {
+            "__typename": "LabeledEvent",
+            "createdAt": "2026-01-03T01:00:00Z",
+            "actor": {
+             "__typename": "User",
+             "login": "acme-dev",
+             "databaseId": 7
+            },
+            "id": "LE_7",
+            "label": {
+             "id": "LA_tehas:ready",
+             "name": "tehas:ready"
+            }
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        },
+        {
+         "number": 9,
+         "title": "The export stopped",
+         "body": "A cycle of this one waits for a person.",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/web/issues/9",
+         "createdAt": "2026-01-03T00:00:00Z",
+         "updatedAt": "2026-01-03T02:00:00Z",
+         "author": {
+          "__typename": "User",
+          "login": "acme-dev",
+          "databaseId": 7
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 1,
+          "nodes": [
+           {
+            "id": "LA_needs-human-attention",
+            "name": "needs-human-attention"
+           }
+          ]
+         },
+         "parent": null,
+         "lastEditedAt": null,
+         "editor": null,
+         "comments": {
+          "totalCount": 0
+         },
+         "assignees": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "blockedBy": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         },
+         "mentions": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         },
+         "events": {
+          "totalCount": 1,
+          "pageInfo": {
+           "hasPreviousPage": false,
+           "startCursor": null
+          },
+          "nodes": [
+           {
+            "__typename": "LabeledEvent",
+            "createdAt": "2026-01-03T01:00:00Z",
+            "actor": {
+             "__typename": "User",
+             "login": "acme-dev",
+             "databaseId": 7
+            },
+            "id": "LE_9",
+            "label": {
+             "id": "LA_needs-human-attention",
+             "name": "needs-human-attention"
+            }
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/graphql",
+   "operation": "BoardMoreFiles",
+   "status": 200,
+   "body": {
+    "data": {
+     "repository": {
+      "pullRequest": {
+       "files": {
+        "totalCount": 2,
+        "pageInfo": {
+         "hasNextPage": false,
+         "endCursor": "Mg"
+        },
+        "nodes": [
+         {
+          "path": "src/export.rs",
+          "additions": 12,
+          "deletions": 3
+         },
+         {
+          "path": "docs/export.md",
+          "additions": 4,
+          "deletions": 0
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}

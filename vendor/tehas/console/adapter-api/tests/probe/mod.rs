@@ -698,6 +698,19 @@ pub enum Lie {
     /// `standing` answers this standing, whatever the world's own
     /// record says: a component lying about an account's standing.
     Standing(tehas_ports::Standing),
+    /// `may-write` answers this bool, whatever the world's own record
+    /// says: a component lying about a write right
+    /// (tehas-app/tehas-factory#5587).
+    MayWrite(bool),
+    /// The identity port's `open` answers this outcome in place of the
+    /// site's: an adapter whose host cannot open the handle the standing
+    /// pair is read through (tehas-app/tehas-factory#5587).
+    IdentityOpen(Outcome),
+    /// The open work, the recent tickets and the count are asked of the
+    /// site as a component asks, through the gate of the call in flight: a
+    /// call the shim holds names no port method, so its request is
+    /// `refused(invalid)`.
+    Gated,
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,
@@ -792,7 +805,11 @@ impl Given for Host {
     /// component's word. The probe answers its port calls from the same
     /// world, so an honest component's served word only agrees with this
     /// reading, and a lying one is refused by it (tehas-app/tehas-factory#5243).
-    fn standing_read(&self, asked: &str) -> Option<StandingRead> {
+    /// Where the caller asked under a login, the world's account of the
+    /// asked id must answer that login, letter case aside: a name that
+    /// changed hands between the calls reads as a silence
+    /// (tehas-app/tehas-factory#5587).
+    fn standing_read(&self, asked: &str, login: Option<&str>) -> Option<StandingRead> {
         let mut who = self
             .site
             .identity(
@@ -800,6 +817,15 @@ impl Given for Host {
                 Caller::new("host.standing"),
             )
             .ok()?;
+        if let Some(login) = login {
+            match who.account_by_login(&Login::new(login)) {
+                Ok(a)
+                    if a.id.as_ref().is_some_and(|id| id.as_str() == asked)
+                        && a.login.as_str().eq_ignore_ascii_case(login) => {}
+                Ok(_) => return Some(StandingRead::Silent),
+                Err(_) => return Some(StandingRead::Silent),
+            }
+        }
         match who.standing(&AccountId::new(asked.to_string())) {
             // The account with no standing in the world's record is the
             // pair that read no permission: a silence, no access, and
@@ -808,6 +834,22 @@ impl Given for Host {
             Ok(said) => Some(StandingRead::Stands(said)),
             Err(_) => Some(StandingRead::Unread),
         }
+    }
+}
+
+impl Host {
+    /// Whether the call in flight is held: its entry named no port method.
+    fn call_held(&self) -> bool {
+        let entered = self.entered.lock().unwrap_or_else(|p| p.into_inner());
+        entered.last().is_some_and(|(method, _)| method.is_none())
+    }
+
+    /// What the gate answers the component's request under [`Lie::Gated`].
+    pub(crate) fn gate(&self) -> Got<()> {
+        if matches!(self.lie(), Lie::Gated) && self.call_held() {
+            return Err(Outcome::Refused(tehas_ports::Refusal::Invalid));
+        }
+        Ok(())
     }
 }
 
@@ -990,6 +1032,27 @@ pub(crate) fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w
     (answer.map(to).map_err(|o| cross::to::outcome(&o)),)
 }
 
+/// The word a lying `standing` answers, `Two` of either side: the
+/// standing call keeps its lie when the law pairs it with another
+/// (tehas-app/tehas-factory#5587).
+pub(crate) fn said_standing(lie: &Lie) -> Option<tehas_ports::Standing> {
+    match lie {
+        Lie::Standing(said) => Some(*said),
+        Lie::Two(a, b) => said_standing(a).or_else(|| said_standing(b)),
+        _ => None,
+    }
+}
+
+/// The word a lying `may-write` answers, `Two` of either side
+/// (tehas-app/tehas-factory#5587).
+pub(crate) fn said_write(lie: &Lie) -> Option<bool> {
+    match lie {
+        Lie::MayWrite(said) => Some(*said),
+        Lie::Two(a, b) => said_write(a).or_else(|| said_write(b)),
+        _ => None,
+    }
+}
+
 /// Each item twice, where the host lies so.
 fn twice<T: Clone>(lie: &Lie, items: Vec<T>) -> Vec<T> {
     if !matches!(lie, Lie::Twice) {
@@ -1120,6 +1183,13 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[static]identity.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
+            // Where the host lies, the identity port opens no handle:
+            // the code host still opens, and its served yes is refused
+            // for want of the reading (tehas-app/tehas-factory#5587).
+            let lie = s.data().lie().clone();
+            if let Lie::IdentityOpen(o) = lie {
+                return Ok((Err(cross::to::outcome(&o)),));
+            }
             let opened = s
                 .data_mut()
                 .open::<Held, Handles>(by, caller, |site, by, caller| site.identity(by, caller))?;
@@ -1157,9 +1227,9 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
                 .standing(&AccountId::new(who));
             // Where the component lies about the standing, it answers
             // its own word whatever the world's record says.
-            let answer = match lie {
-                Lie::Standing(said) => Ok(said),
-                _ => answer,
+            let answer = match said_standing(&lie) {
+                Some(said) => Ok(said),
+                None => answer,
             };
             Ok(got(answer, cross::to::standing))
         },
@@ -1202,6 +1272,18 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
     made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
+}
+
+/// `adapter`, recording each entry the shim entered into `entered`: the
+/// laws that count the calls one port method costs read the record back
+/// (tehas-app/tehas-factory#5587).
+pub fn adapter_entered(site: impl Site + 'static, lie: Lie, entered: Entered) -> Adapter<Host> {
+    let gives = HostGives {
+        entered,
+        ..HostGives::new(Arc::new(SameItem))
+    };
+    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, gives)
+        .expect("the probe answers the world")
 }
 
 /// `adapter`, the host's links `links`: what the host's `Join` reads where

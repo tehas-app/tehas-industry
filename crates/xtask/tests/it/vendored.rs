@@ -188,6 +188,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/kit/MANIFEST",
         "host/fun/kit/vendor/solid.js",
         "host/release/install",
+        "host/sandbox/tehas-git-credential",
         "bootstrap.sh",
     ] {
         assert!(from_release(take), "{take}");
@@ -197,6 +198,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/panels.js",
         "host/fun/IBMPlex/x.woff2",
         "host/env.sh",
+        "host/sandbox/run.sh",
         "bin/tehas",
         "host/fun/kit/",
         "host/fun/kitchen.js",

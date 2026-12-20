@@ -4677,6 +4677,37 @@ fn the_list_guard_refuses_anything_but_plain_entries_under_the_one_top() {
     );
 }
 
+/// The script leaves the mark that init restarts the gateway by, before it
+/// puts a program in place, and only on a host that init ran on.
+#[test]
+fn an_install_marks_the_gateway_that_runs_as_stale() {
+    let install = install_text();
+    let dir = testing::TestDir::new("industry-provision-gateway-stale");
+    let stale = provision::layout::Layout::under(&dir).gateway_stale();
+    assert!(
+        install.contains(&format!(
+            "\nSTALE=/{}\n",
+            stale.strip_prefix(&dir).unwrap().display()
+        )),
+        "the mark is the one init reads"
+    );
+    let (begin, end) = ("# gateway-stale begin", "# gateway-stale end");
+    let harness = format!(
+        "set -eu\nSTALE=$1\n{}\n",
+        install_block(&install, begin, end)
+    );
+    let run = || run_sh(&harness, &[stale.to_str().unwrap()]);
+    assert_eq!(run().0, 0);
+    assert!(!stale.exists(), "a host that init never ran on");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    assert_eq!(run().0, 0);
+    assert!(stale.exists());
+    assert!(
+        install.find(end) < install.find("install -m 0755"),
+        "the mark stands before the first program"
+    );
+}
+
 /// The adapter install of the installer's new shape: the block between
 /// the adapter markers of `deploy/install` runs under the host's `sh`
 /// as the installer runs it, and moves the package's adapter folder to

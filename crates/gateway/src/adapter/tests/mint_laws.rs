@@ -43,6 +43,8 @@ pub(super) const MINTED: &str = "minted-token-";
 /// The GitHub id the fake gives each repository of a mint's answer, the
 /// number GitHub puts in `repositories` beside `name` and `full_name`.
 const REPOSITORY_ID: u64 = 123_456_789;
+/// The settings repository of the listeners planned from the shipped entry.
+pub(super) const SETTINGS_REPO: &str = "beta/web";
 /// The slug of the fake's published App.
 pub(super) const SLUG: &str = "tehas-factory";
 /// The bot id of the fake's published App.
@@ -492,7 +494,7 @@ pub(super) fn github(goes: Goes) -> Script {
             if let Goes::NoUser = goes {
                 return (404, json_headers("USER:404"), b"{}".to_vec(), now);
             }
-            let body = json!({"id": 7, "login": "acme-dev"});
+            let body = json!({"id": 7, "login": "acme-dev", "type": "User"});
             return (
                 200,
                 json_headers("USER:1"),
@@ -530,13 +532,13 @@ pub(super) fn forwarded(sup: &Fake) -> Vec<Got> {
 /// and nothing else.
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Asked {
+pub(super) struct Asked {
     repositories: Vec<String>,
     permissions: BTreeMap<String, String>,
 }
 
 /// A mint of `web` alone with `permissions`.
-fn of_web(permissions: &[(&str, &str)]) -> Asked {
+pub(super) fn of_web(permissions: &[(&str, &str)]) -> Asked {
     Asked {
         repositories: vec!["web".to_owned()],
         permissions: permissions
@@ -547,7 +549,7 @@ fn of_web(permissions: &[(&str, &str)]) -> Asked {
 }
 
 /// The bodies of the mints asked of the fake, in order.
-fn mints(sup: &Fake) -> Vec<Asked> {
+pub(super) fn mints(sup: &Fake) -> Vec<Asked> {
     sup.got
         .lock()
         .unwrap()
@@ -569,6 +571,7 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
         ])),
         own_app,
         row: false,
+        workshop: false,
     }
 }
 
@@ -581,8 +584,8 @@ pub(super) async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running
 }
 
 /// The sign-in client of the laws, as github-client's fake knows it.
-const CLIENT_ID: &str = "client-id";
-const CLIENT_SECRET: &str = "client-secret";
+pub(super) const CLIENT_ID: &str = "client-id";
+pub(super) const CLIENT_SECRET: &str = "client-secret";
 
 /// A listener as [`start_minting`]'s with no App, whose sign-in exchange
 /// goes to GitHub's web root `web` as the client `client`, when given.
@@ -593,7 +596,11 @@ async fn start_signing(web: &str, client: Option<(&str, &str)>) -> Running {
 
 /// A listener as [`start_signing`]'s whose supplier is the minting fake at
 /// `addr`, which also answers the `GET /user` of the version 2 answer.
-async fn start_signing_at(addr: SocketAddr, client: Option<(&str, &str)>, web: &str) -> Running {
+pub(super) async fn start_signing_at(
+    addr: SocketAddr,
+    client: Option<(&str, &str)>,
+    web: &str,
+) -> Running {
     start_reaching(addr, None, map_client(client), web, None).await
 }
 
@@ -620,18 +627,23 @@ async fn start_reaching(
         name: LISTENER_NAME.to_owned(),
         pins,
         by_factory: BTreeMap::new(),
-        rows: None,
+        rows: Some(dir.path().join("rows.json")),
         app: None,
         client: None,
         key_missing: None,
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
     let holder = Arc::new(Holder::new(app, client));
-    ready.minter = Arc::new(Minter::new(Arc::clone(&holder), API));
+    let projects = ["acme/web", "beta/web", "solo/web"].map(str::to_owned);
+    ready.minter = Arc::new(
+        Minter::new(Arc::clone(&holder), API)
+            .with_settings(Some("acme/settings".to_owned()), projects.to_vec()),
+    );
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     // The origins map is made before the table moves into the listener.
     let entry_origins = table.as_ref().map(|_| {
@@ -1295,6 +1307,7 @@ async fn an_unknown_pin_mints_nothing() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -1584,14 +1597,14 @@ fn signin_of(code: &str, redirect: &str) -> String {
 /// The person's token, as the web root's fake grants it: the word no
 /// answer's refusal, record or log line may hold, and the token the laws
 /// find in the exchange's answer alone.
-const USER_TOKEN: &str = "gho_fakeuser";
+pub(super) const USER_TOKEN: &str = "gho_fakeuser";
 
 /// The GitHub web root of the sign-in laws, answering as GitHub answers
 /// the web flow: a client of another secret is refused with the client's
 /// word, the code `bad` with the code's own word in a `200`, `forever` is
 /// granted a token that says no time, and any other code is traded for the
 /// person's token of eight hours, as an App's user tokens are.
-fn webflow() -> Script {
+pub(super) fn webflow() -> Script {
     Script::Route(Arc::new(move |got: &Got| {
         if got.method == "POST" && got.target == app::WEB_TOKEN_PATH {
             let body: serde_json::Value = serde_json::from_slice(&got.body).unwrap_or_default();
@@ -2080,7 +2093,7 @@ fn repo_root() -> String {
 }
 
 /// As [`repo_root`], for the person's own path.
-fn user_path() -> String {
+pub(super) fn user_path() -> String {
     "/user".to_owned()
 }
 
@@ -2135,7 +2148,7 @@ fn mint_route(scope: &str, deadline: &str) -> String {
 }
 
 /// A version 2 sign-in exchange of `body`.
-fn signin_v2(body: &str) -> String {
+pub(super) fn signin_v2(body: &str) -> String {
     format!(
         "POST /v2/signin/exchange HTTP/1.1\r\nHost: localhost\r\n\
          Tehas-Request-Id: req-s\r\nTehas-Deadline: {FAR}\r\n\
@@ -2146,7 +2159,7 @@ fn signin_v2(body: &str) -> String {
 }
 
 /// The spec's form of a version 2 exchange: the code and its back.
-const GOOD_SIGNIN_V2: &str = "{\"code\":\"c0de\",\"back\":\"https://a.test/cb\"}";
+pub(super) const GOOD_SIGNIN_V2: &str = "{\"code\":\"c0de\",\"back\":\"https://a.test/cb\"}";
 
 #[tokio::test]
 async fn the_mint_route_answers_the_token_its_expiry_its_scope_and_the_project() {
@@ -2162,8 +2175,11 @@ async fn the_mint_route_answers_the_token_its_expiry_its_scope_and_the_project()
     assert_eq!(answer["token"], json!(format!("{MINTED}1")));
     assert_eq!(answer["expires_at"], json!(EXPIRES));
     assert_eq!(answer["scope"], json!("session"));
-    assert_eq!(answer["project"]["id"], json!(REPOSITORY_ID));
-    assert_eq!(answer["project"]["name"], json!("web"));
+    assert_eq!(
+        answer["project"],
+        json!({"id": REPOSITORY_ID.to_string(), "name": "acme/web"}),
+        "the id as text and the name as owner/name, as the host reads them"
+    );
     let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["expires_at", "project", "scope", "token"]);
@@ -2216,6 +2232,53 @@ async fn the_mint_route_refuses_every_scope_it_may_not_mint() {
     assert!(forwarded(&sup).is_empty());
 }
 
+/// The files reads, on the wire: the settings repository's row is given a
+/// token that reads the files of that repository and does nothing else, in
+/// the mint's own four keys. Another row and a factory get the refusal of
+/// every word they may not ask, and so does the settings row itself where
+/// it asks the word for a forwarded request; nothing is minted for any.
+#[tokio::test]
+async fn the_files_reads_are_minted_for_the_settings_rows_certificate_alone() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let rows = [
+        ("c", "0000abcd", SETTINGS_REPO),
+        ("b", "0000abce", "acme/web"),
+    ];
+    let entry = port_site::entry::SHIPPED_LIST;
+    let run = start_shipped_as(sup.addr, entry, None, &rows, None).await;
+    let forwarding = adapter_v2(&format!("{}{}", shipped_api(), own_project()), "files", FAR);
+    for (letter, text) in [
+        ("a", mint_route("files", FAR)),
+        ("b", mint_route("files", FAR)),
+        ("c", mint_route("agent", FAR)),
+        ("c", mint_route("full", FAR)),
+        ("a", forwarding.clone()),
+        ("c", forwarding.replace("acme", "beta")),
+    ] {
+        let got = send_as(&run, letter, &text).await;
+        assert_eq!(status_of(&got), 403, "{letter}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("scope"), "{letter}");
+        assert!(
+            sup.got.lock().unwrap().is_empty(),
+            "{letter}: nothing asked"
+        );
+    }
+    let got = send_as(&run, "c", &mint_route("files", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    assert_eq!(
+        answer,
+        json!({
+            "token": format!("{MINTED}1"),
+            "expires_at": EXPIRES,
+            "scope": "files",
+            "project": {"id": REPOSITORY_ID.to_string(), "name": SETTINGS_REPO},
+        })
+    );
+    assert_eq!(mints(&sup), [of_web(&[("contents", "read")])]);
+    key_went_nowhere(&sup, &run);
+}
+
 #[tokio::test]
 async fn the_mint_route_takes_its_scope_once_a_minute() {
     let sup = fake("supplier", github(Goes::Minted)).await;
@@ -2232,6 +2295,14 @@ async fn the_mint_route_takes_its_scope_once_a_minute() {
     let got = send_a(&run, &mint_route("read", FAR)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(mints(&sup).len(), 2);
+    // And so is another factory's, of the very same scope: two factories
+    // that start in one minute both get their token.
+    let got = send_as(&run, "b", &mint_route("session", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(mints(&sup).len(), 3);
+    let got = send_as(&run, "b", &mint_route("session", FAR)).await;
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("busy"), "{got}");
+    assert_eq!(mints(&sup).len(), 3);
 }
 
 #[tokio::test]
@@ -2299,6 +2370,7 @@ async fn the_mint_table_refuses_every_bound_that_is_not_one_of_its_lists() {
     // A part of a list, a list with a name beside it: none of the four,
     // `403` and `permissions`, with nothing asked of GitHub.
     for permissions in [
+        "contents:read",
         "contents:read issues:read",
         "contents:read issues:read pull_requests:read metadata:read",
         "contents:read issues:read pull_requests:write",
@@ -2551,6 +2623,49 @@ async fn the_version_two_answer_carries_the_person_behind_their_token() {
     );
 }
 
+/// GitHub compares the address of an exchange with the one the person went
+/// through, which is the one registered for the App: of a workshop on plain
+/// http an http address, though its link comes spelled https. Every other
+/// back goes as it was given.
+#[tokio::test]
+async fn an_exchange_names_the_address_the_workshop_is_registered_by() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let gh = webfake(webflow()).await;
+    let root = format!("http://{}", gh.addr);
+    let shipped = port_site::entry::SHIPPED_LIST;
+    let run = start_shipped_at(sup.addr, Some(&root), shipped, None, &[], None).await;
+    for (back, named) in [
+        (
+            "https://industry.tehas/auth/callback",
+            "http://industry.tehas/auth/callback",
+        ),
+        (
+            "https://chat.tehas/auth/callback",
+            "http://chat.tehas/auth/callback",
+        ),
+        (
+            "https://industry.tehas:8490/auth/callback",
+            "https://industry.tehas:8490/auth/callback",
+        ),
+        (
+            "https://industry.tehas.test/auth/callback",
+            "https://industry.tehas.test/auth/callback",
+        ),
+        (
+            "https://acme-web.tehas/auth/callback",
+            "https://acme-web.tehas/auth/callback",
+        ),
+        ("https://a.test/cb", "https://a.test/cb"),
+    ] {
+        let body = json!({"code": "c0de", "back": back}).to_string();
+        let got = send_a(&run, &signin_v2(&body)).await;
+        assert_eq!(status_of(&got), 200, "{back}: {got}");
+        let sent: serde_json::Value =
+            serde_json::from_str(&web_calls(&gh).last().unwrap().3).unwrap();
+        assert_eq!(sent["redirect_uri"], named, "{back}");
+    }
+}
+
 #[tokio::test]
 async fn a_person_github_does_not_name_fails_the_exchange() {
     let sup = fake("supplier", github(Goes::NoUser)).await;
@@ -2600,7 +2715,7 @@ async fn the_version_two_signin_takes_its_own_form_alone() {
 // origins, which the listener's Setup now reads at start (tehas-app/tehas-industry#3094).
 
 /// The entry the product ships, read whole as its listener reads it.
-fn shipped() -> port_site::entry::Adapter {
+pub(super) fn shipped() -> port_site::entry::Adapter {
     port_site::entry::adapter(
         port_site::entry::SHIPPED_LIST,
         port_site::entry::SHIPPED_PIN,
@@ -2754,6 +2869,43 @@ async fn start_shipped_held(
     .await
 }
 
+/// The shipped example settings, copied to `conf` and read there as a
+/// host reads its own.
+pub(super) fn shipped_settings(conf: &Path) -> settings::Settings {
+    testing::copy_example(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        conf,
+        settings::adapter_cert_set,
+    );
+    // The folder holds acme-web's own instance env, its repository written
+    // as a host writes it, and the listener's certificate beside the file.
+    let env = conf.join("factories/acme-web/instance.env");
+    std::fs::write(
+        &env,
+        std::fs::read_to_string(&env)
+            .expect("the example instance env")
+            .replace("example-org/acme-web", "acme/web"),
+    )
+    .expect("the instance env stands");
+    let mut s = settings::load(conf).expect("the shipped example settings read for the laws");
+    // A workshop on plain http, as the guide sets one up.
+    s.workshop = Some(settings::Workshop {
+        listen: "0.0.0.0:8490".parse().unwrap(),
+        factories: vec!["acme-web".to_owned()],
+        pass_minutes: 1,
+        shift_hours: 1,
+        shift_context_tokens: 1,
+        model: "a-model".to_owned(),
+        pool: "main".to_owned(),
+        vision_model: None,
+        url: Some("http://industry.tehas".to_owned()),
+        tickets: Default::default(),
+        annexes: Vec::new(),
+        senders: BTreeMap::new(),
+    });
+    s
+}
+
 /// As [`start_shipped`], with the entry read from the text `entry`, the
 /// factory's own `adapter_origins` as `list` holds them, and the rows
 /// file holding `rows`, as (client letter, row id, repository).
@@ -2764,25 +2916,23 @@ pub(super) async fn start_shipped_as(
     rows: &[(&str, &str, &str)],
     operations: Option<Arc<BTreeMap<String, String>>>,
 ) -> Running {
+    start_shipped_at(addr, None, entry, list, rows, operations).await
+}
+
+/// As [`start_shipped_as`], with the App's sign-in client the plan makes of
+/// the settings and their secrets, at the web root `web`, where a law names
+/// one. None has no such secrets.
+pub(super) async fn start_shipped_at(
+    addr: SocketAddr,
+    web: Option<&str>,
+    entry: &str,
+    list: Option<BTreeMap<String, bool>>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
-    testing::copy_example(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example"),
-        conf.path(),
-        settings::adapter_cert_set,
-    );
-    // The folder holds acme-web's own instance env, its repository written
-    // as a host writes it, and the listener's certificate beside the file.
-    let env = conf.path().join("factories/acme-web/instance.env");
-    std::fs::write(
-        &env,
-        std::fs::read_to_string(&env)
-            .expect("the example instance env")
-            .replace("example-org/acme-web", "acme/web"),
-    )
-    .expect("the instance env stands");
-    let mut settings =
-        settings::load(conf.path()).expect("the shipped example settings read for the laws");
+    let mut settings = shipped_settings(conf.path());
     let gateway = settings.gateway.as_mut().expect("the example gateway");
     gateway.adapter_listen = Some("127.0.0.1:0".parse().unwrap());
     gateway.adapter_cert = Some(fixture("server.pem"));
@@ -2793,9 +2943,14 @@ pub(super) async fn start_shipped_as(
         .expect("the example's acme-web");
     factory.adapter_spki = vec![pin_of("a")];
     factory.adapter_origins = list;
+    let secret = |name: &str| match name {
+        settings::ADAPTER_CLIENT_ID => web.map(|_| CLIENT_ID.to_owned()),
+        settings::ADAPTER_CLIENT_SECRET => web.map(|_| CLIENT_SECRET.to_owned()),
+        _ => None,
+    };
     let mut setup = Setup::reading(
         &settings,
-        |_| None,
+        secret,
         entry,
         port_site::entry::SHIPPED_PIN,
         port_site::entry::SHIPPED_WORLD,
@@ -2804,14 +2959,18 @@ pub(super) async fn start_shipped_as(
     let file = dir.path().join("rows.json");
     write_rows(&file, rows, &[]);
     setup.rows = Some(file);
+    setup.app = Some(app());
+    let client = setup.client.take();
+    // The minter is the one the plan makes, of the settings it is given.
     let mut ready = setup
+        .with_settings(Some(SETTINGS_REPO.to_owned()))
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");
     ready.supplier = Arc::new(supplier_at(addr));
-    let api = shipped_api();
-    let holder = Arc::new(Holder::new(Some(app()), None));
-    ready.minter = Arc::new(Minter::new(Arc::clone(&holder), &api));
-    ready.signin = Arc::new(Exchanger::new(holder, GITHUB_WEB, &api));
+    if let Some(web) = web {
+        let holder = Arc::new(Holder::new(None, client));
+        ready.signin = Arc::new(Exchanger::new(holder, web, &shipped_api()));
+    }
     if let Some(operations) = operations {
         ready.operations = Some(operations);
     }
@@ -3017,31 +3176,34 @@ async fn the_deleting_of_the_own_repository_goes_out_with_the_minted_token_alone
     );
 }
 
-/// The root is the factory's class alone: the same own path asked as a
-/// person, whose host stands on the credential host of the entry, and as
-/// none, asked of a list that keeps that host plain, is refused and
-/// nothing leaves.
+/// The root opens to the factory's class, and to a person from a row of
+/// the workshop, for the methods a person is served. The same own path
+/// asked as a person by a factory's certificate, with such a method's name
+/// and without, and as none, asked of a list that keeps that host plain, is
+/// refused and nothing leaves.
 #[tokio::test]
-async fn the_root_of_the_own_project_reaches_neither_a_person_nor_none() {
+async fn the_root_of_the_own_project_reaches_neither_a_factorys_person_nor_none() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped(sup.addr).await;
     let api = shipped_api();
     let target = format!("{api}{}/issues", own_project());
-    let got = send_a(
-        &run,
-        &request_v2(
-            "GET",
-            "person",
-            &target,
-            &format!("Authorization: Bearer {USER_TOKEN}\r\n"),
-            "",
-            FAR,
-        ),
-    )
-    .await;
-    assert_eq!(status_of(&got), 503, "{got}");
-    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(gate::NOT_SERVED));
-    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+    for named in ["", "Tehas-Port-Method: ticket-writes.edit\r\n"] {
+        let got = send_a(
+            &run,
+            &request_v2(
+                "GET",
+                "person",
+                &target,
+                &format!("Authorization: Bearer {USER_TOKEN}\r\n{named}"),
+                "",
+                FAR,
+            ),
+        )
+        .await;
+        assert_eq!(status_of(&got), 503, "{named}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some(gate::NOT_SERVED));
+        assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+    }
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped_plain_api(sup.addr).await;
     let got = send_a(&run, &request_v2("GET", "none", &target, "", "", FAR)).await;

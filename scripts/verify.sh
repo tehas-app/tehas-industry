@@ -72,8 +72,9 @@ left=()
 # file stands, a tests step whose every failure is a test it names ends green
 # with a note. A line is the package directory, one space, the test path as
 # the test runner prints it; a line beginning with the number sign is a
-# comment. The list holds the contract of the cut ledger, only shrinks, and
-# stands empty at the first beta. Without the file the step behaves as ever.
+# comment. A line goes in only with its reason and comes out with its cure,
+# and the list stands empty from the first beta on. Without the file the step
+# behaves as ever.
 red_list=.tehas/riphub-red.list
 
 # Whether the step still runs: in a run that stops, a step after a failure

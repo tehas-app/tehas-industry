@@ -52,6 +52,7 @@ use base64::Engine;
 use redact::Secret;
 use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
+pub use site::callback;
 
 /// The cookie that holds a session id.
 pub const COOKIE: &str = "industry_session";
@@ -793,11 +794,6 @@ impl Auth {
     pub fn pending(&self) -> usize {
         lock(&self.states).len()
     }
-}
-
-/// Where GitHub sends a person back to on `site`.
-pub fn callback(site: &str) -> String {
-    format!("{}/auth/callback", site.trim_end_matches('/'))
 }
 
 /// A cookie's value in a `Cookie` header.

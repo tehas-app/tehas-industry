@@ -291,9 +291,10 @@ pub trait Blueprints: Reports + Cites {
     fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>>;
     /// The files a text links to on the site's own store, by the same
     /// rule, in the order the text links them, each once: the text of an
-    /// approval record or an accepted reply, not the current body. Pure,
-    /// no request: the ids are those `attachments` gives for a blueprint
-    /// of this text, and a name or size the text does not hold is None.
+    /// approval record or an accepted reply, not the current body. The
+    /// ids are those `attachments` gives for a blueprint of this text:
+    /// the site is asked for their files, as for a blueprint, and a name
+    /// or size the text does not hold is None.
     fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>>;
     /// One attachment into `into`, at most `limit` bytes.
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;

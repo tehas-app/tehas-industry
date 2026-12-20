@@ -741,6 +741,25 @@ fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
     }
 }
 
+/// The fake can be armed to fail the take itself: with
+/// `on_take_reports` the take answers the fault's own outcome and
+/// invents no rows, so no caller can read a broken take as the site
+/// having met nothing.
+#[test]
+fn the_armed_take_of_the_met_outcomes_answers_the_fault_and_invents_no_rows() {
+    let w = World::same_item();
+    let site = Faulty::new(FakeSite::new(&w)).on_take_reports(Fault::Unreachable);
+    let mut h = site.blueprint_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.take_reports().err(),
+        Some(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        }),
+        "the take answers the fault the fake was armed with"
+    );
+}
+
 #[test]
 fn an_opened_blueprint_is_written_as_asked() {
     for w in both() {
@@ -1230,4 +1249,72 @@ fn edit_comment_under_a_wrong_pin_reads_no_author() {
         assert_eq!(site.calls(READS), 0, "no author read");
         assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
     }
+}
+
+/// Where every part of a batched read that answers as one read fails,
+/// the read's own failure is the read's: the first failure the parts
+/// met, so the poll ends as it does today when the supplier is down,
+/// and no part beside the failed one is asked (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_whose_parts_all_fail_is_the_first_failure() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(of, Fault::Timeout)
+            .times(1)
+            .on(of, Fault::Unreachable),
+    );
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Timeout.outcome()),
+        "the read is the first failure"
+    );
+    assert_eq!(site.calls(of), 1, "no part beside the failed one was asked");
+}
+
+/// Three numbers of the aliased document and a site that is away: the
+/// failure names no one number, so it fails the read itself, at the one
+/// part asked (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_of_three_numbers_at_an_away_site_is_the_failure() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)).on(of, Fault::Unreachable));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=3).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Unreachable.outcome()),
+        "the read is the failure the site names no one number for"
+    );
+    assert_eq!(site.calls(of), 1, "the one part was asked");
+}
+
+/// Twenty-three numbers whose second part times out: the read fails with
+/// the Timeout, as the whole of the aliased document stands no higher
+/// than the part the site could not answer (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_whose_second_part_times_out_is_the_timeout() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(of, Fault::Timeout)
+            .after(1)
+            .times(1),
+    );
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Timeout.outcome()),
+        "the failed part fails the read with its word"
+    );
+    assert_eq!(site.calls(of), 2, "no part is asked past the failed one");
 }

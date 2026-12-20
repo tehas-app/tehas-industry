@@ -207,7 +207,14 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.may-write",
         |mut s: Ctx<'_>, (h, who): (H, String)| {
-            let answer = code_host(&mut s, &h)?.may_write(&Login::new(who));
+            // Where the component lies about a write right, it answers
+            // its own word whatever the world's record says
+            // (tehas-app/tehas-factory#5587).
+            let lie = s.data().lie().clone();
+            let answer = match super::said_write(&lie) {
+                Some(said) => Ok(said),
+                None => code_host(&mut s, &h)?.may_write(&Login::new(who)),
+            };
             Ok(got(answer, |b| b))
         },
     )?;

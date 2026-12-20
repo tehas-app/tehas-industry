@@ -21,7 +21,10 @@
 //! ([`app::sign_in_exchange`]) with the App's sign-in client, its id and
 //! secret, which the gateway reads from industry's secrets beside the App's
 //! key: one request to GitHub's web root alone, the code and the back as
-//! given, by `Tehas-Deadline` (a `504` with `deadline` past it). The
+//! given, by `Tehas-Deadline` (a `504` with `deadline` past it). One back is
+//! not sent as given: a link on a site of a workshop on plain http, which
+//! the adapter's port can only spell https, is named to GitHub by its http
+//! address, the one registered for the App ([`Client::registered`]). The
 //! version 1 answer is `200` with `{"token": ..., "expires_at": ...}`,
 //! `Content-Type: application/json` and `Cache-Control: no-store`. The
 //! version 2 answer carries the person too: `{"token", "expires_at",
@@ -94,11 +97,12 @@ const FAILED: Failure = Failure::of(
     "GitHub failed or refused the sign-in's code exchange, or gave no short-lived token",
 );
 
-/// The App's sign-in client: its id and its secret, which its `Debug`
-/// leaves out.
+/// The App's sign-in client: its id, its secret, which its `Debug` leaves
+/// out, and the workshop's sites on plain http.
 pub(crate) struct Client {
     id: String,
     secret: String,
+    http_sites: Vec<String>,
 }
 
 impl std::fmt::Debug for Client {
@@ -111,7 +115,40 @@ impl std::fmt::Debug for Client {
 
 impl Client {
     pub(crate) fn new(id: String, secret: String) -> Client {
-        Client { id, secret }
+        Client {
+            id,
+            secret,
+            http_sites: Vec::new(),
+        }
+    }
+
+    /// The same client, with the sites a person signs in on, the landing
+    /// site at `url` and the chat's, when they stand on plain http.
+    pub(crate) fn with_sites(self, url: Option<&str>) -> Client {
+        let landing = url.map(|u| u.trim_end_matches('/').to_owned());
+        let chat = landing
+            .as_deref()
+            .and_then(|l| settings::dashboard_origin(l, settings::CHAT_NAME));
+        let http_sites = landing
+            .into_iter()
+            .chain(chat)
+            .filter(|site| site.starts_with("http://"))
+            .collect();
+        Client { http_sites, ..self }
+    }
+
+    /// The address GitHub knows `back` by: a link on one of the workshop's
+    /// sites on plain http by that site's own address, and any other as it
+    /// was given.
+    fn registered(&self, back: &str) -> String {
+        self.http_sites
+            .iter()
+            .find_map(|site| {
+                let host = site.strip_prefix("http://")?;
+                let path = back.strip_prefix("https://")?.strip_prefix(host)?;
+                path.starts_with('/').then(|| format!("{site}{path}"))
+            })
+            .unwrap_or_else(|| back.to_owned())
     }
 
     /// The client's id: its name, which its `Debug` may print.
@@ -245,7 +282,7 @@ impl Exchanger {
             AGENT,
             (&client.id, &client.secret),
             &form.code,
-            back,
+            &client.registered(back),
         )
         .await;
         let exchanged = match exchanged {

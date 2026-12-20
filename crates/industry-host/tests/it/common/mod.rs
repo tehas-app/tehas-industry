@@ -167,7 +167,7 @@ pub fn gateway() -> Reaches {
     Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
 }
 
-/// A host that is ready for init: Incus 7.2 with its storage, the bridge
+/// A host that is ready for init: Incus 7.7 with its storage, the bridge
 /// at the example's address on the default profile, and a container on it
 /// reaches GitHub and the example's gateway. No machine is made.
 impl Default for Host {
@@ -191,11 +191,11 @@ impl Default for Host {
 }
 
 impl Host {
-    /// Incus 7.2, with its storage pool when `pool`, and the default
+    /// Incus 7.7, with its storage pool when `pool`, and the default
     /// profile on the bridge when `profile`.
     pub fn incus(&self, pool: bool, profile: bool) -> &FakeMachines {
         self.3
-            .host(Some(Version { major: 7, minor: 2 }), pool, profile)
+            .host(Some(Version { major: 7, minor: 7 }), pool, profile)
     }
 
     /// The machines and the host's side of the machine port.

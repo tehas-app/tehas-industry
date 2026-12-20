@@ -15,6 +15,18 @@
 //! audit's own: it reads a clone's git configuration, where any trace of a
 //! token is one too many. github-client's replay takes [`GITHUB_PREFIXES`]
 //! since S4 and keeps its own rule after them.
+//!
+//! An App's installation token has two forms: `ghs_` and 36 letters and
+//! digits, and since October 2026 `ghs_<app id>_<JWT>`, with the JWT's two
+//! dots in it. So a `ghs_` token alone runs on over dots ([`token_len`]).
+//! GitHub's other tokens kept their form, and a dot after one ends it: what
+//! stands there is a file's ending or the next sentence.
+//!
+//! Text that a program wrote, such as raw JSON, a debug line or an address,
+//! holds escapes, and some end in a letter or a digit: `\n`, `%3D`, a colour
+//! code. Such a letter is the escape's and not the word's, so what follows it
+//! starts a word ([`starts`]). That holds for the known token shapes and
+//! JWTs. A private key block is found anywhere in a line.
 
 use std::ops::Range;
 
@@ -23,7 +35,8 @@ use crate::{GITHUB_PREFIXES, HIDDEN};
 /// A shape of secret, for a refusal that says which kind without the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
-    /// `ghp_`, `gho_`, `ghu_`, `ghs_` or `ghr_` and 16 or more after it.
+    /// `ghp_`, `gho_`, `ghu_`, `ghs_` or `ghr_` and 16 or more after it. An
+    /// App's `ghs_` token may hold a JWT, and its dots are the token's.
     GithubToken,
     /// `github_pat_` and 16 or more after it.
     GithubFineGrained,
@@ -84,6 +97,15 @@ const TOKENS: [(&str, usize, Shape); 11] = [
     ("sk-", 16, Shape::ModelKey),
     ("AKIA", 16, Shape::AwsKeyId),
 ];
+
+/// The prefix of an App's installation token, the one GitHub token that may
+/// hold dots.
+const APP_TOKEN: &str = GITHUB_PREFIXES[3];
+
+/// How many letters and digits follow [`APP_TOKEN`] in its older form. It is
+/// also the least length GitHub's own pattern asks of either form, with the
+/// dots counted: `ghs_[A-Za-z0-9\.\-_]{36,}`.
+const APP_TOKEN_LEN: usize = 36;
 
 /// The last words of a name that names a secret: `GITHUB_TOKEN`, `apiKey`,
 /// `"password"`, `--secret`.
@@ -239,9 +261,10 @@ fn quoted_value(text: &str, start: usize) -> bool {
 
 /// Each GitHub token's or model key's prefix anywhere, inside a word too,
 /// with 20 or more word characters after it: the shape and the span from
-/// the prefix to the end of the word. This is what [`holds_secret`] takes
-/// beyond [`find`], for a check that refuses and needs the place, such as
-/// settings' value check, which reads an expansion out of a span.
+/// the prefix to the end of the token ([`token_len`]). This is what
+/// [`holds_secret`] takes beyond [`find`], for a check that refuses and needs
+/// the place, such as settings' value check, which reads an expansion out of
+/// a span.
 pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
     let mut out = Vec::new();
     for (prefix, _, shape) in TOKENS {
@@ -252,10 +275,9 @@ pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
             continue;
         }
         for (i, _) in text.match_indices(prefix) {
-            let rest = &text[i + prefix.len()..];
-            let tail = rest.len() - rest.trim_start_matches(is_word).len();
-            if tail >= INSIDE_MIN {
-                out.push((shape, i..i + prefix.len() + tail));
+            let from = i + prefix.len();
+            if let Some(len) = token_len(prefix, &text[from..], INSIDE_MIN) {
+                out.push((shape, i..from + len));
             }
         }
     }
@@ -489,6 +511,66 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
     out
 }
 
+/// The character ESC as it stands, and as JSON, Rust, C and a shell write it.
+const ESC: [&str; 9] = [
+    "\u{1b}", r"\x1b", r"\x1B", r"\u001b", r"\u001B", r"\u{1b}", r"\u{1B}", r"\033", r"\e",
+];
+
+/// Where the text after an escape starts, when `word`, a word of `line`,
+/// begins with the end of one: a backslash and one of `nrtbf0`, `\u` or `\x`
+/// and its hex digits, or `%` and two. An escape that ends in any other
+/// character, as `\"` and `\u{7f}` do, ends no word's first letters, so what
+/// follows it starts a word as it is.
+fn after_escape(line: &str, word: &Range<usize>) -> Option<usize> {
+    let before = &line[..word.start];
+    let text = line[word.clone()].as_bytes();
+    let hex = |from: usize, to: usize| {
+        text.get(from..to)
+            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    };
+    let len = if before.ends_with('\\') {
+        match text.first()? {
+            b'n' | b'r' | b't' | b'b' | b'f' | b'0' => 1,
+            b'u' if hex(1, 5) => 5,
+            b'x' if hex(1, 3) => 3,
+            _ => return None,
+        }
+    } else if before.ends_with('%') && hex(0, 2) {
+        2
+    } else {
+        return None;
+    };
+    Some(word.start + len)
+}
+
+/// Where the text after a terminal's sequence starts, when `word` begins with
+/// the end of one: `ESC [`, any of the characters from space to `?`, which
+/// are its numbers and marks, and a letter. Digits, `-` and `.` are such
+/// marks and a word's characters too, so the word may begin with several.
+fn after_sequence(line: &str, word: &Range<usize>) -> Option<usize> {
+    let mark = |c: char| matches!(c, ' '..='?');
+    let text = &line[word.clone()];
+    let marks = text.find(|c| !mark(c))?;
+    if !text[marks..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let sequence = line[..word.start]
+        .trim_end_matches(mark)
+        .strip_suffix('[')?;
+    ESC.iter()
+        .any(|esc| sequence.ends_with(esc))
+        .then_some(word.start + marks + 1)
+}
+
+/// `word` as a secret may stand in it: from its own start, and from behind an
+/// escape or a terminal's sequence that it begins with.
+fn starts(line: &str, word: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let behind = [after_escape(line, &word), after_sequence(line, &word)];
+    std::iter::once(word.start)
+        .chain(behind.into_iter().flatten())
+        .map(move |start| start..word.end)
+}
+
 /// What follows the name of an ssh key type of OpenSSH's own, such as
 /// `sk-ecdsa-sha2-nistp256@openssh.com`. A word that starts `sk-` there is
 /// a public key's kind, not a model key. Only `sk-` gives way: no other
@@ -496,20 +578,43 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
 const SSH_KEY_TYPE: &str = "@openssh.com";
 const SSH_SECURITY_KEY: &str = "sk-";
 
-/// Words in a known token shape, whole.
+/// How much of `rest`, the text after a token's `prefix`, is the token's:
+/// the word there, when it is `min` long or more. An App's token runs on
+/// over dots to the last character that is none, so a JWT in it goes whole,
+/// also one cut off in any of its parts, and the full stop after it stays.
+/// It counts too when its first word is short and all of it is as long as
+/// GitHub's pattern asks. In the older form, which holds no dot, it ends at
+/// its word: `.txt` after it is text. A word that holds `eyJ`, how a JWT
+/// starts, is not read as that form, whatever its length.
+fn token_len(prefix: &str, rest: &str, min: usize) -> Option<usize> {
+    let run = |part: fn(char) -> bool| rest.find(|c| !part(c)).unwrap_or(rest.len());
+    let word = run(is_word);
+    let older = word == APP_TOKEN_LEN
+        && rest[..word].bytes().all(|b| b.is_ascii_alphanumeric())
+        && !rest[..word].contains("eyJ");
+    if prefix != APP_TOKEN || older {
+        return (word >= min).then_some(word);
+    }
+    let whole = rest[..run(is_name)].trim_end_matches('.').len();
+    (word >= min || whole >= APP_TOKEN_LEN).then_some(whole)
+}
+
+/// Words in a known token shape, whole, an App's token with the dots in it.
+/// A word starts after an escape too ([`starts`]).
 fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
     words(line, is_word)
         .into_iter()
+        .flat_map(|r| starts(line, r))
         .filter(|r| {
             !(line[r.clone()].starts_with(SSH_SECURITY_KEY)
                 && line[r.end..].starts_with(SSH_KEY_TYPE))
         })
         .filter_map(|r| {
-            let word = &line[r.clone()];
-            TOKENS
-                .iter()
-                .find(|(p, min, _)| word.strip_prefix(p).is_some_and(|rest| rest.len() >= *min))
-                .map(|(_, _, shape)| (*shape, r))
+            TOKENS.iter().find_map(|(prefix, min, shape)| {
+                let rest = line[r.start..].strip_prefix(prefix)?;
+                let len = token_len(prefix, rest, *min)?;
+                Some((*shape, r.start..r.start + prefix.len() + len))
+            })
         })
         .collect()
 }
@@ -524,6 +629,7 @@ fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
 fn jwts(line: &str) -> Vec<Range<usize>> {
     words(line, |c| is_word(c) || c == '.')
         .into_iter()
+        .flat_map(|r| starts(line, r))
         .filter_map(|r| {
             let run = line[r.clone()].trim_end_matches('.');
             let parts: Vec<&str> = run.split('.').collect();

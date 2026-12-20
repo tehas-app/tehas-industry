@@ -2303,7 +2303,9 @@ async fn signin_server() -> (Server, Arc<Auth>, CredPort) {
 async fn a_sign_in_trades_the_code_on_the_rows_credential_port_and_opens_the_session() {
     let (s, auth, cred) = signin_server().await;
     // The button: the vetted entry's link, the client id named, the
-    // callback an https link, and a nonce cookie for this browser alone.
+    // callback at the site's own address, which is the one the App has
+    // registered and the one the browser comes back to, and a nonce cookie
+    // for this browser alone.
     let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
     assert_eq!(status, 303);
     let to = headers["location"].to_str().unwrap().to_owned();
@@ -2313,7 +2315,7 @@ async fn a_sign_in_trades_the_code_on_the_rows_credential_port_and_opens_the_ses
     );
     assert!(to.contains("client_id=client-id"), "{to}");
     assert!(
-        to.contains("redirect_uri=https%3A%2F%2Findustry.example.org%2Fauth%2Fcallback"),
+        to.contains("redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback"),
         "{to}"
     );
     let state = to

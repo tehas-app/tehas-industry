@@ -262,4 +262,26 @@ mod tests {
         }))
         .expect("the pass ran under the bot id");
     }
+
+    /// The marker question reaches the host from the kept site and from a
+    /// pass alike: a marked text is known and a plain one is let through.
+    /// With its host gone each answers true, the port's word for a site
+    /// that cannot tell.
+    #[test]
+    fn the_marker_question_is_the_hosts_and_a_host_that_is_gone_refuses() {
+        let folder = Hosts::of(&[("acme/web", fake_site())]);
+        let sites = folder.sites();
+        let site = sites.site("acme/web").expect("the row is there");
+        let pass = site.until(tehas_ports::At::new(i64::MAX));
+        for (who, s) in [("the site", &site), ("its pass", &pass)] {
+            assert!(!s.holds_marker("a plain note"), "{who} lets it through");
+            assert!(s.holds_marker("a note, Park(7)"), "{who} knows a marker");
+        }
+        let gone = Hosts::of(&[("acme/web", fake_site())]);
+        let site = gone.sites().site("acme/web").expect("the row is there");
+        let pass = site.until(tehas_ports::At::new(i64::MAX));
+        drop(gone);
+        assert!(site.holds_marker("a plain note"), "no host, no word");
+        assert!(pass.holds_marker("a plain note"), "nor from its pass");
+    }
 }

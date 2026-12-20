@@ -237,6 +237,9 @@ pub type Files = BTreeMap<GuestPath, Vec<u8>>;
 /// which it may change. None leaves the run to the next, or to exit 0.
 type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>;
 
+/// What a copy down puts at its target on the host.
+type Lay = Box<dyn Fn(&std::path::Path) + Send>;
+
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
@@ -244,6 +247,8 @@ struct World {
     exists: BTreeMap<Target, Got<bool>>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
     guests: Vec<Guest>,
+    /// What a copy down of a path lays on the host, where a test says.
+    lays: BTreeMap<GuestPath, Lay>,
     /// The users a machine launched at a target has: the ones its first
     /// steps make, for a test that launches it.
     launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
@@ -398,6 +403,14 @@ impl FakeMachines {
         guest: impl Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send + 'static,
     ) -> &Self {
         self.world().guests.push(Box::new(guest));
+        self
+    }
+
+    /// A copy down of `path` is laid on the host by `lay`, which is given the
+    /// target. Without one, a file comes down as its bytes and a folder as an
+    /// empty one.
+    pub fn lays(&self, path: &GuestPath, lay: impl Fn(&std::path::Path) + Send + 'static) -> &Self {
+        self.world().lays.insert(path.clone(), Box::new(lay));
         self
     }
 
@@ -960,11 +973,16 @@ impl Machines for FakeMachines {
                     .cloned()
                     .ok_or_else(|| Fault::Refused(Refusal::Invalid, said(t, "no such file")))
             })?;
-            if !tree {
-                std::fs::write(to.as_path(), bytes)
-                    .map_err(|e| Fault::Refused(Refusal::Invalid, Said::new(&e.to_string())))?;
+            if let Some(lay) = self.world().lays.get(from) {
+                lay(to.as_path());
+                return Ok(());
             }
-            Ok(())
+            if tree {
+                std::fs::create_dir_all(to.as_path())
+            } else {
+                std::fs::write(to.as_path(), bytes)
+            }
+            .map_err(|e| Fault::Refused(Refusal::Invalid, Said::new(&e.to_string())))
         })
     }
 

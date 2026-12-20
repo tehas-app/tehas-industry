@@ -133,6 +133,12 @@ pub enum Cause {
     Unformed,
     /// The upstream refused the destination.
     Destination,
+    /// The App is not installed on the project the call asks of
+    /// (`absent`).
+    NotInstalled,
+    /// The App is installed and may not do what the call asks (`scope`,
+    /// `permissions`, `code`).
+    NotAllowed,
     /// The upstream does not serve the request.
     NotServed,
     /// The upstream is busy.
@@ -153,8 +159,11 @@ impl Cause {
     /// The cause an answer names in its upstream error header, found by
     /// name in any case; None where it names none. The word is read
     /// trimmed and in lower case, and a word the host does not know is
-    /// `Other`. The words of the mint's own route name the mint's own
-    /// cause there alone, and are read by the mint, not here.
+    /// `Other`. The site's refusal words name the two true causes here:
+    /// `absent` the App's absence from the project, `scope`,
+    /// `permissions` and `code` a refusal of the ask. The words of the
+    /// mint's own route name the mint's own cause there alone, and are
+    /// read by the mint, not here.
     pub fn named(headers: &[(String, String)]) -> Option<Cause> {
         let (_, word) = headers
             .iter()
@@ -167,6 +176,8 @@ impl Cause {
             "busy" => Cause::Busy,
             "not-served" => Cause::NotServed,
             "destination" => Cause::Destination,
+            "absent" => Cause::NotInstalled,
+            "scope" | "permissions" | "code" => Cause::NotAllowed,
             "protocol" => Cause::Unformed,
             "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
             | "body-cap" => Cause::Supplier,
@@ -186,6 +197,8 @@ impl fmt::Display for Cause {
             Cause::NoAddress => "upstream address missing",
             Cause::Unformed => "upstream request unformed",
             Cause::Destination => "upstream refused the destination",
+            Cause::NotInstalled => "the app is not installed on this project",
+            Cause::NotAllowed => "the app is installed and may not do this",
             Cause::NotServed => "upstream does not serve it",
             Cause::Busy => "upstream busy",
             Cause::Supplier => "upstream could not reach the supplier",
@@ -210,10 +223,9 @@ pub trait Keys {
     /// The length of the longest secret `secret_in` answers true for, so
     /// a stream checker knows how many bytes to hold back at its tail:
     /// a secret of this length may begin that far before it is read.
-    /// Zero when the keys keep none.
-    fn longest_secret(&self) -> usize {
-        0
-    }
+    /// Every keys names its own: keys that keep no secret name zero by
+    /// their own word, and a forgotten one does not compile.
+    fn longest_secret(&self) -> usize;
     /// What core sent with the port call in flight beside its token.
     fn stamp(&self) -> Stamp {
         Stamp::default()

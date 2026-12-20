@@ -51,6 +51,7 @@ fn acme() -> Bound {
         origins: Some(listed()),
         own_app: false,
         row: false,
+        workshop: false,
     }
 }
 
@@ -109,6 +110,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
                 origins: Some(listed()),
                 own_app: false,
                 row: false,
+                workshop: false,
             },
         );
     }
@@ -126,6 +128,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -489,6 +492,7 @@ async fn early_data_is_never_taken() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -542,6 +546,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -1094,6 +1099,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1461,6 +1467,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
             origins: Some(origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect()),
             own_app: false,
             row: false,
+            workshop: false,
         },
     );
     let setup = Setup {
@@ -1477,6 +1484,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -3356,6 +3364,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         origins: Some(listed()),
         own_app: false,
         row: false,
+        workshop: false,
     };
     let mut pins = Pins::new();
     pins.insert(pin_of("a"), factory.clone());
@@ -3377,6 +3386,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -3413,6 +3423,7 @@ fn a_pin_in_two_places_is_refused_at_start() {
         table: None,
         entry_origins: None,
         operations: None,
+        settings_repo: None,
     };
     // The row claims the pin the settings gave to acme-web.
     let mut pins = Pins::new();
@@ -3618,7 +3629,10 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 /// The credential laws of both versions: the mint table, the reach
 /// fence and the two answers.
 mod app_laws;
+mod bench;
 mod board_laws;
 mod mint_laws;
 mod open_changes_laws;
+mod person_laws;
 mod release_laws;
+mod rows_laws;

@@ -57,6 +57,10 @@ impl Lender for Direct {
         self.inner.as_ref().and_then(|inner| inner.lend())
     }
 
+    fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
+        self.inner.as_ref().and_then(|inner| inner.person(key))
+    }
+
     fn scope(&self) -> Option<p::Scope> {
         self.inner.as_ref().and_then(|inner| inner.scope())
     }

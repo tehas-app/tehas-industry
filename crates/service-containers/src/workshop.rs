@@ -11,7 +11,9 @@
 //!    then [`rukas_release_steps`] to the pi-rukas commit the factory follows,
 //!    and, once the clone's engines are met, [`rukas_steps`]:
 //!    pi-rukas's install and the gate's key pair, made in the container so
-//!    the private key never leaves it.
+//!    the private key never leaves it. Before pi-rukas comes the container's
+//!    checkout of the settings ([`settings_steps`]), which the workshop reads
+//!    when it starts.
 //! 2. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, programs, skills and units. Those are written as one: when the container says it
@@ -30,7 +32,7 @@
 //! The gateway key goes to the relay's user, not the workshop's: pi runs as
 //! the workshop's user, so anything that user can read, pi's tools can print.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use settings::envfile::value_of;
@@ -39,13 +41,18 @@ use sha2::{Digest, Sha256};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
+use port_site::entry::git_files;
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
 use provision::{
     Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
 };
-use provision::{cert_make, cert_pin, cert_probe, is_hex64, pin_of, shift_pins};
-use settings::view::{Named, Place};
+use provision::{
+    RowEntry, cert_make, cert_pin, cert_probe, change_rows, is_hex64, is_row_id, pin_of, read_rows,
+    workshop_rows,
+};
+use settings::view::Place;
+use tehas_ports::Scope;
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -114,15 +121,33 @@ fn sign_in_names() -> Vec<(&'static str, &'static str)> {
 }
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
-/// The settings pull's own gh configuration, with a token that only reads
-/// the settings repository: `industry-workshop-pull.service` names it and
-/// serve keeps it fresh.
+/// The settings pull's own folder, with a token that only reads the settings
+/// repository, in the two files that git's credential helper reads
+/// ([`git_files`]). `industry-workshop-pull.service` names the folder.
+/// [`settings_steps`] writes the two when it needs them, and serve keeps
+/// them fresh.
 pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-adapter";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
-/// The digest of what the last run wrote, last of all.
-const APPLIED: &str = "/var/lib/industry-workshop/applied";
+/// The digest of what the last run wrote, last of all: root's, in a folder
+/// of root's.
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// Where a release before 2.2.0-beta.1 keeps its own digest, in the folder of
+/// the workshop's user. Each ends its run with that write, and from 2.1.0 on
+/// takes the file away before its first file. So the last run leaves
+/// [`MOVED`] there, as that user, and [`APPLIED`] counts only while it stands.
+const APPLIED_BEFORE: &str = "/var/lib/industry-workshop/applied";
+/// The word at [`APPLIED_BEFORE`]. It is no digest, so a release that looks
+/// there for its own finds none and writes everything.
+const MOVED: &str = "moved";
+/// Says `yes` where the file `$1` is the one line `$2` and `no` where it is
+/// not, and nothing of the file itself.
+const IS_LINE_SH: &str = "if [ -f \"$1\" ] && echo \"$2\" | cmp -s - \"$1\"; \
+    then echo yes; else echo no; fi";
+/// The skills from other repositories, root's and read only, in a folder of
+/// root's. The user's own skills folder names each one's place here.
+const REPO_SKILLS: &str = "/var/lib/industry-workshop-skills";
 /// The gate's private key, as serve reads it.
 pub const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 /// The user of the relay, which alone holds the gateway key.
@@ -140,6 +165,12 @@ const GATE_COMMENT: &str = "industry-workshop-gate";
 /// pi, as npm names it. Its version, and node's, bun's and pi-rukas's, are
 /// the factory's ([`crate::toolchain`]).
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
+/// git's credential helper in the container, tehas's own: it answers the
+/// token for one origin and for nothing else, so the token is in no address,
+/// no argument and no git config.
+const GIT_HELPER: &str = "/usr/local/bin/tehas-git-credential";
+const GIT_HELPER_TEXT: &str =
+    include_str!("../../../vendor/tehas/host/sandbox/tehas-git-credential");
 const PI_RUKAS: &str = "/home/millwright/pi-rukas";
 /// Written in the pi-rukas clone once its installer has run at a commit.
 const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
@@ -268,6 +299,8 @@ pub struct WorkshopMachine<'a> {
     pub bun: (&'a str, &'a str),
     /// The host's programs, `industry-workshop` and `industry-mcp` among them.
     pub bin: &'a Path,
+    /// The adapter hosts' programs on the host, a folder for each release.
+    pub adapters: PathBuf,
     /// The skills on the host, one directory each.
     pub skills: &'a Path,
     /// The skills from other repositories among them, from
@@ -314,6 +347,10 @@ pub struct Found {
     /// The skills from other repositories the container has, as its own
     /// record of them says, so a skill a repository dropped does not stay.
     pub repo_skills: Vec<String>,
+    /// Whether the container's checkout of the settings is at the host's
+    /// commit. The digest covers the host's settings, so a run that starts
+    /// the workshop on others does not record it.
+    pub at_hosts: bool,
 }
 
 pub(crate) fn strings(a: &[&str]) -> Vec<String> {
@@ -338,8 +375,23 @@ fn user_step(what: &str, cwd: &str, env: &[(&str, &str)], cmd: &[&str]) -> Built
     step(what, ON, as_user(cwd, env, cmd)?, STEP_BOUND)
 }
 
+/// A directory in one of the user's, made by the user.
 fn dir(path: &str, mode: &str) -> Built<Step> {
-    dir_in(ON, USER, path, mode)
+    Ok(unless(
+        user_step(
+            &format!("make {path}"),
+            HOME,
+            &[],
+            &["install", "-d", "-m", mode, "--", path],
+        )?,
+        ON,
+        root(&["test", "-d", path])?,
+    ))
+}
+
+/// `paths`, in folders of the user's, taken away by the user.
+fn user_rm(what: &str, how: &str, paths: &[&str]) -> Built<Step> {
+    user_step(what, HOME, &[], &[&["rm", how, "--"], paths].concat())
 }
 
 fn dir_of(owner: &str, path: &str, mode: &str) -> Built<Step> {
@@ -380,20 +432,19 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
     // notes at its top. The last test makes the step fail when node is not
     // the pinned one, whatever the image had.
     let node_install = format!(
-        "curl -fsSL --proto =https -o /tmp/node.tar.xz {node_url} \
-         && echo '{node_sha}  /tmp/node.tar.xz' | sha256sum -c --quiet \
-         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+        "d=\"$(mktemp -d)\" && curl -fsSL --proto =https -o \"$d/node.tar.xz\" {node_url} \
+         && echo \"{node_sha}  $d/node.tar.xz\" | sha256sum -c --quiet \
+         && tar -xJf \"$d/node.tar.xz\" -C /usr/local --strip-components=1 --no-same-owner \
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
-         --exclude={top}/LICENSE && rm -f /tmp/node.tar.xz && {node_at}"
+         --exclude={top}/LICENSE && rm -rf \"$d\" && {node_at}"
     );
     let bun_at = format!("test \"$(bun --version)\" = {}", t.bun);
     let (bun_url, bun_sha) = c.bun;
     let bun_install = format!(
-        "curl -fsSL --proto =https -o /tmp/bun.zip {bun_url} \
-         && echo '{bun_sha}  /tmp/bun.zip' | sha256sum -c --quiet \
-         && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun \
-         && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
-         && {bun_at}"
+        "d=\"$(mktemp -d)\" && curl -fsSL --proto =https -o \"$d/bun.zip\" {bun_url} \
+         && echo \"{bun_sha}  $d/bun.zip\" | sha256sum -c --quiet \
+         && unzip -q -j \"$d/bun.zip\" '*/bun' -d \"$d\" \
+         && install -m 0755 \"$d/bun\" /usr/local/bin/bun && rm -rf \"$d\" && {bun_at}"
     );
     // No Docker runs here, so pi-rukas has no sandbox image and nothing in
     // the container can start one: no nesting.
@@ -414,7 +465,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
             ON,
             root(&["id", "-u", USER])?,
         ),
-        dir(STATE, "0750")?,
+        dir_of(USER, STATE, "0750")?,
         dir(SECRETS, "0700")?,
         dir(GH, "0700")?,
         dir(PULL_GH, "0700")?,
@@ -578,6 +629,189 @@ pub fn rukas<R: Runner>(r: &R, tools: &Toolchain, say: &mut impl FnMut(&str)) ->
     run_steps(r, &rukas_steps().map_err(Stop::Failed)?, say).map_err(Stop::Failed)
 }
 
+/// git's credential helper, root's in the container.
+fn git_helper() -> Put {
+    Put {
+        path: GIT_HELPER.to_owned(),
+        owner: "root",
+        mode: "0755",
+        text: GIT_HELPER_TEXT.to_owned(),
+    }
+}
+
+/// The token `token` beside git's helper in the container, and with them the
+/// checkout of the settings repository `name`: cloned, or, where one stands,
+/// brought forward. A clone is made beside its place and renamed into it as
+/// the last step, so one that is cut never stands there. git alone reads the
+/// two files, and its answer is for `origin`. The empty helper first takes
+/// out what the checkout's own config names: one that 2.1 made asks gh there.
+pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Built<Vec<Step>> {
+    let helper = format!("credential.helper=!{GIT_HELPER} {origin}");
+    let url = format!("{origin}/{name}.git");
+    let new = format!("{CLONE}.new");
+    let mut words = vec!["-c", "credential.helper=", "-c", &helper];
+    let what = if stands {
+        words.extend(["-C", CLONE, "pull", "--ff-only", "--quiet"]);
+        "bring the settings checkout forward"
+    } else {
+        // A push URL that is no repository: the workshop only reads it.
+        words.extend(["clone", "--quiet", "--config"]);
+        words.extend(["remote.origin.pushurl=read-only", &url, &new]);
+        "clone the settings"
+    };
+    let mut steps = vec![put(&git_helper())?];
+    for (name, text) in git_files(token)? {
+        steps.push(put(&Put {
+            path: format!("{PULL_GH}/{name}"),
+            owner: USER,
+            mode: "0600",
+            text,
+        })?);
+    }
+    if !stands {
+        steps.push(user_step(
+            &format!("clear {new}, where a clone that was cut is left"),
+            HOME,
+            &[],
+            &["rm", "-rf", "--", &new],
+        )?);
+    }
+    steps.push(user_step(
+        what,
+        HOME,
+        &[
+            ("TEHAS_CREDENTIAL_DIR", PULL_GH),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ],
+        &git_argv(&words),
+    )?);
+    if !stands {
+        steps.push(user_step(
+            "put the clone of the settings in its place",
+            HOME,
+            &[],
+            &["mv", "-T", "--", &new, CLONE],
+        )?);
+    }
+    Ok(steps)
+}
+
+/// A token that reads the files of the settings repository `name` and
+/// nothing else, minted on the machine's own row of it. An answer for another
+/// project or another scope is not used.
+///
+/// A public repository waits for it as well, though git would ask for no
+/// token there. Nothing on the host says that a repository is public, a
+/// public one can be made private, and the App is installed on the settings
+/// repository either way, since the workshop acts there. So there is one road,
+/// as in 2.1.
+fn settings_token<R: Runner>(r: &R, name: &str) -> Result<String, String> {
+    let minted = provision::github::mint_of(r, name, Scope::Files)?;
+    if minted.scope != Scope::Files || !minted.project.as_str().eq_ignore_ascii_case(name) {
+        return Err(format!(
+            "the token asked to read the files of {name} came for {} with the scope {:?}, and is not used",
+            minted.project.as_str(),
+            minted.scope
+        ));
+    }
+    Ok(minted.token.secret.expose().to_owned())
+}
+
+/// What a run did to the container's checkout of the settings.
+struct Checkout {
+    /// This run cloned it or pulled it.
+    moved: bool,
+    /// It ended at the commit of the host's checkout.
+    at_hosts: bool,
+}
+
+/// The container's checkout of the settings, without which the workshop does
+/// not start. Where none stands it is cloned, and a failure stops the run.
+/// One that stands is kept, whichever release made it: it is brought forward
+/// when the host's checkout is at another commit, and a failure there is
+/// said, since the workshop runs on what it has. A folder there that git
+/// names no commit of, or with nothing at `industry`, the industry file's
+/// path in it, is what a clone that was cut leaves: it stops the run, and a
+/// person decides what becomes of it.
+fn settings_checkout<R: Runner>(
+    r: &R,
+    repo: &Path,
+    origin: &str,
+    name: &str,
+    industry: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Checkout, Stop> {
+    let holds = |cmd: &[&str]| root(cmd).map(|run| machine::holds(r, ON, &run));
+    let head = git_argv(&["-C", CLONE, "rev-parse", "HEAD"]);
+    let head = as_user(HOME, &[], &head).map_err(Stop::Failed)?;
+    let hosts = asked_of_checkout(r, repo, &["rev-parse", "HEAD"]);
+    let stands = holds(&["test", "-e", CLONE]).map_err(Stop::Failed)?;
+    if stands {
+        let has = machine::asked(r, ON, &head);
+        let lacks = if has.is_none() {
+            Some("git names no commit in it".to_owned())
+        } else if !holds(&["test", "-s", industry]).map_err(Stop::Failed)? {
+            Some(format!("{industry} is missing or empty"))
+        } else {
+            None
+        };
+        if let Some(why) = lacks {
+            return Err(Stop::Failed(format!(
+                "{CLONE} in the workshop's container is no whole checkout of the settings: {why}, \
+                 as a clone that was cut leaves it. It is left as it is: move it aside, then run \
+                 sudo industry workshop create again"
+            )));
+        }
+        if has == hosts {
+            say("the settings checkout: already there");
+            return Ok(Checkout {
+                moved: false,
+                at_hosts: true,
+            });
+        }
+    }
+    let done = settings_token(r, name)
+        .and_then(|token| run_steps(r, &settings_steps(origin, name, &token, stands)?, say));
+    match done {
+        Err(e) if stands => {
+            say(&format!(
+                "the settings checkout in the container stays at the commit it has: {e}; \
+                 {MINT_PACE}, and sudo industry workshop create tries it again"
+            ));
+            Ok(Checkout {
+                moved: false,
+                at_hosts: false,
+            })
+        }
+        Err(e) => Err(Stop::Failed(format!(
+            "the workshop's container has no checkout of the settings, and the workshop does not \
+             start without one: {e}. When that is mended, {MINT_PACE}, and run sudo industry \
+             workshop create again"
+        ))),
+        Ok(()) => {
+            let has = machine::asked(r, ON, &head);
+            let at_hosts = has.is_some() && has == hosts;
+            if !at_hosts {
+                say(&format!(
+                    "the settings checkout in the container is at another commit than the host's, \
+                     {}: the host's waits for its next pull, or one of the two has commits of its \
+                     own or another origin. Once they agree, run sudo industry workshop create \
+                     again",
+                    repo.display()
+                ));
+            }
+            Ok(Checkout {
+                moved: true,
+                at_hosts,
+            })
+        }
+    }
+}
+
+/// What a person who runs the command again needs to know of the token it
+/// asks: an ask within the minute is refused, whatever the first one met.
+const MINT_PACE: &str = "wait a minute, since the gateway gives one such token a minute";
+
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
 /// the gate's key pair.
 pub fn rukas_steps() -> Built<Vec<Step>> {
@@ -656,8 +890,9 @@ fn is_gate_line(l: &str) -> bool {
 }
 
 /// The gate on the host, then, unless the container has applied them
-/// already, the files, programs, skills and units, and a restart.
-pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
+/// already, the files, programs, skills and units, and a restart. `hosts`
+/// takes the container's adapter hosts down and up, after the one reload.
+pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> Built<Vec<Step>> {
     let mut steps = Vec::new();
     let rules = sudoers(&c.gate_command);
     if f.sudoers != rules {
@@ -728,45 +963,48 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         ));
     }
     if f.applied.as_deref() == Some(f.digest.as_str()) {
+        steps.extend(hosts);
         return Ok(steps);
     }
     let (units, files): (Vec<&Put>, Vec<&Put>) = c
         .puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
-    // Cleared before the first file and written after the last step, so a
-    // run that stops between them is taken as nothing applied, by the next
-    // run of any release.
+    // Both cleared before the first file and written after the last step, the
+    // adapter hosts' starts among them, so a run that stops between them is
+    // taken as nothing applied by the next one, of this release or of an
+    // earlier. An earlier one, from 2.1.0 on, takes what stands at the second
+    // place away before its first file: the run of this release after it,
+    // whole or cut, finds nothing applied either.
     steps.push(exec(
         "forget what was applied before",
         &["rm", "-f", "--", APPLIED],
+    )?);
+    steps.push(user_rm(
+        "forget what an earlier release applied",
+        "-f",
+        &[APPLIED_BEFORE],
     )?);
     for p in files {
         steps.push(put(p)?);
     }
     // A run before the relay left the key where pi can read it.
-    steps.push(exec(
+    steps.push(user_rm(
         "take the gateway key out of workshop's secrets",
-        &[
-            "rm",
-            "-f",
-            "--",
-            &format!(
-                "{SECRETS}/{}",
-                settings::gateway_key_env(settings::MILLWRIGHT)
-            ),
-        ],
+        "-f",
+        &[&format!(
+            "{SECRETS}/{}",
+            settings::gateway_key_env(settings::MILLWRIGHT)
+        )],
     )?);
     // The sign-in stands in root's KEYS folder: a run that writes takes the
     // files out of the secrets, with the name a put writes first: the App's
     // key under either spelling of its pair.
     for (what, name) in sign_in_names() {
-        steps.push(exec(
+        steps.push(user_rm(
             &format!("take the App's {what} out of workshop's secrets"),
+            "-f",
             &[
-                "rm",
-                "-f",
-                "--",
                 &format!("{SECRETS}/{name}"),
                 &format!("{SECRETS}/.{name}.new"),
             ],
@@ -809,9 +1047,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
             machine::push(
                 "push the adapter hosts' program",
                 ON,
-                &PathBuf::from(ADAPTER_LIB).join("adapter").join(tag),
+                &c.adapters.join(tag),
                 &format!("{ADAPTER_LIB}/adapter/"),
-                true,
             )?,
             exec(
                 "keep the adapter hosts' program root's",
@@ -833,7 +1070,27 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     {
         steps.push(exec(
             &format!("clear the skill {s} of before"),
-            &["rm", "-rf", "--", &format!("{skills}/{s}")],
+            &create::clear_cmd(&skills, s),
+        )?);
+    }
+    steps.push(exec(
+        "clear the other repositories' skills",
+        &["rm", "-rf", "--", REPO_SKILLS],
+    )?);
+    if !c.repo_skills.is_empty() {
+        steps.push(exec(
+            "make the folder of the other repositories' skills, root's",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "0755",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                REPO_SKILLS,
+            ],
         )?);
     }
     let repo_skill = |s: &str| c.repo_skills.iter().any(|r| r == s);
@@ -842,23 +1099,19 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         .chain(c.repo_skills.clone())
     {
         let s = s.as_str();
-        let at = format!("{skills}/{s}");
+        let (push, from) = (format!("push the skill {s}"), c.skills.join(s));
         // Cleared first, so a file a release removed does not stay.
-        steps.extend([
-            exec(&format!("clear the skill {s}"), &["rm", "-rf", "--", &at])?,
-            machine::push(
-                &format!("push the skill {s}"),
-                ON,
-                &c.skills.join(s),
-                &format!("{skills}/"),
-                true,
-            )?,
-        ]);
+        steps.push(exec(
+            &format!("clear the skill {s}"),
+            &create::clear_cmd(&skills, s),
+        )?);
         if repo_skill(s) {
             // Read only to industry: root's, and no one may write it, so
             // nothing the millwright runs, an evolving skill's writer among
             // them, changes another repository's skill.
+            let at = format!("{REPO_SKILLS}/{s}");
             steps.extend([
+                machine::push(&push, ON, &from, &format!("{REPO_SKILLS}/"))?,
                 exec(
                     &format!("keep the skill {s} root's"),
                     &["chown", "-R", "root:root", &at],
@@ -867,11 +1120,20 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
                     &format!("keep the skill {s} read only"),
                     &["chmod", "-R", "a-w", &at],
                 )?,
+                user_step(
+                    &format!("name the skill {s} among {USER}'s"),
+                    HOME,
+                    &[],
+                    &["ln", "-s", "-T", "--", &at, &format!("{skills}/{s}")],
+                )?,
             ]);
         } else {
-            steps.push(exec(
-                &format!("give the skill {s} to {USER}"),
-                &["chown", "-R", &format!("{USER}:{USER}"), &at],
+            steps.push(machine::push_as(
+                &push,
+                ON,
+                USER,
+                &from,
+                &format!("{skills}/"),
             )?);
         }
     }
@@ -882,21 +1144,15 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         (settings::SKILL_REPOS_FILE, "the skills repositories"),
     ] {
         let at = format!("{skills}/{file}");
-        steps.push(exec(&format!("clear {what}"), &["rm", "-f", "--", &at])?);
+        steps.push(user_rm(&format!("clear {what}"), "-f", &[&at])?);
         if c.skills.join(file).is_file() {
-            steps.extend([
-                machine::push(
-                    &format!("push {what}"),
-                    ON,
-                    &c.skills.join(file),
-                    &at,
-                    false,
-                )?,
-                exec(
-                    &format!("give {what} to {USER}"),
-                    &["chown", &format!("{USER}:{USER}"), &at],
-                )?,
-            ]);
+            steps.push(machine::push_as(
+                &format!("push {what}"),
+                ON,
+                USER,
+                &c.skills.join(file),
+                &format!("{skills}/"),
+            )?);
         }
     }
     for p in units {
@@ -941,13 +1197,28 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
             &systemd_argv("restart", &[], "industry-workshop.service"),
         )?,
         patrol_left_in_container()?,
-        put(&Put {
+        user_rm(
+            "take away the token of 1.x's patrol",
+            "-rf",
+            &[&format!("{STATE}/patrol-gh")],
+        )?,
+    ]);
+    steps.extend(hosts);
+    if f.at_hosts {
+        steps.push(put(&Put {
             path: APPLIED.to_owned(),
             owner: "root",
             mode: "0600",
             text: format!("{}\n", f.digest),
-        })?,
-    ]);
+        })?);
+        // Last, since the digest counts only with it.
+        steps.push(put(&Put {
+            path: APPLIED_BEFORE.to_owned(),
+            owner: USER,
+            mode: "0600",
+            text: format!("{MOVED}\n"),
+        })?);
+    }
     Ok(steps)
 }
 
@@ -991,7 +1262,6 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
             ON,
             copy,
             &format!("{beside}/"),
-            true,
         )?,
         exec(
             &format!("keep {annex}'s view copy root's"),
@@ -1122,11 +1392,12 @@ const PATROL_SCAN: &str = "patrol-scan";
 
 /// What 1.x's night guard left in the workshop's container, which 2.0 has
 /// no use for: its sudoers rule and the copy a run left beside it,
-/// `industry-patrol`, its folder, the patrol's token directory, and the scan
-/// user with its home and group. It runs after the workshop's restart:
-/// until then a 1.x workshop renews the patrol's token and writes the
-/// directory again. So the sudoers rule and the 1.x program also stay until
-/// just after the restart, a few seconds that 1.x itself already had. Each
+/// `industry-patrol`, its folder, and the scan user with its home and group.
+/// The patrol's token directory, the workshop user's, goes in a step of its
+/// own. Both run after the workshop's restart: until then a 1.x workshop
+/// renews the patrol's token and writes the directory again. So the sudoers
+/// rule and the 1.x program also stay until just after the restart, a few
+/// seconds that 1.x itself already had. Each
 /// part is skipped when it is not there, so a
 /// container that never ran 1.x passes. Delete this and
 /// [`patrol_left_on_host`] once no 1.x host remains.
@@ -1136,7 +1407,6 @@ fn patrol_left_in_container() -> Built<Step> {
         "/etc/sudoers.d/.industry-patrol.new",
         "/usr/local/bin/industry-patrol",
         "/var/lib/industry-patrol",
-        &format!("{STATE}/patrol-gh"),
         "/var/lib/patrol-scan",
     ]
     .join(" ");
@@ -1196,11 +1466,11 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     // their names beside the folder, so a host with a new adapter release
     // restarts the rows that run it. Absent the folder, nothing of the
     // kind is standing and nothing is claimed.
-    let progs = Path::new(ADAPTER_LIB).join("adapter");
+    let progs = &c.adapters;
     if progs.is_dir() {
         let mut tags = Vec::new();
         let at = progs.display().to_string();
-        for e in std::fs::read_dir(&progs).map_err(|e| format!("{at}: {e}"))? {
+        for e in std::fs::read_dir(progs).map_err(|e| format!("{at}: {e}"))? {
             let e = e.map_err(|e| format!("{at}: {e}"))?;
             let is_dir = e.file_type().map_err(|e| format!("{at}: {e}"))?.is_dir();
             if is_dir {
@@ -1214,7 +1484,7 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
             files.sort();
             for path in files {
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let rel = path.strip_prefix(&progs).unwrap_or(&path);
+                let rel = path.strip_prefix(progs).unwrap_or(&path);
                 part(&rel.display().to_string(), &bytes);
             }
         }
@@ -1378,14 +1648,14 @@ fn is_sign_in(name: &str) -> bool {
 }
 
 /// The files the container gets: the secrets, the gate's SSH settings,
-/// pi's models, each factory's local settings for the skill, and the units.
+/// pi's models, each factory's local settings for the skill, and git's
+/// credential helper.
 fn puts(
     secrets: Vec<(String, String)>,
     bridge: Ipv4Addr,
     host_key: &str,
     models: String,
     settings_dir: &str,
-    gateway_url: &str,
     factories: &[String],
 ) -> Vec<Put> {
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -1451,14 +1721,9 @@ fn puts(
             ),
         });
     }
-    for (name, text) in workshop_units(settings_dir, gateway_url) {
-        out.push(Put {
-            path: format!("/etc/systemd/system/{name}"),
-            owner: "root",
-            mode: "0644",
-            text,
-        });
-    }
+    // The pull's unit asks it, also where the checkout stood and this run
+    // asked no token.
+    out.push(git_helper());
     out
 }
 
@@ -1486,15 +1751,28 @@ fn repo_skills_before<R: Runner>(r: &R) -> Vec<String> {
 }
 
 /// The digest the container has applied: `None` when it has applied
-/// nothing yet. A read that fails for any other reason stops the verb,
-/// since taking it as "nothing applied" would push every file again to a
-/// container that may well be live.
+/// nothing yet, or when [`MOVED`] does not stand where it was left, as after
+/// a run of an earlier release. A read that fails for any other reason stops
+/// the verb, since taking it as "nothing applied" would push every file again
+/// to a container that may well be live.
 fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
-    machine::read(r, ON, APPLIED).map_err(|e| {
+    let digest = machine::read(r, ON, APPLIED).map_err(|e| {
         Stop::Failed(format!(
             "workshop's container did not answer what it has applied ({APPLIED}): {e}"
         ))
-    })
+    })?;
+    if digest.is_none() {
+        return Ok(None);
+    }
+    let ask = ["sh", "-c", IS_LINE_SH, "sh", APPLIED_BEFORE, MOVED];
+    let ask = as_user(HOME, &[], &ask).map_err(Stop::Failed)?;
+    match machine::asked(r, ON, &ask).as_deref() {
+        Some("yes") => Ok(digest),
+        Some(_) => Ok(None),
+        None => Err(Stop::Failed(format!(
+            "workshop's container did not answer what stands at {APPLIED_BEFORE}"
+        ))),
+    }
 }
 
 /// Whether one of the [`SIGN_IN`] files stands in [`SECRETS`], under either
@@ -1620,6 +1898,15 @@ pub fn create<R: Runner>(
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".to_owned()))?;
     let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
+    // The container's adapter hosts reach the host at the bridge alone, and
+    // the host's own dial the address that is written here, whatever it is.
+    let (_, _, heard) = settings::view::listener_of(s);
+    if !heard.parse::<IpAddr>().is_ok_and(|at| at == bridge) {
+        return Err(Stop::Settings(format!(
+            "industry.toml: gateway adapter_listen is at {heard}, and the workshop's container \
+             reaches the gateway at the bridge's address alone, so listen at {bridge}"
+        )));
+    }
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let secret_files = workshop_secrets(&tokens, chat, s.obeya_on())?;
@@ -1675,6 +1962,8 @@ pub fn create<R: Runner>(
             ))
         })?;
     let settings_dir = settings_in_clone(r, repo)?;
+    let settings_name = settings_repo_name(r, repo)?;
+    let (_, origin) = git_origin()?;
     let gate_keys_at = l.gate_home().join(".ssh/authorized_keys");
     let industry_keys_at = l.home().join(".ssh/authorized_keys");
     let sudoers_at = l.sudoers_gate();
@@ -1688,6 +1977,7 @@ pub fn create<R: Runner>(
         node: (&node_url, &node_sha),
         bun: (&bun_url, &bun_sha),
         bin: &bin,
+        adapters: adapters_on_host(l),
         skills,
         repo_skills,
         gate_command,
@@ -1700,7 +1990,6 @@ pub fn create<R: Runner>(
             &host_key,
             models,
             &settings_dir,
-            &g.url,
             &chat.factories,
         ),
         url: chat.url.as_deref(),
@@ -1713,18 +2002,25 @@ pub fn create<R: Runner>(
         .map_err(Stop::Settings)?,
     };
 
+    forget_rows(r, l, s, say).map_err(Stop::Failed)?;
+    let units = workshop_units(&settings_dir, &g.url, &origin);
+    c.puts.extend(units.into_iter().map(|(name, text)| Put {
+        path: format!("/etc/systemd/system/{name}"),
+        owner: "root",
+        mode: "0644",
+        text,
+    }));
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
+    let industry = c.start_settings.first().ok_or_else(|| {
+        Stop::Settings(format!(
+            "{}: the settings name no industry file",
+            repo.display()
+        ))
+    })?;
+    let industry = format!("{settings_dir}/{}", industry.0);
+    let checkout = settings_checkout(r, repo, &origin, &settings_name, &industry, say)?;
     rukas(r, &tools, say)?;
-    // The adapter hosts of the container, in the order the machine's own
-    // host code stands them outside: its users and certificates here, the
-    // rows file and the units among the files and units below, and one
-    // reload before any of them starts. The puts join the run only now,
-    // before the digest, so the digest covers them and a change to a row
-    // restarts what it speaks for.
-    let adapter = stand_adapter_hosts(r, l, s, repo, bridge, say)?;
-    c.puts.extend(adapter.puts);
-    let digest = digest(&c).map_err(Stop::Failed)?;
     let public = machine::read(r, ON, &format!("{SECRETS}/{GATE_KEY}.pub"))
         .ok()
         .flatten()
@@ -1732,9 +2028,23 @@ pub fn create<R: Runner>(
         .ok_or_else(|| {
             Stop::Failed("the gate's public key in the container is not an ed25519 key".to_owned())
         })?;
+    // The adapter hosts of the container, in the order the machine's own
+    // host code stands them outside: its users and certificates here, the
+    // rows file and the units among the files and units below, and one
+    // reload before any of them starts. The puts join the run only now,
+    // before the digest, so the digest covers them and a change to a row
+    // restarts what it speaks for.
     let mut applied = applied(r)?;
+    let adapter = stand_adapter_hosts(r, l, s, repo, bridge, applied.is_some(), say)?;
+    c.puts.extend(adapter.puts);
+    let digest = digest(&c).map_err(Stop::Failed)?;
     if applied.as_deref() == Some(digest.as_str()) && sign_in_in_secrets(r)? {
         say("workshop's secrets hold a sign-in file that belongs in root's folder");
+        applied = None;
+    }
+    if checkout.moved {
+        // The workshop reads the settings when it starts, and a record of
+        // before does not say that it started on these.
         applied = None;
     }
     let found = Found {
@@ -1745,6 +2055,7 @@ pub fn create<R: Runner>(
         applied,
         digest,
         repo_skills: repo_skills_before(r),
+        at_hosts: checkout.at_hosts,
     };
     match found.applied.as_deref() {
         Some(d) if d == found.digest => {
@@ -1753,16 +2064,15 @@ pub fn create<R: Runner>(
         Some(_) => say("workshop's files, programs and skills: changed, applying them again"),
         None => say("workshop's files, programs and skills: none applied yet, applying them"),
     }
-    run_steps(r, &workshop_steps(&c, &found).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
-    // The adapter hosts go and come after the one reload the steps above
-    // made, the machine's own order: a row no longer spoken for is taken
-    // down and cleared, a new row is enabled and started, and a row whose
-    // unit changed under a host that stands is restarted. Empty when the
-    // machine stands no rows, and on a run that changed nothing.
+    // The adapter hosts go and come after the one reload of those steps,
+    // the machine's own order: a row no longer spoken for is taken down and
+    // cleared, a new row is enabled and started, and a row whose unit
+    // changed under a host that stands is restarted. Empty when the machine
+    // stands no rows, and on a run that changed nothing.
     let mut hosts = adapter.gone;
     hosts.extend(adapter.starts);
-    run_steps(r, &hosts, say).map_err(Stop::Failed)?;
-    Ok(())
+    let steps = workshop_steps(&c, &found, hosts).map_err(Stop::Failed)?;
+    run_steps(r, &steps, say).map_err(Stop::Failed)
 }
 
 /// Caddy's names written again from the settings, so a site the settings
@@ -1811,8 +2121,9 @@ const WORKSHOP: [(&str, &str); 4] = [
 /// The units inside the workshop's container, from `deploy/workshop/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
-/// the gateway's URL, which the relay forwards to.
-pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
+/// the gateway's URL, which the relay forwards to. `origin` is the one git
+/// pulls from, whose credential its helper answers.
+pub fn workshop_units(settings: &str, gateway: &str, origin: &str) -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@SETTINGS@", settings)
             .replace("@CLONE@", CLONE)
@@ -1822,6 +2133,8 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
             .replace("@RELAY_LISTEN@", RELAY_LISTEN)
             .replace("@RELAY_KEY@", RELAY_KEY)
             .replace("@GATEWAY@", gateway)
+            .replace("@GIT_HELPER@", GIT_HELPER)
+            .replace("@ORIGIN@", origin)
     };
     WORKSHOP
         .iter()
@@ -1837,11 +2150,14 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
 // file, under users and units of the container's own. The shape is the
 // machine's own host code's, outside: users and certificates first, the
 // rows file whole and renamed, then the units and their drop-ins, one
-// reload, and only then any start. A Unix socket and its peer, the
-// gateway's name and port, and the rules of a pin's renewal are taken
-// from the machine's rows file, and the certificate making, the pin
-// shape and the one run shift are provision's one copy, which the
-// machine calls too: nothing is re-invented here. The laws at the
+// reload, and only then any start. A Unix socket and its peer and the
+// gateway's name and port are taken from the machine's rows file, and the
+// certificate making and the pin shape are provision's one copy, which the
+// machine calls too: nothing is re-invented here. A row has one pin, that
+// of the certificate that stands, where the machine keeps the pin of before
+// for one run more in its own rows. The one thing written
+// on the machine is the pin of each row in its rows file, which is how the
+// gateway knows the container's certificates. The laws at the
 // bottom of this file read the container's unit and drop-in against
 // the machine's own files and refuse drift.
 //
@@ -1851,6 +2167,8 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
 // read-back below refuses as strictly as the reader the hosts themselves
 // use.
 
+/// Where industry's own folder stands, as on the machine.
+const INDUSTRY_ETC: &str = "/etc/industry";
 /// Where one row's certificates stand, as they do on the machine.
 const ADAPTER_ETC: &str = "/etc/industry/adapter";
 /// The container's rows file, at the place the hosts read it from.
@@ -1874,6 +2192,13 @@ const ADAPTER_TEMPLATE: &str = include_str!("../../../deploy/workshop/industry-a
 /// The container's own copy of the drop-in, with the same six lines the
 /// machine's says, which a law below checks line for line against it.
 const ADAPTER_DROPIN: &str = include_str!("../../../deploy/workshop/zzzz-adapter.conf");
+
+/// The folder of the adapter hosts' programs on the host.
+fn adapters_on_host(l: &Layout) -> PathBuf {
+    l.root
+        .join(ADAPTER_LIB.trim_start_matches('/'))
+        .join("adapter")
+}
 
 fn adapter_unit_name(id: &str) -> String {
     format!("industry-adapter@{id}.service")
@@ -1909,15 +2234,6 @@ fn adapter_row_id(path: &str) -> Option<String> {
     is_row_id(at).then(|| at.to_owned())
 }
 
-/// Whether `id` is eight lower case hex digits, as the hosts' own reader
-/// counts it.
-fn is_row_id(id: &str) -> bool {
-    id.len() == 8
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// The tag the release pins the adapter's files at, whose folder on the
 /// host the rows are run from.
 fn adapter_tag() -> Option<String> {
@@ -1929,34 +2245,43 @@ fn adapter_tag() -> Option<String> {
         .filter(|t| !t.is_empty() && !t.contains('/') && !t.contains(' '))
 }
 
+/// The host git may reach and its origin, as the release's vetted entry names
+/// them.
+fn git_origin() -> Result<(String, String), Stop> {
+    let entry = provision::github::vetted_entry().map_err(Stop::Failed)?;
+    let (host, origin) = entry
+        .git_origin()
+        .ok_or_else(|| Stop::Failed(format!("{}: the entry names no git root", entry.name)))?;
+    Ok((host.to_owned(), origin.to_owned()))
+}
+
+/// What git says to `words` of the settings checkout at `repo`, asked as the
+/// industry user, whose checkout it is (#2357).
+fn asked_of_checkout<R: Runner>(r: &R, repo: &Path, words: &[&str]) -> Option<String> {
+    let at = repo.display().to_string();
+    let all = [&["-C", at.as_str()], words].concat();
+    let line = provision::host_as_user(HOST_USER, &strings(&git_argv(&all)));
+    asked(r, line.program, &line.args)
+}
+
 /// The settings repository's name, `owner/name`, as its own remote says:
 /// the same read the machine's init makes, asked of the checkout on the
-/// host as the industry user.
+/// host. An address anywhere but the host git may reach is refused, and not
+/// shown: one may hold a password.
 fn settings_repo_name<R: Runner>(r: &R, repo: &Path) -> Result<String, Stop> {
-    let repo_s = repo.display().to_string();
-    let words = provision::host_as_user(
-        HOST_USER,
-        &strings(&git_argv(&["-C", &repo_s, "remote", "get-url", "origin"])),
-    );
-    let url = asked(r, words.program, &words.args).ok_or_else(|| {
+    let repo_s = repo.display();
+    let url = asked_of_checkout(r, repo, &["remote", "get-url", "origin"]).ok_or_else(|| {
         Stop::Settings(format!("{repo_s}: no answer to git remote get-url origin"))
     })?;
-    let cut = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let parts: Vec<&str> = cut.rsplit(['/', ':']).take(2).collect();
-    let cand = match parts.as_slice() {
-        [name, owner] => format!("{owner}/{name}"),
-        _ => {
-            return Err(Stop::Settings(format!(
-                "{repo_s}: the remote {cut:?} names no owner/name"
-            )));
-        }
-    };
-    if !queue::login::is_repo(&cand) {
-        return Err(Stop::Settings(format!(
-            "{repo_s}: the remote names {cand:?}, which is no repository name"
-        )));
-    }
-    Ok(cand)
+    let (host, _) = git_origin()?;
+    tehas_ports::remote_repo(&url, &host, Some(&format!("ssh.{host}")))
+        .map(|name| name.as_str().to_owned())
+        .ok_or_else(|| {
+            Stop::Settings(format!(
+                "{repo_s}: its origin is not the address of a repository on {host}, \
+                 where the workshop's container gets the settings from"
+            ))
+        })
 }
 
 /// What standing the container's adapter hosts decided: the files the run
@@ -1970,8 +2295,7 @@ struct AdapterHosts {
 }
 
 /// The machine's rows file, as far as the container needs it: the listener
-/// its hosts reach, name, port and pins. Its rows are the machine's own
-/// and are read nowhere here.
+/// its hosts reach, name, port and pins. Its rows are read nowhere here.
 #[derive(serde::Deserialize)]
 struct MachineListener {
     name: String,
@@ -2198,10 +2522,13 @@ fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String
 /// and nothing else, the marks filled in the order the machine's own render
 /// fills them. The unit dials by the machine's listener pins, the same
 /// value the container's rows file carries in its listener section; the
-/// row's own client pins stand in its file entry alone.
+/// row's own client pins stand in its file entry alone. The host of the
+/// settings repository's row, `of_settings`, is told so, as the machine's
+/// own is: it asks the files reads and no other host does.
 fn container_adapter_unit(
     id: &str,
     repo: &str,
+    of_settings: bool,
     tag: &str,
     login_uid: u32,
     listener: &MachineListener,
@@ -2212,6 +2539,10 @@ fn container_adapter_unit(
     } else {
         format!("{}:{}", listener.name, listener.port)
     };
+    let extra = match of_settings {
+        true => "Environment=TEHAS_ADAPTER_FOR=files\n",
+        false => "",
+    };
     let text = ADAPTER_TEMPLATE
         .replace("@REPO@", repo)
         .replace("@ID@", id)
@@ -2221,12 +2552,50 @@ fn container_adapter_unit(
         .replace("@LISTENER@", &host)
         .replace("@PINS@", &listener.spki.join(" "))
         .replace("@LISTENER_ADDRESSES@", address)
-        .replace("@EXTRA_ENV@\n", "")
+        .replace("@EXTRA_ENV@\n", extra)
         .replace("@EXTRA_PATHS@\n", "");
     vec![
         (adapter_unit_path(id), text),
         (adapter_dropin_path(id), ADAPTER_DROPIN.replace("@ID@", id)),
     ]
+}
+
+/// The question whether `path` is a folder of root's and no link.
+fn is_roots_folder(path: &str) -> String {
+    format!("test ! -L {path} && test -d {path} && test -O {path}")
+}
+
+/// `path` in the container as a folder of root's. A folder there is taken
+/// back with what it holds, and a link or a file goes.
+fn roots_folder(path: &str) -> Built<Step> {
+    let make = format!(
+        "{{ test ! -L {path} && test -d {path} || rm -f -- {path}; }} \
+         && install -d -m 0755 -o root -g root {path}"
+    );
+    Ok(unless(
+        exec(&format!("make {path}"), &["sh", "-c", &make])?,
+        ON,
+        root(&["sh", "-c", &is_roots_folder(path)])?,
+    ))
+}
+
+/// The folder of the row `id`'s pair, root's and made by a create: what
+/// else stands there goes with all it holds. [`ADAPTER_ETC`] is root's
+/// before this is asked.
+fn cert_folder(id: &str) -> Built<[Step; 2]> {
+    let path = adapter_cert_dir(id);
+    let stands = || root(&["sh", "-c", &is_roots_folder(&path)]);
+    let clear = exec(
+        &format!("clear {path}"),
+        &create::clear_cmd(ADAPTER_ETC, id),
+    )?;
+    let make = exec(
+        &format!("make {path}"),
+        &[
+            "install", "-d", "-m", "0755", "-o", "root", "-g", "root", &path,
+        ],
+    )?;
+    Ok([unless(clear, ON, stands()?), unless(make, ON, stands()?)])
 }
 
 /// The steps that stand the rows' own ground in the container before any
@@ -2235,7 +2604,8 @@ fn container_adapter_unit(
 /// reach them, as the machine's group is its industry user.
 fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
     let mut steps = vec![
-        machine::dir_of(ON, "root", "root", ADAPTER_ETC, "0755")?,
+        roots_folder(INDUSTRY_ETC)?,
+        roots_folder(ADAPTER_ETC)?,
         machine::dir_of(ON, "root", "root", ADAPTER_INSTANCES, "0755")?,
         machine::dir_of(ON, "root", "root", TEHAS_HOME, "0755")?,
     ];
@@ -2244,6 +2614,7 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
         let cert_dir = adapter_cert_dir(id);
         let cert = format!("{cert_dir}/client.pem");
         let key = format!("{cert_dir}/client.key");
+        let [clear, make] = cert_folder(id)?;
         steps.extend([
             unless(
                 exec(
@@ -2263,16 +2634,34 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
                 ON,
                 root(&["id", "-u", &user])?,
             ),
-            machine::dir_of(ON, "root", "root", &cert_dir, "0755")?,
+            clear,
+            make,
             unless(
                 exec(
                     "make the adapter host's certificate",
-                    // The row's client certificate is known by its pin
-                    // alone: it carries no name.
-                    &["sh", "-c", &cert_make(&cert, &key, id, "0600", None, None)],
+                    // The gateway knows it by its pin alone. The name it
+                    // carries is its host's user, for the question below.
+                    &[
+                        "sh",
+                        "-c",
+                        // Into files of this making alone.
+                        &format!(
+                            "rm -f -- {cert}.new {key}.new && {}",
+                            cert_make(&cert, &key, id, "0600", None, Some(&user))
+                        ),
+                    ],
                 )?,
                 ON,
-                root(&["sh", "-c", &cert_probe(&cert, &key, None)])?,
+                // A pair that stands is kept when it has the name and is
+                // root's, and is made anew with a new key when not.
+                root(&[
+                    "sh",
+                    "-c",
+                    &format!(
+                        "test -O {cert} && test -O {key} && {}",
+                        cert_probe(&cert, &key, Some(&user))
+                    ),
+                ])?,
             ),
             machine::dir_of(ON, "root", "root", &format!("{TEHAS_HOME}/{id}"), "0755")?,
             machine::dir_of(ON, &user, USER, &format!("{TEHAS_HOME}/{id}/sock"), "2750")?,
@@ -2288,19 +2677,49 @@ fn adapter_stand_steps(ids: &[String]) -> Built<Vec<Step>> {
     Ok(steps)
 }
 
+/// The workshop's rows out of the machine's file where its container is gone:
+/// the one that is made next has pins of its own. Another run may make it
+/// once the question is answered, so only what was read before goes.
+fn forget_rows<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let mut before = read_rows(l)?.map(|d| d.rows).unwrap_or_default();
+    before.retain(|row| row.place == Place::Workshop.word());
+    if before.is_empty() || !matches!(has_container(r), Ok(false)) {
+        return Ok(());
+    }
+    say("the workshop's container is not there: the gateway forgets its certificates");
+    change_rows(l, s, |standing| {
+        let mut d = standing.ok_or("the machine's rows file is gone")?;
+        d.rows.retain(|row| !before.contains(row));
+        Ok(d)
+    })
+}
+
 /// Stand the adapter hosts the workshop's container runs of its own, and
 /// give back the files that put them in place. The rows are the settings'
 /// own, of the workshop's place; the listener is the machine's file's, so
-/// the two sides can never name the gateway apart; the pins shift across a
-/// renewal by the machine's own rule, read from the container's own file.
+/// the two sides can never name the gateway apart; each row has the one pin
+/// of the certificate that stands, in the machine's file and the container's.
 /// No rows on the machine means no ask of any kind: the container is left
 /// exactly as it stands, with a say naming what would stand both.
+///
+/// `finished` is whether the last run went to its end. One that did not may
+/// have written files of a row it never started, so every row is started.
+///
+/// Last it writes the rows into the machine's file, where the gateway reads
+/// whom it takes. The container gives one pin for a row and nothing else:
+/// which rows there are, and whose, is read from the settings.
 fn stand_adapter_hosts<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
     repo: &Path,
     bridge: Ipv4Addr,
+    finished: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<AdapterHosts, Stop> {
     let Some(listener) = machine_listener(l).map_err(Stop::Failed)? else {
@@ -2315,18 +2734,13 @@ fn stand_adapter_hosts<R: Runner>(
         });
     };
     let settings_name = settings_repo_name(r, repo)?;
-    let named = Named {
-        settings: &settings_name,
-        backlog: None,
-        components: &[],
-    };
-    let want = settings::view::rows(s, Place::Workshop, &named).map_err(Stop::Settings)?;
+    let want = workshop_rows(s, &settings_name).map_err(Stop::Settings)?;
     let tag = adapter_tag().ok_or_else(|| {
         Stop::Failed(
             "vendor/tehas-adapter.pin names no tag to run the adapter hosts from".to_owned(),
         )
     })?;
-    if !Path::new(ADAPTER_LIB).join("adapter").join(&tag).is_dir() {
+    if !adapters_on_host(l).join(&tag).is_dir() {
         return Err(Stop::Failed(format!(
             "{ADAPTER_LIB}/adapter/{tag}: missing; the workshop's container runs the adapter hosts \
              from it. {SHIPPED}"
@@ -2348,6 +2762,8 @@ fn stand_adapter_hosts<R: Runner>(
     let mut puts = Vec::new();
     let mut rows = Vec::new();
     let mut starts = Vec::new();
+    // The machine's own list of these rows, each with the one pin read now.
+    let mut pinned: Vec<RowEntry> = Vec::new();
     // A row the settings no longer name is taken down and cleared whole:
     // the unit, its drop-in, the certificates, the sockets and the record.
     let mut gone = Vec::new();
@@ -2390,21 +2806,28 @@ fn stand_adapter_hosts<R: Runner>(
             .find(|(at, _)| at == id)
             .map(|(_, pins)| pins.clone())
             .unwrap_or_default();
-        let pin_run = as_user(HOME, &[], &["sh", "-c", &cert_pin(&cert)]).map_err(Stop::Failed)?;
-        let pins = match machine::asked(r, ON, &pin_run).and_then(|said| pin_of(&said)) {
-            Some(now) => shift_pins(&have, &now),
-            // No certificate to read a pin from, or an answer that is not
-            // one: the row keeps what its file had, as on the machine,
-            // where a host dials only by pins that stood and read.
-            None => {
-                say(&format!("{id}: no pin to read, keeping what the rows had"));
-                have
-            }
-        };
+        let pin_run = root(&["sh", "-c", &cert_pin(&cert)]).map_err(Stop::Failed)?;
+        // Stopped here, the gateway's file and the container's are as they
+        // were, and so is the pin this row had.
+        let now = machine::asked(r, ON, &pin_run)
+            .and_then(|said| pin_of(&said))
+            .ok_or_else(|| {
+                Stop::Failed(format!(
+                    "{}: the container gave no pin of the certificate {cert}, so no row of the \
+                     workshop was written; run sudo industry workshop create again",
+                    row.repository
+                ))
+            })?;
+        pinned.push(RowEntry {
+            id: id.to_owned(),
+            place: Place::Workshop.word().to_owned(),
+            repository: row.repository.clone(),
+            spki: vec![now.clone()],
+        });
         rows.push(ContainerRow {
             id: id.to_owned(),
             repository: row.repository.clone(),
-            spki: pins.clone(),
+            spki: vec![now.clone()],
         });
         puts.push(Put {
             path: adapter_record_path(id),
@@ -2412,33 +2835,48 @@ fn stand_adapter_hosts<R: Runner>(
             mode: "0644",
             text: format!("{}\n", adapter_instance_home(id)),
         });
-        let files =
-            container_adapter_unit(id, &row.repository, &tag, login_uid, &listener, &address);
+        let files = container_adapter_unit(
+            id,
+            &row.repository,
+            row.repository.eq_ignore_ascii_case(&settings_name),
+            &tag,
+            login_uid,
+            &listener,
+            &address,
+        );
         // What a host was started by is its unit and its drop-in as they
-        // stand: a row whose files are the same is left to run, a new row
-        // is enabled and started, and a changed one is restarted. The
-        // machine's own rule, that the row that changed is the row touched,
-        // read from the container's own folder.
-        let mut stands = true;
+        // stand: after a run that finished, a row whose files are the same
+        // is left to run. The machine's own rule, that the row that changed
+        // is the row touched, read from the container's own folder. A host
+        // reads its certificate when it starts, so a new one restarts its
+        // row too.
+        let mut stands = finished && have.first() == Some(&now);
         for (path, text) in &files {
+            // `read` gives the file trimmed.
             let now = machine::read(r, ON, path).map_err(Stop::Failed)?;
-            stands &= now.as_deref() == Some(text.as_str());
+            stands &= now.as_deref() == Some(text.trim());
         }
-        if !stands {
-            let unit = adapter_unit_name(id);
-            starts.push(if old.iter().any(|(at, _)| at == id) {
-                exec(
-                    &format!("restart {unit} with what was written"),
-                    &systemd_argv("restart", &[], &unit),
-                )
-                .map_err(Stop::Failed)?
-            } else {
+        let unit = adapter_unit_name(id);
+        // Nothing to write is no word that it runs, so systemd is asked.
+        let runs = root(&systemd_argv("is-active", &["--quiet"], &unit)).map_err(Stop::Failed)?;
+        if !stands || !machine::holds(r, ON, &runs) {
+            starts.push(
                 exec(
                     &format!("enable and start {unit}"),
                     &systemd_argv("enable", &["--now"], &unit),
                 )
-                .map_err(Stop::Failed)?
-            });
+                .map_err(Stop::Failed)?,
+            );
+            // One that ran before runs on what it was started by.
+            if !stands && old.iter().any(|(at, _)| at == id) {
+                starts.push(
+                    exec(
+                        &format!("restart {unit} with what was written"),
+                        &systemd_argv("restart", &[], &unit),
+                    )
+                    .map_err(Stop::Failed)?,
+                );
+            }
         }
         for (path, text) in files {
             puts.push(Put {
@@ -2457,6 +2895,16 @@ fn stand_adapter_hosts<R: Runner>(
     };
     let text = render_container_rows(&doc, &rows);
     reads_back(&text).map_err(Stop::Failed)?;
+    // Before any row starts. Every workshop row of the file goes, with the
+    // pin of a container that was here before, and these come in its place.
+    change_rows(l, s, |standing| {
+        let mut d = standing
+            .ok_or("the machine's rows file is gone; sudo industry init --units-only writes it")?;
+        d.rows.retain(|x| x.place != Place::Workshop.word());
+        d.rows.extend(pinned);
+        Ok(d)
+    })
+    .map_err(Stop::Failed)?;
     puts.push(Put {
         path: ADAPTER_ROWS.to_owned(),
         owner: "root",
@@ -2540,6 +2988,46 @@ mod tests {
                 .any(|l| l.starts_with("LoadCredential=upstream-key:")),
             "the key's credential must be re-said"
         );
+    }
+
+    /// The script on real files: the one line is told from every other
+    /// thing that can stand at the path, a folder and a pipe that no one
+    /// writes among them, and nothing of the file is said.
+    #[test]
+    fn one_line_is_told_from_all_else_that_can_stand_there() {
+        use std::process::Command;
+        let dir = testing::TestDir::new("workshop-is-line");
+        let at = dir.join("applied");
+        let says = || {
+            let out = Command::new("sh")
+                .args(["-c", IS_LINE_SH, "sh"])
+                .arg(&at)
+                .arg(MOVED)
+                .output()
+                .unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(says(), "no\n", "nothing there");
+        for (text, want) in [
+            (format!("{MOVED}\n"), "yes\n"),
+            (String::new(), "no\n"),
+            (MOVED.to_owned(), "no\n"),
+            (format!("{MOVED}\n{MOVED}\n"), "no\n"),
+            (format!("{}\n", "ab".repeat(32)), "no\n"),
+            ("x".repeat(1 << 20), "no\n"),
+        ] {
+            std::fs::write(&at, &text).unwrap();
+            assert_eq!(says(), want, "{:.80}", text);
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert_eq!(says(), "no\n", "a folder");
+        std::fs::remove_dir(&at).unwrap();
+        assert!(Command::new("mkfifo").arg(&at).status().unwrap().success());
+        assert_eq!(says(), "no\n", "a pipe");
+        // What an earlier release compares it with is a digest in hex.
+        assert!(!is_hex64(MOVED));
     }
 
     /// The drop-in's name sorts after the one the image's own generator
@@ -2695,6 +3183,7 @@ mod tests {
         let files = container_adapter_unit(
             "1234abcd",
             "acme/web",
+            false,
             "v2.2.0-alpha.2",
             990,
             &listener,
@@ -2735,6 +3224,35 @@ mod tests {
         );
     }
 
+    /// The host of the settings repository's row is told what it is, in the
+    /// one line the machine's own is told it in, and no other host is.
+    #[test]
+    fn the_settings_row_alone_says_it_is_the_settings_row() {
+        let listener = MachineListener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            spki: vec!["c".repeat(64)],
+        };
+        let said = |of_settings| {
+            let files = container_adapter_unit(
+                "1234abcd",
+                "acme/settings",
+                of_settings,
+                "v2.2.0-alpha.2",
+                990,
+                &listener,
+                "192.0.2.1",
+            );
+            service_lines(&files[0].1)
+        };
+        let (other, mut own) = (said(false), said(true));
+        let line = "Environment=TEHAS_ADAPTER_FOR=files";
+        assert!(!other.iter().any(|l| l.contains("TEHAS_ADAPTER_FOR")));
+        own.retain(|l| l != line);
+        assert_eq!(own, other, "the one line more");
+        assert_eq!(said(true).len(), other.len() + 1);
+    }
+
     /// The container's unit dials by the machine's listener pins: the unit
     /// and the container's rows file carry one and the same value, a
     /// renewed listener standing new first with the old beside, and the row
@@ -2750,6 +3268,7 @@ mod tests {
         let files = container_adapter_unit(
             "1234abcd",
             "acme/web",
+            false,
             "v2.2.0-alpha.2",
             990,
             &listener,

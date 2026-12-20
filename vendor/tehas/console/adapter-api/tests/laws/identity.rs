@@ -9,7 +9,7 @@
 //! and what core answers never crosses.
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -249,9 +249,12 @@ fn a_dropped_handle_is_dropped_in_the_adapter_too() {
     let adapter = probe::counted(FakeSite::new(&w), Lie::None, held.clone());
     let one = adapter.identity(&full(), C).unwrap();
     let two = adapter.identity(&full(), C).unwrap();
-    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Each identity now also holds the code host opened softly beside it,
+    // so a pair stands for each open, and the drop lets both go
+    // (tehas-app/tehas-factory#5603).
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 4);
     drop(one);
-    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 2);
     drop(two);
     assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
@@ -298,4 +301,32 @@ fn a_lying_standing_is_refused_at_every_socket() {
         .identity(&Actor::Ours(Scope::Read), Caller::new("other.sock"))
         .unwrap();
     assert_eq!(g.standing(&alice), Ok(Standing::Read));
+}
+
+/// The public word of the project is read on the code host opened softly
+/// beside the identity, the way the plugin gate asks it with the identity
+/// port alone; a reading that fails is a refusal, as today
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn the_public_word_is_read_on_the_code_host_beside_it() {
+    let w = World::new();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(h.public(), Ok(true), "the world's project is public");
+    let w = World::new().private();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(h.public(), Ok(false), "the private word crosses too");
+    let faulty = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Timeout);
+    let adapter = probe::adapter(faulty, Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(
+        h.public(),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        }),
+        "a failed reading stays a refusal and keeps its own word: the log of
+         the gate tells that GitHub was not read, not that the host lacks the call"
+    );
 }

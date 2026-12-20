@@ -33,10 +33,10 @@ fn the_answer_hides_every_sample() {
     for s in secret_samples() {
         let v = answer(1, &[event(&s.text)], ANSWER_MAX);
         for text in texts(&v) {
-            assert!(!text.contains(&s.value), "{:?}: {text}", s.shape);
+            assert!(!s.shows_in(&text), "{:?}: {text}", s.shape);
             assert!(text.contains(HIDDEN), "{:?}: {text}", s.shape);
         }
-        assert!(!v.to_string().contains(&s.value), "{:?}: {v}", s.shape);
+        assert!(!s.shows_in(&v.to_string()), "{:?}: {v}", s.shape);
         assert_eq!(v["capped"], false);
     }
 }

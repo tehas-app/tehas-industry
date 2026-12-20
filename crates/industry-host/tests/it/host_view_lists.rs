@@ -219,7 +219,11 @@ fn kept_text_that_hides_on_the_host_says_unreadable() {
 /// host's layout, not the workshop's directory.
 #[test]
 fn the_units_and_the_read_name_one_state() {
-    let units = service_containers::workshop::workshop_units("/etc/industry", "http://127.0.0.1:1");
+    let units = service_containers::workshop::workshop_units(
+        "/etc/industry",
+        "http://127.0.0.1:1",
+        "https://code.example",
+    );
     let unit = units
         .iter()
         .find(|(name, _)| name == "industry-workshop.service")

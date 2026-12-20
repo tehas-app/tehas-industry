@@ -3989,7 +3989,7 @@ async fn a_filing_with_a_secret_in_any_ticket_files_nothing() {
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
         let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-        assert!(!why.contains(&s.value), "{why}");
+        assert!(!s.shows_in(why), "{why}");
     }
     assert!(posted(&r).is_empty());
     assert!(sub_links(&r).is_empty());
@@ -4664,7 +4664,7 @@ async fn a_point_with_a_secret_adds_nothing() {
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
         let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-        assert!(!why.contains(&s.value), "{why}");
+        assert!(!s.shows_in(why), "{why}");
     }
     assert!(person_writes(&r).is_empty());
     let line = &redact::plain_lines()[0];

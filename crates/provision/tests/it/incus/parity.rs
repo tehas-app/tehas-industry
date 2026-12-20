@@ -30,7 +30,8 @@ enum Answer {
 }
 
 /// Records every call, and answers each line by the longest start it was
-/// given, or exit 0 with nothing printed.
+/// given, or exit 0 with nothing printed. A copy down of a folder that exits
+/// 0 leaves an empty one at its target.
 #[derive(Default)]
 pub(super) struct Rec {
     asked: RefCell<Vec<Asked>>,
@@ -96,10 +97,15 @@ impl Rec {
             .borrow_mut()
             .push((how.to_owned(), line, stdin.map(<[u8]>::to_vec)));
         match answer {
-            None => Ok(Output {
-                status: Some(0),
-                ..Output::default()
-            }),
+            None => {
+                if args.iter().any(|a| a == "pull") && args.iter().any(|a| a == "--recursive") {
+                    std::fs::create_dir(args.last().expect("a pull has a target"))?;
+                }
+                Ok(Output {
+                    status: Some(0),
+                    ..Output::default()
+                })
+            }
             Some(Answer::Out(o)) => Ok(o),
             Some(Answer::Io(kind, text)) => Err(io::Error::new(kind, text)),
         }

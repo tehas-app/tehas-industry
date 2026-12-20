@@ -35,13 +35,13 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
     match lookup(SOCK_DIR) {
         Some(dir) if dir.contains('\u{FFFD}') => Err(Down {
             why: format!(
-                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text, or unset it to read GitHub directly"
+                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text"
             ),
         }),
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
         Some(_) => Err(Down {
             why: format!(
-                "{SOCK_DIR} is set but empty: name the adapter host's socket directory, or unset it to read GitHub directly"
+                "{SOCK_DIR} is set but empty: name the adapter host's socket directory"
             ),
         }),
         None => Err(Down {

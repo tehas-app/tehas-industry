@@ -24,11 +24,25 @@
 // those numbers through the identity port, as a host's plugin gives them).
 // A number it names nowhere is no item, as a site answers a missing issue.
 //
+// The "cred" object answers the credential port, the three calls of the
+// setup: "groups" names the logins an is-group call answers as groups,
+// "app_id" and "app_login" are the App's facts, and "made_id",
+// "made_login" and "made_key" (with "made_client_id" and
+// "made_client_secret" where the answer carries a client) are the answer
+// of an app-made call. A call whose answer the file holds nowhere is
+// refused as a host that knows no answer refuses it (tehas-app/
+// tehas-factory#5240).
+//
 // The evidence: asked.json holds one line per call the fake was handed,
 // its method named, the item it named where it named one, the actor it
 // acted as, whether it went out, and what it would have written; it is
 // what proves a read asked and a refusal asked nothing. writes.json holds
-// the writes of the world, which a read-only law keeps empty.
+// the writes of the world, which a read-only law keeps empty. Beside
+// them, when TEHAS_TEST_SERVE_CRED_FILE names a path, every call of the
+// credential port is appended to that file the moment it is asked, its
+// method's word alone (app, is-group, mint, signed-in, app-made) and
+// never a value: it is what proves a spent address asked no made app
+// (tehas-app/tehas-factory#5240).
 //
 // Exit statuses: 0 when both files are written; 64 for an argument that
 // is not the two named paths; 1 when a file cannot be read or written,
@@ -44,7 +58,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{Call, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Actor, CloseReason, Item, Mark, Write};
 
@@ -99,6 +112,27 @@ struct Given {
     /// the file names nowhere is the fake's own answer.
     #[serde(default)]
     accounts: BTreeMap<String, Option<u64>>,
+    /// The answers of the credential port, the three calls of the setup.
+    #[serde(default)]
+    cred: Cred,
+}
+
+/// The credential answers of the world file (tehas-app/tehas-factory#5240).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Cred {
+    /// The logins an is-group call answers as groups.
+    groups: Vec<String>,
+    /// The App's own account, as the facts of an app call give it.
+    app_id: Option<String>,
+    app_login: Option<String>,
+    /// The answer of an app-made call: the new app, its bot and its key,
+    /// and the client where the answer carries one.
+    made_id: Option<String>,
+    made_login: Option<String>,
+    made_key: Option<String>,
+    made_client_id: Option<String>,
+    made_client_secret: Option<String>,
 }
 
 /// The world file read and parsed, or the line naming what it is not.
@@ -157,6 +191,85 @@ fn site(given: &Given, world: &World) -> Result<Arc<Faulty<FakeSite>>, String> {
         site = site.on(Op::Tickets(op), fault);
     }
     Ok(Arc::new(site))
+}
+
+/// The credential desk of the served fake: it answers the three calls the
+/// setup makes from the world file and refuses the rest as a host of no
+/// upstream does (tehas-app/tehas-factory#5240).
+struct ServedCred {
+    world: Cred,
+    /// Where to append each call's method word the moment it is asked;
+    /// nothing when the run named no file (TEHAS_TEST_SERVE_CRED_FILE).
+    called: Option<std::path::PathBuf>,
+}
+
+impl tehas_adapter_api::credential::CredentialHost for ServedCred {
+    fn credential(
+        &self,
+        _socket: tehas_adapter_api::sockets::Socket,
+        method: tehas_adapter_api::credential::Method,
+        args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<tehas_ports::At>,
+        _desk: &tehas_adapter_api::lend::Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, tehas_ports::Outcome> {
+        use tehas_adapter_api::credential::Method;
+        // The call is evidence the moment it is asked, refused answers
+        // included: the word of its method alone, never a value.
+        if let Some(path) = &self.called {
+            use std::io::Write;
+            let line = format!("{}\n", method.word());
+            let wrote = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(line.as_bytes()));
+            if let Err(why) = wrote {
+                eprintln!("serve-fake: {}: {why}", path.display());
+            }
+        }
+        let w = &self.world;
+        match method {
+            Method::App => match (&w.app_id, &w.app_login) {
+                (Some(id), Some(login)) => {
+                    let mut account = tehas_ports::Account::new(
+                        tehas_ports::Realm::CodeHost,
+                        tehas_ports::Login::new(login),
+                        tehas_ports::AccountKind::Bot,
+                    );
+                    account.id = Some(tehas_ports::AccountId::new(id.clone()));
+                    let mut facts = tehas_ports::AppFacts::new(account, Vec::new(), Vec::new());
+                    facts.here = true;
+                    Ok(tehas_adapter_api::credential::end_app(&facts))
+                }
+                _ => Err(tehas_ports::Outcome::NotFound),
+            },
+            Method::IsGroup => Ok(tehas_adapter_api::frame::Item::Bool(
+                args.name
+                    .as_deref()
+                    .is_some_and(|n| w.groups.iter().any(|g| g == n)),
+            )),
+            Method::AppMade => match (&w.made_id, &w.made_login, &w.made_key) {
+                (Some(id), Some(login), Some(key)) => {
+                    let mut made = tehas_ports::AppMade::new(
+                        id.clone(),
+                        tehas_ports::Login::new(login),
+                        tehas_ports::Secret::new(key.clone()),
+                    );
+                    made.client = match (&w.made_client_id, &w.made_client_secret) {
+                        (Some(id), Some(secret)) => Some(tehas_ports::Client::new(
+                            id.clone(),
+                            tehas_ports::Secret::new(secret.clone()),
+                        )),
+                        _ => None,
+                    };
+                    Ok(tehas_adapter_api::credential::end_app_made(&made))
+                }
+                _ => Err(tehas_ports::Outcome::NotFound),
+            },
+            _ => Err(tehas_ports::Outcome::Forbidden),
+        }
+    }
 }
 
 /// The identity of the served fake: the fake's own, save that a login the
@@ -407,13 +520,36 @@ fn main() -> ExitCode {
         inner: Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
         accounts: Arc::new(given.accounts.clone()),
     });
-    let served = match Served::start(dir, served_site) {
-        Ok(served) => served,
+    // The credential desk of the world stands beside the site on every
+    // socket, so the setup's child can ask it as a host does.
+    let cred = Arc::new(ServedCred {
+        world: given.cred,
+        called: std::env::var_os("TEHAS_TEST_SERVE_CRED_FILE").map(std::path::PathBuf::from),
+    });
+    let bound = match tehas_adapter_api::sockets::bind(dir) {
+        Ok(bound) => bound,
         Err(why) => {
             eprintln!("serve-fake: {}: {why}", dir.display());
             return ExitCode::from(1);
         }
     };
+    for (socket, listener) in bound.into_bound() {
+        let site = Arc::clone(&served_site);
+        let cred = Arc::clone(&cred);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let desk = tehas_adapter_api::lend::Desk::new(tehas_adapter_api::lend::RENEW);
+                tehas_adapter_api::serve::answer_credentials(
+                    stream,
+                    socket,
+                    site.as_ref(),
+                    &desk,
+                    None,
+                    Some(cred.as_ref()),
+                );
+            }
+        });
+    }
     // The sockets stand: the suite may start its programs against them.
     if let Err(why) = std::fs::write(dir.join("ready"), "ready\n") {
         eprintln!("serve-fake: {}: {why}", dir.display());
@@ -439,9 +575,8 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    // The guard of the sockets would take the directory, its evidence
-    // files with it, the moment it is dropped: the files outlive the
-    // serving here, and the suite clears the directory with its scratch.
-    std::mem::forget(served);
+    // The threads hold the sockets open to the end of the process: the
+    // evidence files outlive the serving here, and the suite clears the
+    // directory with its scratch.
     ExitCode::SUCCESS
 }
