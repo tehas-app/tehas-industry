@@ -1340,7 +1340,10 @@ fn the_block_is_the_four_lines_with_the_login_or_the_four_alone() {
         four(&alone),
         "the four lines stay byte for byte what they were"
     );
-    assert!(!alone.contains(BOT_LOGIN), "the four alone write no fifth line: {alone}");
+    assert!(
+        !alone.contains(BOT_LOGIN),
+        "the four alone write no fifth line: {alone}"
+    );
     assert!(
         alone.contains("# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n"),
         "{alone}"
@@ -1359,7 +1362,10 @@ fn the_block_is_the_four_lines_with_the_login_or_the_four_alone() {
 #[test]
 fn a_login_the_factory_rule_refuses_stops_the_block() {
     for (login, why) in [
-        ("acme-industry", "is not a bot login: a login a mint acts as ends [bot]"),
+        (
+            "acme-industry",
+            "is not a bot login: a login a mint acts as ends [bot]",
+        ),
         ("acme industry[bot]", "its slug is not one the queue takes"),
     ] {
         let e = push_the_four(Some(login)).unwrap_err();

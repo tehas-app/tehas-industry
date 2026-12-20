@@ -15,7 +15,7 @@ use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
-    Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Refusal, Run, Target, Who,
+    Did, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run, Target, Who,
 };
 use settings::FactoryChange;
 
@@ -789,6 +789,16 @@ struct PreBump {
     /// and the install's gate take it as read and ask nothing after the
     /// bump.
     bot_login: Option<String>,
+    /// The four lines the machine's `instance.env` carries, read with the
+    /// other pre-bump checks when the target of the move is on the path:
+    /// the push before `tehas update` gives them back from this one read,
+    /// so the machine is asked its lines once per run. `None` when the
+    /// machine was not asked: off the path, or on a run that was already
+    /// at the tag, where `move_at` asks as it did.
+    lines: Option<[String; 4]>,
+    /// The user's ids behind that read, carried so `move_at` works from
+    /// them and asks the machine for them once.
+    ids: Option<Ids>,
 }
 
 /// The one question of the factory's own record of the project's id, and
@@ -1053,9 +1063,48 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 .map_err(Stop::Settings)
                 .map(|pair| pair.is_some())
         };
-        let mut on_road = on_path(tag.unwrap_or(&f.tag))?;
+        let to_now = tag.unwrap_or(&f.tag);
+        let target_road = on_path(to_now)?;
+        let mut on_road = target_road;
         if let Some(running) = running.as_ref().and_then(|r| r.as_deref()) {
             on_road |= on_path(running)?;
+        }
+        // The crossing this release does not take (tehas-app/tehas-industry#2907):
+        // no upgrade carries a factory that ran plain over to the gateway.
+        // Where the target is on the path the machine's own four lines are
+        // read here, with the other pre-bump checks and before the road's
+        // gate, the fetch and the bump: none of the four stops the upgrade
+        // as a settings refusal having changed nothing, and the read's own
+        // refusals stop it in their own words. A file that does not read is
+        // the read's failure, never "no lines". The answer goes to the push
+        // before `tehas update` through `PreBump`, so the machine is asked
+        // its lines once per run; a run already at the tag leaves the
+        // machine to `move_at`, as it was.
+        let mut lines = None;
+        let mut taken = None;
+        if target_road && running.as_ref().and_then(|r| r.as_deref()) != Some(to_now) {
+            let settings::Backend::Incus { user, image, .. } = &settings.backend;
+            let size = &f.limits;
+            let m = create::Machine {
+                name,
+                user,
+                image,
+                cpus: size.cpus,
+                memory_gib: size.memory_gib,
+            };
+            let ids = create::ids(runner, &m).map_err(Stop::Failed)?;
+            let names = create::upstream_push(settings, f, &words, to_now)
+                .map_err(Stop::Settings)?
+                .expect("the target on the path owes the four lines");
+            match create::upstream_on_machine(runner, &m, ids, &names).map_err(Stop::Failed)? {
+                Some(found) => (lines, taken) = (Some(found), Some(ids)),
+                None => {
+                    let at = settings::factory_file(name);
+                    return Err(Stop::Settings(format!(
+                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert and adapter_client_key out of {at} and the upgrade will keep it on its own App key; nothing was changed: no bump, no drain, no archive, no push"
+                    )));
+                }
+            }
         }
         let mut bot_login = None;
         if on_road {
@@ -1097,6 +1146,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
             apps,
             tokens: all,
             bot_login,
+            lines,
+            ids: taken,
         })
     } else {
         None
@@ -1381,7 +1432,14 @@ async fn move_at<R: Runner, B: Backend>(
             _ => return Ok(None),
         };
         match create::upstream_push(settings, f, &runner.kit_words(), running)? {
-            Some(names) => create::upstream_on_machine(runner, &m, ids, &names),
+            // The lines read before the bump, from the one question of
+            // this run: the push gives them back byte for byte from that
+            // read. A run the pre-bump left unasked (one already at the
+            // tag) reads its machine here, as it did.
+            Some(names) => match pre.and_then(|p| p.lines.as_ref()) {
+                Some(lines) => Ok(Some(lines.clone())),
+                None => create::upstream_on_machine(runner, &m, ids, &names),
+            },
             None => Ok(None),
         }
     };
@@ -1409,7 +1467,13 @@ async fn move_at<R: Runner, B: Backend>(
     // word, whatever program answered it.
     let mut updated = false;
     if let settings::Source::Release { .. } = source {
-        let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
+        // The ids the pre-bump read of the machine's lines took, carried
+        // so the machine gives them once per run; a run that never asked
+        // (a no-drain move, or one already at the tag) asks here, as it did.
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
+        };
         // `tehas update` builds the image, so the instance files have to be
         // on the machine before it runs: files pushed after it are read by
         // the next build and not this one (issue 133; tehas

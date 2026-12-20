@@ -7440,9 +7440,15 @@ fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
             .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
     };
     let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
-    assert!(kept < at(&format!(" acme-web{CLIENT_KEY} as 0:0")), "{calls:#?}");
+    assert!(
+        kept < at(&format!(" acme-web{CLIENT_KEY} as 0:0")),
+        "{calls:#?}"
+    );
     let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
-    assert!(at(SETUP) < back, "the previous files go back after the refusal: {calls:#?}");
+    assert!(
+        at(SETUP) < back,
+        "the previous files go back after the refusal: {calls:#?}"
+    );
 }
 
 /// From a release, the client's files are in place before the release's

@@ -4131,11 +4131,12 @@ async fn upgrade_held(
     let f = upgradable(from, to);
     *f.words.lock().unwrap() = words;
     publish(&f, to);
-    // A factory that runs a release that takes the upstream is on its path:
-    // its instance.env carries the four lines industry pushed last.
-    if from == "v2.30.0" {
-        runs_on(&f, &upstream_block());
-    }
+    // The laws of the road below stand on the machine being on its road:
+    // its instance.env carries the four lines industry pushed last. No
+    // upgrade carries a factory that ran plain over to the gateway any
+    // more (tehas-app/tehas-industry#2907), so every upgrade this helper
+    // runs starts there, whatever tag the machine runs.
+    runs_on(&f, &upstream_block());
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let up = update_cmd(to);
@@ -4958,6 +4959,10 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_l
     let f = upgradable("v2.1.0-beta.1", kit);
     publish(&f, kit);
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
+    // The machine is on the road it stays on: the four lines stand in its
+    // instance.env, and the push before the update still carries none, as
+    // the release the factory ran does not take them.
+    runs_on(&f, &upstream_block());
     let (r, said) = run_tag(&f, &d, kit).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 0, "{e}\nsaid: {said:#?}");
@@ -5607,13 +5612,16 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
 
 /// Each change the root step is for gives the plugins call the four new
 /// values, while the push before the update carries what the factory runs
-/// on: a move onto the path (no lines yet), a change of pins, of the
-/// address, and of the client's paths.
+/// on: a change of pins, of the address, and of the client's paths. What
+/// was the fourth case, a move onto the path from no lines, is no run the
+/// root step is for any more: no upgrade carries a factory that ran plain
+/// over to the gateway, and that crossing stands refused before the bump
+/// by `a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running`
+/// (tehas-app/tehas-industry#2907).
 #[tokio::test]
 async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
     let new = options_of(URL, &pins(), CERT, KEY);
     let cases = [
-        ("onto the path", Some(String::new())),
         ("pins", Some(block_of(URL, &"44".repeat(32), CERT, KEY))),
         (
             "address",
@@ -5633,11 +5641,6 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
         let u = upgraded("v2.30.0", "v2.31.0", current.as_deref(), |_| {}).await;
         assert_eq!(u.code, 0, "{}", u.e);
         match current.as_deref() {
-            Some("") => assert!(
-                !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
-                "{case}: {}",
-                u.envs[0]
-            ),
             Some(block) => assert!(u.envs[0].ends_with(block), "{case}: {}", u.envs[0]),
             None => unreachable!(),
         }
@@ -5781,7 +5784,7 @@ const LINE_RELEASE: &str = "v2.1.0";
 #[tokio::test]
 async fn at_the_kit_s_tag_the_plugins_call_takes_the_four_options() {
     let kit = kit_tag();
-    let u = upgraded("v2.0.0", kit, None, |_| {}).await;
+    let u = upgraded("v2.0.0", kit, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(
         root_step_calls(&u.calls),
@@ -5912,7 +5915,7 @@ fn a_factory_that_names_one_part_of_the_pair_is_refused_by_name() {
 #[tokio::test]
 async fn a_factory_that_names_both_pair_parts_stays_on_the_path() {
     let kit = kit_tag();
-    let u = upgraded("v2.0.0", kit, None, |_| {}).await;
+    let u = upgraded("v2.0.0", kit, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert!(
         !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
@@ -6098,6 +6101,9 @@ async fn an_upgrade_refuses_a_factory_that_names_no_repository() {
     beside_a_listener(&mut d, Some("gw.example.org"));
     d.settings.factories.get_mut("a").unwrap().repo.clear();
     *f.words.lock().unwrap() = Some(upstream_open());
+    // The machine is asked its lines before the bump: it holds them, so
+    // the refusal that comes is the one this law asks, not the read's.
+    runs_on(&f, &upstream_block());
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -8039,8 +8045,16 @@ fn nothing_was_touched(u: &Crossing) {
 #[tokio::test]
 async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keeps_running() {
     let u = crossing(Some("TEHAS_MAX_CYCLES=3\n")).await;
-    assert_eq!(u.code, 78, "a settings refusal, having written nothing: {}", u.e);
-    assert!(u.e.starts_with("a: "), "the factory's name opens it: {}", u.e);
+    assert_eq!(
+        u.code, 78,
+        "a settings refusal, having written nothing: {}",
+        u.e
+    );
+    assert!(
+        u.e.starts_with("a: "),
+        "the factory's name opens it: {}",
+        u.e
+    );
     assert!(
         u.e.contains("does not move a running factory to the gateway"),
         "(i) the release does not carry it over: {}",
@@ -8071,7 +8085,12 @@ async fn an_on_the_road_upgrade_is_asked_its_lines_before_the_bump() {
     assert_eq!(u.code, 0, "{}", u.e);
     let cat = format!("cat -- {INSTANCE_ENV}");
     let asked: Vec<&String> = u.calls.iter().filter(|c| c.contains(&cat)).collect();
-    assert_eq!(asked.len(), 1, "the machine is asked its lines once: {:#?}", u.calls);
+    assert_eq!(
+        asked.len(),
+        1,
+        "the machine is asked its lines once: {:#?}",
+        u.calls
+    );
     in_order(&u.calls, &[&cat, "tehas@a drain --wait"]);
     assert!(
         u.envs[0].ends_with(&upstream_block()),
@@ -8091,7 +8110,11 @@ async fn an_upstream_file_that_sets_some_of_the_four_lines_stops_the_upgrade_bef
         "22".repeat(32)
     );
     let u = crossing(Some(&part)).await;
-    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert_eq!(
+        u.code, 1,
+        "the machine's own refusal, never the settings' 78: {}",
+        u.e
+    );
     assert!(
         u.e.starts_with("read the adapter upstream the factory runs on: "),
         "the read's own words, no new ones: {}",
@@ -8102,7 +8125,11 @@ async fn an_upstream_file_that_sets_some_of_the_four_lines_stops_the_upgrade_bef
         "{}",
         u.e
     );
-    assert!(u.e.contains(INSTANCE_ENV), "the refusal names the file: {}", u.e);
+    assert!(
+        u.e.contains(INSTANCE_ENV),
+        "the refusal names the file: {}",
+        u.e
+    );
     nothing_was_touched(&u);
 }
 
@@ -8110,14 +8137,18 @@ async fn an_upstream_file_that_sets_some_of_the_four_lines_stops_the_upgrade_bef
 /// own refusal, in its own words, and it too stops the upgrade before
 /// the bump.
 #[tokio::test]
-async fn an_upstream_line_written_otherwise_than_industry_writes_it_stops_the_upgrade_before_the_bump(
-) {
+async fn an_upstream_line_written_otherwise_than_industry_writes_it_stops_the_upgrade_before_the_bump()
+ {
     let written = upstream_block().replace(
         &format!("TEHAS_ADAPTER_UPSTREAM_CERT=\"{CERT}\""),
-        &format!("TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/${{HOME}}.pem\""),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/${HOME}.pem\"",
     );
     let u = crossing(Some(&written)).await;
-    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert_eq!(
+        u.code, 1,
+        "the machine's own refusal, never the settings' 78: {}",
+        u.e
+    );
     assert!(
         u.e.starts_with("read the adapter upstream the factory runs on: "),
         "the read's own words, no new ones: {}",
@@ -8137,7 +8168,11 @@ async fn an_upstream_line_written_otherwise_than_industry_writes_it_stops_the_up
 #[tokio::test]
 async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read() {
     let u = crossing(None).await;
-    assert_eq!(u.code, 1, "the machine's own refusal, never the settings' 78: {}", u.e);
+    assert_eq!(
+        u.code, 1,
+        "the machine's own refusal, never the settings' 78: {}",
+        u.e
+    );
     assert!(
         u.e.starts_with("read the adapter upstream the factory runs on: "),
         "the refusal says the read failed: {}",
