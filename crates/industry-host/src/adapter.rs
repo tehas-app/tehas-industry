@@ -161,6 +161,22 @@ pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
     true
 }
 
+/// Whether every pinned member that must run carries the executable bit,
+/// as the write below leaves them: a folder of 0644 files can hold the
+/// pinned bytes and still answer [`folder_holds`], yet a program that
+/// cannot run is no program. Such a folder may not take the fast return,
+/// it must go through the swap that ends it executable.
+fn folder_endures(dir: &Path, pin: &Pin) -> bool {
+    pin.files.keys().all(|member| {
+        if member.ends_with(".wasm") || member.ends_with(".json") {
+            return true;
+        }
+        std::fs::symlink_metadata(dir.join(member)).is_ok_and(|m| {
+            std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+        })
+    })
+}
+
 /// Stand the program folder of the pinned release, taking the members from
 /// `src` when given (the package's `adapter/` folder or its adapter tar), else from the tar
 /// the old release put in the programs folder. True when the folder was
@@ -179,7 +195,7 @@ pub fn place_program(
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let dir = program_dir(l, &pin.tag);
-    if folder_holds(&dir, pin) {
+    if folder_holds(&dir, pin) && folder_endures(&dir, pin) {
         return Ok(false);
     }
     let members: BTreeMap<String, Vec<u8>> = match src {

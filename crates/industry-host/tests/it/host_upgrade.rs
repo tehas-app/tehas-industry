@@ -3405,6 +3405,15 @@ fn a_tag_of_the_same_word_reads_the_folder_whole_before_the_put() {
     for name in pin.files.keys() {
         write_member(&dir, name, b"the member");
     }
+    // Runnable, as the write road of the placing leaves them: only such a
+    // folder may take the fast answer.
+    for name in pin.files.keys() {
+        std::fs::set_permissions(
+            dir.join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
     // It answers the pin: the fast answer leaves it, nothing is made.
     assert!(
         !industry_host::adapter::place_program(&l, &pin, None, Some("v9.9.9"), &mut |_| {})
@@ -3569,4 +3578,83 @@ fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
             && calls.iter().any(|c| c == &format!("rm -rf {at}.prev")),
         "the folder that stood or its kept copy stayed: {calls:#?}"
     );
+}
+
+/// The keeping of the adapter folder that stood travels with the other
+/// keeps, before the swap begins: the first put line that fails finds the
+/// way back whole, the old folder safe in `.prev`, and the restore takes
+/// away both the failed folder and the copy made beside its place.
+#[test]
+fn the_keeping_of_the_adapter_folder_travels_with_the_other_keeps() {
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let at = installed.display().to_string();
+    let package = work(&l)
+        .join("new/tehas-industry-v9.0.0/adapter")
+        .display()
+        .to_string();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |_| {})
+        .unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let pos = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let keep = pos(&format!("mv {at} {at}.prev"));
+    let clear = pos(&format!("rm -rf {at}.new"));
+    let make = pos(&format!("cp -a {package} {at}.new"));
+    assert!(
+        keep < clear && keep < make,
+        "the keeping came after the putting began: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == format!("rm -rf {at}.new"))
+            .count()
+            >= 2,
+        "the restore left the copy made beside the place: {calls:#?}"
+    );
+    assert!(
+        calls.iter().any(|c| c == &format!("mv {at}.prev {at}")),
+        "the folder that stood did not come back: {calls:#?}"
+    );
+}
+
+/// A folder of the pin's tag left by the swap of a package holds the
+/// pinned bytes at the mode of root's plain copy: it answers
+/// [`industry_host::adapter::folder_holds`] yet could not run, so the
+/// fast answer may not leave it. The read takes it whole and the put
+/// ends it runnable, the data files staying at the mode of the road.
+#[test]
+fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
+    let d = testing::TestDir::new("industry-upgrade-installer-unrunnable");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    for name in pin.files.keys() {
+        write_member(&dir, name, b"the member");
+    }
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the unrunnable fixture does not answer the pin"
+    );
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some(&pin.tag), &mut |_| {})
+            .unwrap();
+    assert!(made, "the folder that could not run was left unrunnable");
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+        if name.ends_with(".wasm") || name.ends_with(".json") {
+            assert_eq!(mode & 0o777, 0o644, "{name}");
+        } else {
+            assert_ne!(mode & 0o111, 0, "{name} cannot run");
+        }
+    }
 }

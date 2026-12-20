@@ -1124,11 +1124,20 @@ fn swap(
         ),
     ]);
     // The release's adapter folder, whole, at the installer place of its
-    // own tag: made beside that place and renamed in, so a failure here
-    // leaves the folder that stood untouched.
+    // own tag: made beside that place and renamed in, so a failure in the
+    // putting leaves the folder that stood untouched. The keeping of that
+    // folder travels with the other keeps, before the swap begins: a put
+    // that then fails finds the way back whole, the folder in `.prev` and
+    // nothing of ours standing at its place.
     if let Some(i) = installer {
         let fresh = format!("{}.new", i.installed.display());
-        let back = format!("{}.prev", i.installed.display());
+        if i.stood {
+            keep.push(Step::new(
+                "keep the adapter folder that stood",
+                "mv",
+                vec![path(&i.installed), format!("{}.prev", i.installed.display())],
+            ));
+        }
         put.push(Step::new(
             "clear the adapter folder left from before",
             "rm",
@@ -1139,13 +1148,6 @@ fn swap(
             "cp",
             vec!["-a".into(), path(&i.package), fresh.clone()],
         ));
-        if i.stood {
-            put.push(Step::new(
-                "keep the adapter folder that stood",
-                "mv",
-                vec![path(&i.installed), back],
-            ));
-        }
         put.push(Step::new(
             &format!("put {tag}'s adapter folder in place"),
             "mv",
@@ -1206,6 +1208,11 @@ fn restore<R: Runner>(
     // folder: the folder this run made goes, and the one that stood comes
     // back.
     if let Some(i) = installer {
+        back.push(Step::new(
+            "take away the adapter copy made beside its place",
+            "rm",
+            vec!["-rf".into(), format!("{}.new", i.installed.display())],
+        ));
         back.push(Step::new(
             "take away the adapter folder of the failed release",
             "rm",
