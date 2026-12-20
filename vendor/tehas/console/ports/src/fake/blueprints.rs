@@ -119,8 +119,8 @@ impl Blueprints for Handle {
         })
     }
 
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
-        self.world.lock().attachments_in(text)
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
+        Ok(self.world.lock().attachments_in(text))
     }
 
     /// Past `limit` is `Unread(TooLarge)`, and nothing is written. A sink
@@ -128,6 +128,14 @@ impl Blueprints for Handle {
     /// is not whole.
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
         let bytes = self.run(Pool::Calls, |s, _| {
+            if s.unreachable_files.contains(a) {
+                // The store cannot hand this file out: the fetch ends with
+                // the host's word, as an unreachable site ends a read.
+                return Err(Outcome::Unavailable {
+                    why: crate::Passing::Unreachable,
+                    sent: crate::Sent::Maybe,
+                });
+            }
             s.items
                 .iter()
                 .flat_map(|i| i.attachments.iter())

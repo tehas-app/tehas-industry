@@ -31,7 +31,7 @@ struct Changed {
 }
 
 impl Reports for Changed {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }

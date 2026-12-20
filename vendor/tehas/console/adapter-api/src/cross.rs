@@ -2478,17 +2478,17 @@ pub mod from {
 }
 
 /// The world's names, read and kept: a name that does not read, as much
-/// as one past the batch's rule, is the whole answer's fault and names
-/// nothing.
+/// as one past the batch's rule, is the whole answer's fault, given as
+/// the `Err` the port says a failed reading is.
 pub fn kept_names(
     names: Vec<crate::bindings::tehas::adapter::outcome::Named>,
     text: &str,
-) -> Vec<tehas_ports::Named> {
+) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
     names
         .into_iter()
         .map(from::named)
-        .collect::<Result<Vec<_>, _>>()
-        .map_or_else(|_| Vec::new(), |names| crate::kept(names, text))
+        .collect::<tehas_ports::Got<Vec<_>>>()
+        .and_then(|names| crate::kept(names, text))
 }
 
 #[cfg(test)]
@@ -2939,10 +2939,10 @@ mod tests {
     }
 
     /// A name crosses as itself, and a batch that miscounts its own text
-    /// is no names: past the end, across a character, out of order, or
-    /// with a link that breaks the ports' rule.
+    /// is the answer's own fault: past the end, across a character, out
+    /// of order, or with a link that breaks the ports' rule.
     #[test]
-    fn a_name_crosses_and_a_bad_batch_names_nothing() {
+    fn a_name_crosses_and_a_bad_batch_is_the_answers_fault() {
         let name = || w::Named {
             project: "acme/b".into(),
             here: false,
@@ -2960,25 +2960,25 @@ mod tests {
             8,
         );
         let said = "read change 9 here";
-        assert_eq!(super::kept_names(vec![name()], said), vec![kept]);
+        assert_eq!(super::kept_names(vec![name()], said), Ok(vec![kept]));
         let past = w::Named {
             at: 12,
             len: 8,
             ..name()
         };
-        assert!(super::kept_names(vec![past], said).is_empty());
+        assert!(super::kept_names(vec![past], said).is_err());
         let split = w::Named {
             at: 1,
             len: 1,
             ..name()
         };
-        assert!(super::kept_names(vec![split], "a\u{e9} change 9").is_empty());
+        assert!(super::kept_names(vec![split], "a\u{e9} change 9").is_err());
         let second = w::Named { at: 10, ..name() };
-        assert!(super::kept_names(vec![name(), second], said).is_empty());
+        assert!(super::kept_names(vec![name(), second], said).is_err());
         let bad_link = w::Named {
             link: "http://example.test/x".into(),
             ..name()
         };
-        assert!(super::kept_names(vec![bad_link], said).is_empty());
+        assert!(super::kept_names(vec![bad_link], said).is_err());
     }
 }

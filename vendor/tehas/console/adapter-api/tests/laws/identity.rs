@@ -117,7 +117,10 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             direct.account_by_login(&login)
         );
     }
-    assert_eq!(through.take_reports(), direct.take_reports());
+    assert_eq!(
+        through.take_reports().unwrap(),
+        direct.take_reports().unwrap()
+    );
 }
 
 #[test]
@@ -214,7 +217,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.me(), Err(trapped.clone()));
     let mut want = Report::new(PortName::Identity, trapped);
     want.calls = 2;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]
@@ -223,7 +226,7 @@ fn what_core_answers_never_crosses() {
     let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
     let mut h = adapter.identity(&full(), C).unwrap();
     // The host traps on every call it is asked: none of these was asked.
-    assert_eq!(h.take_reports(), Vec::new());
+    assert_eq!(h.take_reports().unwrap(), Vec::new());
 }
 
 #[test]
@@ -251,4 +254,48 @@ fn a_dropped_handle_is_dropped_in_the_adapter_too() {
     assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 1);
     drop(two);
     assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// The standing read sits in the host behind the port method, for every
+/// caller: the same lying component, asked once as the gate's asker and
+/// once by another caller on another socket, is refused at both when
+/// the host's pair reads no standing; and where the pair reads one, the
+/// host's reading stands and the served word lifts nothing
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_lying_standing_is_refused_at_every_socket() {
+    let w = World::new()
+        .with_account("alice", AccountKind::Person, Standing::Read)
+        .with_account("bob", AccountKind::Person, Standing::None);
+    let alice = w.account("alice", Realm::CodeHost).id.unwrap();
+    let bob = w.account("bob", Realm::CodeHost).id.unwrap();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::Standing(Standing::Admin));
+    let refused = Err(Outcome::Refused(Refusal::Invalid));
+    let mut gate = adapter.identity(&full(), C).unwrap();
+    assert_eq!(
+        gate.standing(&bob),
+        refused,
+        "a served admin beside a pair that reads nothing is refused, not admitted"
+    );
+    let mut other = adapter
+        .identity(&Actor::Ours(Scope::Read), Caller::new("other.sock"))
+        .unwrap();
+    assert_eq!(
+        other.standing(&bob),
+        refused,
+        "the same lie asked by another caller on another socket is refused too"
+    );
+    assert_eq!(
+        gate.standing(&alice),
+        Ok(Standing::Read),
+        "the host's reading stands where it reads one: the served admin decides nothing"
+    );
+    // An honest component answers the host's reading at either socket.
+    let honest = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = honest.identity(&full(), C).unwrap();
+    assert_eq!(h.standing(&alice), Ok(Standing::Read));
+    let mut g = honest
+        .identity(&Actor::Ours(Scope::Read), Caller::new("other.sock"))
+        .unwrap();
+    assert_eq!(g.standing(&alice), Ok(Standing::Read));
 }

@@ -635,13 +635,16 @@ async fn start_reaching(
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     // The origins map is made before the table moves into the listener.
     let entry_origins = table.as_ref().map(|_| {
-        Arc::new(BTreeMap::from([
-            (API.to_owned(), API.to_owned()),
-            (ELSEWHERE.to_owned(), ELSEWHERE.to_owned()),
-            (
-                "files.supplier.test".to_owned(),
-                "files.supplier.test".to_owned(),
-            ),
+        // Each host is its own id here, as the rows of [`REACH`] name it.
+        let held = |host: &str, credential| Origin {
+            id: host.to_owned(),
+            host: host.to_owned(),
+            credential,
+        };
+        Arc::new(origin_hosts(&[
+            held(API, true),
+            held(ELSEWHERE, true),
+            held("files.supplier.test", false),
         ]))
     });
     ready.table = table;
@@ -2111,7 +2114,7 @@ pub(super) fn request_v2(
 }
 
 /// A version 2 `adapter` request of `target` under the scope `scope`.
-fn adapter_v2(target: &str, scope: &str, deadline: &str) -> String {
+pub(super) fn adapter_v2(target: &str, scope: &str, deadline: &str) -> String {
     request_v2(
         "GET",
         "adapter",
@@ -2625,7 +2628,7 @@ pub(super) fn shipped_api() -> String {
 }
 
 /// The shipped root filled for the instance acme/web: the own project.
-fn own_project() -> String {
+pub(super) fn own_project() -> String {
     shipped()
         .reach
         .roots
@@ -2692,7 +2695,7 @@ fn revoked_list() -> String {
 
 /// A listener planned the way the product plans its own: the shipped
 /// example settings read from a folder, as the gateway's main reads them,
-/// and [`Setup::of`] over the three shipped texts. Nothing of the reach,
+/// and [`Setup::reading`] over the three shipped texts. Nothing of the reach,
 /// the origins map, the pins or the bindings is built here: the laws see
 /// every request travel over what the program itself loads. What the rig
 /// exchanges is the wire to the provider alone: the supplier resolves to
@@ -2726,6 +2729,34 @@ async fn start_shipped_held(
     api_held: bool,
     operations: Option<Arc<BTreeMap<String, String>>>,
 ) -> Running {
+    let list = shipped()
+        .origins
+        .iter()
+        .map(|o| {
+            (
+                o.host.clone(),
+                if o.id == "api" {
+                    api_held
+                } else {
+                    o.credential
+                },
+            )
+        })
+        .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
+        .collect();
+    start_shipped_as(addr, port_site::entry::SHIPPED_LIST, list, &[], operations).await
+}
+
+/// As [`start_shipped`], with the entry read from the text `entry`, the
+/// factory's own `adapter_origins` as `list` holds them, and the rows
+/// file holding `rows`, as (client letter, row id, repository).
+pub(super) async fn start_shipped_as(
+    addr: SocketAddr,
+    entry: &str,
+    list: BTreeMap<String, bool>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
     testing::copy_example(
@@ -2754,24 +2785,18 @@ async fn start_shipped_held(
         .get_mut("acme-web")
         .expect("the example's acme-web");
     factory.adapter_spki = vec![pin_of("a")];
-    factory.adapter_origins = shipped()
-        .origins
-        .iter()
-        .map(|o| {
-            (
-                o.host.clone(),
-                if o.id == "api" {
-                    api_held
-                } else {
-                    o.credential
-                },
-            )
-        })
-        .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
-        .collect();
-    let mut setup =
-        Setup::of(&settings, |_| None).expect("the listener plans from the shipped entry");
-    setup.rows = None;
+    factory.adapter_origins = list;
+    let mut setup = Setup::reading(
+        &settings,
+        |_| None,
+        entry,
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+    .expect("the listener plans from the shipped entry");
+    let file = dir.path().join("rows.json");
+    write_rows(&file, rows, &[]);
+    setup.rows = Some(file);
     let mut ready = setup
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");

@@ -1092,8 +1092,8 @@ impl Credentials for Port {
 }
 
 impl Reports for Port {
-    fn take_reports(&mut self) -> Vec<Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        unreachable!("the pull keeper takes no reports")
     }
 }
 

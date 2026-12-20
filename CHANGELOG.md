@@ -7,6 +7,9 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 ### Changes
 
 - pi's `gh` holds one token for one repository: it reaches the home repository of the factories alone, and the other factories are served by the tools of the factories themselves. A refused token is now told as what it is: only a refusal of the right names the App right that is missing, and a host that answers nothing says so in its own words (tehas-app/tehas-industry#2904)
+- The files of the factory and the adapter host that industry runs are those of tehas v2.2.0-alpha.16. Its host reads a release for a reader with no account again, so `industry factory create` and `industry factory upgrade` fetch a release of the factory over the network
+- The gateway takes the hosts it lets a request reach from the vetted entry of the plugin. Industry's own repositories, and a factory whose settings write no `adapter_origins`, reached nothing before. A factory that writes the list is held to it as before
+- A download through the gateway follows the signed address of a file store, where the entry has a row for that store
 
 ## v2.2.0-alpha.11 (2026-12-19)
 

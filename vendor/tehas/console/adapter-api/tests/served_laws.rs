@@ -7,7 +7,7 @@
 use std::io::{ErrorKind, Read, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -458,6 +458,125 @@ fn an_outcome_of_the_fake_crosses_whole() {
     );
 }
 
+/// The standing side of `closed_before_the_answer`: the served host kept
+/// alive until the law is done (a host gone before the first call would
+/// make the relay refuse at the connect and the law pass with no call cut
+/// in its middle), the relay's own directory, gone with the law as the
+/// served one is, and the count of the targeted calls the relay took in
+/// whole and cut, the proof each fell on a call that stands sent.
+struct CutHost {
+    _served: Served,
+    relay: PathBuf,
+    reached: Arc<AtomicUsize>,
+}
+
+impl Drop for CutHost {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.relay);
+    }
+}
+
+/// The caller's site over a host that dies mid-call: a relay socket hands
+/// every frame to the real `Served` whole until a call asks one of `targets`,
+/// then its frame is taken in and the connection ends with no End frame.
+fn closed_before_the_answer(
+    w: &World,
+    targets: &'static [&'static str],
+) -> (CutHost, Arc<dyn Site>) {
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(w))).expect("the sockets bind");
+    let host_dir = served.dir().to_path_buf();
+    let relay = dir();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let listener = std::os::unix::net::UnixListener::bind(relay.join("dispatch.sock"))
+        .expect("the laws may bind a relay socket");
+    let counted = Arc::clone(&reached);
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { continue };
+            let host_dir = host_dir.clone();
+            let counted = Arc::clone(&counted);
+            std::thread::spawn(move || -> Option<()> {
+                let mut client = client;
+                let mut host = UnixStream::connect(host_dir.join("dispatch.sock")).ok()?;
+                let mut to_client = client.try_clone().expect("the relay copies");
+                let mut from_host = host.try_clone().expect("the relay copies");
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from_host, &mut to_client);
+                });
+                loop {
+                    let mut head = [0u8; 4];
+                    client.read_exact(&mut head).ok()?;
+                    let mut whole = head.to_vec();
+                    whole.resize(4 + u32::from_be_bytes(head) as usize, 0);
+                    client.read_exact(&mut whole[4..]).ok()?;
+                    if frame::decode(&whole).is_ok_and(|f| {
+                        f.kind == FrameKind::Call
+                            && f.body.text("method").is_some_and(|m| targets.contains(&m))
+                    }) {
+                        // The call stands sent and the host is gone: both
+                        // directions close, so the caller reads the end;
+                        // the count says the relay read the call whole.
+                        counted.fetch_add(1, Ordering::Relaxed);
+                        let _ = client.shutdown(std::net::Shutdown::Both);
+                        let _ = host.shutdown(std::net::Shutdown::Both);
+                        return None;
+                    }
+                    host.write_all(&whole).ok()?;
+                }
+            });
+        }
+    });
+    let site = operator::site_with(
+        &|name| (name == SOCK_DIR).then(|| relay.display().to_string()),
+        Socket::Dispatch,
+        Ok(None),
+    );
+    (
+        CutHost {
+            _served: served,
+            relay,
+            reached,
+        },
+        site,
+    )
+}
+
+/// The issue the interface closed: a call whose frame went out over a
+/// socket that then gave no answer is a failed read, from `attachments_in`
+/// and from `take_reports` alike. Never an empty list: an empty answer is
+/// the site saying it holds nothing; a call that never answered says nothing.
+#[test]
+fn a_connection_cut_before_the_answer_fails_both_reads_and_invents_no_empty_list() {
+    let w = World::same_item();
+    let (cut, site) = closed_before_the_answer(&w, &["attachments-in", "take-reports"]);
+    let blues = site
+        .blueprints(&full(), C)
+        .expect("the cut falls on the read, not the opening");
+    let mut reports = site
+        .tickets(&full(), C)
+        .expect("the take crosses as a read of its own");
+    let broken = Outcome::Unavailable {
+        why: Passing::Broken,
+        sent: Sent::Maybe,
+    };
+    assert_eq!(
+        blues.attachments_in("see the file").err(),
+        Some(broken.clone()),
+        "no empty list"
+    );
+    assert_eq!(
+        reports.take_reports().err(),
+        Some(broken),
+        "no counted rows are invented"
+    );
+    // The break fell where the law says: both calls crossed the relay whole.
+    assert_eq!(
+        cut.reached.load(Ordering::Relaxed),
+        2,
+        "both targeted calls reached the relay and were cut at its line"
+    );
+}
+
 #[test]
 fn a_view_past_its_time_stops_unsent() {
     let w = World::same_item().ticket(1, |t| t.title("a ticket"));
@@ -481,7 +600,18 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
         sent: Sent::No,
     };
     assert_eq!(site.tickets(&full(), C).err(), Some(unreached.clone()));
-    assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
+    assert_eq!(
+        site.ticket_writes(&full(), C).err(),
+        Some(unreached.clone())
+    );
+    // The readings of the site nobody reached fail the same way: it names
+    // nothing of its own, and the caller waits instead of ending on a
+    // nothing it was never given.
+    assert_eq!(
+        site.read_names("read ticket 7 here").err(),
+        Some(unreached.clone())
+    );
+    assert_eq!(site.read_page(&SitePage::Project).err(), Some(unreached));
     let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None, None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
     // Set but empty or blank has its own reason, which names the variable.
@@ -2143,4 +2273,27 @@ fn the_bot_id_rides_the_open_frame() {
         author_kind(&served, &w, Some(factory + 1)),
         AccountKind::Bot
     );
+}
+
+/// A component that traps in its own names-in and page is an error at the
+/// far client, never an empty answer: the reading keeps a trap apart from
+/// a site that named nothing. The stub component traps in every site
+/// method but `realms` and the handle makers.
+#[test]
+fn a_component_that_traps_in_its_readings_fails_the_far_client() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let adapter = probe::stub_realms(FakeSite::new(&w));
+    let served = Served::start(&dir(), Arc::new(adapter)).expect("the sockets bind");
+    let given = served.dir().display().to_string();
+    let site = operator::site_with(
+        &|name| (name == SOCK_DIR).then(|| given.clone()),
+        Socket::Dispatch,
+        Ok(None),
+    );
+    let trapped = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    assert_eq!(site.read_names("read ticket 1 here"), Err(trapped.clone()));
+    assert_eq!(site.read_page(&SitePage::Project), Err(trapped));
 }

@@ -250,8 +250,10 @@ pub enum BoardOp {
 }
 
 /// Every method of every port that answers an outcome. A method that
-/// makes no request (`cite`, `link`, `attachments_in`, `take_reports`, `new_ticket_link`) has no
-/// outcome to inject and no `Op`.
+/// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
+/// inject and no `Op`; `attachments_in` and `take_reports` answer results
+/// now, and their faults stand apart, on `on_attachments_in` and
+/// `on_take_reports`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Op {
     /// A method of the tickets port.
@@ -595,6 +597,8 @@ pub struct Call {
     pub item: Option<Item>,
     /// The actor its handle acts as.
     pub by: Actor,
+    /// The caller its handle opened the port as.
+    pub caller: Caller,
     /// Whether the call went out: the site answered it, or a fault
     /// answered for it, as `Faulty::requests` counts.
     pub sent: bool,
@@ -647,6 +651,15 @@ struct Shared {
     rules: Vec<Rule>,
     draws: Vec<(Op, Vec<Pool>)>,
     whens: Vec<Hook>,
+    /// The fault every site reading answers: `read_names` and `read_page`
+    /// fail with it, all else passes to the site.
+    reads: Option<Fault>,
+    /// The fault every handle's `attachments_in` answers: the ask for an
+    /// issue's files reaches the site, so its own fault can be armed.
+    attachments_in: Option<Fault>,
+    /// The fault every handle's `take_reports` answers, the take of a call
+    /// the socket did not answer.
+    take_reports: Option<Fault>,
     /// Shared with the `until` views made of it.
     calls: Arc<Mutex<Calls>>,
     /// Shared with the `until` views made of it.
@@ -654,6 +667,9 @@ struct Shared {
     /// Each call a handle was handed, oldest first. Shared with the
     /// `until` views made of it.
     asked: Arc<Mutex<Vec<Call>>>,
+    /// The cap each fetch was asked with, in the order the fetches came:
+    /// what the caller handed `Blueprints::fetch` as its `most`.
+    caps: Arc<Mutex<Vec<u64>>>,
     watch: Option<Watch>,
 }
 
@@ -694,6 +710,7 @@ impl RequestLog for FakeSite {
 /// token refused before any mint) is not given to `health::next`: the
 /// site's `RequestLog` tells which. Over a site whose log names no world,
 /// every call it hands the site counts as a request.
+#[derive(Clone)]
 pub struct Faulty<S: Site> {
     site: S,
     shared: Arc<Shared>,
@@ -713,9 +730,13 @@ impl<S: Site> Faulty<S> {
                 rules: Vec::new(),
                 draws: Vec::new(),
                 whens: Vec::new(),
+                reads: None,
+                attachments_in: None,
+                take_reports: None,
                 calls: Arc::new(Mutex::new(Vec::new())),
                 requests: Arc::new(Mutex::new(Vec::new())),
                 asked: Arc::new(Mutex::new(Vec::new())),
+                caps: Arc::new(Mutex::new(Vec::new())),
                 watch: None,
             }),
         }
@@ -730,9 +751,13 @@ impl<S: Site> Faulty<S> {
                 rules: s.rules.clone(),
                 draws: s.draws.clone(),
                 whens: s.whens.clone(),
+                reads: s.reads,
+                attachments_in: s.attachments_in,
+                take_reports: s.take_reports,
                 calls: Arc::new(Mutex::new(lock(&s.calls).clone())),
                 requests: Arc::new(Mutex::new(lock(&s.requests).clone())),
                 asked: Arc::new(Mutex::new(lock(&s.asked).clone())),
+                caps: Arc::new(Mutex::new(lock(&s.caps).clone())),
                 watch: s.watch.clone(),
             };
             self.shared = Arc::new(copy);
@@ -751,6 +776,27 @@ impl<S: Site> Faulty<S> {
             item: None,
             mark: None,
         });
+        self
+    }
+
+    /// Answer the site's own readings, `read_names` and `read_page`, with
+    /// `fault`. Everything else passes to the site.
+    pub fn on_reads(mut self, fault: Fault) -> Self {
+        self.shared().reads = Some(fault);
+        self
+    }
+
+    /// Answer every handle's `attachments_in` with `fault`, the ask for an
+    /// issue's files that the site never answered. All else passes.
+    pub fn on_attachments_in(mut self, fault: Fault) -> Self {
+        self.shared().attachments_in = Some(fault);
+        self
+    }
+
+    /// Answer every handle's `take_reports` with `fault`, the take of a
+    /// call the socket did not answer. All else passes.
+    pub fn on_take_reports(mut self, fault: Fault) -> Self {
+        self.shared().take_reports = Some(fault);
         self
     }
 
@@ -850,12 +896,24 @@ impl<S: Site> Faulty<S> {
         lock(&self.shared.asked).clone()
     }
 
+    /// The cap of every fetch its handles were handed, in the order the
+    /// fetches came: the `most` each caller gave `Blueprints::fetch`.
+    pub fn fetch_caps(&self) -> Vec<u64> {
+        lock(&self.shared.caps).clone()
+    }
+
     /// The site it wraps.
     pub fn inner(&self) -> &S {
         &self.site
     }
 
-    fn wrap<H: ?Sized>(&self, inner: Box<H>, by: &Actor, port: PortName) -> Wrap<H> {
+    fn wrap<H: ?Sized>(
+        &self,
+        inner: Box<H>,
+        by: &Actor,
+        caller: Caller,
+        port: PortName,
+    ) -> Wrap<H> {
         let holder = match &self.shared.watch {
             Some(w) => w.holder(by),
             None => Holder::Ours(HolderId::new("none")),
@@ -864,6 +922,7 @@ impl<S: Site> Faulty<S> {
             inner,
             shared: Arc::clone(&self.shared),
             actor: by.clone(),
+            caller,
             holder,
             port,
             reports: Vec::new(),
@@ -893,9 +952,13 @@ impl<S: Site> Site for Faulty<S> {
                 rules: s.rules.clone(),
                 draws: s.draws.clone(),
                 whens: s.whens.clone(),
+                reads: s.reads,
+                attachments_in: s.attachments_in,
+                take_reports: s.take_reports,
                 calls: Arc::clone(&s.calls),
                 requests: Arc::clone(&s.requests),
                 asked: Arc::clone(&s.asked),
+                caps: Arc::clone(&s.caps),
                 watch,
             }),
             log: self.log.clone(),
@@ -910,16 +973,22 @@ impl<S: Site> Site for Faulty<S> {
         self.site.marker_text(marker)
     }
 
-    fn names_in(&self, text: &str) -> Vec<crate::Named> {
-        self.site.names_in(text)
+    fn read_names(&self, text: &str) -> Got<Vec<crate::Named>> {
+        match &self.shared.reads {
+            Some(fault) => Err(fault.outcome()),
+            None => self.site.read_names(text),
+        }
     }
 
     fn project_of(&self, remote: &crate::GitRemote) -> Option<crate::ProjectName> {
         self.site.project_of(remote)
     }
 
-    fn page(&self, page: &crate::SitePage) -> Option<crate::WebLink> {
-        self.site.page(page)
+    fn read_page(&self, page: &crate::SitePage) -> Got<Option<crate::WebLink>> {
+        match &self.shared.reads {
+            Some(fault) => Err(fault.outcome()),
+            None => self.site.read_page(page),
+        }
     }
 
     fn holds_marker(&self, text: &str) -> bool {
@@ -932,44 +1001,44 @@ impl<S: Site> Site for Faulty<S> {
 
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
         let h = self.site.tickets(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Tickets)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Tickets)))
     }
 
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
         let h = self.site.ticket_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Tickets)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Tickets)))
     }
 
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
         let h = self.site.blueprints(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Blueprints)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Blueprints)))
     }
 
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         let h = self.site.blueprint_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Blueprints)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Blueprints)))
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         let h = self.site.code_host(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::CodeHost)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::CodeHost)))
     }
 
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         let h = self.site.code_host_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::CodeHost)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::CodeHost)))
     }
 
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
         let h = self.site.identity(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Identity)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Identity)))
     }
 
     /// The site's own board, wrapped: faults on `Op::Board` apply to it,
     /// not those on the ports it joins.
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         let h = self.site.board(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Board)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Board)))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
@@ -1060,6 +1129,7 @@ struct Wrap<H: ?Sized> {
     inner: Box<H>,
     shared: Arc<Shared>,
     actor: Actor,
+    caller: Caller,
     holder: Holder,
     port: PortName,
     reports: Vec<Report>,
@@ -1137,6 +1207,7 @@ impl<H: ?Sized> Wrap<H> {
             op,
             item: about.item.clone(),
             by: self.actor.clone(),
+            caller: self.caller,
             sent: false,
             write: about.write.clone(),
         });
@@ -1288,9 +1359,14 @@ impl<H: Reports + ?Sized> Reports for Wrap<H> {
     /// Each outcome this handle met, once with its count: a call the site
     /// answered is counted here too, so the site handle's own reports are
     /// taken and dropped.
-    fn take_reports(&mut self) -> Vec<Report> {
-        let _counted = self.inner.take_reports();
-        std::mem::take(&mut self.reports)
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        if let Some(f) = self.shared.take_reports {
+            // A take the socket did not answer: no rows are invented, the
+            // failure is what the take says.
+            return Err(f.outcome());
+        }
+        let _counted = self.inner.take_reports()?;
+        Ok(std::mem::take(&mut self.reports))
     }
 }
 
@@ -1668,10 +1744,16 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
     fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
         self.call(Op::Blueprints(B::Attachments), Err, |h| h.attachments(no))
     }
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
+        if let Some(f) = self.shared.attachments_in {
+            return Err(f.outcome());
+        }
         self.inner.attachments_in(text)
     }
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        // Keep the cap the caller asked this fetch with, so a law can read
+        // the ladder back without the fetch having gone over a stub curl.
+        lock(&self.shared.caps).push(limit);
         self.call(Op::Blueprints(B::Fetch), Err, |h| h.fetch(a, limit, into))
     }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {

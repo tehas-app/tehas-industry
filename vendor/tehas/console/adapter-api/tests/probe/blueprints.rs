@@ -67,7 +67,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]blueprints.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = blueprints(&mut s, &h)?.take_reports();
+            let reports = blueprints(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;
@@ -201,7 +201,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]blueprints.attachments-in",
         |mut s: Ctx<'_>, (h, text): (H, String)| {
-            let found = blueprints(&mut s, &h)?.attachments_in(&text);
+            let found = blueprints(&mut s, &h)?
+                .attachments_in(&text)
+                .expect("the read stands");
             Ok((found.iter().map(to::attachment).collect::<Vec<_>>(),))
         },
     )?;

@@ -3621,3 +3621,4 @@ mod app_laws;
 mod board_laws;
 mod mint_laws;
 mod open_changes_laws;
+mod release_laws;

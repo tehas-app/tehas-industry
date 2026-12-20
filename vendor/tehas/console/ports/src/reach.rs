@@ -703,12 +703,22 @@ fn is_credentials(m: &str) -> bool {
     m.starts_with("credentials.")
 }
 
+/// The rows of the standing read (DS7 3.4, H15's one exception): the
+/// credential factory and the standing port method alone. Like the
+/// credential rows, the host itself reads their answers.
+fn is_standing_row(row: &Exact) -> bool {
+    row.credential == Class::Factory
+        && !row.methods.is_empty()
+        && row.methods.iter().all(|m| m == STANDING)
+}
+
 /// Whether a row is one of the credential rows: of credential `app` or
 /// `taken`, holding a `holder` or `taken` variable, or reading an
 /// answer (H15). A row of credential `none` that answers the credential
 /// ports and nothing else is one too, as the question whether a name is
 /// a group: it asks no credential, and it takes no value of the
-/// component's, as none of these rows does.
+/// component's, as none of these rows does. A row of the standing read
+/// answers its words as these do, though its class is the factory's.
 fn is_credential_row(row: &Exact) -> bool {
     row.credential == Class::App
         || row.credential == Class::Taken
@@ -925,19 +935,26 @@ impl Reach {
         Ok(())
     }
 
-    /// The host's question: which class a path is of. A row is a row
-    /// even under a root; a path no route names is refused by name.
+    /// The host's question: which class a path is of, for a route of
+    /// `class`. A row is a row even under a root; a path no route names
+    /// is refused by name. Two rows of one place stand side by side
+    /// under their own credentials, as the two rows of `/user` do, so
+    /// the exact arm asks the credential beside the place: the row of the
+    /// route's own class answers, and
+    /// the first row of the place answers for no other class.
     pub fn template(
         &self,
         origin: &str,
         method: &str,
         path: &str,
+        class: Class,
     ) -> Result<Fit<'_>, &'static str> {
-        if let Some(row) = self
-            .exact
-            .iter()
-            .find(|r| r.origin == origin && r.method == method && row_matches(&r.path, path))
-        {
+        if let Some(row) = self.exact.iter().find(|r| {
+            r.origin == origin
+                && r.method == method
+                && r.credential == class
+                && row_matches(&r.path, path)
+        }) {
             return Ok(Fit::Exact(row));
         }
         if method == "GET"
@@ -948,11 +965,22 @@ impl Reach {
         {
             return Ok(Fit::Persisted);
         }
-        if self
-            .roots
-            .iter()
-            .any(|r| r.origin == origin && bound_by(&segments(&r.path), &segments(path)).is_some())
-        {
+        // The root opens its subtree whole, as the gateway's fit reads
+        // it: past the template a path may stand as deep as it likes,
+        // the load having kept every other word clear of the root
+        // (check_free_of_roots). Before this the arm bound the template
+        // whole, which the first row of the place hid from every deep
+        // read.
+        let given = segments(path);
+        if self.roots.iter().any(|r| {
+            let template = segments(&r.path);
+            r.origin == origin
+                && given.len() >= template.len()
+                && template
+                    .iter()
+                    .zip(&given)
+                    .all(|(t, g)| t.starts_with('{') || t == g)
+        }) {
             return Ok(Fit::Root);
         }
         Err("no route names this path")
@@ -961,8 +989,9 @@ impl Reach {
     /// The gateway's question: the fits of that class alone, none of
     /// them a refusal. The path is decoded once, its dot segments are
     /// taken at their word, and a path that lies about either fits
-    /// nothing. A row is a fit for its class alone, and takes a key no
-    /// row names not.
+    /// nothing. A row is a fit for its class alone, takes a key no row
+    /// names not, and holds each bound word of the path to the type of
+    /// its row.
     pub fn filled<'a>(&'a self, repo: &str, class: Class, asked: &Asked<'_>) -> Vec<Fit<'a>> {
         if asked.path.contains(';') || !wire_free(asked.path) {
             return Vec::new();
@@ -1008,6 +1037,7 @@ impl Reach {
                 || row.credential != class
                 || !row_matches(&row.path, &path)
                 || !row_fills(row, &path, repo)
+                || !row_holds_kind(row, &path)
             {
                 continue;
             }
@@ -1892,6 +1922,40 @@ fn fills_from(name: &str, g: &str, repo: &str) -> bool {
     }
 }
 
+/// Whether each segment a row's brace bounds holds the kind its
+/// variable names, answered by [`kind_holds_value`], the one rule the
+/// fill of the edge keeps. The literal behind a value comes off first:
+/// the fill appends it, so the gateway sees the value and the literal
+/// together, and a segment that lacks the literal is refused. The words
+/// of the instance answer to `fills_from` alone, as the host fills them
+/// (tehas-app/tehas-factory#5570).
+fn row_holds_kind(row: &Exact, path: &str) -> bool {
+    let given = segments(path);
+    let template = segments(&row.path);
+    for (t, g) in template.iter().zip(&given) {
+        let Some(name) = t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
+            continue;
+        };
+        let Some(v) = row.vars.get(name) else {
+            continue;
+        };
+        if v.source == Source::Instance {
+            continue;
+        }
+        let rest = match &v.after {
+            Some(a) => g.strip_suffix(a.as_str()),
+            None => Some(*g),
+        };
+        let Some(rest) = rest else {
+            return false;
+        };
+        if !kind_holds_value(&v.ty, rest) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether the path is this root's, on the instance's repository: its
 /// first segments are the root's, filled by the instance's own owner
 /// and name, and neither the root's first literal nor a barred word
@@ -2023,6 +2087,20 @@ pub fn tag_ok(v: &str) -> bool {
     git_ref_ok(v) && !v.contains('/')
 }
 
+/// The name of an attached file on its own terms, so a file named like
+/// `Cargo.lock`, `.env.example` or `report..txt` can be fetched at all:
+/// 1 to 255 bytes of visible ASCII (`0x21` to `0x7E`), none of the
+/// slash, the question mark, the hash, the percent sign and the
+/// backslash, never the lone `.` and never the lone `..`. A space is
+/// out, for nothing is encoded on the way and the path takes the bytes
+/// as they are; a name the site itself writes percent encoded,
+/// `findc.pmdk.%2Bndctl.txt` for one, is refused by the percent and
+/// stays refused (tehas-app/tehas-factory#5570).
+pub fn filename_ok(v: &str) -> bool {
+    let bad = |b: u8| !(0x21..=0x7e).contains(&b) || b"/?#%\\".contains(&b);
+    (1..=255).contains(&v.len()) && !v.bytes().any(bad) && v != "." && v != ".."
+}
+
 /// At most 50 bytes of letters, digits, `:`, `-` and `_`.
 pub fn label_ok(value: &str) -> bool {
     (1..=50).contains(&value.len())
@@ -2088,6 +2166,27 @@ pub fn text_ok(value: &str, max: u32) -> bool {
     value.len() <= max as usize && !value.chars().any(char::is_control)
 }
 
+/// The one rule that holds a value to the kind of a row, called by the
+/// fill of the edge and by the hold of the gateway so no second copy of
+/// the dispatch stands anywhere: the nullable's mark comes off first, a
+/// scope is refused whole (it becomes the object of permissions, never
+/// a path part), the four credential words answer for themselves, and
+/// every other kind is [`kind_ok`], which says false for a kind outside
+/// the closed list (tehas-app/tehas-factory#5570).
+pub fn kind_holds_value(ty: &str, value: &str) -> bool {
+    let kind = ty.strip_suffix('?').unwrap_or(ty);
+    if kind == "scope" {
+        return false;
+    }
+    match kind {
+        "code" => is_code(value),
+        "link" => is_link(value),
+        "client" => is_client_value(value),
+        "word" => is_word(value),
+        kind => kind_ok(kind, value),
+    }
+}
+
 /// Whether the kind word `kind` of a table row takes `value`: the closed
 /// list of the gate's types, the four credential words excepted, which
 /// stand beside this in the same file. A kind outside the list says
@@ -2100,6 +2199,7 @@ pub fn kind_ok(kind: &str, value: &str) -> bool {
         "sha" => sha_ok(value),
         "ref" => git_ref_ok(value),
         "tag" => tag_ok(value),
+        "filename" => filename_ok(value),
         "label" => label_ok(value),
         "login" => login_ok(value),
         "datetime" => datetime_ok(value),
@@ -2116,7 +2216,7 @@ pub fn kind_ok(kind: &str, value: &str) -> bool {
     }
 }
 
-/// Whether `kind` is a kind the host knows: the eleven typed values, the
+/// Whether `kind` is a kind the host knows: the twelve typed values, the
 /// bounded text, the four credential words and the scope. These are the
 /// kinds the fill of a row answers for; the load of an entry refuses any
 /// other on a row the host plans, so no row waits for a call to
@@ -2131,6 +2231,7 @@ fn known_kind(kind: &str) -> bool {
             | "sha"
             | "ref"
             | "tag"
+            | "filename"
             | "label"
             | "login"
             | "datetime"

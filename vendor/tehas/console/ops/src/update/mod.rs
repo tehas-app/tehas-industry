@@ -10,7 +10,7 @@
 //!     --install-err <file> --install-rc <n>
 //!   console update release source|installed|newest|keep
 //!   console update release older|stale <version> <version>
-//!   console update files [--check] [--no-steps <source>]... [--sync <name>]... <root> <host>
+//!   console update files [--check] [--no-steps <source>]... [--sync <name>]... [--kit <path>] <root> <host>
 //!   console update files write <path>
 //!   console update findings <euid> [<bash>]
 //!   console update keeps <home> <work dir>
@@ -560,17 +560,20 @@ fn gate(asked: &Asked) -> u8 {
 }
 
 /// The ids of the accounts, and on the upstream path the project pin a
-/// setup left to this run when no adapter host answered then. The direct
-/// path keeps its own ending: the record's line is the whole of it. On
-/// the upstream path one mint serves both: the pin goes on record first,
-/// asked of GitHub only when none is on record, and the ids only after
-/// it, so a pin that cannot be had stops the update before any id is
-/// written. A mint that cannot be had is 78 with its
-/// own line naming the mint, never the 75 the command may pass on: the
-/// deferral was the setup's word for a host that was not up yet, and an
-/// update that cannot reach the host has nothing to move on.
+/// setup left to this run when no host answered then. A record that
+/// stands is not asked about again at the upgrade and the hold is at the
+/// mint: the direct path records the id in the run itself, before its
+/// follow-ups start anything, never at the gate where the lock and the
+/// record own their exits (tehas-app/tehas-factory#5226). A mint that
+/// cannot be had is 78 with its own line naming the mint, never the 75
+/// the command may pass on: the deferral was the setup's word for a host
+/// that was not up yet, and an update that cannot reach the host has
+/// nothing to move on.
 pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
     if !crate::github::names_upstream() {
+        // The direct path asks nothing of the pin before the lock: the
+        // new program puts the id on record before its follow-ups run,
+        // and every mint of it is held to the record.
         return crate::ids::record_here(accept);
     }
     let ended = crate::ids::record_then(
@@ -745,6 +748,32 @@ pub(crate) mod testing {
             fs::write(&path, text).unwrap();
             path
         }
+    }
+
+    /// The entry list of the release told its kit ground by the law that
+    /// asks: with `kit` given, the adapter's entry names that kit file
+    /// and those names; given nothing, the entry names no kit. The laws
+    /// of the kit stand on an entry of their own through this one
+    /// helper, and none of them reads the kit of the shipped entry,
+    /// which names a kit of its own since the fourteenth plugin alpha
+    /// (tehas-app/tehas-factory#5586).
+    pub fn kit_told(text: &str, kit: Option<(&str, &[&str])>) -> String {
+        let mut held: serde_json::Value = serde_json::from_str(text).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["container_hosts"].is_array() {
+                match kit {
+                    Some((hash, names)) => {
+                        e["entry"]["kit_sha256"] = serde_json::json!(hash);
+                        e["entry"]["kit_names"] = serde_json::json!(names);
+                    }
+                    None => {
+                        e["entry"]["kit_sha256"] = serde_json::Value::Null;
+                        e["entry"]["kit_names"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        }
+        held.to_string()
     }
 }
 

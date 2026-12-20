@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::DateTime;
 use tehas_ports::{
     Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
-    Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
+    Filter, Mark, Mergeable, NotMergeable, PortName, Site, State, TicketState, Window, WorkItem,
 };
 pub use wire::refreshes::{Ask, AskOutcome};
 
@@ -438,7 +438,7 @@ pub async fn read(
                 }
             }
         }
-        (got.map(|()| found), who.take_reports())
+        (got.map(|()| found), site::taken(PortName::Identity, &mut *who))
     })
     .await
     .map_err(|o| site::failed("the ignored logins", &o))?;
@@ -448,7 +448,7 @@ pub async fn read(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = board.open_work(&issues_ask(), bound(LIST_MAX));
-        (got, board.take_reports())
+        (got, site::taken(PortName::Board, &mut *board))
     })
     .await
     .map_err(|o| site::failed("the stopped and questioned issues", &o))?;
@@ -480,7 +480,7 @@ pub async fn read(
             bound(LIST_MAX),
             ("the open pull requests", "said stale"),
         );
-        reports.extend(board.take_reports());
+        reports.extend(site::taken(PortName::Board, &mut *board));
         (Ok(got), reports)
     })
     .await

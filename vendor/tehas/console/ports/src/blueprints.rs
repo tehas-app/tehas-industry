@@ -294,7 +294,7 @@ pub trait Blueprints: Reports + Cites {
     /// approval record or an accepted reply, not the current body. Pure,
     /// no request: the ids are those `attachments` gives for a blueprint
     /// of this text, and a name or size the text does not hold is None.
-    fn attachments_in(&self, text: &str) -> Vec<Attachment>;
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>>;
     /// One attachment into `into`, at most `limit` bytes.
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;
     /// Blueprints and comments changed since the cursor, each list oldest

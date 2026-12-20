@@ -123,6 +123,8 @@ struct Asked {
     notes: usize,
     /// The target of each `list` read that named one.
     list_targets: Vec<Option<TargetId>>,
+    /// How many `take_reports` asks this handle met.
+    reports: usize,
 }
 
 /// A tickets handle over a few tickets. A ticket in `unread` reads as
@@ -137,6 +139,8 @@ struct StubTickets {
     /// Events a `history` read answers when it names kinds; empty keeps
     /// the stub's own reopened event.
     events: Vec<TicketEvent>,
+    /// What `take_reports` answers beside the stub's kind, shared to stand down.
+    reports_fail: Arc<Mutex<Option<Outcome>>>,
 }
 
 fn reopened() -> TicketEvent {
@@ -154,12 +158,16 @@ impl StubTickets {
 }
 
 impl Reports for StubTickets {
-    fn take_reports(&mut self) -> Vec<Report> {
-        vec![{
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.asked.lock().unwrap().reports += 1;
+        if let Some(o) = self.reports_fail.lock().unwrap().clone() {
+            return Err(o);
+        }
+        Ok(vec![{
             let mut report = Report::new(PortName::Tickets, Outcome::NotFound);
             report.calls = 2;
             report
-        }]
+        }])
     }
 }
 
@@ -365,12 +373,12 @@ struct StubBlueprints {
 }
 
 impl Reports for StubBlueprints {
-    fn take_reports(&mut self) -> Vec<Report> {
-        vec![{
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Ok(vec![{
             let mut report = Report::new(PortName::Blueprints, Outcome::Unread(Unread::Cut));
             report.calls = 1;
             report
-        }]
+        }])
     }
 }
 
@@ -413,8 +421,8 @@ impl Blueprints for StubBlueprints {
     fn attachments(&mut self, _: BlueprintNo) -> Got<Whole<Attachment>> {
         Err(unsupported())
     }
-    fn attachments_in(&self, _: &str) -> Vec<Attachment> {
-        Vec::new()
+    fn attachments_in(&self, _: &str) -> Got<Vec<Attachment>> {
+        Ok(Vec::new())
     }
     fn fetch(&mut self, _: &AttachmentId, _: u64, _: &mut dyn std::io::Write) -> Did {
         Err(unsupported())
@@ -433,12 +441,12 @@ struct StubCodeHost {
 }
 
 impl Reports for StubCodeHost {
-    fn take_reports(&mut self) -> Vec<Report> {
-        vec![{
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Ok(vec![{
             let mut report = Report::new(PortName::Tickets, Outcome::NotFound);
             report.calls = 1;
             report
-        }]
+        }])
     }
 }
 
@@ -585,6 +593,7 @@ fn handles() -> (StubTickets, StubBlueprints, StubCodeHost, StubLinks) {
         list_fails: false,
         asked: Arc::default(),
         events: Vec::new(),
+        reports_fail: Arc::new(Mutex::new(None)),
     };
     let blueprints = StubBlueprints {
         blueprints: vec![
@@ -1052,7 +1061,7 @@ fn open_changes_bring_what_they_close_and_their_siblings() {
 
 #[test]
 fn the_join_reports_what_its_handles_met_each_kind_once() {
-    let reports = join().take_reports();
+    let reports = join().take_reports().unwrap();
     assert_eq!(
         reports,
         [
@@ -1067,6 +1076,46 @@ fn the_join_reports_what_its_handles_met_each_kind_once() {
                 report
             },
         ]
+    );
+}
+
+/// A handle whose take gave no answer is said with a row of its own, the
+/// join goes on with the others, and the next take asks that handle again.
+#[test]
+fn a_failed_take_is_said_and_the_next_take_asks_that_handle_again() {
+    let (t, b, c, l) = handles();
+    let asked = t.asked.clone();
+    let fail = t.reports_fail.clone();
+    *fail.lock().unwrap() = Some(Outcome::NotFound);
+    let mut board = join_of(t, b, c, l);
+    fn row(port: PortName, outcome: Outcome, calls: u32) -> Report {
+        let mut report = Report::new(port, outcome);
+        report.calls = calls;
+        report
+    }
+    let cut = || row(PortName::Blueprints, Outcome::Unread(Unread::Cut), 1);
+    let not_found = |calls| row(PortName::Tickets, Outcome::NotFound, calls);
+    assert_eq!(board.take_reports().unwrap(), [not_found(2), cut()]);
+    assert_eq!(
+        asked.lock().unwrap().reports,
+        1,
+        "the take asked the handle"
+    );
+    // The join keeps no book of who failed: the next take asks the silent
+    // handle again, its failure is said again, and the others answer still.
+    assert_eq!(board.take_reports().unwrap(), [not_found(2), cut()]);
+    assert_eq!(
+        asked.lock().unwrap().reports,
+        2,
+        "asked again after the failed take"
+    );
+    // The failed handle answers at the third take, and its kind arrives.
+    *fail.lock().unwrap() = None;
+    assert_eq!(board.take_reports().unwrap(), [not_found(3), cut()]);
+    assert_eq!(
+        asked.lock().unwrap().reports,
+        3,
+        "the handle that failed is asked again and its reports join the others"
     );
 }
 
@@ -1110,6 +1159,12 @@ impl Site for StubSite {
     }
     fn mark_name(&self, _: &Mark) -> String {
         String::new()
+    }
+    fn read_names(&self, _: &str) -> Got<Vec<Named>> {
+        Ok(Vec::new())
+    }
+    fn read_page(&self, _: &SitePage) -> Got<Option<WebLink>> {
+        Ok(None)
     }
     fn tickets(&self, _: &Actor, _: Caller) -> Got<Box<dyn Tickets + Send>> {
         match &self.tickets {

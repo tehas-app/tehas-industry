@@ -532,6 +532,17 @@ impl TwoFakes {
     }
 }
 
+impl TwoFakes {
+    /// The site of the ticket realm, the one whose words `mark_name`
+    /// answers: it reads the names of a text and the pages too.
+    fn tickets_site(&self) -> &dyn Site {
+        match &self.0 {
+            tehas_ports::Setup::One(site) => &**site,
+            tehas_ports::Setup::Split(split) => &*split.tickets,
+        }
+    }
+}
+
 impl Site for TwoFakes {
     fn realms(&self) -> &[tehas_ports::Realm] {
         &[tehas_ports::Realm::CodeHost, tehas_ports::Realm::Tickets]
@@ -600,6 +611,15 @@ impl Site for TwoFakes {
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         Arc::new(TwoFakes(self.0.until(until)))
+    }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.tickets_site().read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.tickets_site().read_page(page)
     }
 }
 

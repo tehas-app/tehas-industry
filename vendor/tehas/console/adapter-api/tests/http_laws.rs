@@ -3507,14 +3507,21 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
 fn the_gates_answers_match_the_reachs_fits() {
     let r = reach();
     assert!(matches!(
-        r.template("api", "GET", "/spaces/acme/widgets"),
+        r.template(
+            "api",
+            "GET",
+            "/spaces/acme/widgets",
+            tehas_ports::Class::Factory
+        ),
         Ok(tehas_ports::Fit::Root)
     ));
     assert!(matches!(
-        r.template("api", "GET", "/pins/7"),
+        r.template("api", "GET", "/pins/7", tehas_ports::Class::Factory),
         Ok(tehas_ports::Fit::Exact(row)) if row.method == "GET"
     ));
-    assert!(r.template("api", "GET", "/nowhere").is_err());
+    assert!(r
+        .template("api", "GET", "/nowhere", tehas_ports::Class::Factory)
+        .is_err());
     let mut g = gate();
     g.begin(reads(), soon(), None).unwrap();
     g.request(item("7")).unwrap();
@@ -3545,7 +3552,7 @@ fn the_gates_answers_match_the_reachs_fits() {
 fn an_exact_write_takes_no_byte_from_the_adapter() {
     let r = reach();
     assert!(matches!(
-        r.template("api", "POST", "/pins/7"),
+        r.template("api", "POST", "/pins/7", tehas_ports::Class::Factory),
         Ok(tehas_ports::Fit::Exact(row)) if row.body.is_none()
     ));
     let pins = Route {
@@ -3838,7 +3845,7 @@ fn a_call_that_is_no_sink_keeps_its_bounds() {
 // credential, the exchange row takes the token and its end, and the
 // person read goes under the token that row took.
 
-/// The keys of the credential laws: no factory token, and the App's
+/// The keys of the credential laws: the factory's token, and the App's
 /// assertion where the caller's holder has one to give. `app_asks`
 /// counts the questions the gate put.
 struct CredKeys {
@@ -3848,7 +3855,7 @@ struct CredKeys {
 
 impl Keys for CredKeys {
     fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
-        None
+        Some(token(FACTORY, 3600))
     }
     fn secret_in(&self, _bytes: &[u8]) -> bool {
         false
@@ -5919,12 +5926,139 @@ fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
 /// is held to the row. The laws are therefore red in the branch until
 /// the pin moves to the release whose rows these are, and green from
 /// that move on.
+/// The paths the standing read's entry rows speak, and the two rows of
+/// the credential place beside them: named once for the laws that walk
+/// on them (tehas-app/tehas-factory#5243).
+const STANDING_ACCOUNT_PATH: &str = "/user/{id}";
+const STANDING_PERMISSION_PATH: &str =
+    "/repos/{owner}/{name}/collaborators/{account-login}/permission";
+const INSTALLATION_PATH: &str = "/repos/{owner}/{name}/installation";
+const TOKEN_PATH: &str = "/app/installations/{grant}/access_tokens";
+
 fn entry_reach() -> tehas_ports::Reach {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/plugins-default");
     let bytes = std::fs::read(&here).expect("the vetted entry stands beside the crate");
     let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the entry reads");
-    serde_json::from_value(all["entries"][0]["entry"]["reach"].clone())
-        .expect("the entry's reach reads as the ports' reach")
+    let mut reach: tehas_ports::Reach =
+        serde_json::from_value(all["entries"][0]["entry"]["reach"].clone())
+            .expect("the entry's reach reads as the ports' reach");
+    standing_pair_into(&mut reach);
+    reach
+}
+
+/// The standing pair of the entry, as the standing read holds it
+/// (tehas-app/tehas-factory#5243): the account row is armed by the host
+/// with the caller's own argument and takes the login, and the
+/// permission row stands beside it under the standing port method
+/// alone, its closed table turning the level word and its answer
+/// carrying the account id for the comparison.
+fn standing_pair_into(reach: &mut tehas_ports::Reach) {
+    use std::collections::BTreeMap;
+    use tehas_ports::reach::{Answer, Member, StandingLevel};
+    use tehas_ports::Source;
+    let take = |pairs: &[(&str, &[&str])]| -> BTreeMap<String, Vec<Member>> {
+        pairs
+            .iter()
+            .map(|(w, p)| {
+                (
+                    w.to_string(),
+                    p.iter().map(|m| Member::Word(m.to_string())).collect(),
+                )
+            })
+            .collect()
+    };
+    // The pair is the law's own, whole: whatever standing rows the
+    // entry carries come out and the two the law walks on go in, so no
+    // law reads against a row it did not write.
+    reach.exact.retain(|r| !r.is_standing());
+    let mut account_vars = BTreeMap::new();
+    account_vars.insert(
+        "id".to_string(),
+        tehas_ports::Var {
+            ty: "bigid".to_string(),
+            source: Source::Argument,
+            after: None,
+        },
+    );
+    reach.exact.push(tehas_ports::Exact {
+        origin: s("api"),
+        method: s("GET"),
+        path: s(STANDING_ACCOUNT_PATH),
+        vars: account_vars,
+        keys: BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec![s("identity.standing")],
+        at: None,
+        answer: Some(Answer {
+            take: take(&[("account-id", &["id"]), ("account-login", &["login"])]),
+            equal: BTreeMap::new(),
+            standings: BTreeMap::new(),
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+    let mut standings = BTreeMap::new();
+    standings.insert("member".to_string(), StandingLevel::Read);
+    standings.insert("admin".to_string(), StandingLevel::Admin);
+    let mut vars = BTreeMap::new();
+    for (name, ty, source) in [
+        ("owner", "word", Source::Instance),
+        ("name", "word", Source::Instance),
+        ("account-login", "login", Source::Taken),
+    ] {
+        vars.insert(
+            name.to_string(),
+            tehas_ports::Var {
+                ty: ty.to_string(),
+                source,
+                after: None,
+            },
+        );
+    }
+    reach.exact.push(tehas_ports::Exact {
+        origin: s("api"),
+        method: s("GET"),
+        path: s(STANDING_PERMISSION_PATH),
+        vars,
+        keys: BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec![s("identity.standing")],
+        at: None,
+        answer: Some(Answer {
+            take: take(&[
+                ("level", &["role"]),
+                ("account-id", &["user", "id"]),
+                ("account-login", &["user", "login"]),
+            ]),
+            equal: BTreeMap::new(),
+            standings,
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+}
+
+/// The permission row of that pair, read back off the reach the laws
+/// walk on.
+fn standing_permission(reach: &tehas_ports::Reach) -> tehas_ports::Exact {
+    reach
+        .exact
+        .iter()
+        .find(|r| r.is_standing() && r.path == STANDING_PERMISSION_PATH)
+        .expect("the entry carries the permission row")
+        .clone()
 }
 
 /// The gate of the entry's opening laws: the grant carries the api
@@ -6072,13 +6206,8 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
         cred_call_under(
             "credentials.mint",
             vec![
-                entry_route("api", "GET", "/repos/{owner}/{name}/installation", None),
-                entry_route(
-                    "api",
-                    "POST",
-                    "/app/installations/{grant}/access_tokens",
-                    Some(4096),
-                ),
+                entry_route("api", "GET", INSTALLATION_PATH, None),
+                entry_route("api", "POST", TOKEN_PATH, Some(4096)),
             ],
         ),
         soon(),
@@ -6088,7 +6217,7 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
     g.wire_mut().script.push_back(Ok(ok(
         br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#,
     )));
-    g.request(get("/repos/{owner}/{name}/installation", &[]))
+    g.request(get(INSTALLATION_PATH, &[]))
         .expect("the read of the grant leaves");
     g.wire_mut().script.push_back(Ok(ok(
         format!(
@@ -6097,7 +6226,7 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
         )
         .as_bytes(),
     )));
-    let mut ask = get("/app/installations/{grant}/access_tokens", &[]);
+    let mut ask = get(TOKEN_PATH, &[]);
     ask.method = s("POST");
     g.request(ask).expect("the write of the token leaves");
     let seen = &g.wire().seen;
@@ -6354,24 +6483,24 @@ fn a_second_ask_of_the_app_row_leaves_no_request() {
 /// and the loop that asks the token row again sends no second token.
 #[test]
 fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
-    let mut write = get("/app/installations/{grant}/access_tokens", &[]);
+    let mut write = get(TOKEN_PATH, &[]);
     write.method = s("POST");
     a_second_ask_leaves_no_request(
         entry_gate(Some(APP_ASSERTION)),
         "credentials.mint",
         vec![
-            entry_route("api", "GET", "/repos/{owner}/{name}/installation", None),
+            entry_route("api", "GET", INSTALLATION_PATH, None),
             entry_route(
                 "api",
                 "POST",
-                "/app/installations/{grant}/access_tokens",
+                TOKEN_PATH,
                 Some(4096),
             ),
         ],
         cred_values_under(Some(tehas_ports::Scope::Files)),
         vec![
             (
-                get("/repos/{owner}/{name}/installation", &[]),
+                get(INSTALLATION_PATH, &[]),
                 br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#.to_vec(),
             ),
             (
@@ -6607,4 +6736,1177 @@ fn a_request_after_one_has_left_never_says_nothing_was_sent() {
         "the person read that rides no token never went out"
     );
     g.end();
+}
+
+/// The standing read through the entry's opening: the account row leaves
+/// first with the asked id the host armed the call with, the permission
+/// row follows with the login that read took standing in the place the
+/// row named, and the level and the account id stand in the taken the
+/// gate proved, turned by the row's closed table alone
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn the_standing_entry_call_sends_the_requests_of_its_rows() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![
+                entry_route("api", "GET", STANDING_ACCOUNT_PATH, None),
+                entry_route("api", "GET", STANDING_PERMISSION_PATH, None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the standing read of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("7".to_string());
+    g.arm_credential(values);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"janit","id":7,"site_admin":true}"#)));
+    g.request(get(STANDING_ACCOUNT_PATH, &[]))
+        .expect("the account read leaves");
+    g.wire_mut().script.push_back(Ok(ok(
+        br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#,
+    )));
+    g.request(get(STANDING_PERMISSION_PATH, &[]))
+        .expect("the permission read leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(
+        seen.len(),
+        2,
+        "the standing sends its read and then its read"
+    );
+    assert_eq!(
+        seen[0].url, "https://api.example.com/user/7",
+        "the asked id the host armed rides the place the row named"
+    );
+    assert_eq!(
+        seen[1].url,
+        "https://api.example.com/repos/acme/widgets/collaborators/janit/permission",
+        "the login the account read took fills the permission row, and the instance named the project"
+    );
+    let taken = g
+        .credential_taken()
+        .expect("the standing call took its words");
+    assert_eq!(
+        taken.text("account-login"),
+        Some("janit"),
+        "the account row took the login the permission row wears",
+    );
+    let row = standing_permission(&entry_reach());
+    assert_eq!(
+        row.standing(taken),
+        tehas_ports::reach::StandingLevel::Admin,
+        "the table turns the word the permission row answered"
+    );
+    assert!(
+        row.account_is_the_asked(taken, 7),
+        "the id the permission row answered is the one asked"
+    );
+    g.end();
+}
+
+/// A row of another call answers no standing: the plan of the standing
+/// read holds only the two rows the entry carries under the standing
+/// port method, and one borrowed from the mint refuses the call whole
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_standing_entry_call_under_a_row_of_another_call_refuses() {
+    let mut g = entry_gate(None);
+    let begun = g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![
+                entry_route("api", "GET", STANDING_ACCOUNT_PATH, None),
+                entry_route("api", "GET", INSTALLATION_PATH, None),
+            ],
+        ),
+        soon(),
+    );
+    assert!(
+        begun.is_err(),
+        "no row of the mint answers the standing read"
+    );
+}
+
+/// The standing read goes under both of its rows or not at all: an entry
+/// plan missing the permission row refuses the call whole, as the host
+/// can read no standing from the account alone (tehas-app/tehas-factory#5243).
+#[test]
+fn an_entry_without_both_standing_rows_refuses_the_standing_call() {
+    let mut g = entry_gate(None);
+    let begun = g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![entry_route("api", "GET", STANDING_ACCOUNT_PATH, None)],
+        ),
+        soon(),
+    );
+    assert!(
+        begun.is_err(),
+        "the account row alone is no standing: the call is refused whole"
+    );
+}
+
+/// A login renamed and taken between the two readings sends no standing:
+/// the account read still answers for the asked id, while the permission
+/// row answers for another account, and it is that id which the reading
+/// compares, so the standing stands for nothing (tehas-app/tehas-factory#5243).
+#[test]
+fn the_standing_read_refuses_a_foreign_permission_answer() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![
+                entry_route("api", "GET", STANDING_ACCOUNT_PATH, None),
+                entry_route("api", "GET", STANDING_PERMISSION_PATH, None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the standing read of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("7".to_string());
+    g.arm_credential(values);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"janit","id":7,"site_admin":true}"#)));
+    g.request(get(STANDING_ACCOUNT_PATH, &[]))
+        .expect("the account read leaves");
+    g.wire_mut().script.push_back(Ok(ok(
+        br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#,
+    )));
+    let foreign = g.request(get(STANDING_PERMISSION_PATH, &[]));
+    assert!(
+        foreign.is_err(),
+        "the permission row that answers another account is refused whole"
+    );
+    assert!(g.credential_unread(), "and the standing read ends unread");
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    assert_eq!(
+        taken.text("level"),
+        None,
+        "the foreign admin stands for nothing: no level was taken"
+    );
+    assert_eq!(
+        taken.number("account-id"),
+        Some(7),
+        "the id the caller asked stands; the foreign answer never entered"
+    );
+    g.end();
+}
+
+/// The host's reading of the pair, kept as the rows of the entry carry
+/// them: two rows under the standing port method, the account row and
+/// the permission row (tehas-app/tehas-factory#5243).
+fn standing_pair_reach() -> tehas_ports::Reach {
+    let mut reach = entry_reach();
+    reach.exact.retain(|row| row.is_standing());
+    assert_eq!(
+        reach.exact.len(),
+        2,
+        "the entry carries exactly the standing pair"
+    );
+    reach
+}
+
+/// The standing read begun and armed with the caller's own asked id,
+/// the host's plan holding the pair (tehas-app/tehas-factory#5243).
+fn begin_standing(g: &mut Gate<FakeWire, CredKeys>) {
+    g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![
+                entry_route("api", "GET", STANDING_ACCOUNT_PATH, None),
+                entry_route("api", "GET", STANDING_PERMISSION_PATH, None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the standing read of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("7".to_string());
+    g.arm_credential(values);
+}
+
+/// Send the two requests of the standing pair: the account row answers
+/// `account` and the permission row `permission`, where None is its 404.
+/// The result of each request comes back as it left the gate.
+fn send_standing_pair(
+    g: &mut Gate<FakeWire, CredKeys>,
+    account: &[u8],
+    permission: Option<&[u8]>,
+) -> Vec<bool> {
+    g.wire_mut().script.push_back(Ok(ok(account)));
+    let account_left = g.request(get(STANDING_ACCOUNT_PATH, &[])).is_ok();
+    match permission {
+        Some(body) => g.wire_mut().script.push_back(Ok(ok(body))),
+        None => g.wire_mut().script.push_back(Ok(answer(
+            404,
+            &[("Content-Type", "application/json")],
+            b"{}",
+        ))),
+    }
+    let permission_left = g.request(get(STANDING_PERMISSION_PATH, &[])).is_ok();
+    vec![account_left, permission_left]
+}
+
+/// The standing is the pair's reading alone: the pair says read and the
+/// component served admin, and the call ends read. The component's ok
+/// is needed and its word rides no row (tehas-app/tehas-factory#5243).
+#[test]
+fn the_pair_reads_the_standing_and_the_served_word_rides_no_row() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::Standing;
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"member","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert_eq!(left, vec![true, true], "both reads left");
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(read, shim::StandingRead::Stands(Standing::Read));
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Ok(Standing::Read),
+        "the served admin is turned down by the rows: it decides nothing"
+    );
+    g.end();
+}
+
+/// A component that served admin while its pair gave way admits nobody:
+/// beside a silence on the permission the served word is refused, and
+/// beside an answer for another account the call reads unread
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_served_admin_stands_for_nothing_when_the_pair_gives_way() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(&mut g, br#"{"login":"janit","id":7}"#, None);
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(read, shim::StandingRead::Silent, "the 404 is a silence");
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "a served admin beside a silent pair is refused, never let through"
+    );
+    g.end();
+
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#),
+    );
+    assert!(
+        g.credential_unread(),
+        "the foreign answer makes the call unread"
+    );
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(read, shim::StandingRead::Unread);
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Unread(tehas_ports::Unread::Malformed)),
+        "a served admin beside a foreign account reads unread, not admitted"
+    );
+    g.end();
+}
+
+/// A 404 on the permission answers no access and is not a fault: the
+/// silence beside an honest served none ends as none, under no error
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_404_on_the_permission_answers_no_access_and_not_a_fault() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::Standing;
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(&mut g, br#"{"login":"janit","id":7}"#, None);
+    assert!(left[1], "the miss leaves as an answer, not as a fault");
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(read, shim::StandingRead::Silent);
+    assert_eq!(shim::standing_end(Standing::None, read), Ok(Standing::None));
+    g.end();
+}
+
+/// The id the rows answered is compared with the caller's own argument
+/// on both rows: an adapter that names another account than the asked
+/// one gets no row, whoever it served, while the same answer stands for
+/// the caller that asked for it (tehas-app/tehas-factory#5243).
+#[test]
+fn both_answered_ids_fall_by_the_callers_own_argument() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":8}"#,
+        Some(br#"{"role":"admin","user":{"id":8,"login":"janit"}}"#),
+    );
+    let taken = g.credential_taken().expect("the pair took its words");
+    let reach = standing_pair_reach();
+    let read = shim::standing_of(&reach, taken, 7, g.credential_unread());
+    assert_eq!(
+        read,
+        shim::StandingRead::Silent,
+        "both rows answered id 8 while the caller asked 7: no row for anyone"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+    );
+    assert_eq!(shim::standing_end(Standing::None, read), Ok(Standing::None));
+    assert_eq!(
+        shim::standing_of(&reach, taken, 8, false),
+        shim::StandingRead::Stands(Standing::Admin),
+        "the same answers stand for the caller that asked 8: the argument decides"
+    );
+    g.end();
+}
+
+/// An entry with no such two rows fails closed: the plan has nothing to
+/// hold, and a pair read without one of its rows is a refusal that
+/// admits nobody, never a none dressed as a result
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_pair_that_is_not_whole_admits_nobody_whatever_was_served() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#),
+    );
+    let taken = g.credential_taken().expect("the pair took its words");
+    let mut reach = standing_pair_reach();
+    reach
+        .exact
+        .retain(|row| !row.path.contains("collaborators"));
+    assert_eq!(
+        shim::standing_of(&reach, taken, 7, false),
+        shim::StandingRead::Missing,
+        "an entry carrying one row of the pair is missing the other"
+    );
+    g.end();
+
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    assert!(
+        g.request(get(STANDING_PERMISSION_PATH, &[])).is_err(),
+        "the permission of a login never taken cannot go out"
+    );
+    let taken = g
+        .credential_taken()
+        .expect("the standing call stands armed");
+    assert_eq!(
+        taken.number("account-id"),
+        None,
+        "the read that never went took nothing"
+    );
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, false);
+    assert_eq!(
+        read,
+        shim::StandingRead::Missing,
+        "the account row that never went leaves the pair unread whole"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::None, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "the missing row is a refusal, never a none dressed as a result"
+    );
+    g.end();
+}
+
+/// Both requests of the pair go out under the factory's token: the rows
+/// say factory, so the hop signs both as it signs every factory row, and
+/// the account is asked and the permission asked in its name
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn both_requests_of_the_pair_carry_the_factory_token() {
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"member","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert_eq!(left, vec![true, true], "both reads left");
+    let seen = &g.wire().seen;
+    for (i, what) in [(0, "account"), (1, "permission")] {
+        assert_eq!(
+            seen[i].credential.as_deref(),
+            Some(FACTORY),
+            "the {what} read goes out under the factory's token"
+        );
+        assert_eq!(
+            seen[i].class,
+            Credential::Factory,
+            "the {what} row is factory"
+        );
+    }
+    g.end();
+}
+
+/// The account row answered for the asked id while the permission was
+/// never asked, as for a bot or an organisation: none is the lowest
+/// there is, so the component's word of none decides none and no higher
+/// word of it raises anything (tehas-app/tehas-factory#5243).
+#[test]
+fn an_unasked_permission_decides_none_and_never_stands_for_more() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"janit","id":7}"#)));
+    g.request(get(STANDING_ACCOUNT_PATH, &[]))
+        .expect("the account read leaves");
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(
+        read,
+        shim::StandingRead::Unasked,
+        "the account answered for the asked id and the permission never went"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::None, read),
+        Ok(Standing::None),
+        "none beside an unasked permission is none, not a refusal"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "the component's word may lower an unasked permission, never raise it"
+    );
+    g.end();
+}
+
+/// An unasked permission is none only where an account row has answered
+/// for the asked id: beside an account that never answered, or answered
+/// another, the pair is missing and admits nobody
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn an_unasked_permission_without_an_answered_account_stays_a_refusal() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Refusal, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":8}"#,
+        Some(br#"{"role":"member","user":{"id":8,"login":"janit"}}"#),
+    );
+    let taken = g.credential_taken().expect("the pair took their words");
+    assert_eq!(
+        shim::standing_of(&standing_pair_reach(), taken, 7, false),
+        shim::StandingRead::Silent,
+        "the pair answered another account than the asked"
+    );
+    g.end();
+
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"janit","id":8}"#)));
+    g.request(get(STANDING_ACCOUNT_PATH, &[]))
+        .expect("the account read leaves");
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, false);
+    assert_eq!(
+        read,
+        shim::StandingRead::Missing,
+        "no account row answered for the asked id: the unasked permission saves nothing"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::None, read),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "where no row answered the asked id, the reading is a refusal"
+    );
+    g.end();
+}
+
+/// The host's plan of the standing read is the pair and nothing else:
+/// the two rows the entry carries under the standing port method, held
+/// whole; an entry without them yields no plan and the call is refused
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn the_standing_plan_holds_the_pair_whole_or_there_is_no_plan() {
+    use tehas_adapter_api::shim;
+    let reach = entry_reach();
+    let call = shim::standing_plan(&reach).expect("the entry carries the pair");
+    assert_eq!(call.method, shim::STANDING_PORT);
+    assert_eq!(
+        call.credential,
+        Credential::Factory,
+        "the pair are factory rows: the plan carries the factory's credential"
+    );
+    assert_eq!(call.writes, 0, "the standing read asks; it never writes");
+    let pair = standing_pair_reach();
+    let held: Vec<(String, String, String)> = call
+        .routes
+        .iter()
+        .map(|r| (r.origin.clone(), r.method.clone(), r.path.clone()))
+        .collect();
+    let wanted: Vec<(String, String, String)> = pair
+        .exact
+        .iter()
+        .map(|r| (r.origin.clone(), r.method.clone(), r.path.clone()))
+        .collect();
+    assert_eq!(
+        held, wanted,
+        "the plan holds the pair, each by the row itself"
+    );
+    let mut bare = entry_reach();
+    bare.exact.retain(|row| !row.is_standing());
+    assert!(
+        shim::standing_plan(&bare).is_none(),
+        "an entry with no standing rows gives the host no plan to hold"
+    );
+}
+
+/// The pair is whole or not at all beside one row too: an entry that
+/// carries exactly one of the two rows gives the host no plan, the
+/// standing ask asks nothing and no standing stands
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn an_entry_with_one_row_of_the_pair_asks_nothing_and_stands_as_none() {
+    use tehas_adapter_api::shim;
+    for keep in ["account", "permission"] {
+        let mut reach = entry_reach();
+        reach.exact.retain(|row| {
+            !row.is_standing() || (keep == "permission") == row.path.contains("permission")
+        });
+        assert!(
+            shim::standing_plan(&reach).is_none(),
+            "one row of the pair is no pair: the ask asks nothing and stands as none"
+        );
+    }
+}
+
+/// A level the rows' closed table does not name is a role of the
+/// project's own: it reads at the most, and no word of the component
+/// opens with it a page the rows did not read
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_named_level_outside_the_table_reads_and_never_opens_the_admin_page() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::Standing;
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"owner","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert_eq!(left, vec![true, true], "both reads left");
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(
+        read,
+        shim::StandingRead::Stands(Standing::Read),
+        "a word the table does not name reads at the most, though it names a keeper of the house"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Ok(Standing::Read),
+        "the served admin opens no page the rows did not read"
+    );
+    g.end();
+}
+
+/// The word `none` is none through the rows: the account read stands,
+/// the permission read answers the site's word for no standing, and the
+/// pair says no access without a fault
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn the_word_none_is_none_through_the_rows() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::Standing;
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"none","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert_eq!(left, vec![true, true], "both reads left");
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(
+        read,
+        shim::StandingRead::Stands(Standing::None),
+        "none is none"
+    );
+    assert_eq!(shim::standing_end(Standing::None, read), Ok(Standing::None));
+    g.end();
+}
+
+/// A 200 permission answer whose level word is empty names no role: the
+/// whole read is refused at the gate, not taken and read as none
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn an_empty_level_on_an_ok_answer_refuses_whole() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::{Outcome, Standing};
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert!(!left[1], "the empty level is refused at the take");
+    assert!(
+        g.credential_unread(),
+        "and the call reads unread to its caller"
+    );
+    let taken = g
+        .credential_taken()
+        .expect("the account row took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(
+        read,
+        shim::StandingRead::Unread,
+        "the unread call reads no standing whatever the rows took before"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Err(Outcome::Unread(tehas_ports::Unread::Malformed)),
+        "and the served word rides no row of a read the gate refused"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::None, read),
+        Err(Outcome::Unread(tehas_ports::Unread::Malformed)),
+        "the refusal stands beside an honest served word too"
+    );
+    g.end();
+}
+
+/// A row that says factory goes out under the factory's token or not at
+/// all: the standing pair held at an origin that takes no credential
+/// meets the refusal whole, never a bare outing under no token
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_standing_pair_row_on_an_origin_of_no_credential_is_refused() {
+    let mut reach = entry_reach();
+    for row in reach.exact.iter_mut().filter(|r| r.is_standing()) {
+        row.origin = s("web");
+    }
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vec![
+                Origin::new("api", "https://api.example.com", true, &["GET"], Body::None)
+                    .expect("the api origin is exact"),
+                Origin::new(
+                    "web",
+                    "https://github.example.com",
+                    false,
+                    &["GET", "POST"],
+                    Body::None,
+                )
+                .expect("the web origin is exact"),
+            ],
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        CredKeys {
+            app: None,
+            app_asks: 0,
+        },
+    );
+    g.begin_entry(
+        cred_call_under(
+            "identity.standing",
+            vec![
+                entry_route("web", "GET", STANDING_ACCOUNT_PATH, None),
+                entry_route("web", "GET", STANDING_PERMISSION_PATH, None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the standing read begins at the origin of no credential");
+    let mut values = cred_values();
+    values.name = Some("7".to_string());
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(b"page")));
+    let account = Outbound {
+        origin: s("web"),
+        ..get(STANDING_ACCOUNT_PATH, &[])
+    };
+    assert!(
+        g.request(account).is_err(),
+        "the armed factory row goes out under its token or not at all"
+    );
+    assert!(
+        g.wire().seen.is_empty(),
+        "the bare outing is refused, not sent"
+    );
+    g.end();
+}
+
+/// The end is the lower of the two words: the pair reads admin and the
+/// component serves read, and the call ends read. The component's word
+/// may lower the standing and never raise it
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn the_served_word_may_lower_the_read_standing_and_never_raise_it() {
+    use tehas_adapter_api::shim;
+    use tehas_ports::Standing;
+    let mut g = entry_gate(None);
+    begin_standing(&mut g);
+    let left = send_standing_pair(
+        &mut g,
+        br#"{"login":"janit","id":7}"#,
+        Some(br#"{"role":"admin","user":{"id":7,"login":"janit"}}"#),
+    );
+    assert_eq!(left, vec![true, true], "both reads left");
+    let taken = g.credential_taken().expect("the pair took its words");
+    let read = shim::standing_of(&standing_pair_reach(), taken, 7, g.credential_unread());
+    assert_eq!(read, shim::StandingRead::Stands(Standing::Admin));
+    assert_eq!(
+        shim::standing_end(Standing::Read, read),
+        Ok(Standing::Read),
+        "the served read is the lower word of the two: it ends the call"
+    );
+    assert_eq!(
+        shim::standing_end(Standing::Admin, read),
+        Ok(Standing::Admin),
+        "the served word equal to the rows' stands whole"
+    );
+    g.end();
+}
+
+// The gateway's question on the shipped entry (tehas-app/tehas-factory#5570):
+// the gateway of tehas-industry decides by `filled` alone, and the hold
+// beside it answers a bound segment by the same rule the host's fill
+// keeps. These laws read the rows the release ships, each through the
+// instance `acme/widgets`.
+
+/// What stands on a path of the shipped entry: its rows, by their
+/// records, the document and the root by their words.
+fn shipped_stands(
+    origin: &str,
+    method: &str,
+    class: tehas_ports::Class,
+    path: &str,
+) -> Vec<String> {
+    entry_reach()
+        .filled(
+            "acme/widgets",
+            class,
+            &tehas_ports::Asked {
+                origin,
+                method,
+                path,
+                query: None,
+            },
+        )
+        .iter()
+        .map(|f| match f {
+            tehas_ports::Fit::Exact(row) => row.record(),
+            tehas_ports::Fit::Persisted => "the document".to_string(),
+            tehas_ports::Fit::Root => "the root".to_string(),
+        })
+        .collect()
+}
+
+/// One wrong value for each kind a path of the entry uses, as the
+/// shipped rows type them: it stands on nothing, and the good value of
+/// each line keeps its row. The first line is the issue's own:
+/// `/user/repos` on nothing, `/user/583231` on its row.
+#[test]
+fn one_wrong_value_of_each_kind_a_shipped_path_uses_stands_on_nothing() {
+    let (factory, app, none) = (
+        tehas_ports::Class::Factory,
+        tehas_ports::Class::App,
+        tehas_ports::Class::None,
+    );
+    for (class, origin, method, good, bad, row) in [
+        (
+            factory,
+            "api",
+            "GET",
+            "/user/583231",
+            "/user/repos",
+            "GET /user/{id}",
+        ),
+        (
+            factory,
+            "api",
+            "GET",
+            "/users/octocat",
+            "/users/-bad",
+            "GET /users/{who}",
+        ),
+        (
+            app,
+            "api",
+            "POST",
+            "/app/installations/7/access_tokens",
+            "/app/installations/x/access_tokens",
+            "POST /app/installations/{grant}/access_tokens",
+        ),
+        (
+            none,
+            "api",
+            "POST",
+            "/app-manifests/abc123/conversions",
+            "/app-manifests/a.b/conversions",
+            "POST /app-manifests/{code}/conversions",
+        ),
+        (
+            factory,
+            "web",
+            "GET",
+            "/user-attachments/assets/abc123",
+            "/user-attachments/assets/a~b",
+            "GET /user-attachments/assets/{id}",
+        ),
+    ] {
+        assert!(
+            shipped_stands(origin, method, class, good).contains(&row.to_string()),
+            "the good value of {row} stands: {good}"
+        );
+        assert!(
+            shipped_stands(origin, method, class, bad).is_empty(),
+            "one wrong value of {row} stands on nothing: {bad}"
+        );
+    }
+}
+
+/// The asset rows of the entry, each with a file of the shape the host
+/// could send it: every one still fills.
+#[test]
+fn the_shipped_asset_rows_still_fill() {
+    let (factory, none) = (tehas_ports::Class::Factory, tehas_ports::Class::None);
+    for (class, origin, path, row) in [
+        (
+            factory,
+            "web",
+            "/user-attachments/files/7/report.txt",
+            "GET /user-attachments/files/{no}/{file}",
+        ),
+        (
+            factory,
+            "web",
+            "/user-attachments/assets/abc123",
+            "GET /user-attachments/assets/{id}",
+        ),
+        (
+            factory,
+            "web",
+            "/acme/widgets/files/7/report.txt",
+            "GET /{owner}/{name}/files/{no}/{file}",
+        ),
+        (
+            factory,
+            "web",
+            "/acme/widgets/assets/7/abc123",
+            "GET /{owner}/{name}/assets/{no}/{id}",
+        ),
+        (none, "images", "/123/report.png", "GET /{uid}/{file}"),
+        (
+            none,
+            "user-asset",
+            "/123456789/photo.jpg",
+            "GET /{no}/{file}",
+        ),
+        (
+            none,
+            "objects",
+            "/github-production-repository-file-5c1aeb/7/123",
+            "GET /github-production-repository-file-5c1aeb/{no}/{at}",
+        ),
+    ] {
+        assert!(
+            shipped_stands(origin, "GET", class, path).contains(&row.to_string()),
+            "the asset of a good name stands on its row: {path}"
+        );
+    }
+}
+
+/// A file with a space: refused plain by the request itself, and
+/// refused escaped as well, for no percent rides the kind that names
+/// the file. The gate built no such path today, its own fill holding
+/// the value to the kind.
+#[test]
+fn a_file_with_a_space_stands_on_nothing() {
+    let factory = tehas_ports::Class::Factory;
+    assert!(
+        shipped_stands("web", "GET", factory, "/user-attachments/files/7/my file").is_empty(),
+        "a plain space is refused by the request itself"
+    );
+    assert!(
+        shipped_stands("web", "GET", factory, "/user-attachments/files/7/my%20file").is_empty(),
+        "an escaped space is no byte of the file kind"
+    );
+}
+
+/// A file with a tilde: under the kind that names the file a tilde is
+/// a good byte, so report~1 stands on the file rows, its own and the
+/// repository's. Beside it what the kind still keeps on none: an
+/// escaped percent, an escaped slash, and the two dots alone; the
+/// space of a file stands on none by the law above.
+#[test]
+fn a_file_with_a_tilde_stands_on_its_file_rows() {
+    let factory = tehas_ports::Class::Factory;
+    assert!(
+        shipped_stands("web", "GET", factory, "/user-attachments/files/7/report~1")
+            .contains(&"GET /user-attachments/files/{no}/{file}".to_string()),
+        "the file kind takes the tilde, so report~1 stands on its row"
+    );
+    assert!(
+        shipped_stands("web", "GET", factory, "/acme/widgets/files/7/report~1")
+            .contains(&"GET /{owner}/{name}/files/{no}/{file}".to_string()),
+        "so too the file of a repository"
+    );
+    for (bad, why) in [
+        ("/user-attachments/files/7/report%251", "an escaped percent"),
+        ("/user-attachments/files/7/report%2F1", "an escaped slash"),
+        ("/user-attachments/files/7/..", "the two dots alone"),
+    ] {
+        assert!(
+            shipped_stands("web", "GET", factory, bad).is_empty(),
+            "{why} stands on no file row: {bad}"
+        );
+    }
+}
+
+/// The bots row of the pair: the literal behind the value rides the
+/// segment the gateway sees, and the row of the literal stands on no
+/// login that lacks it.
+#[test]
+fn a_login_with_the_bot_literal_stands_on_its_row() {
+    let none = tehas_ports::Class::None;
+    assert!(
+        shipped_stands("api", "GET", none, "/users/octocat[bot]")
+            .contains(&"GET /users/{bot}".to_string()),
+        "the bot row stands behind its login and its literal"
+    );
+    assert!(
+        !shipped_stands("api", "GET", none, "/users/octocat")
+            .contains(&"GET /users/{bot}".to_string()),
+        "the bot row holds no login that carries no literal"
+    );
+}
+
+/// The rows a given address can reach (H15): each leaves over the path
+/// the host renders from its template, filled by the same rule, so each
+/// stands on its row before the gateway too.
+#[test]
+fn a_credential_row_stands_on_the_path_the_host_renders_it() {
+    let (app, taken, none, factory) = (
+        tehas_ports::Class::App,
+        tehas_ports::Class::Taken,
+        tehas_ports::Class::None,
+        tehas_ports::Class::Factory,
+    );
+    for (class, origin, method, path, row) in [
+        (
+            app,
+            "api",
+            "GET",
+            "/repos/acme/widgets/installation",
+            "GET /repos/{owner}/{name}/installation",
+        ),
+        (
+            app,
+            "api",
+            "POST",
+            "/app/installations/7/access_tokens",
+            "POST /app/installations/{grant}/access_tokens",
+        ),
+        (app, "api", "GET", "/app", "GET /app"),
+        (
+            app,
+            "api",
+            "GET",
+            "/app/installations",
+            "GET /app/installations",
+        ),
+        (
+            none,
+            "api",
+            "GET",
+            "/users/octocat[bot]",
+            "GET /users/{bot}",
+        ),
+        (
+            none,
+            "web",
+            "POST",
+            "/login/oauth/access_token",
+            "POST /login/oauth/access_token",
+        ),
+        (taken, "api", "GET", "/user", "GET /user"),
+        (
+            none,
+            "api",
+            "POST",
+            "/app-manifests/abc123/conversions",
+            "POST /app-manifests/{code}/conversions",
+        ),
+        (
+            factory,
+            "api",
+            "GET",
+            "/repos/acme/widgets/collaborators/octocat/permission",
+            "GET /repos/{owner}/{name}/collaborators/{account-login}/permission",
+        ),
+        (none, "api", "GET", "/users/octocat", "GET /users/{group}"),
+    ] {
+        assert!(
+            shipped_stands(origin, method, class, path).contains(&row.to_string()),
+            "the rendered path of a credential row stands on it: {path}"
+        );
+    }
+}
+
+/// One good value of every kind a row names fills every row of the
+/// shipped entry: the instance's own words for its braces, the literal
+/// behind a value where a row carries one. No row goes silent.
+#[test]
+fn every_shipped_row_stands_on_one_good_value_of_every_kind_it_names() {
+    let r = entry_reach();
+    for row in &r.exact {
+        let mut path = String::new();
+        for seg in row.path.split('/').filter(|s| !s.is_empty()) {
+            path.push('/');
+            let Some(name) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+                path.push_str(seg);
+                continue;
+            };
+            let v = row
+                .vars
+                .get(name)
+                .expect("every brace of the entry names a variable");
+            if v.source == tehas_ports::reach::Source::Instance {
+                path.push_str(if name == "owner" { "acme" } else { "widgets" });
+                continue;
+            }
+            path.push_str(&good_value(&v.ty));
+            if let Some(a) = &v.after {
+                path.push_str(a);
+            }
+        }
+        let asked = tehas_ports::Asked {
+            origin: &row.origin,
+            method: &row.method,
+            path: &path,
+            query: None,
+        };
+        assert!(
+            r.filled("acme/widgets", row.credential, &asked)
+                .iter()
+                .any(|f| matches!(f, tehas_ports::Fit::Exact(x) if x.record() == row.record())),
+            "the row {} goes silent on {path:?}",
+            row.record()
+        );
+    }
+}
+
+/// The house word for one good value of each kind a row names: a kind
+/// the entry speaks that holds none says so by name.
+fn good_value(ty: &str) -> String {
+    let kind = ty.strip_suffix('?').unwrap_or(ty);
+    if kind
+        .strip_prefix("text(")
+        .and_then(|k| k.strip_suffix(')'))
+        .is_some()
+    {
+        return "widgets".to_string();
+    }
+    match kind {
+        "number" | "cursor" => "7",
+        "bigid" => "1234567890",
+        "sha" => "0123456789abcdef0123456789abcdef01234567",
+        "ref" => "main",
+        "tag" => "v2",
+        "filename" => ".env.example",
+        "label" => "ready",
+        "login" => "octocat",
+        "datetime" => "2026-12-19T00:00:00Z",
+        "bool" => "true",
+        "word" => "widgets",
+        "code" => "abc123",
+        "client" => "Iv1.abc123",
+        "link" => "https://example.com/a",
+        other => panic!("the entry names a kind the law has no good value for: {other}"),
+    }
+    .to_string()
+}
+
+/// The instance words of the entry: the owner and the name fill their
+/// rows as the instance speaks them, in shapes no kind word admits.
+#[test]
+fn the_instance_words_fill_their_shipped_rows_in_their_own_shapes() {
+    assert!(
+        !tehas_ports::reach::login_ok("-acme-") && !tehas_ports::reach::tag_ok("wid~g.et"),
+        "the shapes below are ones no kind word admits"
+    );
+    let r = entry_reach();
+    for (origin, method, class, path, row) in [
+        (
+            "api",
+            "GET",
+            tehas_ports::Class::App,
+            "/repos/-acme-/wid~g.et/installation",
+            "GET /repos/{owner}/{name}/installation",
+        ),
+        (
+            "web",
+            "GET",
+            tehas_ports::Class::Factory,
+            "/-acme-/wid~g.et/files/7/report.txt",
+            "GET /{owner}/{name}/files/{no}/{file}",
+        ),
+    ] {
+        let asked = tehas_ports::Asked {
+            origin,
+            method,
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled("-acme-/wid~g.et", class, &asked)
+                .iter()
+                .any(|f| matches!(f, tehas_ports::Fit::Exact(x) if x.record() == row)),
+            "the owner and the name fill the row in their own shapes: {path}"
+        );
+    }
 }

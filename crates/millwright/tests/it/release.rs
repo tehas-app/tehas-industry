@@ -21,8 +21,8 @@ use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, T
 use crate::seam;
 use tehas_ports::{
     Act, Actor, At, BlueprintWrites, Blueprints, Board, Caller, ChangeState, CloseReason, CodeHost,
-    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Site, State, TicketKey, TicketWrites,
-    Tickets,
+    CodeHostWrites, Got, Identity, Mark, MeterRow, Named, Realm, Site, SitePage, State, TicketKey,
+    TicketWrites, Tickets, WebLink,
 };
 use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
@@ -505,6 +505,12 @@ macro_rules! forward {
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)
+        }
+        fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+            self.inner.read_page(page)
         }
     };
 }

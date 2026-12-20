@@ -23,8 +23,9 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, CommitId, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm,
-    Release, RepoName, Scope, Site, TagName, TicketWrites, Tickets, Token, Unread,
+    CodeHostWrites, CommitId, FileName, Got, Identity, Mark, MeterRow, Minted, Named, Outcome,
+    Realm, Release, RepoName, Scope, Site, SitePage, TagName, TicketWrites, Tickets, Token, Unread,
+    WebLink,
 };
 
 use crate::create::Runner;
@@ -537,6 +538,14 @@ impl Site for HeldChild {
         self.site.mark_name(mark)
     }
 
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.site.read_names(text)
+    }
+
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.site.read_page(page)
+    }
+
     fn until(&self, until: At) -> Arc<dyn Site> {
         Arc::new(Bounded {
             keep: Arc::clone(&self.keep),
@@ -598,6 +607,14 @@ impl Site for Bounded {
 
     fn mark_name(&self, mark: &Mark) -> String {
         self.view.mark_name(mark)
+    }
+
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.view.read_names(text)
+    }
+
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.view.read_page(page)
     }
 
     fn until(&self, until: At) -> Arc<dyn Site> {

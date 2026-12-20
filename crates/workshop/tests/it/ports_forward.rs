@@ -18,9 +18,9 @@ use tehas_ports::{
     AccountId, Actor, At, Blocker, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller,
     ChangeAsk, ChangeItem, Cite, Cites, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Identity, Item, Kind, Mark, MarkHeld,
-    Marker, MarkerKey, MarkerKind, MeterRow, OpenWork, Outcome, Part, Realm, Report, Reports, Site,
-    Target, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
-    Tickets, Took, WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    Marker, MarkerKey, MarkerKind, MeterRow, Named, OpenWork, Outcome, Part, Realm, Report,
+    Reports, Site, SitePage, Target, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Took, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
 /// A hook for one of the handle methods: it gets the inner site to make
@@ -157,6 +157,12 @@ impl Site for PassSite {
             None => self.inner.until(until),
         }
     }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.inner.read_page(page)
+    }
 }
 
 /// A board answering every method as the board under it does, except
@@ -182,7 +188,7 @@ impl PassBoard {
 }
 
 impl Reports for PassBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -238,7 +244,7 @@ struct PersonBoard {
 }
 
 impl Reports for PersonBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -285,7 +291,7 @@ struct PersonTickets {
 }
 
 impl Reports for PersonTickets {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }

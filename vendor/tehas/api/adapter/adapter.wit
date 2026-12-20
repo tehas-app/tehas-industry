@@ -493,7 +493,9 @@ interface outcome {
     files: option<whole-changed-file>,
     /// The blueprints of this project it closes, each with its linked
     /// ticket, if asked. A blueprint of another project, or one not found,
-    /// is not listed.
+    /// is not listed. The last edit of these blueprints is not told, so
+    /// `editor` and `edited` are empty whether or not the body was
+    /// edited, and a caller who needs it reads the blueprint itself.
     closing: list<tuple<blueprint, option<ticket-digest>>>,
     /// The other open changes that close the same blueprints, if asked.
     siblings: list<change-digest>,

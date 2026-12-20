@@ -96,27 +96,30 @@ const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
 /// What an answer of names a reader keeps: each name's `at + len` stands
 /// inside `text`, at a byte the text splits at, at or after the last
 /// name's end, so the batch is in order and none overlaps the next. One
-/// name past the rule makes the whole answer no names: an answer that
+/// name past the rule is the whole answer's fault: an answer that
 /// miscounts its own text is trusted nowhere in it. The shim and the
 /// caller's site hold it alike, so it stands outside the component half.
-pub(crate) fn kept(names: Vec<Named>, text: &str) -> Vec<Named> {
+pub(crate) fn kept(names: Vec<Named>, text: &str) -> Got<Vec<Named>> {
     let mut last = 0usize;
     for n in &names {
         let at = usize::try_from(n.at).unwrap_or(usize::MAX);
         let Some(end) = at.checked_add(usize::try_from(n.len).unwrap_or(usize::MAX)) else {
-            return Vec::new();
+            return Err(MALFORMED);
         };
         if end > text.len()
             || at < last
             || !text.is_char_boundary(at)
             || !text.is_char_boundary(end)
         {
-            return Vec::new();
+            return Err(MALFORMED);
         }
         last = end;
     }
-    names
+    Ok(names)
 }
+
+/// An answer that does not read: the ports' own failing-closed end.
+const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
 
 /// The pin's one rule, held by the shim and by the caller's site alike: a
 /// write, or a push remote, goes only where the project's id `facts` give

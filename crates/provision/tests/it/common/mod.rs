@@ -358,10 +358,10 @@ use std::sync::{Arc, Mutex};
 use tehas_ports::{
     AccountId, Actor, Applied, At, Blocker, Bound, Caller, ClosedTicket, Comment, CommentId,
     Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted, Realm,
-    Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
-    Window, WithCloser, Within,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, Named, NewTicket, Part, Posted,
+    Realm, Refusal, Revision, Site, SitePage, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    WebLink, Whole, Window, WithCloser, Within,
 };
 
 /// What the labels pass's scripted site saw, and what it answers: shared
@@ -536,11 +536,19 @@ impl Site for LabelsSite {
             log: self.log.clone(),
         })
     }
+
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        refused()
+    }
+
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        refused()
+    }
 }
 
 impl tehas_ports::Reports for LabelsWrites {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        refused()
     }
 }
 

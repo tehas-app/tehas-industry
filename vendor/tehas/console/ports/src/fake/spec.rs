@@ -43,6 +43,8 @@ pub struct TicketSpec {
     /// Each event, and whether the fake gives it an id as the site would.
     pub(crate) events: Vec<Seed>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
+    /// The store links the text carries that the site lists as its own.
+    pub(crate) listed: Vec<String>,
     /// The site gives this item no stable id: the digest holds none.
     pub(crate) no_stable: bool,
 }
@@ -246,6 +248,26 @@ impl TicketSpec {
         self
     }
 
+    /// Every file the text links on the site's own store, held by the
+    /// site and named by its answer to the attachments question: each
+    /// link stands in the text where the law wrote it, and the answer
+    /// lists it. `stores` names the prefixes of the site's own store, as
+    /// the caller's world speaks them, the ports keep no supplier name
+    /// of their own (R1). Call it after the text, as the links are read
+    /// from the text this spec gives. A link outside `stores` stays
+    /// unlisted: the site lists only its own store.
+    pub fn listed_of_text(mut self, stores: &[&str]) -> Self {
+        if let Some(text) = &self.text {
+            for word in text.split(|c: char| c.is_whitespace() || "()<>[]\"'".contains(c)) {
+                let store = stores.iter().any(|p| word.starts_with(*p));
+                if store && !self.listed.iter().any(|l| l == word) {
+                    self.listed.push(word.to_string());
+                }
+            }
+        }
+        self
+    }
+
     pub(crate) fn apply(self, s: &mut State, at: usize, now: At) {
         let realm = s.ticket_realm();
         if let Some(login) = &self.author {
@@ -329,6 +351,9 @@ impl TicketSpec {
         }
         for (name, bytes) in self.attachments {
             s.attach(at, name, bytes);
+        }
+        for link in self.listed {
+            s.list_file(at, &link);
         }
         if let Some(raw) = self.raw {
             (s.items[at].raw, s.items[at].no_body) = (Some(raw), false);

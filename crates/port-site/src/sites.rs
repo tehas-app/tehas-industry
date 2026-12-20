@@ -18,8 +18,8 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Credentials,
-    Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site,
-    TicketWrites, Tickets, Token,
+    Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing, Realm, Scope, Sent, Site,
+    SitePage, TicketWrites, Tickets, Token, WebLink,
 };
 
 use crate::entry::Adapter;
@@ -561,6 +561,15 @@ impl Site for RepoSite {
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         self.through(by, caller, |s, b, c| s.board(b, c))
     }
+    // A reading answers anew each time, so it takes a pass of its own: the
+    // kept site serves the words asked once, and its deadline is its first
+    // pass's.
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.start_pass().read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.start_pass().read_page(page)
+    }
     fn meter(&self) -> Vec<MeterRow> {
         self.ask().map(|site| site.meter()).unwrap_or_default()
     }
@@ -702,6 +711,18 @@ impl Site for PassSite {
     }
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         self.through(by, caller, |s, b, c| s.board(b, c))
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        match self.site_for(&Actor::Ours(Scope::Read)) {
+            Ok(site) => site.read_names(text),
+            Err(outcome) => Err(outcome),
+        }
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        match self.site_for(&Actor::Ours(Scope::Read)) {
+            Ok(site) => site.read_page(page),
+            Err(outcome) => Err(outcome),
+        }
     }
     fn meter(&self) -> Vec<MeterRow> {
         let mut rows = Vec::new();
@@ -854,7 +875,7 @@ fn deadline_left(until: Option<At>) -> Duration {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site};
+    use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site, SitePage};
 
     use super::{Credentials, Sites, TIMEOUT};
 
@@ -1051,6 +1072,29 @@ mod tests {
             }),
             "a free slot connects, and the socket of the folder is not there"
         );
+    }
+
+    /// A reading nobody could answer is a failure and never an empty
+    /// answer: over a row whose host is not there, and over a pass whose
+    /// time is up, on the row's site and on a pass of it alike.
+    #[test]
+    fn a_reading_nobody_answered_is_a_failure_and_names_nothing() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let site = folder.sites().site("acme/web").expect("the row is there");
+        let text = "see acme/web#7";
+        let page = SitePage::Project;
+        let gone = Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        };
+        assert_eq!(site.read_names(text), Err(gone.clone()));
+        assert_eq!(site.read_page(&page), Err(gone.clone()));
+        let pass = site.until(At::new(net::now() + 60));
+        assert_eq!(pass.read_names(text), Err(gone.clone()));
+        assert_eq!(pass.read_page(&page), Err(gone));
+        let late = site.until(At::new(net::now()));
+        assert_eq!(late.read_names(text), Err(TIMEOUT));
+        assert_eq!(late.read_page(&page), Err(TIMEOUT));
     }
 
     // --- The credential opener, over the sockets of a row ---------------

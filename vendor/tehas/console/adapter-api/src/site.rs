@@ -324,27 +324,15 @@ impl SiteView {
         // Every call carries a request id of its own (5.4), and the
         // addresses core resolved; a port call carries the calling
         // socket's scope too (10.4).
-        if let Some(id) = request_id() {
-            args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
-        }
+        args.extend(stamp_args(resolved));
         let keys = self.inner.keys.as_ref();
-        // A scope of no word and a name of no address say nothing:
-        // neither is sent.
+        // A scope of no word says nothing: it is not sent.
         let scope = keys
             .filter(|_| port != Port::Site)
             .and_then(|k| k.scope())
             .and_then(crate::words::scope_word);
         if let Some(word) = scope {
             args.push(("scope".to_string(), Wire::Text(word.to_string())));
-        }
-        let mut resolved = resolved;
-        resolved.retain(|(_, addresses)| !addresses.is_empty());
-        if !resolved.is_empty() {
-            let names = resolved.into_iter().map(|(name, addresses)| {
-                let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
-                (name, Wire::List(texts.collect()))
-            });
-            args.push(("resolved".to_string(), Wire::Map(names.collect())));
         }
         let lent = match &held {
             Some(_) => None,
@@ -592,6 +580,30 @@ fn request_id() -> Option<[u8; 16]> {
         .and_then(|mut f| f.read_exact(&mut id))
         .ok()?;
     Some(id)
+}
+
+/// The stamp entries a call carries beside its arguments: a fresh
+/// request id of its own (5.4), and the addresses its lender resolved
+/// (10.3, 10.4): a call with no id carries none, a name of no address
+/// says nothing, and neither entry is then sent. The one function both
+/// callers use: the site's port path, and the credential port's client.
+/// On an upstream row a call without them asks of the upstream
+/// unformed, and nothing is sent (tehas-app/tehas-industry#3100).
+pub fn stamp_args(resolved: Vec<(String, Vec<IpAddr>)>) -> Vec<(String, Wire)> {
+    let mut entries = Vec::new();
+    if let Some(id) = request_id() {
+        entries.push(("request".to_string(), Wire::Bytes(id.to_vec())));
+    }
+    let mut resolved = resolved;
+    resolved.retain(|(_, addresses)| !addresses.is_empty());
+    if !resolved.is_empty() {
+        let names = resolved.into_iter().map(|(name, addresses)| {
+            let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
+            (name, Wire::List(texts.collect()))
+        });
+        entries.push(("resolved".to_string(), Wire::Map(names.collect())));
+    }
+    entries
 }
 
 /// What a caller sends the host with each port call: the token it lends,
@@ -943,21 +955,22 @@ impl p::Site for AdapterSite {
     }
 
     /// The host's names are held to the text they were read from, as the
-    /// shim holds an adapter's: one name past the rule is no names, and
-    /// so is a call that answered nothing readable.
-    fn names_in(&self, text: &str) -> Vec<p::Named> {
-        let Ok(args) = encode(&(text,)) else {
-            return Vec::new();
-        };
-        match self
-            .view
-            .call(Port::Site, "names-in", vec![("args".to_string(), args)])
-        {
-            Ok(item) => decode::<Vec<p::Named>>(&item)
-                .map(|names| crate::kept(names, text))
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
+    /// shim holds an adapter's: one name past the rule is the reading's
+    /// own fault, as is an answer that does not read. The refusal of a
+    /// host too old to know the request, `refused` of `unsupported`, is a
+    /// failure of the reading and comes back as it came: the caller waits,
+    /// and the host is restarted by the same upgrade that knows the
+    /// request. The refusal is never turned into the site's own empty
+    /// answer, which would end a turn on nothing and lose what was filed.
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        let args = encode(&(text,)).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        self.view
+            .call(Port::Site, "read-names", vec![("args".to_string(), args)])
+            .and_then(|item| {
+                decode::<Vec<p::Named>>(&item)
+                    .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+                    .and_then(|names| crate::kept(names, text))
+            })
     }
 
     fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
@@ -973,17 +986,17 @@ impl p::Site for AdapterSite {
         }
     }
 
-    fn page(&self, page: &p::SitePage) -> Option<p::WebLink> {
-        let Ok(args) = encode(&(page,)) else {
-            return None;
-        };
-        match self
-            .view
-            .call(Port::Site, "page", vec![("args".to_string(), args)])
-        {
-            Ok(item) => decode::<Option<p::WebLink>>(&item).ok().flatten(),
-            Err(_) => None,
-        }
+    /// A link that breaks the ports' rule is the reading's own fault, as
+    /// is an answer that does not read. The refusal of a host too old to
+    /// know the request comes back as it came, as in `read_names`.
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        let args = encode(&(page,)).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        self.view
+            .call(Port::Site, "read-page", vec![("args".to_string(), args)])
+            .and_then(|item| {
+                decode::<Option<p::WebLink>>(&item)
+                    .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+            })
     }
 
     /// A call that answered nothing is true: the safe side of the rule.
@@ -1337,12 +1350,15 @@ fn first_part(step: &p::Step) -> Option<p::StepPart> {
 }
 
 impl p::Reports for Remote {
-    fn take_reports(&mut self) -> Vec<p::Report> {
-        self.ask("take-reports", &()).unwrap_or_default()
+    fn take_reports(&mut self) -> p::Got<Vec<p::Report>> {
+        self.got("take-reports", &())
     }
 }
 
 impl p::Cites for Remote {
+    /// The site's own words of the cite; a call that gave no answer reads
+    /// empty, and an empty cite names nothing: its one caller, `pull_cite`,
+    /// then spells the address itself.
     fn cite(&self, what: &p::Cite) -> String {
         self.ask("cite", &(what,)).unwrap_or_default()
     }
@@ -1603,8 +1619,8 @@ impl p::Blueprints for Remote {
     fn attachments(&mut self, no: p::BlueprintNo) -> p::Got<p::Whole<p::Attachment>> {
         self.got("attachments", &(no,))
     }
-    fn attachments_in(&self, text: &str) -> Vec<p::Attachment> {
-        self.ask("attachments-in", &(text,)).unwrap_or_default()
+    fn attachments_in(&self, text: &str) -> p::Got<Vec<p::Attachment>> {
+        self.got("attachments-in", &(text,))
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
         self.sink("fetch", &(a, limit), limit, into)

@@ -322,10 +322,12 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
 /// lent person credential, on the console socket alone. They are what an
 /// industry's workshop asks as a person: the person's own identity, the
 /// project's facts, one work item read, what a ticket is and who filed
-/// the recent ones, and the ticket writes and change writes the press
-/// makes under the person's own name. Any other method of a person's
-/// handle is `Forbidden` before anything is sent; I-P14 checks this list.
-pub const PERSON_METHODS: [(&str, &str); 10] = [
+/// the recent ones, the ticket writes and change writes the press makes
+/// under the person's own name, and the three ticket writes a person
+/// asks of their own hand: a part added, a target set, a target edited.
+/// Any other method of a person's handle is `Forbidden` before anything
+/// is sent; I-P14 checks this list.
+pub const PERSON_METHODS: [(&str, &str); 13] = [
     ("identity", "me"),
     ("code-host", "facts"),
     ("board", "work-item"),
@@ -334,21 +336,24 @@ pub const PERSON_METHODS: [(&str, &str); 10] = [
     ("ticket-writes", "file"),
     ("ticket-writes", "edit"),
     ("ticket-writes", "apply"),
+    ("ticket-writes", "add-part"),
+    ("ticket-writes", "set-target"),
+    ("ticket-writes", "edit-target"),
     ("code-host-writes", "propose"),
     ("code-host-writes", "merge"),
 ];
 
 /// The one method that is no port method's own: a handle's open, which
-/// carries its handle's credential like the calls it makes. The ten
+/// carries its handle's credential like the calls it makes. The thirteen
 /// stand behind it: a person's handle opens on a port of the list
-/// alone, and then answers the ten and nothing else.
+/// alone, and then answers the thirteen and nothing else.
 pub const PERSON_OPEN: &str = "open";
 
-/// Whether `(port, method)` is one of the ten a person's token serves,
-/// or the open of a handle on a port of the list. A method word is read
-/// with its underscores as hyphens too, so the entry word a table names
-/// a route by and the method word a frame carries are one list's two
-/// spellings, not two lists.
+/// Whether `(port, method)` is one of the thirteen a person's token
+/// serves, or the open of a handle on a port of the list. A method word
+/// is read with its underscores as hyphens too, so the entry word a
+/// table names a route by and the method word a frame carries are one
+/// list's two spellings, not two lists.
 pub fn serves_person(port: &str, method: &str) -> bool {
     let fits = |m: &str| m == method || m == method.replace('_', "-");
     if method == PERSON_OPEN {
@@ -1186,22 +1191,25 @@ mod tests {
         }
     }
 
-    /// The ten are served and nothing else is: a frame's method word and
-    /// a table's entry word name the same method, and no other port and
-    /// method pair passes.
+    /// The thirteen are served and nothing else is: a frame's method
+    /// word and a table's entry word name the same method, and no other
+    /// port and method pair passes.
     #[test]
-    fn ten_methods_are_the_only_ones_a_person_serves() {
+    fn thirteen_methods_are_the_only_ones_a_person_serves() {
         for (port, method) in PERSON_METHODS {
             assert!(serves_person(port, method), "{port}.{method}");
             let entry = method.replace('-', "_");
             assert!(serves_person(port, &entry), "{port}.{entry}");
         }
-        assert_eq!(PERSON_METHODS.len(), 10, "the ten, no more");
+        assert_eq!(PERSON_METHODS.len(), 13, "the thirteen, no more");
         for (port, method) in [
             ("tickets", "list"),
             ("tickets", "search"),
             ("tickets", "history"),
             ("tickets", "notes"),
+            ("tickets", "add-part"),
+            ("tickets", "set-target"),
+            ("tickets", "edit-target"),
             ("ticket-writes", "close"),
             ("ticket-writes", "mark"),
             ("blueprints", "blueprint"),
@@ -1222,8 +1230,8 @@ mod tests {
         ] {
             assert!(!serves_person(port, method), "{port}.{method}");
         }
-        // A handle's open stands where its port does: the ten behind it,
-        // and no port off the list opens at all.
+        // A handle's open stands where its port does: the thirteen
+        // behind it, and no port off the list opens at all.
         assert!(
             serves_person("tickets", PERSON_OPEN),
             "a person opens their handle"
@@ -1237,6 +1245,31 @@ mod tests {
             !serves_person("blueprints", PERSON_OPEN),
             "not a port of none"
         );
+    }
+
+    /// A person may now ask the three ticket writes of their own hand,
+    /// by the frame's method word and the table's entry word alike, and
+    /// still may not ask a method of the same port that stands off the
+    /// list.
+    #[test]
+    fn a_person_may_ask_the_three_ticket_writes() {
+        for method in ["add-part", "set-target", "edit-target"] {
+            assert!(
+                serves_person("ticket-writes", method),
+                "a person asks {method}"
+            );
+            let entry = method.replace('-', "_");
+            assert!(
+                serves_person("ticket-writes", &entry),
+                "and by the entry word {entry}"
+            );
+        }
+        for method in ["close", "mark", "assign", "wait-on"] {
+            assert!(
+                !serves_person("ticket-writes", method),
+                "still no {method} of their own"
+            );
+        }
     }
 
     /// A person's token is the call's alone: outside a call and on

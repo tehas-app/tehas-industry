@@ -714,8 +714,8 @@ mod tests {
     }
 
     impl Reports for FixtureHost {
-        fn take_reports(&mut self) -> Vec<Report> {
-            Vec::new()
+        fn take_reports(&mut self) -> Got<Vec<Report>> {
+            Ok(Vec::new())
         }
     }
 

@@ -237,6 +237,23 @@ async fn a_read_that_fails_fails_closed() {
     }
 }
 
+/// A take of the reports that fails is said, once for each port, and the
+/// read beside it stands: what a pass did is never told as undone because
+/// its log line could not be had.
+#[tokio::test(flavor = "current_thread")]
+async fn a_take_of_the_reports_that_fails_is_said_and_the_read_stands() {
+    let s: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&world())).on_take_reports(Fault::Unreachable));
+    let said = Said::default();
+    let got = approvals_read(&s, &said, &[4]).await.unwrap();
+    assert_eq!(got[0].title, "four");
+    let lines = said.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("the blueprints: "), "{lines:?}");
+    assert!(lines[1].starts_with("the tickets: "), "{lines:?}");
+    assert!(lines.iter().all(|l| l.ends_with("(1 calls)")), "{lines:?}");
+}
+
 /// The verb over the fake site: #7 first, as the queue's priority puts
 /// it before the loose issues; #6 left out, as it can start; #5 left out,
 /// as GitHub shows it carries tehas:ready by now. #7 is changed since the
