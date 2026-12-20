@@ -3553,8 +3553,19 @@ fn a_settled_upgrade_removes_only_the_prev_of_a_folder_that_stood() {
     let at = industry_host::adapter::program_dir(&l, "v9.0.0")
         .display()
         .to_string();
+    // The removal that takes a folder is the one naming that folder
+    // itself. The swap also clears its own copies beside the place, whose
+    // names carry the folder's path with `.new` or `.prev` on it: those
+    // are this run's copies, not the folder, and the law of the whole
+    // place demands them even when nothing stood.
+    let takes = |c: &str, home: &str| {
+        c.starts_with("rm ")
+            && c.split(' ')
+                .next_back()
+                .is_some_and(|t| t == home || t == format!("{home}/"))
+    };
     assert!(
-        !calls.iter().any(|c| c.starts_with("rm") && c.contains(&at)),
+        !calls.iter().any(|c| takes(c, &at)),
         "a good settle took the installer folder this run stood: {calls:#?}"
     );
     let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
@@ -3562,9 +3573,7 @@ fn a_settled_upgrade_removes_only_the_prev_of_a_folder_that_stood() {
         .display()
         .to_string();
     assert!(
-        !calls
-            .iter()
-            .any(|c| c.starts_with("rm") && c.contains(&pin_dir)),
+        !calls.iter().any(|c| takes(c, &pin_dir)),
         "a run took a pinned folder: {calls:#?}"
     );
     // A folder that stood before the swap: the check passed on it, so
@@ -3682,7 +3691,11 @@ fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
             } else {
                 0o755
             };
-            members.push((format!("{top}/adapter/{name}"), b"the member".to_vec(), mode));
+            members.push((
+                format!("{top}/adapter/{name}"),
+                b"the member".to_vec(),
+                mode,
+            ));
         }
     } else {
         let bodies: Vec<(&str, &[u8])> = names
@@ -3733,12 +3746,20 @@ fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
     let (_r, l, h) = host();
     release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
     stand_host_files(&l);
+    // The host of this law is one where the adapter's parent never stood:
+    // no new-shape install has ever run here, and the steps must make the
+    // parent themselves or the swap dies on the copy into it.
+    let parent = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(
+        !parent.exists(),
+        "the adapter's parent stood before the law ran: it must have a host without it"
+    );
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let calls = h.calls.borrow().clone();
-    let keep = calls
-        .iter()
-        .position(|c| c.starts_with("cp -p "))
-        .unwrap();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
     // Whole, past the units step and past the settle: the sweep of the
     // old program, if it makes one, has had its turn before this looks.
     replay(&l, &calls[keep..]);
@@ -3755,8 +3776,8 @@ fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
     // the programs folder, so the placing reads the installer folder of
     // the running tag and stands the folder of the pin from it.
     assert!(!l.bin().join(industry_host::adapter::ADAPTER_FILES).exists());
-    let made = industry_host::adapter::place_program(&l, &pin, None, Some("v9.0.0"), &mut |_| {})
-        .unwrap();
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v9.0.0"), &mut |_| {}).unwrap();
     assert!(made, "the placing read nothing from the installer folder");
     let home = industry_host::adapter::program_dir(&l, &pin.tag);
     assert!(
@@ -3830,10 +3851,7 @@ fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
     let calls = h.calls.borrow().clone();
     let units = format!("{}/industry init --units-only", l.bin().display());
     let first_units = calls.iter().position(|c| c == &units).unwrap();
-    let keep = calls
-        .iter()
-        .position(|c| c.starts_with("cp -p "))
-        .unwrap();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
     replay(&l, &calls[keep..first_units]);
     let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
     assert!(
@@ -3842,9 +3860,12 @@ fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
     );
     let pin = law_pin(b"the member");
     let home = industry_host::adapter::program_dir(&l, &pin.tag);
-    let made = industry_host::adapter::place_program(&l, &pin, None, Some("v1.0.0"), &mut |_| {})
-        .unwrap();
-    assert!(made, "the placing read nothing from the tar that stands in bin");
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v1.0.0"), &mut |_| {}).unwrap();
+    assert!(
+        made,
+        "the placing read nothing from the tar that stands in bin"
+    );
     assert!(
         industry_host::adapter::folder_holds(&home, &pin),
         "the folder the tar made does not answer the pin"
@@ -3874,14 +3895,14 @@ fn the_upgrade_to_a_release_that_pins_its_own_tag_leaves_the_folder_the_units_ru
     // A folder stood there before this run: the swap keeps a copy aside.
     let installer = industry_host::adapter::program_dir(&l, &tag);
     std::fs::create_dir_all(&installer).unwrap();
-    write_member(&installer, "the-old-one", b"the bytes of the release before");
-    run(&h, &l, CURRENT, Some(&tag), false, signed, &mut quiet())
-        .unwrap();
+    write_member(
+        &installer,
+        "the-old-one",
+        b"the bytes of the release before",
+    );
+    run(&h, &l, CURRENT, Some(&tag), false, signed, &mut quiet()).unwrap();
     let calls = h.calls.borrow().clone();
-    let keep = calls
-        .iter()
-        .position(|c| c.starts_with("cp -p "))
-        .unwrap();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
     replay(&l, &calls[keep..]);
     assert!(
         industry_host::adapter::folder_holds(&installer, &pin),
@@ -3917,15 +3938,15 @@ fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
     std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
     let aside = format!("{}.prev", installed.display());
     std::fs::create_dir_all(&aside).unwrap();
-    std::fs::write(std::path::Path::new(&aside).join("stale"), b"a run that died left me").unwrap();
+    std::fs::write(
+        std::path::Path::new(&aside).join("stale"),
+        b"a run that died left me",
+    )
+    .unwrap();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
-        .unwrap_err();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     let calls = h.calls.borrow().clone();
-    let keep = calls
-        .iter()
-        .position(|c| c.starts_with("cp -p "))
-        .unwrap();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
     replay(&l, &calls[keep..]);
     assert_eq!(
         std::fs::read(installed.join("the-old-one")).unwrap(),
