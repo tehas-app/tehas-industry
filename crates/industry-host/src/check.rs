@@ -201,7 +201,12 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
         }
     }
     let prefix = format!("{}DEV_", settings::GATEWAY_KEY_PREFIX);
-    for name in have.iter().filter(|n| n.starts_with(&prefix)) {
+    // Only names the grammar takes are shown: before the `=` of a refused
+    // line may stand a part of a value.
+    for name in super::creds::named(&text)
+        .iter()
+        .filter(|n| n.starts_with(&prefix))
+    {
         // A factory called dev-something has a key of this shape too.
         let used = s
             .developers

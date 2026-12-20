@@ -3,7 +3,7 @@
 //! ever travels on standard input. The `elevate` lines run a command as
 //! another user with the layers it reads loaded.
 
-use settings::envfile::sets;
+use settings::envfile::{problems, sets, value_of};
 
 use provision::create::Runner;
 use provision::layout::{Layout, USER};
@@ -114,6 +114,87 @@ pub fn names(text: &str) -> Vec<String> {
         .filter_map(sets)
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the line `l`, which the secrets file's grammar takes, may be a
+/// value written with no name, such as base64 with the `=` it ends in:
+/// nothing follows the name, or only more `=`, or a second `=` or a `#`
+/// right after the first, as when a comment is glued to the key, with or
+/// without its padding, with no blank before its `#`; and no program names
+/// a variable so ([`programs_name`]). An empty value in quotes is one a
+/// person meant.
+fn nameless(l: &str) -> bool {
+    let (Some(name), Some((_, after))) = (sets(l), l.split_once('=')) else {
+        return false;
+    };
+    let padded = after.starts_with(['=', '#'])
+        || (!after.starts_with(['\'', '"'])
+            && value_of(l, name).is_some_and(|v| v.bytes().all(|b| b == b'=')));
+    problems(l).is_empty() && !programs_name(name) && padded
+}
+
+/// Whether `name` is written as programs name their variables: upper case
+/// with a `_`, as every name industry reads or a setting gives is, or one
+/// of the proxy's, such as `no_proxy`.
+fn programs_name(name: &str) -> bool {
+    let upper = !name.bytes().any(|b| b.is_ascii_lowercase());
+    (upper && name.contains('_')) || name.ends_with("_proxy")
+}
+
+/// The names a layer sets on the lines the grammar takes, in order. A line
+/// it refuses is left out, and so is one that may be a value with no name
+/// ([`nameless`]): what stands before its `=` may be a part of a value, not
+/// a name.
+pub fn named(text: &str) -> Vec<String> {
+    text.split('\n')
+        .filter(|l| problems(l).is_empty() && !nameless(l))
+        .filter_map(sets)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A note for every line of `layer`'s `text` that reads and may be a value
+/// with no name, in order: its number and what can be done, with none of its
+/// text.
+fn doubts(layer: &str, text: &str) -> Vec<String> {
+    let every = if layer == self::layer(None) {
+        " and goes on to every factory"
+    } else {
+        ""
+    };
+    let note = |n: usize| {
+        format!(
+            "note: {layer}: line {n}: has nothing after its name's = but more = or what \
+             begins with = or #, and may be a value with no name. It stays in use{every}. \
+             Leave it if it is a name you set, whatever its value; if not, take the line \
+             out of {layer}"
+        )
+    };
+    text.split('\n')
+        .zip(1..)
+        .filter(|(l, _)| nameless(l))
+        .map(|(_, n)| note(n))
+        .collect()
+}
+
+/// `industry secrets list`: each name of one layer to `show`, and each line
+/// the grammar refuses, or that may be a value with no name, to `say`, by
+/// its number and the reason alone.
+pub fn list<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    show: &mut impl FnMut(&str),
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let layer = layer(factory);
+    let text = read(r, l, &layer)?;
+    named(&text).iter().for_each(|n| show(n));
+    for why in problems(&text) {
+        say(&format!("{layer}: {why}"));
+    }
+    doubts(&layer, &text).iter().for_each(|d| say(d));
+    Ok(())
 }
 
 fn path(l: &Layout, layer: &str) -> String {

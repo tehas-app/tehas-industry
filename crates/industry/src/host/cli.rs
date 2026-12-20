@@ -546,16 +546,16 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
                 }
             }
         }
-        "list" => match creds::read(&r, &l, &creds::layer(factory.as_deref())) {
-            Ok(text) => {
-                creds::names(&text).iter().for_each(|n| println!("{n}"));
-                code(0)
+        "list" => {
+            let mut show = |name: &str| println!("{name}");
+            match creds::list(&r, &l, factory.as_deref(), &mut show, &mut say) {
+                Ok(()) => code(0),
+                Err(e) => {
+                    say(&e);
+                    code(1)
+                }
             }
-            Err(e) => {
-                say(&e);
-                code(1)
-            }
-        },
+        }
         _ => None,
     }
 }

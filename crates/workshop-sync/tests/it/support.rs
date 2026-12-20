@@ -74,10 +74,10 @@ impl Hub for Hubbed {
         Ok(())
     }
 
-    // No factory here has a milestones pass: these tests run the sync, the
-    // events and the achievements reads.
+    // Nothing here presses for a milestones pass: the loop's own start runs
+    // the one a test reads.
     fn milestones_wanted(&self, _factory: &str) -> Option<Arc<tokio::sync::Notify>> {
-        None
+        Some(Arc::default())
     }
 
     fn milestones_read(&self, _factory: &str, _read: Result<milestones::View, String>) {}

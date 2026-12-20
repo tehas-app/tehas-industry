@@ -555,6 +555,39 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// What stands before the `=` of a line the grammar refuses may be a part
+/// of a value: the check names no key from it, and still names a key from a
+/// line that reads.
+#[test]
+fn the_check_names_no_key_from_a_refused_line() {
+    let (_r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "success",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    for (line, named) in [
+        ("INDUSTRY_GATEWAY_KEY_DEV_OLD=c2VjcmV0", true),
+        ("INDUSTRY_GATEWAY_KEY_DEV_c2VjcmV0=x$y", false),
+    ] {
+        h.answer("systemd-creds decrypt", 0, &format!("{SECRETS}{line}\n"));
+        let mut said = Vec::new();
+        let failed = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()))
+            .err()
+            .unwrap_or_default();
+        let out: Vec<&String> = said.iter().chain(&failed).collect();
+        let key = out
+            .iter()
+            .any(|x| x.contains("INDUSTRY_GATEWAY_KEY_DEV_OLD is a key no developer"));
+        assert_eq!(key, named, "{line}: {out:#?}");
+        assert!(
+            !out.iter().any(|x| x.contains("c2VjcmV0")),
+            "{line}: {out:#?}"
+        );
+    }
+}
+
 /// Who runs the workshop's unit is not what the check asks: `doctor` reads
 /// the host's units and the container's files, and never a unit's User=
 /// line. The workshop's unit starts as root and becomes the workshop's user

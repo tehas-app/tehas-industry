@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry_host::creds::{layer, names, set, set_value, unset};
+use industry_host::creds::{layer, list, names, set, set_value, unset};
 use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -529,6 +529,213 @@ fn a_restart_that_fails_for_another_reason_is_not_retried() {
 #[test]
 fn names_lists_names_only() {
     assert_eq!(names("A=secret\n# B=no\nexport C='x y'\n"), ["A", "C"]);
+}
+
+/// What `industry secrets list` of a layer with `text` shows, and says.
+fn listed(text: &str) -> (Vec<String>, Vec<String>) {
+    listed_in(Some("acme-web"), text)
+}
+
+/// The same for the layer of `factory`, or the shared one.
+fn listed_in(factory: Option<&str>, text: &str) -> (Vec<String>, Vec<String>) {
+    let r = Fake {
+        stored: RefCell::new(text.to_owned()),
+        ..Fake::default()
+    };
+    let (mut shown, mut said) = (Vec::new(), Vec::new());
+    list(
+        &r,
+        &host(),
+        factory,
+        &mut |n: &str| shown.push(n.to_owned()),
+        &mut |m: &str| said.push(m.to_owned()),
+    )
+    .unwrap();
+    (shown, said)
+}
+
+/// What stands before the `=` of a refused line may be a part of a value:
+/// the line is told by its number and the reason alone, and the other
+/// lines are listed as before.
+#[test]
+fn list_tells_a_refused_line_by_its_number_alone() {
+    let (shown, said) = listed("A=1\nc2VjcmV0LXZhbHVl=x$y\n# c=d\nexport B_C='x y'\n");
+    assert_eq!(shown, ["A", "B_C"]);
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("acme-web.env: line 2: "),
+        "a refusal has no mark: {said:?}"
+    );
+    for out in shown.iter().chain(&said) {
+        assert!(!out.contains("c2VjcmV0LXZhbHVl"), "{out}");
+    }
+}
+
+/// The note on a line that may be a value with no name, as `list` says it.
+fn doubt(layer: &str, n: usize, every: &str) -> String {
+    format!(
+        "note: {layer}: line {n}: has nothing after its name's = but more = or what begins \
+         with = or #, and may be a value with no name. It stays in use{every}. Leave it if it \
+         is a name you set, whatever its value; if not, take the line out of {layer}"
+    )
+}
+
+/// A key in base64 with the `=` it ends in, alone on its line, reads as a
+/// name with an empty value, or a value of `=`. It is not listed as a name:
+/// it is told by its number, with none of its text, and the names around it
+/// are listed as before.
+#[test]
+fn a_line_that_may_be_a_value_with_no_name_is_told_by_its_number_alone() {
+    let keys = [
+        "aGVsbG8td29ybGQtdGhpcy1pcy1hLWZlcm5ldC1rZXk=",
+        "c2VjcmV0LXZhbHVlLXRoaXJ0eS10d28tYnl0ZXMtbG9uZw==",
+        "MIIBIjANBgkqhkiG9w0BAQ==",
+    ];
+    let text = format!(
+        "A_ONE=1\n{}\nexport B_TWO='x y'\n{}\n# c\nhunter=2\n{}\nC_THREE=3",
+        keys[0], keys[1], keys[2]
+    );
+    for (factory, layer, every) in [
+        (Some("acme-web"), "acme-web.env", ""),
+        (None, "industry.env", " and goes on to every factory"),
+    ] {
+        let (shown, said) = listed_in(factory, &text);
+        assert_eq!(shown, ["A_ONE", "B_TWO", "hunter", "C_THREE"]);
+        let notes: Vec<String> = [2, 4, 7].iter().map(|n| doubt(layer, *n, every)).collect();
+        assert_eq!(said, notes);
+        for key in keys {
+            let pieces: Vec<&str> = (0..=key.len() - 8).map(|i| &key[i..i + 8]).collect();
+            for out in shown.iter().chain(&said) {
+                for piece in &pieces {
+                    assert!(!out.contains(piece), "{piece} of a key in {out:?}");
+                }
+            }
+        }
+    }
+}
+
+/// An empty value a person meant is listed: a name written as programs
+/// write theirs, or quotes after the `=`.
+#[test]
+fn an_empty_value_under_a_programs_name_or_in_quotes_is_listed() {
+    for line in [
+        "NO_PROXY=",
+        "MY_TOKEN=",
+        "INDUSTRY_MCP_KEY_ACME_WEB==",
+        "export GH_PAGER= # none",
+        "no_proxy=",
+        "https_proxy=",
+        "PAGER=''",
+        "PAGER=\"\"",
+        "pad='='",
+        "c2VjcmV0=x",
+    ] {
+        let name = settings::envfile::sets(line).unwrap();
+        assert_eq!(listed(line), (vec![name.to_owned()], vec![]), "{line:?}");
+    }
+    assert_eq!(listed("\n# A=\n  \n"), (vec![], vec![]));
+}
+
+/// No piece of eight characters of any of `keys` is in `shown` or `said`.
+fn no_piece_of(keys: &[&str], shown: &[String], said: &[String]) {
+    for key in keys {
+        for piece in (0..=key.len() - 8).map(|i| &key[i..i + 8]) {
+            for out in shown.iter().chain(said) {
+                assert!(!out.contains(piece), "{piece} of a key in {out:?}");
+            }
+        }
+    }
+}
+
+/// A key in base64 glued to a comment, with no blank before the `#`, reads
+/// to the grammar as a name and a value that starts with `=`. It is not
+/// listed as a name less its padding: it is told by its number alone. With
+/// a blank after the `#` or after the comment's first word the grammar
+/// refuses the line, and it is told by its number as refused.
+#[test]
+fn a_key_glued_to_a_comment_is_told_by_its_number_alone() {
+    let keys = ["aGVsbG8gd29ybGQ==", "c2VjcmV0LXZhbHVl==", "Zm9vYmFy=="];
+    let text = format!(
+        "A_ONE=1\n{}#pasted\nexport B_TWO='x y'\n{}#x y\n# c\nhunter=2\n{}# pasted\nC_THREE=3",
+        keys[0], keys[1], keys[2]
+    );
+    let refused = "more after the value; put the whole value in single quotes";
+    for (factory, layer, every) in [
+        (Some("acme-web"), "acme-web.env", ""),
+        (None, "industry.env", " and goes on to every factory"),
+    ] {
+        let (shown, said) = listed_in(factory, &text);
+        assert_eq!(shown, ["A_ONE", "B_TWO", "hunter", "C_THREE"]);
+        let told = [
+            format!("{layer}: line 4: {refused}"),
+            format!("{layer}: line 7: {refused}"),
+            doubt(layer, 2, every),
+        ];
+        assert_eq!(said, told);
+        no_piece_of(&keys, &shown, &said);
+    }
+}
+
+/// A key glued to a comment, with or without its padding, reads to the
+/// grammar as a name and a value that starts with `#`, or with `=` then
+/// `#`. It is not listed as a name: it is told by its number alone, in the
+/// shared layer and in a factory's.
+#[test]
+fn a_key_glued_to_a_comment_with_or_without_padding_is_told_by_its_number() {
+    let keys = ["Zm9vYmFy=", "aGVsbG8=="];
+    let text = "A_ONE=1\nZm9vYmFy=#x\nZm9vYmFy=#\naGVsbG8==#pasted\nB_TWO=2";
+    for (factory, layer, every) in [
+        (Some("acme-web"), "acme-web.env", ""),
+        (None, "industry.env", " and goes on to every factory"),
+    ] {
+        let (shown, said) = listed_in(factory, text);
+        assert_eq!(shown, ["A_ONE", "B_TWO"]);
+        let notes: Vec<String> = [2, 3, 4].iter().map(|n| doubt(layer, *n, every)).collect();
+        assert_eq!(said, notes);
+        no_piece_of(&keys, &shown, &said);
+    }
+}
+
+/// A value that starts with `#` under a name programs write is listed. One
+/// under a name in lower case with no `_`, such as `pager`, is noted as one
+/// that may be a value with no name, as a key glued to a comment reads so.
+#[test]
+fn a_value_that_starts_with_a_hash_is_listed_under_a_programs_name_alone() {
+    for line in ["MY_VAR=#x", "NO_PROXY=#x"] {
+        let name = settings::envfile::sets(line).unwrap();
+        assert_eq!(listed(line), (vec![name.to_owned()], vec![]), "{line:?}");
+    }
+    assert_eq!(
+        listed("pager=#less"),
+        (vec![], vec![doubt("acme-web.env", 1, "")])
+    );
+}
+
+/// A name in upper case with no `_` is not one programs write: with an
+/// empty value it may be a value with no name. One with a `_` is listed.
+#[test]
+fn an_upper_case_name_with_no_underscore_and_an_empty_value_is_told_by_its_number() {
+    assert_eq!(
+        listed("ABCDEF="),
+        (vec![], vec![doubt("acme-web.env", 1, "")])
+    );
+    assert_eq!(listed("AB_CD="), (vec!["AB_CD".to_owned()], vec![]));
+}
+
+/// A line the grammar refuses is told once, as refused, and not noted as
+/// a value with no name too.
+#[test]
+fn a_refused_line_is_told_as_refused_and_not_noted_too() {
+    let (shown, said) = listed("A_ONE=1\nabc=\r\naGVsbG8gd29ybGQ==#x y\nB_TWO=2");
+    assert_eq!(shown, ["A_ONE", "B_TWO"]);
+    assert_eq!(
+        said,
+        [
+            "acme-web.env: line 2: ends with a carriage return; save the file with Unix line ends",
+            "acme-web.env: line 3: more after the value; put the whole value in single quotes",
+        ]
+    );
+    no_piece_of(&["aGVsbG8gd29ybGQ=="], &shown, &said);
 }
 
 #[test]

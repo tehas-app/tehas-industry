@@ -12,14 +12,16 @@ use tehas_ports::{
     At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, TargetEdit,
 };
 use testing::TestDir;
-use workshop_sync::Store;
 use workshop_sync::milestones::{
     BumpRead, Buttons, Done, Epic, Held, Kind, Lineup, Milestone, Offers, Pending, Press,
     READ_MARGIN, Refilled, Refused, Releases, Setup, Sort, Stage, Target, View, bump_words, keep,
     keep_with, merge_gate, place, press, release_bump, sort_of, view,
 };
 
+use workshop_sync::{Store, keep_milestones};
+
 use crate::milestones_site::{ALICE, APP, BOB, Repo, Wrote, key};
+use crate::support::Hubbed;
 
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("workshop-milestones-{name}"))
@@ -2497,6 +2499,166 @@ async fn a_merge_that_may_have_landed_is_settled_by_the_next_read() {
         .count();
     assert_eq!(merges, 1, "sent once");
     assert_eq!(s.releases("acme-web").unwrap().done.len(), 1, "tagged");
+}
+
+/// [`project_on`] with three pull requests that are not its bump of 0.10.0:
+/// each number, and how the sentence about it ends.
+fn with_others(r: &Repo) -> [(u64, &'static str); 3] {
+    project_on(r);
+    let titled = |c: ChangeSpec| c.title("release v0.10.0");
+    r.world
+        .clone()
+        .change(81, "fix-the-door", titled)
+        .change(82, "release-v0.10.0", |c| titled(c).fork(true))
+        .default_branch("next")
+        .change(83, "release-v0.10.0", titled)
+        .default_branch("main");
+    [
+        (81, "because its branch is not release-v0.10.0."),
+        (82, "because it comes from a fork."),
+        (83, "because it does not go into the default branch."),
+    ]
+}
+
+/// `said`, the sentence about a dropped release, gives the reason `why` and
+/// ends with what a person can do next.
+fn ends(said: &str, why: &str) -> bool {
+    let next = " Tag the release by hand, or close the pull request and prepare the release again.";
+    said.strip_suffix(next).is_some_and(|s| s.ends_with(why))
+}
+
+/// The pull request of a pending release is held to be the version's own
+/// bump: from the bump's branch, in the repository itself, into the default
+/// branch. Of any other nothing is tagged, the pending release goes, and the
+/// sentence for the chat is told once.
+#[tokio::test]
+async fn a_pending_release_that_is_no_bump_of_ours_tags_nothing() {
+    for at in 0..3 {
+        let d = dir("no-bump-tag");
+        let s = store(&d);
+        let r = Repo::new();
+        let (no, why) = with_others(&r)[at];
+        pending_bump(&r, &s, no);
+        r.merge(no);
+        let got = keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
+        let wrote = r.wrote();
+        assert!(
+            !wrote.iter().any(|w| matches!(w, Wrote::Tagged { .. })),
+            "#{no}: {wrote:?}"
+        );
+        assert_eq!(got.latest.as_deref(), Some("0.9.2"), "#{no}");
+        assert_eq!(got.pending, None, "#{no}");
+        let kept = s.releases("acme-web").unwrap();
+        assert_eq!(
+            (kept.pending, kept.done, kept.declined),
+            (None, vec![], None)
+        );
+        let said = got.dropped.expect("a sentence for the chat");
+        assert!(said.contains("release 0.10.0 is dropped"), "{said}");
+        assert!(said.contains(&format!("pull request #{no} ")), "{said}");
+        assert!(ends(&said, why), "{said}");
+        let again = keep(&r.sites(), &setup(true), &s, 1200).await.unwrap();
+        assert_eq!(again.dropped, None, "told once");
+    }
+}
+
+/// A version of the store that does not read names no tag and no branch:
+/// its release goes the same way, and the passes go on.
+#[tokio::test]
+async fn a_pending_release_without_a_version_tags_nothing() {
+    let d = dir("no-version-tag");
+    let s = store(&d);
+    let r = Repo::new();
+    let no = project_on(&r);
+    pending_bump(&r, &s, no);
+    s.update_releases("acme-web", |k| {
+        k.pending.as_mut().unwrap().version = "the next".into();
+        Ok(())
+    })
+    .unwrap();
+    r.merge(no);
+    let got = keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
+    assert!(!r.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
+    assert_eq!(got.pending, None);
+    let said = got.dropped.expect("a sentence for the chat");
+    assert!(ends(&said, "because its version does not read."), "{said}");
+}
+
+/// Release merges the version's own bump and no other pull request: the
+/// press is refused with the sentence before anything is
+/// written, a close included, and the next pass drops the release.
+#[tokio::test]
+async fn a_pending_release_that_is_no_bump_of_ours_is_merged_by_no_press() {
+    for at in 0..3 {
+        let d = dir("no-bump-merge");
+        let s = store(&d);
+        let r = Repo::new();
+        let (no, why) = with_others(&r)[at];
+        pending_bump(&r, &s, no);
+        // An open ticket of the release would close an automatic bump.
+        s.update_releases("acme-web", |k| {
+            k.pending.as_mut().unwrap().auto = true;
+            Ok(())
+        })
+        .unwrap();
+        r.ticket(60, "feat: late", Some(2), None);
+        let got = released(&r, &setup(true), &s, Kind::Minor).await;
+        assert!(
+            matches!(&got, Err(Refused::Conflict(w)) if ends(w, why)),
+            "#{no}: {got:?}"
+        );
+        assert_eq!(r.wrote(), [], "#{no}: nothing is written");
+        let shown = keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
+        assert_eq!((shown.pending, shown.bump), (None, None), "#{no}");
+        assert!(shown.dropped.is_some_and(|w| ends(&w, why)), "#{no}");
+        assert_eq!(s.releases("acme-web").unwrap().pending, None, "#{no}");
+    }
+}
+
+/// A pass that fails after it dropped a release leaves the sentence to the
+/// next one, so the chat hears it.
+#[tokio::test]
+async fn the_sentence_of_a_dropped_release_outlives_a_failed_pass() {
+    use tehas_ports::fake::TicketsOp;
+    let d = dir("no-bump-failed");
+    let s = store(&d);
+    let world = tehas_ports::fake::World::new();
+    let r = Repo::of(world, |w| {
+        Arc::new(
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Tickets(TicketsOp::Targets), Fault::Cut)
+                .times(1),
+        )
+    });
+    let (no, why) = with_others(&r)[0];
+    pending_bump(&r, &s, no);
+    assert!(keep(&r.sites(), &setup(true), &s, 1100).await.is_err());
+    assert_eq!(s.releases("acme-web").unwrap().pending, None);
+    let got = keep(&r.sites(), &setup(true), &s, 1200).await.unwrap();
+    assert!(got.dropped.is_some_and(|w| ends(&w, why)));
+}
+
+/// The factory's loop puts the sentence in its chat, once.
+#[tokio::test]
+async fn the_chat_is_told_why_a_pending_release_was_dropped() {
+    let d = dir("no-bump-chat");
+    let s = Arc::new(store(&d));
+    let r = Repo::new();
+    let (no, why) = with_others(&r)[0];
+    pending_bump(&r, &s, no);
+    r.merge(no);
+    let (notify, mut told) = tokio::sync::broadcast::channel(16);
+    let hub = Hubbed::new(Arc::clone(&s), notify, Vec::new());
+    let pass = keep_milestones(hub, Arc::clone(&s), r.sites(), setup(true), d.path().into());
+    tokio::select! {
+        () = pass => panic!("the loop ended"),
+        got = tokio::time::timeout(std::time::Duration::from_secs(20), told.recv()) => {
+            assert_eq!(got.expect("a line in time").unwrap().0, "acme-web");
+        }
+    }
+    let lines = s.since("acme-web", 0, 10).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(ends(&lines[0].1.text, why), "{lines:?}");
 }
 
 /// What one pass asks of the site, by port, for an idle factory and for

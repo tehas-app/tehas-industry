@@ -315,7 +315,7 @@ sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
     rev TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
     ended_at TEXT, findings TEXT NOT NULL DEFAULT '');
   INSERT INTO audits_old SELECT * FROM audits; DROP TABLE audits; ALTER TABLE audits_old RENAME TO audits;"
-rows=$(sqlite3 "$tmp/prepatrol.db" 'select count(*) || " " || max(id) from audits')
+rows=$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits")
 check "the lens record reads the same" security "$(MW_MEMORY=$tmp/prepatrol.db m audit next comp-a)"
 check "an older memory takes today's audits table" 1 \
   "$(sqlite3 "$tmp/prepatrol.db" "select count(*) from sqlite_master where type = 'table' and name = 'audits' and sql like '%''patrol''%'")"

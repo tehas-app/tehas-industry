@@ -4,6 +4,26 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.7 (2026-12-20)
+
+Take this release soon. It has three changes: the Release press of a managed factory merges and tags only the version's own bump, and `industry secrets list` shows no part of a line of a secrets file that it refuses or that may be a value with no name.
+
+These versions belong together: industry v2.1.7, tehas v2.1.3 or v2.1.4, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.6, so a factory may run any 2.1 release.
+
+### Adopter action
+
+Only if `industry secrets list` has ever shown you a name that you did not write, or that looks like a piece of a key:
+
+- That line is a value with no name. After the upgrade, `sudo industry secrets list` tells it by its number on standard error and shows none of it.
+- Change that secret: a part of it was shown, and may stand in a terminal's scrollback or a log.
+- Store the new value under a name: `sudo industry secrets set NAME`, the value on standard input. Then take the old line out without putting the word on a command line, which stays in the shell's history: `read -rs w && sudo industry secrets unset "$w"`, and paste the word at the silent prompt. The command says the word back once, as it says each name it removes.
+
+### Changes
+
+- A release of a managed factory is merged and tagged only when its pull request is the version bump that industry opened: from the branch `release-vX.Y.Z` of the repository itself, not of a fork, into the default branch. Any other pull request is neither merged by the Release press nor tagged, the pending release is dropped, and the factory's chat says why and what to do next.
+- `industry secrets list` tells a line of a secrets file that it refuses by its number and the reason alone, on standard error, and lists the names of the other lines as before.
+- `industry secrets list` does not list a line that may be a value with no name: one with nothing after its name's `=` but more `=` or what begins with `=` or `#`, unless the name is written as programs name their variables. It tells such a line by its number on standard error, and the line stays in use.
+
 ## v2.1.6 (2026-12-20)
 
 Take this release soon. It has two changes, in what Industry writes to its logs and answers.
