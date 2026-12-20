@@ -841,6 +841,62 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
     assert!(h.1.sent() == 0 && !h.ran("gh "), "{:?}", h.1.reaches());
 }
 
+/// A host whose app key stands under the workshop's 1.x name alone: the
+/// rewrite would unset the only copy, so the upgrade stops first, names the
+/// name to set and never a value, and leaves the settings and every layer.
+/// With the key under a name this release reads, in either spelling, the old
+/// one goes.
+#[test]
+fn the_only_copy_of_the_app_key_is_never_unset() {
+    let (_r, l, h) = host();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    with_an_old_millwright_name(&l);
+    let before = std::fs::read_to_string(&env).unwrap();
+    for successor in ["", "INDUSTRY_ADAPTER_APP_KEY=\n"] {
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("INDUSTRY_WORKSHOP_APP_KEY=only-copy\n{successor}"),
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        let e = done.unwrap_err();
+        assert!(
+            e.contains("sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY")
+                && e.ends_with("nothing was changed"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("only-copy") && !said.iter().any(|s| s.contains("only-copy")),
+            "the value was said"
+        );
+        assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
+        assert!(
+            !said.iter().any(|s| s.contains("delete it with rm")),
+            "a person was told to delete a copy: {said:#?}"
+        );
+        assert_eq!(h.1.sent(), 0, "{:?}", h.1.reaches());
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+    }
+    for read in ["INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY"] {
+        let (_r, l, h) = host();
+        let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", read);
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("INDUSTRY_WORKSHOP_APP_KEY=old\n{key}"),
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        assert!(
+            said.iter()
+                .any(|s| s == "INDUSTRY_WORKSHOP_APP_KEY removed from industry.env"),
+            "{read}: {said:#?}"
+        );
+        // The command the refusals above were held not to have run.
+        assert!(h.ran("systemd-creds encrypt"));
+    }
+}
+
 /// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
 /// the shared one, industry's own and the factory's.
 const ID_LAYERS: [&str; 4] = [

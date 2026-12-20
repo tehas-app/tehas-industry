@@ -10,6 +10,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 - The files of the factory and the adapter host that industry runs are those of tehas v2.2.0-alpha.16. Its host reads a release for a reader with no account again, so `industry factory create` and `industry factory upgrade` fetch a release of the factory over the network
 - The gateway takes the hosts it lets a request reach from the vetted entry of the plugin. Industry's own repositories, and a factory whose settings write no `adapter_origins`, reached nothing before. A factory that writes the list is held to it as before
 - One `industry init` puts the `tehas` command on a new host, also when it ends waiting for a secret or the deploy key, and an upgrade that moves to another tehas puts the new command there. The command was read through the adapter files before they were in place, so the first run ended without it (tehas-app/tehas-industry#3101)
+- `industry upgrade` stops before it changes anything when the App's key stands under no name that this release reads. It removed an old name of the key even where that was the only copy
 - A download through the gateway follows the signed address of a file store, where the entry has a row for that store
 
 ## v2.2.0-alpha.11 (2026-12-19)

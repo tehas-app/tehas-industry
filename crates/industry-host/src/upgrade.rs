@@ -343,6 +343,15 @@ pub fn run<R: HostRunner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
+    // The rewrite unsets the names 1.x kept the app's key under. Where none
+    // stands under a name this release reads, that would be the only copy,
+    // and GitHub gives a key once: stop while every layer is as it was.
+    settings::app_key(&tokens).map_err(|e| {
+        format!(
+            "{e}: set it first with sudo industry secrets set {}; nothing was changed",
+            settings::ADAPTER_APP_KEY
+        )
+    })?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded.as_ref().is_ok_and(|s| {
         skill_repos::pending(&s.settings.skills, &skill_repos::installed(&l.skills()))
