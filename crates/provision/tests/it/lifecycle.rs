@@ -8004,6 +8004,42 @@ async fn crossing(file: Option<&str>) -> Crossing {
     }
 }
 
+/// [`Crossing`] of a run at the tag the file already names: the factory
+/// holds `v2.31.0` in `factory.toml` and its machine runs `v2.31.0`, and the
+/// run is given `--tag v2.31.0` again; the machine's `instance.env` holds
+/// `file` when it is given.
+async fn crossing_at(file: Option<&str>) -> Crossing {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    on_disk_upstream(&mut d);
+    let toml = d.repo.join("factories/a/factory.toml");
+    let toml_before = std::fs::read(&toml).unwrap();
+    let f = upgradable("v2.31.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    if let Some(file) = file {
+        runs_on(&f, file);
+    }
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    Crossing {
+        code,
+        e,
+        calls: f.calls(),
+        said,
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
+        toml_before,
+        toml_after: std::fs::read(&toml).unwrap(),
+        state: machine(&f, "a"),
+    }
+}
+
 /// What every refusal of the crossing holds to, each before the bump:
 /// the factory undrained and running, nothing pushed, `factory.toml`
 /// byte for byte as it was, no bump and no fetch said, and the road's
@@ -8189,6 +8225,78 @@ async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read
         u.e
     );
     nothing_was_touched(&u);
+}
+
+/// The same-tag run: where the machine already runs the tag the file names,
+/// the skip once passed the question by and left the install's push free to
+/// carry a plain factory over. The machine is asked whenever the target is
+/// on the path: a plain factory that runs the target tag and names the pair
+/// is refused before the bump as a settings refusal, exit 78, the factory's
+/// name opening the sentence that says the release does not move a running
+/// factory to the gateway, what to do instead, and that nothing was changed.
+/// The factory keeps running.
+#[tokio::test]
+async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_before_the_bump_and_keeps_running(
+) {
+    let u = crossing_at(Some("TEHAS_MAX_CYCLES=3\n")).await;
+    assert_eq!(
+        u.code, 78,
+        "a settings refusal, having written nothing: {}",
+        u.e
+    );
+    assert!(
+        u.e.starts_with("a: "),
+        "the factory's name opens it: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("does not move a running factory to the gateway"),
+        "(i) the release does not carry it over: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("adapter_client_cert")
+            && u.e.contains("adapter_client_key")
+            && u.e.contains("App key"),
+        "(ii) what to do, and what the upgrade then keeps: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("no bump, no drain, no archive, no push"),
+        "(iii) nothing was changed: {}",
+        u.e
+    );
+    nothing_was_touched(&u);
+}
+
+/// The exception of the resumed upgrade is its machine's four lines, never
+/// the skip: an upgrade of a factory already on the road whose machine holds
+/// the four lines is asked its lines at the tag it runs, passes the same-tag
+/// question, and goes through: the run ends as a run already at the tag
+/// does, with nothing pushed and the factory undrained.
+#[tokio::test]
+async fn an_on_the_road_upgrade_at_the_tag_it_runs_is_asked_its_lines_and_goes_through() {
+    let u = upgraded("v2.31.0", "v2.31.0", Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let cat = format!("cat -- {INSTANCE_ENV}");
+    let asked: Vec<&String> = u.calls.iter().filter(|c| c.contains(&cat)).collect();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the machine is asked its lines even at its own tag: {:#?}",
+        u.calls
+    );
+    assert!(
+        u.said.iter().any(|l| l.starts_with("already at v2.31.0")),
+        "the run goes through, ending as a run already at the tag does: {:?}",
+        u.said
+    );
+    assert!(u.pushed.is_empty(), "nothing is pushed: {:#?}", u.pushed);
+    assert!(
+        !u.calls.iter().any(|c| c.contains("tehas@a drain")),
+        "the factory is not drained: {:#?}",
+        u.calls
+    );
 }
 
 /// The mirror of [`an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key`]
