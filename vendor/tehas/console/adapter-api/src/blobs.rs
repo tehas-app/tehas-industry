@@ -89,6 +89,17 @@ pub trait Given {
         false
     }
 
+    /// What the host read of the standing pair of the standing call in
+    /// flight: the two rows of the standing read of the vetted entry,
+    /// their answers of this call, and the id the caller itself gave as
+    /// the argument. None where the call armed no pair: the entry
+    /// carries no such rows, which is a refusal in itself
+    /// (tehas-app/tehas-factory#5243). The data that carries no gate
+    /// says nothing.
+    fn standing_read(&self, _asked: &str) -> Option<crate::shim::StandingRead> {
+        None
+    }
+
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins. A remote is read with the site's own
     /// credential, so its URL is sent nowhere these hosts do not name.

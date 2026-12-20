@@ -630,8 +630,12 @@ fn cred_sent_of(word: Option<&str>) -> tehas_ports::Sent {
 /// one call (10.9), both for the `http` gate the call runs under and for
 /// the epoch that cuts the component there. `until` is the handle's or the
 /// site's, the one the ports' deadline laws already hold the call to.
-fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&Entry>) {
-    let end = bound_data(pass.store.data_mut(), until, entry);
+/// `bare` is the mark of the handle the call enters on: the one place it
+/// is set is `bound_end`, so no road that bounds an entry can leave the
+/// mark out (tehas-app/tehas-factory#5588); the site's own calls, which
+/// ride no handle, say false.
+fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&Entry>, bare: bool) {
+    let end = bound_data(pass.store.data_mut(), until, entry, bare);
     pass.store.set_epoch_deadline(ticks_of(end));
 }
 
@@ -657,29 +661,37 @@ fn bound_export<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
 /// what the call sends from nothing. A request the host makes itself (a
 /// sink's) is held and counted so too. `entry` names the port method the
 /// call is of and its typed values, so the gate begins that method's call;
-/// None where the entry is no port method's call.
-fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
+/// None where the entry is no port method's call. `bare` is the mark of
+/// the handle the call enters on.
+fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>, bare: bool) -> At {
     let end = cap(until);
-    bound_end(data, end, entry)
+    bound_end(data, end, entry, bare)
 }
 
 /// `bound_data` with the end already chosen: a sink call arms the gate
-/// to `sink_cap` instead of the served call's bound.
-fn bound_end<T: Given>(data: &mut T, end: At, entry: Option<&Entry>) -> At {
+/// to `sink_cap` instead of the served call's bound. Here, and nowhere
+/// else, the handle's mark reaches the data: every entry of a handle
+/// carries it, set as its call enters, whatever the port method named, so
+/// no road can leave it out (tehas-app/tehas-factory#5588).
+fn bound_end<T: Given>(data: &mut T, end: At, entry: Option<&Entry>, bare: bool) -> At {
     match entry {
         Some(e) if !e.held => {
             data.owner(e.bot);
-            data.stranger(e.bare);
+            data.stranger(bare);
             data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
         }
-        Some(e) => {
+        Some(_) => {
             data.owner(None);
-            data.stranger(e.bare);
+            data.stranger(bare);
             data.bounded(end, None);
         }
         None => {
+            // No port method's call: the release of a handle is an entry
+            // like every other, and the site's own calls ride no handle
+            // and say no mark. Where a handle's road reaches here, the
+            // mark of its handle rides it too.
             data.owner(None);
-            data.stranger(false);
+            data.stranger(bare);
             data.bounded(end, None);
         }
     }
@@ -696,10 +708,11 @@ fn bound_end<T: Given>(data: &mut T, end: At, entry: Option<&Entry>) -> At {
 /// one it makes none of (a window, a depth, a mark, an intent, a rev)
 /// gives no value, so a route that needs one is left out of
 /// the call and its request is refused, as one off the call's routes is.
-/// A held entry names no method: the call begins with no route. An entry
-/// of a stranger's handle is bare: its call begins with no credential
-/// and no writes (`Given::stranger`), whatever the port method named;
-/// the handle stamps it so as its calls enter.
+/// A held entry names no method: the call begins with no route. The mark
+/// of a stranger's handle rides no entry: it comes from the handle itself
+/// as its call enters (`bound_end`), so every road of the handle carries
+/// it and none can forget it, whatever the port method named
+/// (tehas-app/tehas-factory#5588).
 #[derive(Clone)]
 struct Entry {
     method: &'static str,
@@ -709,8 +722,6 @@ struct Entry {
     /// the gate holds that call's write to the author GitHub named for
     /// the comment the entry names (`Given::owner`).
     bot: Option<NonZeroU64>,
-    /// The handle the entry enters on was opened by a stranger.
-    bare: bool,
 }
 
 impl Entry {
@@ -720,7 +731,6 @@ impl Entry {
             values,
             held: false,
             bot: None,
-            bare: false,
         }
     }
 
@@ -918,7 +928,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// through `Site::configure_instance`.
     fn name_repository(&self, owner: &str, name: &str) -> bool {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, None);
+        bound_pass(&mut pass, self.until, None, false);
         let Pass {
             store, instance, ..
         } = &mut *pass;
@@ -993,10 +1003,20 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         &self,
         call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
     ) -> Option<A> {
+        self.site_try(call).ok()
+    }
+
+    /// A call of the site's own exports, or the call's own outcome where
+    /// it gave no answer: a trap, an answer past `ANSWER`, a cut at the
+    /// deadline. No handle holds it, so neither is counted.
+    fn site_try<A>(
+        &self,
+        call: impl FnOnce(&Guest, &mut Store<T>) -> wasmtime::Result<A>,
+    ) -> Got<A> {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, None);
+        bound_pass(&mut pass, self.until, None, false);
         let Pass { store, world, .. } = &mut *pass;
-        call(world.tehas_adapter_site(), store).ok()
+        call(world.tehas_adapter_site(), store).map_err(|e| Fault::of(&e).outcome())
     }
 
     /// A handle of `port`, made by the resource's `open`.
@@ -1016,7 +1036,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         // it again to ask the store what the call made.
         let opened = {
             let mut pass = lock(&self.pass);
-            bound_pass(&mut pass, self.until, None);
+            bound_pass(&mut pass, self.until, None, false);
             let Pass { store, world, .. } = &mut *pass;
             open(
                 world.tehas_adapter_site(),
@@ -1096,6 +1116,176 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             return if asked { TIMEOUT_MAYBE } else { TIMEOUT };
         }
         fault.outcome()
+    }
+}
+
+/// The port method of the standing read, the one whose pair of rows the
+/// host reads by itself (DS7 3.4, tehas-app/tehas-factory#5243).
+pub const STANDING_PORT: &str = "identity.standing";
+
+/// The plan of the standing pair for the standing port method, read off
+/// the rows of the vetted entry beside [`Adapter::credential_call`]: the
+/// two rows of the standing read, held by the gate by the rows
+/// themselves and armed by the host alone, each route naming the place
+/// only. The pair goes whole or not at all: where the entry carries no
+/// such rows there is no plan, and the call is refused whole, never read
+/// as none (tehas-app/tehas-factory#5243).
+pub fn standing_plan(reach: &tehas_ports::Reach) -> Option<grant::Call> {
+    // The pair goes whole or not at all: the standing read is the two
+    // rows of the entry, and any other count of them is no pair, so no
+    // plan, and the call is refused whole (tehas-app/tehas-factory#5243).
+    let pair: Vec<&tehas_ports::Exact> = reach.exact.iter().filter(|r| r.is_standing()).collect();
+    if pair.len() != 2 {
+        return None;
+    }
+    let mut routes = Vec::new();
+    for row in pair {
+        if matches!(row.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE") {
+            // The standing read asks; it never writes.
+            return None;
+        }
+        routes.push(grant::Route {
+            origin: row.origin.clone(),
+            method: row.method.clone(),
+            path: row.path.clone(),
+            vars: Vec::new(),
+            query: Vec::new(),
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        });
+    }
+    if routes.is_empty() {
+        return None;
+    }
+    Some(grant::Call {
+        method: STANDING_PORT.to_string(),
+        // The pair are rows of the factory class: the hop carries the
+        // factory's token on both, as on every row that says factory.
+        credential: grant::Credential::Factory,
+        routes,
+        writes: 0,
+    })
+}
+
+/// What the host's own readings of the standing pair gave. The
+/// component's served answer is needed beside them and may lower the
+/// level and never raise it: the level and the account come from the
+/// rows alone
+/// (tehas-app/tehas-factory#5243).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandingRead {
+    /// Both rows answered for the asked account, and the row's closed
+    /// table turned the taken level word: this is the standing.
+    Stands(Standing),
+    /// The pair read no standing: a silence on either row, or an
+    /// answered id that is not the caller's own argument.
+    Silent,
+    /// The pair was not read whole: a row of it went nowhere in the
+    /// call, or the entry holds no such pair. A refusal, never a
+    /// silence dressed as a result.
+    Missing,
+    /// The account row answered for the asked id and the permission
+    /// row was never asked, as for a bot or an organisation: none is
+    /// the lowest there is, so the component's word of none decides
+    /// none, and no higher word of it stands
+    /// (tehas-app/tehas-factory#5243).
+    Unasked,
+    /// An answer the rows would not take: the call reads unread.
+    Unread,
+}
+
+/// The host's reading of the standing pair of the call in flight: the
+/// account by the id the host armed the call with, then the permission
+/// of the login that read took. Both answered ids stand and fall by the
+/// comparison with `asked`, the caller's own argument, and the standing
+/// is the permission row's closed table turned on the taken level word
+/// alone. The component names none of it: its word rides no row
+/// (tehas-app/tehas-factory#5243).
+pub fn standing_of(
+    reach: &tehas_ports::Reach,
+    taken: &tehas_ports::reach::edge::Taken,
+    asked: u64,
+    unread: bool,
+) -> StandingRead {
+    if unread {
+        return StandingRead::Unread;
+    }
+    let mut account: Option<&tehas_ports::Exact> = None;
+    let mut permission: Option<&tehas_ports::Exact> = None;
+    for row in reach.exact.iter().filter(|r| r.is_standing()) {
+        // The permission row is the one that holds the closed table and
+        // the level to turn; the account row is the other. A pair is
+        // one of each, whole, or the reading is refused.
+        let turns = row
+            .answer
+            .as_ref()
+            .is_some_and(|a| !a.standings.is_empty() && a.take.contains_key("level"));
+        if turns && permission.replace(row).is_some() {
+            return StandingRead::Missing;
+        }
+        if !turns && account.replace(row).is_some() {
+            return StandingRead::Missing;
+        }
+    }
+    let (Some(account), Some(permission)) = (account, permission) else {
+        return StandingRead::Missing;
+    };
+    // The pair goes as one: a row of it that never went out is a
+    // refusal, never a silence dressed as a result. A row that went and
+    // answered nothing is the silence that means no access. Save the
+    // permission the component never asked beside an account row that
+    // answered for the asked id: as for a bot, that is none, not a
+    // refusal (tehas-app/tehas-factory#5243).
+    let Some(read) = taken.proof(&account.method, &account.path) else {
+        return StandingRead::Missing;
+    };
+    let Some(got) = taken.proof(&permission.method, &permission.path) else {
+        return if read.answered && account.account_is_the_asked(taken, asked) {
+            StandingRead::Unasked
+        } else {
+            StandingRead::Missing
+        };
+    };
+    if !read.answered || !got.answered {
+        return StandingRead::Silent;
+    }
+    if !account.account_is_the_asked(taken, asked) || !permission.account_is_the_asked(taken, asked)
+    {
+        // Both the id the account row answered and the id the
+        // permission row answered are the caller's own, or nothing
+        // stands for anyone.
+        return StandingRead::Silent;
+    }
+    StandingRead::Stands(match permission.standing(taken) {
+        tehas_ports::reach::StandingLevel::None => Standing::None,
+        tehas_ports::reach::StandingLevel::Read => Standing::Read,
+        tehas_ports::reach::StandingLevel::Triage => Standing::Triage,
+        tehas_ports::reach::StandingLevel::Write => Standing::Write,
+        tehas_ports::reach::StandingLevel::Maintain => Standing::Maintain,
+        tehas_ports::reach::StandingLevel::Admin => Standing::Admin,
+    })
+}
+
+/// The end of the standing call: the host's reading of the pair gives
+/// the level, and the served ok of the component may lower it and never
+/// raise it: the end is the lower of the two words. A served standing
+/// beside a pair that reads none is a lie told by a component that
+/// cannot make one stand: the call is refused whole
+/// (tehas-app/tehas-factory#5243).
+pub fn standing_end(served: Standing, read: StandingRead) -> Got<Standing> {
+    match read {
+        // The component's word may lower the read level and never
+        // raise it, so the end is the lower of the two.
+        StandingRead::Stands(standing) => Ok(standing.min(served)),
+        StandingRead::Silent if served == Standing::None => Ok(Standing::None),
+        StandingRead::Silent | StandingRead::Missing => Err(Outcome::Refused(Refusal::Invalid)),
+        // None is the lowest there is: the component's word may lower
+        // an unasked permission to none and never raise it.
+        StandingRead::Unasked if served == Standing::None => Ok(Standing::None),
+        StandingRead::Unasked => Err(Outcome::Refused(Refusal::Invalid)),
+        StandingRead::Unread => Err(Outcome::Unread(Unread::Malformed)),
     }
 }
 
@@ -1250,12 +1440,11 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
 
     /// The names the adapter answers are held to the text it was given:
     /// each `at + len` inside it, on a character's edge, in order, none
-    /// over the next. One name past the rule is no names, and so is a
-    /// call that gave no answer.
-    fn names_in(&self, text: &str) -> Vec<Named> {
-        self.site_call(|g, s| g.call_names_in(s, text))
-            .map(|names| crate::cross::kept_names(names, text))
-            .unwrap_or_default()
+    /// over the next. One name past the rule is the answer's own fault,
+    /// and so is a call that gave no answer.
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        let names = self.site_try(|g, s| g.call_names_in(s, text))?;
+        crate::cross::kept_names(names, text)
     }
 
     /// None where the adapter named no project for the remote, or gave no
@@ -1266,13 +1455,14 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             .map(ProjectName::new)
     }
 
-    /// None where the adapter has no such page, its link breaks the
-    /// ports' rule, or it gave no answer.
-    fn page(&self, page: &SitePage) -> Option<WebLink> {
+    /// None where the adapter has no such page. A link that breaks the
+    /// ports' rule is the answer's own fault, and so is a call that gave
+    /// no answer.
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
         let page = to::site_page(page);
-        self.site_call(|g, s| g.call_page(s, &page))
-            .flatten()
-            .and_then(|link| from::web_link(link).ok())
+        self.site_try(|g, s| g.call_page(s, &page))?
+            .map(from::web_link)
+            .transpose()
     }
 
     /// A call that gave no answer is true: where the site cannot tell,
@@ -1324,7 +1514,7 @@ struct Handle<T: 'static> {
     /// `bound_pass` of the store's data, kept where the handle is made:
     /// `Drop` may not name the store's `Given`, and the release is armed
     /// as every other entry is.
-    arm: fn(&mut Pass<T>, Option<At>, Option<&Entry>),
+    arm: fn(&mut Pass<T>, Option<At>, Option<&Entry>, bool),
     /// The id on record and the handle to ask the project's id through,
     /// on a write handle of a site pinned to the id (`Adapter::write_open`,
     /// #3437). None on a read handle, on a handle of an identity that
@@ -1361,8 +1551,10 @@ impl<T> Drop for Handle<T> {
         let mut pass = lock(&self.pass);
         // The release runs the adapter's destructor: an entry like any
         // other, so its store and its epoch are armed to the same bound
-        // as the calls of its own view.
-        (self.arm)(&mut pass, self.until, None);
+        // as the calls of its own view, and carries its mark: the
+        // release of a handle of nobody is bare like every other entry
+        // of it (tehas-app/tehas-factory#5588).
+        (self.arm)(&mut pass, self.until, None, self.bare);
         // A trapped instance cannot drop it; the pass ends with the
         // instance either way.
         let _ = self.handle.resource_drop(&mut pass.store);
@@ -1457,6 +1649,15 @@ impl<T: Given + Send + 'static> Handle<T> {
         pass.store.data().remote_hosts()
     }
 
+    /// What the host read of the standing pair of the call in flight,
+    /// by its two rows and the id the caller itself gave as the
+    /// argument. None where the call armed no pair at all, which is a
+    /// refusal in itself (tehas-app/tehas-factory#5243).
+    fn standing_read(&self, asked: &str) -> Option<StandingRead> {
+        let pass = lock(&self.pass);
+        pass.store.data().standing_read(asked)
+    }
+
     /// What a call that gave no answer answers; a trap, and an answer
     /// past `ANSWER`, is counted.
     fn failed(&self, fault: &Fault) -> Outcome {
@@ -1477,14 +1678,11 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
-        // The handle's actor decides the entry as it enters: a
-        // stranger's calls are bare, whatever the port method named.
-        let stamped = entry.map(|e| Entry {
-            bare: self.bare,
-            ..e.clone()
-        });
+        // The handle's actor decides the entry as it enters: the mark of
+        // a stranger's handle rides the call from `bound_end`, whatever
+        // the port method named.
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, stamped.as_ref());
+        bound_pass(&mut pass, self.until, entry, self.bare);
         let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -1520,10 +1718,15 @@ impl<T: Given + Send + 'static> Handle<T> {
 
     /// The reports of the resource, with this handle's own of its traps,
     /// of its answers past `ANSWER`, and of its writes refused by the pin.
-    fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Vec<Report> {
+    /// A take the socket did not answer says how it failed: `Err`, and no
+    /// rows are invented. A take that traps itself answers `Ok` with the
+    /// handle's own counted rows alone: its instance is gone with its
+    /// counts, and this take keeps no row of its own.
+    fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
         let mut reports: Vec<Report> = match self.raw(None, take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
-            _ => Vec::new(),
+            Ok(Err(o)) => return Err(from::outcome(o)),
+            Err(_) => Vec::new(),
         };
         for (fault, calls) in [
             (Fault::Trapped, self.trapped.take()),
@@ -1541,7 +1744,7 @@ impl<T: Given + Send + 'static> Handle<T> {
             own.calls = refused;
             reports.push(own);
         }
-        reports
+        Ok(reports)
     }
 
     /// `Cites::cite`: a cite the world does not hold, or a call that gave
@@ -1608,7 +1811,7 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
             let mut pass = lock(&self.pass);
             let data = pass.store.data_mut();
             let end = sink_cap(self.until);
-            bound_end(data, end, Some(entry));
+            bound_end(data, end, Some(entry), self.bare);
             data.request_sink(req, limit, &mut rec)
         };
         if rec.broke {
@@ -1667,7 +1870,7 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
     ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, Some(entry));
+        bound_pass(&mut pass, self.until, Some(entry), self.bare);
         let Pass { store, world, .. } = &mut *pass;
         store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
@@ -1680,7 +1883,7 @@ impl<T: Given + Send + 'static> Handle<T> {
 struct IdentityHandle<T: 'static>(Handle<T>);
 
 impl<T: Given + Send + 'static> Reports for IdentityHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
             g.identity().call_take_reports(s, h).map(Ok)
         }))
@@ -1699,12 +1902,24 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
 
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         let entry = Entry::of("identity.standing", vec![("who", as_text(who.as_str()))]);
-        let who = who.as_str().to_string();
-        self.0.ask(
+        let who_asked = who.as_str().to_string();
+        // The component still runs the call and its ok is needed: what
+        // it says of the account stands for nothing, and its level may
+        // lower the host's and never raise it. The
+        // id asked is the argument of this very call, the caller's own,
+        // carried to the host's reading as it came, never as a word of
+        // the component (tehas-app/tehas-factory#5243).
+        let asked = who_asked.clone();
+        let served = self.0.ask(
             &entry,
-            Box::new(move |g, s, h| g.identity().call_standing(s, h, &who)),
+            Box::new(move |g, s, h| g.identity().call_standing(s, h, &who_asked)),
             |x| Ok(from::standing(x)),
-        )
+        )?;
+        let read = self
+            .0
+            .standing_read(&asked)
+            .unwrap_or(StandingRead::Missing);
+        standing_end(served, read)
     }
 
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
@@ -1739,7 +1954,7 @@ fn keys(keys: &[TicketKey]) -> Vec<w::TicketKey> {
 }
 
 impl<T: Given + Send + 'static> Reports for TicketsHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
             g.tickets().call_take_reports(s, h).map(Ok)
         }))
@@ -2188,12 +2403,12 @@ impl<T: Given + Send + 'static> TicketWritesHandle<T> {
 }
 
 impl<T: Given + Send + 'static> Reports for TicketWritesHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
-        let mut reports = self.reads.take_reports();
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        let mut reports = self.reads.take_reports()?;
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
             g.ticket_writes().call_take_reports(s, h).map(Ok)
-        })));
-        reports
+        }))?);
+        Ok(reports)
     }
 }
 
@@ -2636,7 +2851,7 @@ fn edits(answer: Result<Vec<w::Edit>, w::Outcome>, bound: Bound) -> Got<Whole<Ed
 }
 
 impl<T: Given + Send + 'static> Reports for BlueprintsHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
             g.blueprints().call_take_reports(s, h).map(Ok)
         }))
@@ -2845,22 +3060,18 @@ impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintsHandle<T
         )
     }
 
-    /// The method has no failure: a call that gave no answer, or an answer
-    /// any of whose items does not read, gives none. How it gave none is
-    /// read through `failed_at`, as a read reads it.
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    /// The files a text links to: the answer, or how the call gave none.
+    /// A fault is counted as the handle's own, and no list is invented.
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
         let entry = Entry::of("blueprints.attachments_in", vec![("text", as_text(text))]);
         let text = text.to_string();
         match self.0.raw(
             Some(&entry),
             Box::new(move |g, s, h| g.blueprints().call_attachments_in(s, h, &text).map(Ok)),
         ) {
-            Ok(Ok(found)) => from::list(found, from::attachment).unwrap_or_default(),
-            Ok(Err(_)) => Vec::new(),
-            Err(fault) => {
-                self.0.failed_at(&fault);
-                Vec::new()
-            }
+            Ok(Ok(found)) => from::list(found, from::attachment),
+            Ok(Err(o)) => Err(from::outcome(o)),
+            Err(fault) => Err(self.0.failed_at(&fault)),
         }
     }
 
@@ -2937,12 +3148,12 @@ struct BlueprintWritesHandle<T: 'static> {
 }
 
 impl<T: Given + Send + 'static> Reports for BlueprintWritesHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
-        let mut reports = self.reads.take_reports();
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        let mut reports = self.reads.take_reports()?;
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
             g.blueprint_writes().call_take_reports(s, h).map(Ok)
-        })));
-        reports
+        }))?);
+        Ok(reports)
     }
 }
 
@@ -3007,7 +3218,7 @@ impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintWritesHan
         self.reads.attachments(no)
     }
 
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
         self.reads.attachments_in(text)
     }
 
@@ -3143,7 +3354,7 @@ impl<T: Http + Sinks + Given + Send + 'static> BlueprintWrites for BlueprintWrit
 struct CodeHostHandle<T: 'static>(Handle<T>, Option<ProjectId>);
 
 impl<T: Given + Send + 'static> Reports for CodeHostHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
             g.code_host().call_take_reports(s, h).map(Ok)
         }))
@@ -3745,12 +3956,12 @@ struct CodeHostWritesHandle<T: 'static> {
 }
 
 impl<T: Given + Send + 'static> Reports for CodeHostWritesHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
-        let mut reports = self.reads.take_reports();
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        let mut reports = self.reads.take_reports()?;
         reports.extend(self.writes.reports(Box::new(|g, s, h| {
             g.code_host_writes().call_take_reports(s, h).map(Ok)
-        })));
-        reports
+        }))?);
+        Ok(reports)
     }
 }
 
@@ -4184,7 +4395,7 @@ fn items_within(items: &mut [(w::TicketKey, Result<w::WorkItem, w::Outcome>)], a
 struct BoardHandle<T: 'static>(Handle<T>);
 
 impl<T: Given + Send + 'static> Reports for BoardHandle<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.reports(Box::new(|g, s, h| {
             g.board().call_take_reports(s, h).map(Ok)
         }))
@@ -4793,11 +5004,8 @@ mod laws {
     #[test]
     fn a_strangers_entry_is_told_to_the_data_before_the_call_is_named() {
         let mut d = Told::default();
-        let entry = Entry {
-            bare: true,
-            ..Entry::of("tickets.read", Vec::new())
-        };
-        bound_data(&mut d, None, Some(&entry));
+        let entry = Entry::of("tickets.read", Vec::new());
+        bound_data(&mut d, None, Some(&entry), true);
         let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
@@ -4809,7 +5017,12 @@ mod laws {
             "a stranger's entry is told before the call is named"
         );
         let mut d = Told::default();
-        bound_data(&mut d, None, Some(&Entry::of("tickets.read", Vec::new())));
+        bound_data(
+            &mut d,
+            None,
+            Some(&Entry::of("tickets.read", Vec::new())),
+            false,
+        );
         let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
@@ -4821,7 +5034,7 @@ mod laws {
             "a known handle's entry says false"
         );
         let mut d = Told::default();
-        bound_data(&mut d, None, None);
+        bound_data(&mut d, None, None, false);
         let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
@@ -4842,10 +5055,9 @@ mod laws {
         let mut d = Told::default();
         let entry = Entry {
             held: true,
-            bare: true,
             ..Entry::of("tickets.read", Vec::new())
         };
-        bound_data(&mut d, None, Some(&entry));
+        bound_data(&mut d, None, Some(&entry), true);
         let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,

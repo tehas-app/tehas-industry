@@ -801,6 +801,7 @@ fn route_vars_are_the_rows(route: &Route, row: &tehas_ports::Exact) -> bool {
             Type::Sha => "sha".to_string(),
             Type::Ref => "ref".to_string(),
             Type::Tag => "tag".to_string(),
+            Type::Filename => "filename".to_string(),
             Type::Label => "label".to_string(),
             Type::Login => "login".to_string(),
             Type::Datetime => "datetime".to_string(),
@@ -1515,6 +1516,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     Some(tehas_ports::Class::App) => Credential::App,
                     Some(tehas_ports::Class::Taken) => Credential::Taken,
                     Some(tehas_ports::Class::None) => Credential::None,
+                    Some(tehas_ports::Class::Factory) => Credential::Factory,
                     _ => f.call.credential,
                 }
             } else if vetted {
@@ -1522,6 +1524,25 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else {
                 Credential::None
             };
+            // A row of the standing pair of the armed call goes under
+            // the factory's token or not at all: an origin of no
+            // credential shuts the attach arm, and the vetted arm
+            // stands over the call that arms rows of its own, so the
+            // pair's row would leave bare. It is refused with nothing
+            // sent. Other factory rows of an armed call go bare as they
+            // always did: the call decides them above
+            // (tehas-app/tehas-factory#5243).
+            if kind == Credential::None
+                && f.credential.is_some()
+                && row.as_ref().is_some_and(|r| r.is_standing())
+            {
+                let e = Error::Refused(Rule::Route);
+                return Err(if hops > 0 {
+                    self.refusal(req, &path, hops, Rule::Route, started)
+                } else {
+                    self.unsent(req, &path, Decision::Held, started, e)
+                });
+            }
             // The factory's token is the keys' to keep: the gate asks
             // for it at each hop, sends it with that hop alone, and keeps
             // it only to check the request's answer. Through an upstream

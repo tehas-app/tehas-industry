@@ -191,6 +191,15 @@ impl p::Site for Unreached {
     fn mark_name(&self, _: &p::Mark) -> String {
         String::new()
     }
+    /// The site reached nothing: it names no answer of its own, and both
+    /// readings fail as a host that cannot be reached does, so a caller
+    /// waits instead of ending its turn on a nothing it was never given.
+    fn read_names(&self, _: &str) -> p::Got<Vec<p::Named>> {
+        unreached()
+    }
+    fn read_page(&self, _: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        unreached()
+    }
     fn until(&self, _: p::At) -> Arc<dyn p::Site> {
         Arc::new(self.clone())
     }

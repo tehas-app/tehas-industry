@@ -420,4 +420,56 @@ mod tests {
         assert!(why.why.contains("once"), "{why:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A child that stays silent past its start bound is stopped with
+    /// nothing sent, its process gone when the answer comes back
+    /// (DS4 3.2). The bound is given, so the law waits a breath on the
+    /// silent program and no compile is stalled on purpose.
+    #[test]
+    fn a_child_silent_past_the_bound_is_stopped_with_nothing_sent() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = if std::env::temp_dir().as_os_str().len() + 40 < 107 {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let dir = root.join(format!(
+            "slnt-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("the law's folder");
+        // A child that never says ready, and says where its pid stands.
+        let program = dir.join("silent");
+        std::fs::write(&program, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 30\n")
+            .expect("the silent program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the program runs");
+        let repo = RepoName::new("a/b").expect("a name");
+        let down = Child::start_within(
+            &program,
+            Socket::Console,
+            &repo,
+            None,
+            Duration::from_millis(300),
+        )
+        .expect_err("a child that says nothing is no child");
+        assert!(down.why.contains("said nothing"), "{down:?}");
+        // The pid line lands a breath after the starter's kill.
+        let pid_file = program.with_extension("pid");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the pid line")
+            .trim()
+            .parse()
+            .expect("a pid");
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "the silent child outlived the bound"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -26,8 +26,14 @@
 //! together), `unit <name>` for a unit of host/systemd, and
 //! `refused <feature> <reason>` for a feature that is on and that the tree
 //! cannot install: the adapter, whose component and route table only a
-//! release carries. It reads the settings from its environment.
-//! Exit 0, 64 usage.
+//! release carries. Beside the trio it names the release's kit, held here to
+//! the entry of the pinned component before install.sh writes a thing:
+//! `kitdir <path>` for the folder the install must hold swept to the release
+//! (its files, when the entry names a kit, follow as `kitfile <path>` for
+//! kit.json and `kitprogram <path>` for each program of the kit, the modes
+//! the install's own table names), and `refused kit <reason>` for a folder
+//! that is not the one the entry names. It reads the settings from its
+//! environment. Exit 0, 64 usage.
 //!
 //! `login` compares the command root installed for the other accounts,
 //! `<login command>` (/usr/local/bin/tehas), with `<root>/host/login/tehas`.
@@ -216,12 +222,153 @@ fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
         .into_iter()
         .map(|p| format!("file {}", at(p).display()))
     });
+    // The kit of the release goes with the trio, under the same gate: the
+    // entry of the pinned component owns it, and the folder is held to the
+    // entry here, before install.sh writes a thing.
+    let (kit_lines, kit_refusal) = if on && refusal.is_none() {
+        kit_check(root)
+    } else {
+        (Vec::new(), None)
+    };
     let programs = programs.iter().map(|p| format!("program {p}"));
     programs
         .chain(files.into_iter().flatten())
+        .chain(kit_lines)
         .chain(units.into_iter().map(|u| format!("unit {u}")))
         .chain(refusal)
+        .chain(kit_refusal.map(|why| format!("refused kit {why}")))
         .collect()
+}
+
+/// The kit lines of a release, and the reason it was refused. When the
+/// vetted entry of the pinned component names a kit, the tree must carry the
+/// folder and hold to the entry: kit.json is the hash the entry names, every
+/// program is the hash kit.json names, and the folder holds nothing else and
+/// follows no link. When the entry names none, the tree must carry no
+/// folder. Nothing here copies: install.sh stops on a refusal, and the lines
+/// it gets on a pass name the folder to sweep and the files of the table
+/// beside the trio.
+fn kit_check(root: &Path) -> (Vec<String>, Option<String>) {
+    let refused = |why: String| (Vec::new(), Some(why));
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let Ok(pin) = fs::read_to_string(root.join(features::ADAPTER_PIN_FILE)) else {
+        return refused(format!(
+            "{} is missing from this release",
+            features::ADAPTER_PIN_FILE
+        ));
+    };
+    let Ok(defaults) = fs::read_to_string(root.join(features::PLUGINS_DEFAULT)) else {
+        return refused(format!(
+            "{} is missing from this release",
+            features::PLUGINS_DEFAULT
+        ));
+    };
+    let named = match crate::sandbox::entry_kit(&defaults, &pin) {
+        Ok(named) => named,
+        Err(why) => return refused(why),
+    };
+    let dir = root.join(features::ADAPTER_KIT);
+    let Some((hash, _)) = named else {
+        return match dir.symlink_metadata().is_ok() {
+            true => refused("the release names no kit and the folder holds one".to_string()),
+            // The folder is still named, for the sweep alone: a host going
+            // back to a release without a kit must end without what an
+            // earlier release left under it.
+            false => (vec![format!("kitdir {}", features::ADAPTER_KIT)], None),
+        };
+    };
+    if is_link(&dir) {
+        return refused("the kit folder is a symbolic link".to_string());
+    }
+    if !dir.is_dir() {
+        return refused("the release names a kit and the folder holds none".to_string());
+    }
+    let json = dir.join("kit.json");
+    if is_link(&json) {
+        return refused("the kit holds a symbolic link: kit.json".to_string());
+    }
+    let Ok(bytes) = fs::read(&json) else {
+        return refused("the kit folder holds no kit.json".to_string());
+    };
+    if tehas_core::sum::sha256_hex(&bytes) != hash {
+        return refused("kit.json is not the hash the entry names".to_string());
+    }
+    let kit = match tehas_core::plugin::kit::Kit::parse(&bytes) {
+        Ok(kit) => kit,
+        Err(why) => return refused(why),
+    };
+    // The folder holds nothing else: kit.json, and the bin with exactly the
+    // programs the kit names. Nothing is followed on the way.
+    let mut want: Vec<String> = kit
+        .programs
+        .iter()
+        .map(|p| format!("bin/{}", p.name))
+        .collect();
+    want.push("kit.json".to_string());
+    let mut have = Vec::new();
+    let mut walk = vec![(dir.clone(), String::new())];
+    while let Some((here, rel)) = walk.pop() {
+        let Ok(entries) = fs::read_dir(&here) else {
+            return refused(format!(
+                "the kit folder cannot be read below {rel}, which holds nothing of ours"
+            ));
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{}", name)
+            };
+            let path = e.path();
+            if is_link(&path) {
+                return refused(format!("the kit holds a symbolic link: {at}"));
+            }
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                walk.push((path, at));
+            } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                have.push(at);
+            } else {
+                return refused(format!(
+                    "the kit holds {at}, which is no file and no directory"
+                ));
+            }
+        }
+    }
+    for at in &have {
+        if !want.contains(at) {
+            return refused(format!(
+                "the kit folder holds {at}, which the kit does not name"
+            ));
+        }
+    }
+    for p in &kit.programs {
+        let at = dir.join("bin").join(&p.name);
+        let Ok(bytes) = fs::read(&at) else {
+            return refused(format!(
+                "the kit names program {} and its folder holds no bin/{}",
+                p.name, p.name
+            ));
+        };
+        if tehas_core::sum::sha256_hex(&bytes) != p.sha256 {
+            return refused(format!(
+                "program {} is not the hash its record names",
+                p.name
+            ));
+        }
+    }
+    let lines = std::iter::once(format!("kitdir {}", features::ADAPTER_KIT))
+        .chain(std::iter::once(format!(
+            "kitfile {}/kit.json",
+            features::ADAPTER_KIT
+        )))
+        .chain(
+            kit.programs
+                .iter()
+                .map(|p| format!("kitprogram {}/bin/{}", features::ADAPTER_KIT, p.name)),
+        )
+        .collect();
+    (lines, None)
 }
 
 /// The units a first install enables, from the settings `get` reads.
@@ -465,7 +612,12 @@ mod tests {
     }
 
     /// A tree as a release unpacks it: the adapter's component in libexec/,
-    /// with its route table and its operations beside it.
+    /// with its route table and its operations beside it, and the pin and the
+    /// default entries the pack read beside the tree's other api files. The
+    /// copied entry is told to name no kit by the one helper [`super::super::testing::kit_told`]:
+    /// the shipped entry names a kit of its own since the fourteenth plugin
+    /// alpha, and a law of the trio stands on an entry that names none,
+    /// which the law says itself (tehas-app/tehas-factory#5586).
     fn release_tree(name: &str) -> super::super::testing::Dir {
         let d = dir(name);
         for p in [
@@ -475,7 +627,199 @@ mod tests {
         ] {
             d.file(Path::new("libexec").join(p), "x");
         }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        d.file(
+            "api/adapter/component.pin",
+            &fs::read_to_string(repo.join("api/adapter/component.pin")).unwrap(),
+        );
+        d.file(
+            "api/plugins-default",
+            &super::super::testing::kit_told(
+                &fs::read_to_string(repo.join("api/plugins-default")).unwrap(),
+                None,
+            ),
+        );
         d
+    }
+
+    const KIT_DIR: &str = "libexec/adapter/kit";
+    const FORGE: &str = "#!/bin/sh\necho forge\n";
+
+    /// The kit.json of a forge program, the hashes its bytes answer to.
+    fn kit_json() -> String {
+        format!(
+            "{{\"kit\":1,\"programs\":[{{\"name\":\"forge\",\"path\":\"dist/kit/bin/forge\",\"sha256\":\"{}\"}}],\"env_prefixes\":[\"FORGE_\"]}}",
+            tehas_core::sum::sha256_hex(FORGE.as_bytes())
+        )
+    }
+
+    /// A release tree that carries a kit: its folder beside the trio, and the
+    /// carried entry told to name that folder by the one helper
+    /// [`super::super::testing::kit_told`], as a release whose pinned package
+    /// carries a kit has them. With `named` false the entry names none while
+    /// the folder stands: the ground of the other refusal, said by the law
+    /// itself and not read from the shipped entry
+    /// (tehas-app/tehas-factory#5586).
+    fn kit_tree(name: &str, named: bool) -> super::super::testing::Dir {
+        let d = release_tree(name);
+        let json = kit_json();
+        d.file(format!("{KIT_DIR}/kit.json"), &json);
+        d.file(format!("{KIT_DIR}/bin/forge"), FORGE);
+        if named {
+            let hash = tehas_core::sum::sha256_hex(json.as_bytes());
+            let path = d.0.join("api/plugins-default");
+            let told = super::super::testing::kit_told(
+                &fs::read_to_string(&path).unwrap(),
+                Some((hash.as_str(), &["forge"])),
+            );
+            fs::write(&path, told).unwrap();
+        }
+        d
+    }
+
+    /// The lines a release of the trio installs, before anything of the kit.
+    const TRIO: [&str; 4] = [
+        "program tehas-adapter",
+        "file libexec/adapter/adapter.wasm",
+        "file libexec/adapter/dist/routes.json",
+        "file libexec/adapter/dist/operations.json",
+    ];
+
+    #[test]
+    fn the_entry_of_no_kit_names_no_folder_and_the_folder_of_an_entry_is_said() {
+        // The entry of this tree names none and the tree carries none: the
+        // trio, and the folder named for the sweep alone, so a host that
+        // once had a kit ends without it.
+        assert_eq!(
+            featured(release_tree("kit-none").0.path(), &get(&[])),
+            TRIO.into_iter()
+                .chain(["kitdir libexec/adapter/kit"])
+                .collect::<Vec<_>>()
+        );
+        // The entry names one: the folder's files join the install, the modes
+        // the install's own table names and not the release's.
+        let d = kit_tree("kit-named", true);
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            TRIO.into_iter()
+                .chain([
+                    "kitdir libexec/adapter/kit",
+                    "kitfile libexec/adapter/kit/kit.json",
+                    "kitprogram libexec/adapter/kit/bin/forge",
+                ])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_kit_the_folder_does_not_hold_to_the_entry_refuses_the_install() {
+        let base: Vec<String> = TRIO.iter().map(|l| l.to_string()).collect();
+        let refused = |why: &str| {
+            let mut v = base.clone();
+            v.push(format!("refused kit {why}"));
+            v
+        };
+        // The folder missing, empty, and a kit.json of another hash.
+        let d = kit_tree("kit-missing", true);
+        fs::remove_dir_all(d.0.join(KIT_DIR)).unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the release names a kit and the folder holds none")
+        );
+        let d = kit_tree("kit-empty", true);
+        fs::remove_dir_all(d.0.join(KIT_DIR)).unwrap();
+        fs::create_dir_all(d.0.join(KIT_DIR)).unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the kit folder holds no kit.json")
+        );
+        let d = kit_tree("kit-tampered", true);
+        fs::write(
+            d.0.join(KIT_DIR).join("kit.json"),
+            format!("{} ", kit_json()),
+        )
+        .unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("kit.json is not the hash the entry names")
+        );
+        // A program that is not the hash its record names.
+        let d = kit_tree("kit-program", true);
+        fs::write(
+            d.0.join(KIT_DIR).join("bin/forge"),
+            "#!/bin/sh\necho other\n",
+        )
+        .unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("program forge is not the hash its record names")
+        );
+        // And the folder holds nothing else.
+        let d = kit_tree("kit-extra", true);
+        d.file(format!("{KIT_DIR}/extra.txt"), "x");
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the kit folder holds extra.txt, which the kit does not name")
+        );
+        let d = kit_tree("kit-extra-bin", true);
+        d.file(format!("{KIT_DIR}/bin/other"), FORGE);
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the kit folder holds bin/other, which the kit does not name")
+        );
+        // Nothing is followed when it is a link, the folder itself included.
+        let d = kit_tree("kit-link", true);
+        fs::remove_dir_all(d.0.join(KIT_DIR)).unwrap();
+        d.file("elsewhere/kit.json", "{}");
+        std::os::unix::fs::symlink(d.0.join("elsewhere"), d.0.join(KIT_DIR)).unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the kit folder is a symbolic link")
+        );
+        let d = kit_tree("kit-program-link", true);
+        fs::remove_file(d.0.join(KIT_DIR).join("bin/forge")).unwrap();
+        d.file("outside/forge", FORGE);
+        std::os::unix::fs::symlink(
+            d.0.join("outside/forge"),
+            d.0.join(KIT_DIR).join("bin/forge"),
+        )
+        .unwrap();
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the kit holds a symbolic link: bin/forge")
+        );
+        // The entry of no kit with a folder standing is the other refusal.
+        let d = kit_tree("kit-un-named", false);
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            refused("the release names no kit and the folder holds one")
+        );
+        // A release that cannot answer for its kit at all is refused too.
+        let d = kit_tree("kit-no-pin", true);
+        fs::remove_file(d.0.join("api/adapter/component.pin")).unwrap();
+        let lines = featured(d.0.path(), &get(&[]));
+        assert_eq!(&lines[..TRIO.len()], base.as_slice());
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .starts_with("refused kit api/adapter/component.pin"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_kit_refusal_leaves_no_kit_line_and_installs_nothing_of_the_kit() {
+        // The refusal is the only kit line: install.sh stops the run on it,
+        // so the folder must not reach the table half held.
+        let d = kit_tree("kit-refused-quiet", true);
+        fs::remove_dir_all(d.0.join(KIT_DIR)).unwrap();
+        let lines = featured(d.0.path(), &get(&[]));
+        assert!(
+            !lines.iter().any(|l| l.contains("kit/kit.json")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("kit/bin")), "{lines:?}");
     }
 
     fn refused() -> String {
@@ -495,6 +839,7 @@ mod tests {
             "file libexec/adapter/adapter.wasm",
             "file libexec/adapter/dist/routes.json",
             "file libexec/adapter/dist/operations.json",
+            "kitdir libexec/adapter/kit",
         ];
         // The adapter is on with its selector unset: its host is installed
         // and its component beside it.
@@ -520,6 +865,7 @@ mod tests {
                 "file libexec/adapter/adapter.wasm",
                 "file libexec/adapter/dist/routes.json",
                 "file libexec/adapter/dist/operations.json",
+                "kitdir libexec/adapter/kit",
                 "unit tehas-plugin-gate.service"
             ]
         );
@@ -537,6 +883,7 @@ mod tests {
                 "file libexec/adapter/adapter.wasm",
                 "file libexec/adapter/dist/routes.json",
                 "file libexec/adapter/dist/operations.json",
+                "kitdir libexec/adapter/kit",
                 "unit tehas-plugin-gate.service"
             ]
         );
@@ -575,7 +922,8 @@ mod tests {
                     "program tehas-adapter",
                     "file libexec/adapter/adapter.wasm",
                     "file libexec/adapter/dist/routes.json",
-                    "file libexec/adapter/dist/operations.json"
+                    "file libexec/adapter/dist/operations.json",
+                    "kitdir libexec/adapter/kit"
                 ],
                 "{set:?}"
             );

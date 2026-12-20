@@ -1846,12 +1846,19 @@ fn the_search_variable_the_adapters_gave_by_name_are_held_of_the_text() {
 fn the_gates_answers_match_the_reachs_fits() {
     let r = reach();
     assert!(matches!(
-        r.template("api", "GET", GQL),
+        r.template("api", "GET", GQL, tehas_ports::Class::Factory),
         Ok(tehas_ports::Fit::Persisted)
     ));
-    assert!(r.template("api", "POST", GQL).is_err());
+    assert!(r
+        .template("api", "POST", GQL, tehas_ports::Class::Factory)
+        .is_err());
     assert!(matches!(
-        r.template("api", "GET", "/workspaces/acme/widgets"),
+        r.template(
+            "api",
+            "GET",
+            "/workspaces/acme/widgets",
+            tehas_ports::Class::Factory
+        ),
         Ok(tehas_ports::Fit::Root)
     ));
     let mut g = gate();

@@ -2866,3 +2866,61 @@ fn a_lying_hosts_name_past_its_text_is_no_name_and_its_silence_holds_a_marker() 
     let _ = host;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A host of the release before the readings knows the two new requests
+/// no more and refuses them as it refuses any method of no word,
+/// `refused` of `unsupported`. The refusal is a failure of the reading
+/// and comes back as it came: the caller waits, and the host is restarted
+/// by the same upgrade that knows the request. The client never turns the
+/// refusal into the site's own empty answer, which would end a turn on
+/// nothing and lose what was filed. Nothing of the rest of the socket
+/// changes, and the client asks the old way again never.
+#[test]
+fn the_refusal_of_an_older_host_comes_back_as_it_came() {
+    let (dir, listener) = listening("old-host-reads", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
+    let host = std::thread::spawn(move || {
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("tickets".to_string())]),
+        );
+        host.stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("the host reads with a long clock");
+        while let Some(frame) = host.try_recv() {
+            match frame.body.text("method") {
+                Some("read-names") | Some("read-page") => host.end_outcome(
+                    frame.call,
+                    vec![
+                        ("outcome", Item::Text("refused".into())),
+                        ("why", Item::Text("unsupported".into())),
+                    ],
+                ),
+                _ => {
+                    host.end_ok(frame.call, Item::Text(String::new()));
+                }
+            }
+        }
+    });
+    let site = site
+        .join()
+        .expect("the preflight returns")
+        .expect("the site connects");
+    let refused = Outcome::Refused(Refusal::Unsupported);
+    assert_eq!(
+        site.read_names("read ticket 7 here").err(),
+        Some(refused.clone()),
+        "a host too old for the request fails the reading, it does not answer the site's own none"
+    );
+    assert_eq!(
+        site.read_page(&tehas_ports::SitePage::Project).err(),
+        Some(refused),
+        "and the page's refusal comes back the same way, never as no page"
+    );
+    let _ = host;
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -547,6 +547,81 @@ fn standing_row(path: &str) -> Exact {
     }
 }
 
+/// The standing read's first row: the account by the id the host asked,
+/// from which the host takes the login and the id it answered (DS7 3.4).
+/// The asked id rides the call as the host's own word, so the component
+/// neither names it nor answers for it.
+pub(super) fn standing_account_row() -> Exact {
+    let mut vars = BTreeMap::new();
+    vars.insert("id".to_string(), var("bigid", Source::Argument));
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/users/{id}".to_string(),
+        vars,
+        keys: text(&[]),
+        body: None,
+        credential: Class::Factory,
+        search: None,
+        methods: words(&["identity.standing"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[("account-id", &["id"]), ("account-login", &["login"])]),
+            equal: text(&[]),
+            standings: BTreeMap::new(),
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The standing read's second row: the permission of the login the
+/// first row took, on the call's project, from which the host takes the
+/// level, the account's id, and the login the answer wears: the id and
+/// the login must be the ones the first row read, or the rows answer
+/// apart and the call is refused. The row's closed table turns that
+/// level alone, and a named word outside it reads at the most (DS7 3.4).
+pub(super) fn standing_permission_row() -> Exact {
+    let mut vars = BTreeMap::new();
+    vars.insert("owner".to_string(), var("word", Source::Instance));
+    vars.insert("name".to_string(), var("word", Source::Instance));
+    vars.insert("account-login".to_string(), var("login", Source::Taken));
+    let mut standings = BTreeMap::new();
+    standings.insert("member".to_string(), StandingLevel::Read);
+    standings.insert("admin".to_string(), StandingLevel::Admin);
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/yards/{owner}/sheds/{name}/permissions/{account-login}".to_string(),
+        vars,
+        keys: text(&[]),
+        body: None,
+        credential: Class::Factory,
+        search: None,
+        methods: words(&["identity.standing"]),
+        at: None,
+        answer: Some(Answer {
+            take: takes(&[
+                ("level", &["role"]),
+                ("account-id", &["user", "id"]),
+                ("account-login", &["user", "login"]),
+            ]),
+            equal: text(&[]),
+            standings,
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
 fn entry_pages() -> Pages {
     Pages {
         sign_in: Some(Page {
@@ -839,6 +914,30 @@ fn a_credentials_row_names_only_kinds_and_sources_the_host_knows() {
         r.check(),
         Ok(()),
         "the kinds and sources the host fills stand whole"
+    );
+}
+
+#[test]
+fn a_row_of_the_filename_kind_loads_whole() {
+    // The load of an entry takes a variable of the filename kind, so the
+    // fill answers for it; a word beside the closed list is still
+    // refused whole at the load (tehas-app/tehas-factory#5570).
+    let mut r = credential_rows();
+    r.exact[3]
+        .vars
+        .insert("file".to_string(), var("filename?", Source::Argument));
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "a row of the filename kind loads, the nullable's mark and all"
+    );
+    let mut r = credential_rows();
+    r.exact[3]
+        .vars
+        .insert("file".to_string(), var("filenames", Source::Argument));
+    assert!(
+        r.check().is_err(),
+        "a word beside the closed list is refused at the load"
     );
 }
 
@@ -1137,10 +1236,29 @@ fn the_sign_in_link_is_built_from_the_rows_pages() {
         super::pages::sign_in(&r, "bad id", "https://host.test/cb", "S1").is_err(),
         "a space is no client value"
     );
+    // The caller's own callback is the one link that stands on http
+    // (tehas-app/tehas-factory#5583); what is no address of host and
+    // scheme, or carries credentials or a query trick inside its
+    // authority, is still refused.
+    let plain = super::pages::sign_in(&r, "Iv1.abc", "http://host.test/cb", "S1")
+        .expect("the sign-in link over http");
     assert!(
-        super::pages::sign_in(&r, "Iv1.abc", "http://host.test/cb", "S1").is_err(),
-        "no plain http callback"
+        plain.contains("redirect_uri=http%3A%2F%2Fhost.test%2Fcb"),
+        "the http callback is escaped as it goes: {plain}"
     );
+    for back in [
+        "http://",
+        "http://user@host.test/cb",
+        "http://host.test?a=b/c",
+        "ftp://host.test/cb",
+        "host.test/cb",
+        "http://host.test/c b",
+    ] {
+        assert!(
+            super::pages::sign_in(&r, "Iv1.abc", back, "S1").is_err(),
+            "{back:?} is no callback"
+        );
+    }
     assert!(
         super::pages::sign_in(&r, "Iv1.abc", "https://host.test/cb", "").is_err(),
         "no empty state"
@@ -1556,8 +1674,12 @@ fn the_host_and_the_gateway_admit_the_same() {
         },
     ];
     for asked in cases {
-        let told = r.template(asked.origin, asked.method, asked.path);
         for class in [Class::Factory, Class::Person, Class::None] {
+            // The host tells and the gateway admits by the same class:
+            // the template answers the row of the asking class, never
+            // the first row of the place, as the two rows of `/user`
+            // stand side by side.
+            let told = r.template(asked.origin, asked.method, asked.path, class);
             let fits = r.filled(REPO, class, &asked);
             match &told {
                 Err(_) => assert!(
@@ -1592,6 +1714,68 @@ fn the_host_and_the_gateway_admit_the_same() {
                 }
             }
         }
+    }
+}
+
+/// Two rows of one place stand side by side under their own credentials,
+/// the two rows of `/user`: the template answers the row of the asking
+/// class, never the row that happens to stand first at the place, and it
+/// answers the same with the two rows written in either order. A class
+/// that holds no row at the place finds no row there: the place is
+/// neither the document nor under a root, so the answer is the refusal
+/// by name.
+#[test]
+fn the_template_answers_the_row_of_the_asking_class_in_either_order() {
+    let base = Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/self".to_string(),
+        vars: BTreeMap::new(),
+        keys: BTreeMap::new(),
+        body: None,
+        credential: Class::Person,
+        search: None,
+        methods: words(&["depot.self"]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    };
+    let taken = Exact {
+        credential: Class::Taken,
+        methods: words(&["depot.token"]),
+        ..base.clone()
+    };
+    for first_person in [true, false] {
+        let mut r = reach();
+        let (first, second) = if first_person {
+            (&base, &taken)
+        } else {
+            (&taken, &base)
+        };
+        r.exact.extend([first.clone(), second.clone()]);
+        assert!(
+            matches!(
+                r.template("depot", "GET", "/v9/self", Class::Person),
+                Ok(Fit::Exact(row)) if row.credential == Class::Person && row.methods == base.methods
+            ),
+            "the person's own row answers the person's asking, first written: {first_person}"
+        );
+        assert!(
+            matches!(
+                r.template("depot", "GET", "/v9/self", Class::Taken),
+                Ok(Fit::Exact(row)) if row.credential == Class::Taken && row.methods == taken.methods
+            ),
+            "the taken row answers the credential call, whoever stands first: {first_person}"
+        );
+        assert_eq!(
+            r.template("depot", "GET", "/v9/self", Class::Factory),
+            Err("no route names this path"),
+            "no row of the place rides a class that holds none there: {first_person}"
+        );
     }
 }
 
@@ -2095,5 +2279,50 @@ fn a_row_that_names_the_pair_fills_from_the_instance() {
             .iter()
             .any(|f| matches!(f, Fit::Exact(_))),
         "another name fills no row"
+    );
+}
+
+/// The gateway's reach holds a path to the type of its row: a segment
+/// bound by a brace of no instance source stands only when it is of the
+/// kind the variable names, answered by the one rule the host's fill
+/// keeps: a nullable stripped, a scope refused, and a kind outside the
+/// closed list saying false (tehas-app/tehas-factory#5570).
+#[test]
+fn a_bound_word_stands_only_on_a_row_whose_kind_it_is() {
+    let stands = |ty: &str, path: &str| {
+        let mut r = reach();
+        r.exact[1].path = "/v9/users/{who}".to_string();
+        let mut vars = BTreeMap::new();
+        vars.insert("who".to_string(), var(ty, Source::Adapter));
+        r.exact[1].vars = vars;
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_)))
+    };
+    assert!(
+        stands("login", "/v9/users/octocat"),
+        "a login of a login row stands"
+    );
+    assert!(
+        !stands("login", "/v9/users/-bad"),
+        "no word is a login the row took"
+    );
+    assert!(
+        stands("login?", "/v9/users/octocat"),
+        "a nullable is stripped as in the edge's fill"
+    );
+    assert!(
+        !stands("gibberish", "/v9/users/octocat"),
+        "a kind no check of the house answers for says false, as kind_ok does"
+    );
+    assert!(
+        !stands("scope", "/v9/users/octocat"),
+        "a scope becomes the object of permissions, never a path part"
     );
 }

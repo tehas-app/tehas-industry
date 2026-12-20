@@ -73,7 +73,7 @@ fn cut_within(strings: Strings, most: usize) {
     trapped.calls = 1;
     let mut cut = Report::new(PortName::CodeHost, Outcome::Unread(Unread::Cut));
     cut.calls = 1;
-    assert_eq!(h.take_reports(), vec![trapped, cut], "{strings:?}");
+    assert_eq!(h.take_reports().unwrap(), vec![trapped, cut], "{strings:?}");
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn an_import_given_past_the_budget_is_a_trap_and_its_report() {
     assert_eq!(h.what_are(&[n]), vec![(n, Err(TRAPPED))]);
     let mut want = Report::new(PortName::Tickets, TRAPPED);
     want.calls = 1;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn a_cite_past_the_budget_names_nothing_and_is_counted() {
     assert_eq!(h.cite(&Cite::Account(Login::new("carol"))), "");
     let mut cut = Report::new(PortName::Tickets, Outcome::Unread(Unread::Cut));
     cut.calls = 1;
-    assert_eq!(h.take_reports(), vec![cut]);
+    assert_eq!(h.take_reports().unwrap(), vec![cut]);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_link_past_the_budget_answers_none_and_is_counted() {
     trapped.calls = 1;
     let mut cut = Report::new(PortName::Tickets, Outcome::Unread(Unread::Cut));
     cut.calls = 1;
-    assert_eq!(h.take_reports(), vec![trapped, cut]);
+    assert_eq!(h.take_reports().unwrap(), vec![trapped, cut]);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn a_code_host_cite_past_the_budget_names_nothing_and_is_counted() {
     assert_eq!(h.cite(&Cite::Account(Login::new("carol"))), "");
     let mut cut = Report::new(PortName::CodeHost, Outcome::Unread(Unread::Cut));
     cut.calls = 1;
-    assert_eq!(h.take_reports(), vec![cut]);
+    assert_eq!(h.take_reports().unwrap(), vec![cut]);
 }
 
 #[test]

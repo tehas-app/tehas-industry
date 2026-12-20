@@ -247,10 +247,10 @@ fn a_trap_stops_a_step_at_its_first_part_and_is_the_ports_failure() {
     // Each trap is counted, the read's by the read handle, first, and the
     // writes' by the write resource, after it.
     assert_eq!(
-        h.take_reports(),
+        h.take_reports().unwrap(),
         vec![report(trapped.clone(), 1), report(trapped, 3)]
     );
-    assert_eq!(h.take_reports(), vec![], "a report is taken once");
+    assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn a_step_that_fails_applies_nothing_and_stops_at_the_first_part_asked() {
             "{asked:?}"
         );
     }
-    assert_eq!(h.take_reports(), vec![report(trapped, 4)]);
+    assert_eq!(h.take_reports().unwrap(), vec![report(trapped, 4)]);
 }
 
 /// The shim's answer, where the ports' faulty fake stops an empty step at
@@ -311,7 +311,7 @@ fn an_empty_step_that_traps_is_done_empty_and_stopped_at_nothing() {
         h.apply(&w.key(1), &Step::default()),
         (Applied::default(), None)
     );
-    assert_eq!(h.take_reports(), vec![report(trapped, 1)]);
+    assert_eq!(h.take_reports().unwrap(), vec![report(trapped, 1)]);
 }
 
 #[test]
@@ -355,6 +355,9 @@ fn the_reports_of_the_reads_come_first_then_the_writes() {
         let read = read.unwrap_err();
         let wrote = h.close(&w.key(1), &CloseReason::Done).unwrap_err();
         assert_ne!(read, wrote, "the two reports tell apart");
-        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
+        assert_eq!(
+            h.take_reports().unwrap(),
+            vec![report(read, 1), report(wrote, 1)]
+        );
     }
 }

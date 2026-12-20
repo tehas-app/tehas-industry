@@ -304,6 +304,7 @@ pub fn typed(value: &str, ty: Type) -> bool {
         Type::Sha => kinds::sha_ok(value),
         Type::Ref => kinds::git_ref_ok(value),
         Type::Tag => kinds::tag_ok(value),
+        Type::Filename => kinds::filename_ok(value),
         Type::Label => kinds::label_ok(value),
         Type::Login => kinds::login_ok(value),
         Type::Datetime => kinds::datetime_ok(value),
@@ -536,7 +537,7 @@ mod tests {
         // a rule of its own, a value here shows the two apart. The
         // reach's fill is seen calling `kind_ok` by the laws of the fill
         // in `reach::edge`.
-        let cases: [(&str, Type, &[&str]); 11] = [
+        let cases: [(&str, Type, &[&str]); 12] = [
             (
                 "number",
                 Type::Number,
@@ -555,6 +556,19 @@ mod tests {
             ),
             ("ref", Type::Ref, &["main", "feat/x", "a..b", "/a", "@", ""]),
             ("tag", Type::Tag, &["v1.0.0", "v1/0", "v1..0", "v1 0"]),
+            (
+                "filename",
+                Type::Filename,
+                &[
+                    "Cargo.lock",
+                    "a/b",
+                    "a%2Bb",
+                    "a b",
+                    "",
+                    "..",
+                    &"a".repeat(256),
+                ],
+            ),
             (
                 "label",
                 Type::Label,

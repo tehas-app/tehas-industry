@@ -39,6 +39,19 @@ pub fn direct(hosts: Vec<String>, inner: Option<Arc<dyn Lender>>) -> Arc<dyn Len
     Arc::new(Direct { hosts, inner })
 }
 
+/// The lender of a direct path caller over its entry read: `Ok(hosts)` wraps
+/// `inner`, adding hosts and changing nothing else; `Err(why)` is said to `say`.
+pub fn lender(
+    hosts: Result<Vec<String>, String>,
+    inner: Option<Arc<dyn Lender>>,
+    say: &dyn Fn(&str),
+) -> Option<Arc<dyn Lender>> {
+    hosts
+        .map(|hosts| direct(hosts, inner))
+        .map_err(|why| say(&why))
+        .ok()
+}
+
 impl Lender for Direct {
     fn lend(&self) -> Option<p::Token> {
         self.inner.as_ref().and_then(|inner| inner.lend())
@@ -170,6 +183,47 @@ mod tests {
         assert_eq!(
             named[1].1,
             vec!["192.0.2.7".parse::<IpAddr>().expect("an address")]
+        );
+    }
+
+    /// The composition of a direct path caller over its entry read:
+    /// hosts wrap the inner lender and change nothing else, it lends
+    /// what the inner one lent and keeps its scope; an Err is said in
+    /// its own line and lends nothing, so no caller dials nameless.
+    #[test]
+    fn the_direct_lender_wraps_the_entry_read_over_the_inner_lender() {
+        let said: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let keys = lender(
+            Ok(vec!["127.0.0.1".to_string()]),
+            Some(Arc::new(Lending)),
+            &|why| said.lock().unwrap().push(why.to_string()),
+        )
+        .expect("hosts of an entry make a lender");
+        assert!(
+            keys.lend().is_some(),
+            "the wrapped lender lends what the inner one lent"
+        );
+        assert_eq!(keys.scope(), Some(p::Scope::Read), "and keeps its scope");
+        assert_eq!(
+            keys.resolved(Some(Duration::from_secs(2))),
+            vec![(
+                "127.0.0.1".to_string(),
+                vec!["127.0.0.1".parse::<IpAddr>().expect("an address")]
+            )],
+            "the call names the hosts it was given"
+        );
+        assert!(
+            said.lock().unwrap().is_empty(),
+            "a read that took says nothing"
+        );
+        let none = lender(Err("the entry names no origin".to_string()), None, &|why| {
+            said.lock().unwrap().push(why.to_string())
+        });
+        assert!(none.is_none(), "an entry of no hosts is no lender");
+        assert_eq!(
+            said.lock().unwrap().as_slice(),
+            ["the entry names no origin"],
+            "its own line is said"
         );
     }
 

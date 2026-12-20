@@ -1467,10 +1467,10 @@ fn the_site_folds_its_credential_reports() {
     let mut site = FakeSite::new(&world);
     assert!(matches!(site.mint(Scope::Read), Err(Outcome::NotFound)));
     assert!(matches!(site.mint(Scope::Read), Err(Outcome::NotFound)));
-    let reports = site.take_reports();
+    let reports = site.take_reports().unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].port, PortName::Identity);
     assert_eq!(reports[0].outcome, Outcome::NotFound);
     assert_eq!(reports[0].calls, 2);
-    assert!(site.take_reports().is_empty(), "taken once");
+    assert!(site.take_reports().unwrap().is_empty(), "taken once");
 }

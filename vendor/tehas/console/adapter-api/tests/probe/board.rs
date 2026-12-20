@@ -240,7 +240,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]board.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = board(&mut s, &h)?.take_reports();
+            let reports = board(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;

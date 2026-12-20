@@ -85,7 +85,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = code_host(&mut s, &h)?.take_reports();
+            let reports = code_host(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;

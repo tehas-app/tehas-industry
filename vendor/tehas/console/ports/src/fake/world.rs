@@ -1,6 +1,7 @@
 //! `World`: the in-memory site the fakes share, its builders, its clock and
 //! what was written to it.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::spec::{BlueprintSpec, ChangeSpec, TicketSpec};
@@ -110,6 +111,11 @@ pub struct World {
     /// The rows of the credential port: the App, its installations,
     /// its codes and its minted tokens, made with the world and empty.
     pub(crate) credential: Arc<Mutex<credential::CredRows>>,
+    /// How many times a site of this world has been asked to name items in
+    /// a text, and to answer a page: the pure readings a caller owes the
+    /// site, counted so a law can say the site was asked once for a list.
+    pub(crate) names_asks: Arc<AtomicU32>,
+    pub(crate) page_asks: Arc<AtomicU32>,
     clock: Clock,
 }
 
@@ -142,8 +148,20 @@ impl World {
         Self {
             state: Arc::new(Mutex::new(State::new(layout))),
             credential: Arc::new(Mutex::new(credential::CredRows::default())),
+            names_asks: Arc::new(AtomicU32::new(0)),
+            page_asks: Arc::new(AtomicU32::new(0)),
             clock: Clock::new(At::new(1_000_000)),
         }
+    }
+
+    /// How many times a site of this world has named items in a text.
+    pub fn names_asks(&self) -> u32 {
+        self.names_asks.load(Ordering::Relaxed)
+    }
+
+    /// How many times a site of this world has answered a page.
+    pub fn page_asks(&self) -> u32 {
+        self.page_asks.load(Ordering::Relaxed)
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
@@ -1033,6 +1051,37 @@ impl World {
     /// A ticket filed after the move never gets the moved one's key.
     pub fn move_ticket(&self, from: &TicketKey, to: TicketKey) -> bool {
         self.lock().move_ticket(from, to)
+    }
+
+    /// The bytes the store holds for a file it lists as the item's: the
+    /// answer to the attachments question named the link, and the fetch of
+    /// its id now hands out what the store keeps under it. Whether an
+    /// attachment of that link stands at all.
+    pub fn give_store_bytes(&self, link: &str, bytes: Vec<u8>) -> bool {
+        self.lock().give_file_bytes(link, bytes)
+    }
+
+    /// A file the site holds on an item, named from outside the text: the
+    /// law hands the link and the item lists it as its own store's, with
+    /// no name and no size until `give_store_bytes` brings the bytes. As
+    /// the site knows a pasted reply image by the address it hands out.
+    /// Whether the ticket stands.
+    pub fn list_file(&self, key: &TicketKey, link: &str) -> bool {
+        let mut s = self.lock();
+        match s.ticket_at(key) {
+            Some(at) => {
+                s.list_file(at, link);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A listed file the store cannot hand out: its fetch ends with the
+    /// host's word of an unreachable site, and no byte is written.
+    /// Whether an attachment of that link stands at all.
+    pub fn fail_store_file(&self, link: &str) -> bool {
+        self.lock().fail_file(link)
     }
 
     /// Edit an item's text as another account does, between a caller's

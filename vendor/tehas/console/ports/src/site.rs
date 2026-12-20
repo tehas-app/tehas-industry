@@ -83,9 +83,14 @@ pub trait Site: Send + Sync {
     /// all, and nothing of a named item is asked of the supplier: a name
     /// may name nothing. A text inside code names nothing.
     fn names_in(&self, text: &str) -> Vec<Named> {
-        let _ = text;
-        Vec::new()
+        self.read_names(text).unwrap_or_default()
     }
+    /// The items `text` names, as `names_in` gives them, with the truth
+    /// of a failure beside them. An `Err` is the reading itself failing:
+    /// a socket that broke, a component that trapped, a call cut. An
+    /// `Ok`, even of an empty list, is the site's answer: the site named
+    /// nothing.
+    fn read_names(&self, text: &str) -> Got<Vec<Named>>;
     /// The project a git remote names on this site's host; None for a
     /// remote of any other host.
     fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
@@ -95,9 +100,14 @@ pub trait Site: Send + Sync {
     /// The address of a page; None for a page the site has not, or a
     /// filter its page cannot say.
     fn page(&self, page: &SitePage) -> Option<WebLink> {
-        let _ = page;
-        None
+        self.read_page(page).unwrap_or(None)
     }
+    /// The address of a page, as `page` gives it, with the truth of a
+    /// failure beside it. An `Err` is the reading itself failing: a
+    /// socket that broke, a component that trapped, a call cut. An
+    /// `Ok`, even of a None, is the site's answer: the site has no such
+    /// page.
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>>;
     /// Whether `text` holds a marker of ours in any form, so it may not
     /// be written out as it stands. True where the site cannot tell.
     fn holds_marker(&self, text: &str) -> bool {
@@ -164,11 +174,17 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     fn names_in(&self, text: &str) -> Vec<Named> {
         (**self).names_in(text)
     }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        (**self).read_names(text)
+    }
     fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
         (**self).project_of(remote)
     }
     fn page(&self, page: &SitePage) -> Option<WebLink> {
         (**self).page(page)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        (**self).read_page(page)
     }
     fn holds_marker(&self, text: &str) -> bool {
         (**self).holds_marker(text)
@@ -347,4 +363,81 @@ impl Setup {
             })),
         }
     }
+}
+
+/// What one reading of the site said of one whole address. The port reads
+/// a text whole or not at all and answers the same empty list for a failed
+/// reading as for a text that names nothing, so the reading's maker keeps
+/// the two apart for its callers where it can: a reading that named
+/// nothing of a text that holds addresses is `Unread`, never a no item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkRead {
+    /// The site read the text and named the item the address stands for.
+    Named(Named),
+    /// The address names no item the site reads back: it is no whole
+    /// address at all, or the site read the text whole and named nothing
+    /// of it. A no item, judged.
+    NoItem,
+    /// The site's reading of the text came back with nothing to say for
+    /// any address of it and may have failed: the address is not judged
+    /// as filed anywhere, and the next ask in the poll asks the site
+    /// again. Nothing of it is cached.
+    Unread,
+}
+
+/// What one reading of the site says of a list of whole addresses, in
+/// their order: the addresses asked as one text, each judged by where the
+/// reading put its name. A closing slash is no word of the address. An
+/// address that is no whole address answers `NoItem` with no reading
+/// asked; a reading that failed answers `Unread` for every address it
+/// owed, and is never kept as the site naming nothing.
+pub fn read_links(site: &dyn Site, urls: &[String]) -> Vec<LinkRead> {
+    let parts: Vec<Option<String>> = urls
+        .iter()
+        .map(|u| {
+            WebLink::new(u.trim_end_matches('/'))
+                .ok()
+                .map(|l| l.as_str().to_string())
+        })
+        .collect();
+    let joined = parts
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<&str>>()
+        .join("\n");
+    let names = if joined.is_empty() {
+        Ok(Vec::new())
+    } else {
+        site.read_names(&joined)
+    };
+    // The reading itself failing is no answer of a site that named
+    // nothing: the addresses it owed stay unread for the next ask.
+    let names = match names {
+        Ok(names) => names,
+        Err(_) => {
+            return parts
+                .iter()
+                .map(|p| match p {
+                    Some(_) => LinkRead::Unread,
+                    None => LinkRead::NoItem,
+                })
+                .collect();
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for part in parts {
+        let Some(text) = part else {
+            out.push(LinkRead::NoItem);
+            continue;
+        };
+        let len = text.len();
+        let hit = names
+            .iter()
+            .find(|n| n.at as usize == at && usize::try_from(n.len).is_ok_and(|l| l == len));
+        out.push(hit.map_or(LinkRead::NoItem, |n| LinkRead::Named(n.clone())));
+        at += len + 1;
+    }
+    out
 }

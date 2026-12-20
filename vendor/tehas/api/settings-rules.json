@@ -375,7 +375,7 @@
       "rule": "selector",
       "when": "given",
       "default": null,
-      "reason": "expected no value: this release takes none yet; take the line out to run the default this release names"
+      "reason": "expected no value or the one this release names, github; take the line out to run the default this release names"
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM",

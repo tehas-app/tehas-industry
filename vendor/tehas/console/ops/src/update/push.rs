@@ -128,6 +128,16 @@ fn push(tree: &Path, token: &str) -> Command {
     git
 }
 
+/// The account the check names: the words after "acting as " on its
+/// account line, when they are there.
+fn check_account(said: &str) -> Option<String> {
+    said.lines().find_map(|l| {
+        l.split_once("acting as ")
+            .map(|(_, who)| who.trim().to_string())
+            .filter(|who| !who.is_empty())
+    })
+}
+
 /// Make the cycle token and push with it once.
 pub(crate) fn prove(home: &Path, tree: &Path, sh: &mut impl Shell) -> Proof {
     prove_of(
@@ -150,19 +160,15 @@ fn prove_of(
     upstream: bool,
 ) -> Proof {
     let bot = tehasbot(home);
-    // The login ask is an App ask: with an upstream named it refuses
-    // with 78, so nothing is asked of it and the account is named by
-    // the path the token came along.
+    // The check is an App ask: with an upstream named it refuses with
+    // 78, so nothing is asked of it and the account is named by the
+    // path the token came along. It mints nothing and says who the app
+    // acts as; a refused check says that too.
     let account = if upstream {
         "the cycle token through the upstream".to_string()
     } else {
-        let (rc, login, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--login"]));
-        let login = login.trim();
-        if rc == 0 && !login.is_empty() {
-            login.to_string()
-        } else {
-            "the app (its login could not be read)".to_string()
-        }
+        let (_, said, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--check"]));
+        check_account(&said).unwrap_or_else(|| "the app (its login could not be read)".to_string())
     };
     let (rc, token, said) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--cycle"]));
     let token = token.trim();
@@ -290,9 +296,12 @@ mod tests {
         }
     }
 
+    /// What a good check answers.
+    const CHECKED: &str = "app 9, installation 77, acting as acme-factory[bot]\n";
+
     #[test]
     fn a_read_only_instance_makes_its_token_and_asks_no_push() {
-        let mut sh = Fake::answering(&[(0, "acme-factory[bot]\n", ""), (0, "ghs_cycle\n", "")]);
+        let mut sh = Fake::answering(&[(0, CHECKED, ""), (0, "ghs_cycle\n", "")]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true, false);
         assert_eq!(got, Proof::ReadOnly("acme-factory[bot]".into()));
         assert!(got.starts());
@@ -309,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_read_only_instance_with_no_token_is_still_a_fault() {
-        let mut sh = Fake::answering(&[(0, "acme-factory[bot]\n", ""), (1, "", "tehas: no key\n")]);
+        let mut sh = Fake::answering(&[(0, CHECKED, ""), (1, "", "tehas: no key\n")]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, true, false);
         assert!(matches!(got, Proof::NoToken(_)), "{got:?}");
         assert!(!got.starts());
@@ -320,7 +329,7 @@ mod tests {
     #[test]
     fn the_cycle_token_is_made_then_pushed_with_by_its_environment_alone() {
         let mut sh = Fake::answering(&[
-            (0, "acme-factory[bot]\n", ""),
+            (0, CHECKED, ""),
             (0, "ghs_cycle\n", ""),
             (
                 0,
@@ -338,7 +347,7 @@ mod tests {
         assert_eq!(got, Proof::Pushes("acme-factory[bot]".into()));
         assert!(got.starts());
         let calls: Vec<&[String]> = sh.asked.iter().map(|(w, _)| &w[4..]).collect();
-        assert_eq!(calls[0], ["/h/bin/tehasbot", "adapter-token", "--login"]);
+        assert_eq!(calls[0], ["/h/bin/tehasbot", "adapter-token", "--check"]);
         assert_eq!(calls[1], ["/h/bin/tehasbot", "adapter-token", "--cycle"]);
         assert_eq!(
             calls[2],
@@ -393,11 +402,8 @@ mod tests {
 
     #[test]
     fn a_refused_push_names_the_account_and_gits_last_lines_masked() {
-        let mut sh = Fake::answering(&[
-            (0, "acme-factory[bot]", ""),
-            (0, "ghs_cycle", ""),
-            (128, "", PUSH_403),
-        ]);
+        let mut sh =
+            Fake::answering(&[(0, CHECKED, ""), (0, "ghs_cycle", ""), (128, "", PUSH_403)]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         let Proof::Refused(account, said) = &got else {
             panic!("{got:?}");
@@ -494,7 +500,7 @@ mod tests {
 
     #[test]
     fn the_upstream_proof_names_the_cycle_token_and_asks_no_login() {
-        // With an upstream named the login ask refuses with 78, so the
+        // With an upstream named the check ask refuses with 78, so the
         // proof asks nothing of it: the account is the cycle token
         // through the upstream, and no line says a login could not be
         // read. A good dry-run push: two asks, the token and the push.
@@ -507,9 +513,9 @@ mod tests {
         assert!(got.starts());
         assert_eq!(sh.asked.len(), 2, "{:?}", sh.asked);
         assert!(
-            sh.asked
-                .iter()
-                .all(|(words, _)| !words.contains(&"--login".to_string())),
+            sh.asked.iter().all(|(words, _)| {
+                !words.contains(&"--login".to_string()) && !words.contains(&"--check".to_string())
+            }),
             "the proof asked the login on the upstream path: {:?}",
             sh.asked
         );
@@ -537,10 +543,9 @@ mod tests {
             got,
             Proof::ReadOnly("the cycle token through the upstream".into())
         );
-        assert!(sh
-            .asked
-            .iter()
-            .all(|(words, _)| !words.contains(&"--login".to_string())));
+        assert!(sh.asked.iter().all(|(words, _)| {
+            !words.contains(&"--login".to_string()) && !words.contains(&"--check".to_string())
+        }));
     }
 
     #[test]

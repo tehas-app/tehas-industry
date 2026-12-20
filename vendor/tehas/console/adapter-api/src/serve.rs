@@ -1042,8 +1042,8 @@ impl Peer<'_> {
 
     /// A frame that carries a person's credential is judged whole before
     /// anything of the call runs: it comes on the console socket alone,
-    /// and it asks one of the ten methods a person serves, or the open of
-    /// a handle on a port of that list. An open names no handle yet; a
+    /// and it asks one of the thirteen methods a person serves, or the
+    /// open of a handle on a port of that list. An open names no handle yet; a
     /// call names one this connection opened as a person, and no other:
     /// a handle that is not one is not what was agreed. Another socket,
     /// another method: forbidden.
@@ -1330,6 +1330,10 @@ impl Peer<'_> {
                 let (text,): (String,) = arg(args)?;
                 out(&self.site.names_in(&text))
             }
+            "read-names" => {
+                let (text,): (String,) = arg(args)?;
+                out(&self.site.read_names(&text)?)
+            }
             "project-of" => {
                 let (remote,): (p::GitRemote,) = arg(args)?;
                 out(&self.site.project_of(&remote))
@@ -1337,6 +1341,10 @@ impl Peer<'_> {
             "page" => {
                 let (page,): (p::SitePage,) = arg(args)?;
                 out(&self.site.page(&page))
+            }
+            "read-page" => {
+                let (page,): (p::SitePage,) = arg(args)?;
+                out(&self.site.read_page(&page)?)
             }
             "holds-marker" => {
                 let (text,): (String,) = arg(args)?;
@@ -1530,13 +1538,20 @@ impl Peer<'_> {
                     self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
                 }),
                 Err(outcome) => {
-                    // The upstream path's cause, in the host's own words,
-                    // rides an unavailable end alone (10.7). A timeout
-                    // ends unavailable too: it carries the call's last
-                    // upstream cause, if any, and none where no request
-                    // of the call failed on the upstream path.
+                    // The upstream path's cause, in the host's own
+                    // words, rides an unavailable end (10.7): a timeout
+                    // carries the call's last upstream cause, if any.
+                    // The not-served cause rides a refused end too:
+                    // that refusal's word says an answer is not to be
+                    // had yet, and the cause names the industry beside
+                    // the host as the thing to upgrade. A reader that
+                    // does not know the cause passes over it.
                     let cause = cause
-                        .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
+                        .filter(|c| match &outcome {
+                            p::Outcome::Unavailable { .. } => true,
+                            p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
+                            _ => false,
+                        })
                         .map(|c| c.to_string());
                     self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
                 }
@@ -1708,14 +1723,14 @@ impl p::Site for ServedSite {
     fn marker_text(&self, marker: &p::Marker) -> String {
         self.site.marker_text(marker)
     }
-    fn names_in(&self, text: &str) -> Vec<p::Named> {
-        self.site.names_in(text)
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.site.read_names(text)
     }
     fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
         self.site.project_of(remote)
     }
-    fn page(&self, page: &p::SitePage) -> Option<p::WebLink> {
-        self.site.page(page)
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.site.read_page(page)
     }
     fn holds_marker(&self, text: &str) -> bool {
         self.site.holds_marker(text)
@@ -2694,7 +2709,7 @@ mod tests {
     }
 
     #[test]
-    fn a_method_off_the_ten_is_forbidden_before_anything_is_sent() {
+    fn a_method_off_the_thirteen_is_forbidden_before_anything_is_sent() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -2710,13 +2725,13 @@ mod tests {
         assert_eq!(
             answer.map(|(item, _)| item),
             Err(p::Outcome::Forbidden),
-            "the ten are served and nothing else"
+            "the thirteen are served and nothing else"
         );
         assert_eq!(site.meter().len(), before, "the call was never made");
     }
 
     #[test]
-    fn the_ten_are_answered_under_a_persons_credential() {
+    fn the_thirteen_are_answered_under_a_persons_credential() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -2736,7 +2751,7 @@ mod tests {
             let (answer, _) = peer.lent(n as u64 + 1, &frame);
             assert!(
                 !matches!(answer, Err(p::Outcome::Forbidden)),
-                "{port}.{method} is one of the ten: {answer:?}"
+                "{port}.{method} is one of the thirteen: {answer:?}"
             );
             assert!(
                 desk.person().is_none(),
@@ -2745,7 +2760,7 @@ mod tests {
         }
         assert!(
             site.meter().len() > before,
-            "the ten reached the site their call names"
+            "the thirteen reached the site their call names"
         );
     }
 
