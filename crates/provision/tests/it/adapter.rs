@@ -121,7 +121,7 @@ fn the_rows_file_refuses_a_key_it_does_not_know() {
 #[test]
 fn the_adapter_pin_reads_and_names_every_member() {
     let pin = parse_pin(ADAPTER_PIN).unwrap();
-    assert_eq!(pin.tag, "v2.2.0-alpha.14");
+    assert_eq!(pin.tag, "v2.2.0-alpha.16");
     let members: Vec<&str> = pin.files.keys().map(String::as_str).collect();
     assert_eq!(
         members,
