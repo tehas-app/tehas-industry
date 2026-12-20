@@ -493,6 +493,24 @@ pub fn settings_repo(url: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// Take the installer folder of the running release's own tag away, once
+/// the folder of the pin stands, holds the pinned bytes and ends its
+/// members runnable: the init read the adapter files from the installer
+/// folder to stand that folder, and its work there is done. Only where
+/// the two are not one folder: a release that pins a factory of its own
+/// name has its installer folder BE the folder of the pin, and that one
+/// stays while the units run on it. This is the sweep the upgrade may not
+/// make: the old program cannot know the new release's pin, and would
+/// take the folder the units run on. True when a folder was taken away.
+pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool {
+    let installer = program_dir(l, own_tag);
+    let home = program_dir(l, &pin.tag);
+    if installer == home || !folder_holds(&home, pin) || !folder_endures(&home, pin) {
+        return false;
+    }
+    std::fs::remove_dir_all(&installer).is_ok()
+}
+
 /// Stand the adapter hosts of these settings up: the program's folder, the
 /// users, the certificates and the factories' pairs, the directories and
 /// records, the rows file, the units, and then systemd's word on each row.

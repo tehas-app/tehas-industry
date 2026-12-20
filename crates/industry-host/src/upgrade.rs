@@ -428,7 +428,8 @@ pub fn run<R: HostRunner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let program = unpacked_program(l, &new, &tag)?;
+    let at = members_of(&new, &tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    let program = unpacked_program(l, &at)?;
     let checked = r.ask(&program, &check_settings);
     match checked {
         Ok(o) if o.ok() => {}
@@ -511,7 +512,8 @@ fn hand_over<R: Runner>(
         "{tag} reads the settings and this release does not: {tag}'s own program finishes \
          the upgrade"
     ));
-    let program = unpacked_program(l, new, tag)?;
+    let at = members_of(new, tag)?;
+    let program = unpacked_program(l, &at)?;
     let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
     if let Some(p) = r.project() {
         args.extend(strs(&["--project", p]));
@@ -656,22 +658,12 @@ pub(crate) fn under_way(l: &Layout) -> bool {
 /// loads of the settings use too.
 pub use provision::layout::root_only;
 
-/// The base folder of an unpacked release's members in `new`, by the
-/// judge's answer: `new` itself for the flat top, `new/<top>` for a new
-/// folder. Every host read of an unpacked release asks the judge and
-/// reads from here.
-fn members_base(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
-    Ok(match provision::layout::judge_unpacked(new, tag)? {
-        provision::layout::Unpacked::Flat => new.to_owned(),
-        provision::layout::Unpacked::New => new.join(provision::layout::top_folder(tag)),
-    })
-}
-
-/// Where the members of an unpacked release stand, once the judge has
-/// answered its shape: the base folder, the folder the programs stand in,
-/// the skills folder, and the adapter folder a new-shape release carries
-/// beside them. Every host read of an unpacked release goes through here,
-/// so the flat roads of a 2.1 hand and the new roads ride the same code.
+/// Where the members of an unpacked release stand: the judge is asked
+/// once, here, and every host read of an unpacked release goes through
+/// this answer, so the flat roads of a 2.1 hand and the new roads ride
+/// the same code and hear the judge's word one time. The base folder,
+/// the folder the programs stand in, the skills folder, and the adapter
+/// folder a new-shape release carries beside them.
 struct Members {
     base: std::path::PathBuf,
     programs: std::path::PathBuf,
@@ -683,10 +675,12 @@ struct Members {
 }
 
 fn members_of(new: &Path, tag: &str) -> Result<Members, String> {
-    let base = members_base(new, tag)?;
-    let (programs, adapter) = match provision::layout::judge_unpacked(new, tag)? {
-        provision::layout::Unpacked::Flat => (base.clone(), None),
-        provision::layout::Unpacked::New => (base.join("bin"), Some(base.join("adapter"))),
+    let (base, programs, adapter) = match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => (new.to_owned(), new.to_owned(), None),
+        provision::layout::Unpacked::New => {
+            let base = new.join(provision::layout::top_folder(tag));
+            (base.clone(), base.join("bin"), Some(base.join("adapter")))
+        }
     };
     Ok(Members {
         skills: base.join("skills"),
@@ -707,16 +701,10 @@ struct Installer {
     stood: bool,
 }
 
-/// The program unpacked in `new`, by the judge's answer: `new/industry`
-/// for the flat top, `new/<top>/bin/industry` for a new folder.
-fn unpacked_at(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
-    Ok(match provision::layout::judge_unpacked(new, tag)? {
-        provision::layout::Unpacked::Flat => new.join("industry"),
-        provision::layout::Unpacked::New => new
-            .join(provision::layout::top_folder(tag))
-            .join("bin")
-            .join("industry"),
-    })
+/// The program of an unpacked release, on the judge's answer already
+/// taken: its programs folder with `industry` on it, both shapes alike.
+fn unpacked_at(at: &Members) -> std::path::PathBuf {
+    at.programs.join("industry")
 }
 
 /// The path of the program unpacked in `new`, once it is shown that only
@@ -727,8 +715,8 @@ fn unpacked_at(new: &Path, tag: &str) -> Result<std::path::PathBuf, String> {
 /// the program or a folder above it could put another program at that
 /// path between the signature check and the run. The owner's half of the
 /// rule needs root to be shown false, so the tests show the rest.
-fn unpacked_program(l: &Layout, new: &Path, tag: &str) -> Result<String, String> {
-    let program = unpacked_at(new, tag)?;
+fn unpacked_program(l: &Layout, at: &Members) -> Result<String, String> {
+    let program = unpacked_at(at);
     provision::layout::roots_alone(l, &program).map_err(|(at, why)| {
         format!(
             "{} {why}: root runs no program another user could change or move; \
@@ -770,7 +758,8 @@ pub fn carry_on<R: HostRunner>(
     // `new/industry` a 2.1 host's hand leaves, and the `new/<top>/bin`
     // program of a new-shape run. Both shapes at once, and neither, are
     // refused by name before anything is read.
-    let program = unpacked_at(&new, tag)?;
+    let at = members_of(&new, tag)?;
+    let program = unpacked_at(&at);
     if !unpacked_here(exe, &program) {
         return Err(format!(
             "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
@@ -846,16 +835,18 @@ fn finish<R: HostRunner>(
     // in before the units step: the new release's own init reads the
     // adapter files from there when no flat tar answers from the programs
     // folder. A rollback takes away a folder this run made and puts back
-    // the one that stood; after a good settle the folder goes again,
-    // unless it is the folder of the pin. The old release's pinned folders
+    // the one that stood; after a good settle it stays, for the new
+    // release's own init is the one that reads it and takes it away once
+    // the folder of its pin answers. The old release's pinned folders
     // stay: this run writes none of them directly.
-    let installer = at.adapter.as_ref().map(|package| {
+    let mut installer = at.adapter.as_ref().map(|package| {
         let installed = crate::adapter::program_dir(l, tag);
-        let stood = installed.exists();
         Installer {
             package: package.clone(),
             installed,
-            stood,
+            // Read for real just before the swap below, where the keeping
+            // of that folder is decided.
+            stood: false,
         }
     });
     // Armed until the swap begins: a refusal before it takes back what the placing added.
@@ -928,6 +919,14 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
+    // What stands at the installer place decides its keeping in the swap.
+    // The placing above may have stood that very folder in this very run
+    // (the old pin's tag equal to the tag being installed), so `stood` is
+    // read right here, just before the swap is made, and not before the
+    // placing had its turn.
+    if let Some(i) = installer.as_mut() {
+        i.stood = i.installed.exists();
+    }
     let (keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
@@ -960,22 +959,22 @@ fn finish<R: HostRunner>(
                     path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
                 ],
             );
-            // And the installer folder this run stood for its own init:
-            // the check passed on it, the pin's folder answers for itself
-            // now, and ours is no folder of the pin. The folder of the pin
-            // itself stays, and the copy the swap kept of one that stood
-            // goes with it.
+            // The installer folder this run stood keeps its files for the
+            // new release's own init, which reads the adapter files from
+            // it to stand the folder of its pin. This run is the OLD
+            // program: it cannot know the new release's pin, and a sweep
+            // here would take the very folder the units run on when the
+            // new release pins a factory of its own name. The sweep
+            // belongs to the one who knows both folders, the new program
+            // at the end of its sync. The upgrade keeps nothing but the
+            // removal of its `.prev`, the copy the swap made of a folder
+            // that stood before it.
             if let Some(i) = installer.as_ref() {
-                let not_the_pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)
-                    .map_or(true, |p| p.tag != tag);
-                if not_the_pin {
-                    let _ = r.ask("rm", &["-rf".to_owned(), path(&i.installed)]);
-                    if i.stood {
-                        let _ = r.ask(
-                            "rm",
-                            &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
-                        );
-                    }
+                if i.stood {
+                    let _ = r.ask(
+                        "rm",
+                        &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
+                    );
                 }
             }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
@@ -1132,10 +1131,19 @@ fn swap(
     if let Some(i) = installer {
         let fresh = format!("{}.new", i.installed.display());
         if i.stood {
+            // A `.prev` left by a run that died would make the plain mv
+            // take the folder INSIDE it, where the way back is wrong:
+            // the place is cleared first, as the skills keep does its own.
+            keep.push(Step::new(
+                "clear the adapter kept before",
+                "rm",
+                vec!["-rf".into(), format!("{}.prev", i.installed.display())],
+            ));
             keep.push(Step::new(
                 "keep the adapter folder that stood",
                 "mv",
                 vec![
+                    "-T".into(),
                     path(&i.installed),
                     format!("{}.prev", i.installed.display()),
                 ],
@@ -1154,7 +1162,7 @@ fn swap(
         put.push(Step::new(
             &format!("put {tag}'s adapter folder in place"),
             "mv",
-            vec![fresh, path(&i.installed)],
+            vec!["-T".into(), fresh, path(&i.installed)],
         ));
     }
     (keep, put)
@@ -1226,6 +1234,7 @@ fn restore<R: Runner>(
                 "put the old adapter folder back",
                 "mv",
                 vec![
+                    "-T".into(),
                     format!("{}.prev", i.installed.display()),
                     path(&i.installed),
                 ],

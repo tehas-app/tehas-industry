@@ -3465,7 +3465,7 @@ fn the_new_shape_puts_its_adapter_folder_whole_beside_its_place_and_renames_it_i
     };
     let clear = pos(&format!("rm -rf {at}.new"));
     let make = pos(&format!("cp -a {package} {at}.new"));
-    let put = pos(&format!("mv {at}.new {at}"));
+    let put = pos(&format!("mv -T {at}.new {at}"));
     assert!(clear < make && make < put, "{calls:#?}");
     let (bin, _, progs) = paths(&l);
     assert!(
@@ -3478,7 +3478,7 @@ fn the_new_shape_puts_its_adapter_folder_whole_beside_its_place_and_renames_it_i
         "the folder was not in place when the check ran"
     );
     assert!(
-        !calls.iter().any(|c| c == &format!("mv {at} {at}.prev")),
+        !calls.iter().any(|c| c == &format!("mv -T {at} {at}.prev")),
         "a folder that never stood was kept aside"
     );
     assert!(
@@ -3515,9 +3515,9 @@ fn a_failed_check_takes_the_failed_adapter_folder_away_and_puts_the_old_one_back
         "{said:?}"
     );
     let calls = h.calls.borrow().clone();
-    let keep = format!("mv {at} {at}.prev");
+    let keep = format!("mv -T {at} {at}.prev");
     let take = format!("rm -rf {at}");
-    let back = format!("mv {at}.prev {at}");
+    let back = format!("mv -T {at}.prev {at}");
     let first = |line: &str| {
         calls
             .iter()
@@ -3537,13 +3537,16 @@ fn a_failed_check_takes_the_failed_adapter_folder_away_and_puts_the_old_one_back
     assert!(last(&take) < last(&back), "{calls:#?}");
 }
 
-/// After a good settle the installer folder this release's package went
-/// in at is taken away again: the pin's folder answers for itself now,
-/// and a folder of the pin, and any pinned folder of the old release,
-/// is never the one this run wrote or takes. A folder that stood before
-/// goes with the copy the swap kept of it.
+/// After a good settle the upgrade takes away nothing but the copy the
+/// swap kept of a folder that stood before it. The installer folder of
+/// this release's tag stays: its files are read by the new release's own
+/// init, which alone may take it once the folder of its pin answers. A
+/// folder of the pin, and any pinned folder of the old release, is never
+/// the one this run wrote or takes.
 #[test]
-fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
+fn a_settled_upgrade_removes_only_the_prev_of_a_folder_that_stood() {
+    // Nothing stood: the good settle takes neither the installer folder
+    // nor the folder of the pin, and has no kept copy to remove.
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let calls = h.calls.borrow().clone();
@@ -3551,8 +3554,8 @@ fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
         .display()
         .to_string();
     assert!(
-        calls.iter().any(|c| c == &format!("rm -rf {at}")),
-        "the folder this run made stayed: {calls:#?}"
+        !calls.iter().any(|c| c.starts_with("rm") && c.contains(&at)),
+        "a good settle took the installer folder this run stood: {calls:#?}"
     );
     let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
     let pin_dir = industry_host::adapter::program_dir(&l, &carried.tag)
@@ -3564,8 +3567,9 @@ fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
             .any(|c| c.starts_with("rm") && c.contains(&pin_dir)),
         "a run took a pinned folder: {calls:#?}"
     );
-    // A folder that stood before the swap: the check passed on it, so it
-    // and the kept copy of it both go after the settle.
+    // A folder that stood before the swap: the check passed on it, so
+    // only the kept copy goes after the settle. The folder itself stays
+    // for the new release's init to read.
     let (_r, l, h) = host();
     let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
     std::fs::create_dir_all(&installed).unwrap();
@@ -3574,9 +3578,9 @@ fn a_settled_upgrade_takes_the_adapter_folder_away_but_not_the_pin_s() {
     let at = installed.display().to_string();
     let calls = h.calls.borrow().clone();
     assert!(
-        calls.iter().any(|c| c == &format!("rm -rf {at}"))
-            && calls.iter().any(|c| c == &format!("rm -rf {at}.prev")),
-        "the folder that stood or its kept copy stayed: {calls:#?}"
+        calls.iter().any(|c| c == &format!("rm -rf {at}.prev"))
+            && !calls.iter().any(|c| c == &format!("rm -rf {at}")),
+        "the kept copy or the folder that stood did not part right: {calls:#?}"
     );
 }
 
@@ -3604,9 +3608,14 @@ fn the_keeping_of_the_adapter_folder_travels_with_the_other_keeps() {
             .position(|c| c == line)
             .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
     };
-    let keep = pos(&format!("mv {at} {at}.prev"));
+    let clear_prev = pos(&format!("rm -rf {at}.prev"));
+    let keep = pos(&format!("mv -T {at} {at}.prev"));
     let clear = pos(&format!("rm -rf {at}.new"));
     let make = pos(&format!("cp -a {package} {at}.new"));
+    assert!(
+        clear_prev < keep,
+        "a kept copy left by a run that died was not cleared before the keep: {calls:#?}"
+    );
     assert!(
         keep < clear && keep < make,
         "the keeping came after the putting began: {calls:#?}"
@@ -3620,7 +3629,7 @@ fn the_keeping_of_the_adapter_folder_travels_with_the_other_keeps() {
         "the restore left the copy made beside the place: {calls:#?}"
     );
     assert!(
-        calls.iter().any(|c| c == &format!("mv {at}.prev {at}")),
+        calls.iter().any(|c| c == &format!("mv -T {at}.prev {at}")),
         "the folder that stood did not come back: {calls:#?}"
     );
 }
@@ -3657,47 +3666,122 @@ fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
     }
 }
 
+/// The members `tag`'s package carries for the laws of the disk: what
+/// [`release_members`] packs, plus the adapter files of the law's own
+/// bytes, in the shape the tag's package has. Their hashes answer
+/// [`law_pin`]; the modes are the ones the placing and the folder that
+/// endures ask of them.
+fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+    let mut members = release_members(tag);
+    let names = member_names();
+    if provision::layout::release_is_new(tag) {
+        let top = provision::layout::top_folder(tag);
+        for name in &names {
+            let mode = if name.ends_with(".wasm") || name.ends_with(".json") {
+                0o644
+            } else {
+                0o755
+            };
+            members.push((format!("{top}/adapter/{name}"), b"the member".to_vec(), mode));
+        }
+    } else {
+        let bodies: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|n| (n.as_str(), b"the member" as &[u8]))
+            .collect();
+        members.push((
+            industry_host::adapter::ADAPTER_FILES.to_owned(),
+            adapter_tar(&bodies),
+            0o644,
+        ));
+    }
+    members
+}
+
+/// `tag`'s release tarball as bytes, with the adapter files of
+/// [`pinned_members`] beside the programs and the skills.
+fn pinned_package(tag: &str) -> Vec<u8> {
+    let made = pinned_members(tag);
+    let members: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    common::release_tar(&members)
+}
+
+/// The host's own files stood before an upgrade: the programs in the
+/// programs folder and the skills beside them, the way an installed host
+/// has them and the keeps of the swap copy them.
+fn stand_host_files(l: &Layout) {
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in industry_host::host_programs().unwrap() {
+        std::fs::write(l.bin().join(p), "old").unwrap();
+    }
+    std::fs::create_dir_all(l.skills().join("millwright")).unwrap();
+    std::fs::write(l.skills().join("millwright/SKILL.md"), "old").unwrap();
+}
+
 /// The first law of the disk, seen on the disk and not from any list of
-/// steps: an upgrade from one new-shape release to another whose pin
-/// differs ends with the program folder of the new pin standing there
-/// after the init of the new program ran its placing. The fixture program
-/// is bytes on a shelf, no binary to run, so the placing that the init's
-/// units step calls runs as that step calls it, whole, over what the
+/// steps: an upgrade from one release to another of the new shape ends
+/// with the installer folder of the new tag still standing, and the
+/// folder of the new pin made from its files whole by the placing the
+/// new release's init rides. The fixture program is bytes on a shelf, no
+/// binary to run, so the placing runs at its own seam over what the
 /// replayed swap left on the disk.
 #[test]
 fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
     let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let calls = h.calls.borrow().clone();
-    let units = format!("{}/industry init --units-only", l.bin().display());
-    let first_units = calls.iter().position(|c| c == &units).unwrap();
     let keep = calls
         .iter()
         .position(|c| c.starts_with("cp -p "))
         .unwrap();
-    replay(&l, &calls[keep..first_units]);
-    let stood = industry_host::adapter::program_dir(&l, "v9.0.0");
+    // Whole, past the units step and past the settle: the sweep of the
+    // old program, if it makes one, has had its turn before this looks.
+    replay(&l, &calls[keep..]);
+    // The old program took nothing after its good settle: the installer
+    // folder of the tag stands with the release's files for the new
+    // release's own init to read.
+    let pin = law_pin(b"the member");
+    let installer = industry_host::adapter::program_dir(&l, "v9.0.0");
     assert!(
-        stood.is_dir(),
-        "the replayed swap left no adapter folder of the tag on the disk"
+        industry_host::adapter::folder_holds(&installer, &pin),
+        "the installer folder of the tag did not survive the settle"
     );
-    let pin = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
-    assert_ne!(pin.tag, "v9.0.0", "the law reads the differing pin");
-    let home = industry_host::adapter::program_dir(&l, &pin.tag);
-    let _ = std::fs::remove_dir_all(&home);
+    // The road the new release's init rides: no flat tar answers from
+    // the programs folder, so the placing reads the installer folder of
+    // the running tag and stands the folder of the pin from it.
+    assert!(!l.bin().join(industry_host::adapter::ADAPTER_FILES).exists());
     let made = industry_host::adapter::place_program(&l, &pin, None, Some("v9.0.0"), &mut |_| {})
         .unwrap();
-    assert!(made, "the placing made nothing: the new init had no adapter files");
+    assert!(made, "the placing read nothing from the installer folder");
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(
+        industry_host::adapter::folder_holds(&home, &pin),
+        "the folder of the new pin does not answer the pin"
+    );
     for name in pin.files.keys() {
         let meta = std::fs::symlink_metadata(home.join(name))
             .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
-        if name.ends_with(".wasm") || name.ends_with(".json") {
-            assert!(meta.is_file(), "{name}");
-        } else {
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
             let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
             assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
         }
     }
+    // Only now may the folder of the tag go, and by the new program
+    // alone, whose sync stood the folder of the pin: the two are
+    // different folders, and the pin's answers for the files.
+    assert!(
+        industry_host::adapter::take_installer_folder_away(&l, "v9.0.0", &pin),
+        "the new program left the installer folder standing beside the pin's"
+    );
+    assert!(
+        !installer.exists(),
+        "the installer folder outlived the folder of the pin"
+    );
 }
 
 /// The second law of the disk: a failed check puts the folder that stood
@@ -3706,6 +3790,8 @@ fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
 #[test]
 fn a_failed_check_leaves_the_old_folder_on_disk_and_nothing_of_ours() {
     let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
     let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
     std::fs::create_dir_all(&installed).unwrap();
     std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
@@ -3721,8 +3807,14 @@ fn a_failed_check_leaves_the_old_folder_on_disk_and_nothing_of_ours() {
     );
     let fresh = format!("{}.new", installed.display());
     let aside = format!("{}.prev", installed.display());
-    assert!(!std::path::Path::new(&fresh).exists(), "our copy beside the place stayed: {fresh}");
-    assert!(!std::path::Path::new(&aside).exists(), "the kept folder stayed aside: {aside}");
+    assert!(
+        !std::path::Path::new(&fresh).exists(),
+        "our copy beside the place stayed: {fresh}"
+    );
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the kept folder stayed aside: {aside}"
+    );
 }
 
 /// The third law of the disk, by name: back to a flat release the adapter
@@ -3732,17 +3824,8 @@ fn a_failed_check_leaves_the_old_folder_on_disk_and_nothing_of_ours() {
 #[test]
 fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
     let (_r, l, h) = host();
-    let programs: Vec<String> = industry_host::host_programs()
-        .unwrap()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let carried: Vec<String> = programs
-        .iter()
-        .cloned()
-        .chain([industry_host::adapter::ADAPTER_FILES.to_owned()])
-        .collect();
-    in_files(&l, &programs, &work(&l).join("new"), &carried, false);
+    release_package_bytes(&h, "v1.0.0", &pinned_package("v1.0.0"));
+    stand_host_files(&l);
     run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
     let calls = h.calls.borrow().clone();
     let units = format!("{}/industry init --units-only", l.bin().display());
@@ -3757,12 +3840,15 @@ fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
         tar.is_file(),
         "the tar did not travel into the programs folder with the added ones"
     );
-    let pin = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    let pin = law_pin(b"the member");
     let home = industry_host::adapter::program_dir(&l, &pin.tag);
-    let _ = std::fs::remove_dir_all(&home);
     let made = industry_host::adapter::place_program(&l, &pin, None, Some("v1.0.0"), &mut |_| {})
         .unwrap();
     assert!(made, "the placing read nothing from the tar that stands in bin");
+    assert!(
+        industry_host::adapter::folder_holds(&home, &pin),
+        "the folder the tar made does not answer the pin"
+    );
     for name in pin.files.keys() {
         let meta = std::fs::symlink_metadata(home.join(name))
             .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
@@ -3771,4 +3857,87 @@ fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
             assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
         }
     }
+}
+
+/// The grave case of the sweep, on the disk: the new release pins a
+/// factory of its own name, so the installer folder this run stood IS the
+/// folder of its pin, the folder the new units run on. A good settle
+/// leaves it standing, whole against the pin and runnable, and the
+/// upgrade removes nothing but the copy its swap kept of what stood.
+#[test]
+fn the_upgrade_to_a_release_that_pins_its_own_tag_leaves_the_folder_the_units_run_on() {
+    let (_r, l, h) = host();
+    let pin = law_pin(b"the member");
+    let tag = pin.tag.clone();
+    release_package_bytes(&h, &tag, &pinned_package(&tag));
+    stand_host_files(&l);
+    // A folder stood there before this run: the swap keeps a copy aside.
+    let installer = industry_host::adapter::program_dir(&l, &tag);
+    std::fs::create_dir_all(&installer).unwrap();
+    write_member(&installer, "the-old-one", b"the bytes of the release before");
+    run(&h, &l, CURRENT, Some(&tag), false, signed, &mut quiet())
+        .unwrap();
+    let calls = h.calls.borrow().clone();
+    let keep = calls
+        .iter()
+        .position(|c| c.starts_with("cp -p "))
+        .unwrap();
+    replay(&l, &calls[keep..]);
+    assert!(
+        industry_host::adapter::folder_holds(&installer, &pin),
+        "the settle took the folder the new units run on"
+    );
+    for name in pin.files.keys() {
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
+            let meta = std::fs::symlink_metadata(installer.join(name))
+                .unwrap_or_else(|e| panic!("{}: {e}", installer.join(name).display()));
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
+        }
+    }
+    let aside = format!("{}.prev", installer.display());
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the upgrade kept what its swap copied aside: {aside}"
+    );
+}
+
+/// A `.prev` left by a run that died stands at the place of the kept copy
+/// before this one begins. The keeping clears that place first, as the
+/// skills keep clears its own, and the mv goes whole to it, never into
+/// it: when the check fails, the folder that stood comes back at its own
+/// place with its own bytes, and nothing of the failed release remains.
+#[test]
+fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let aside = format!("{}.prev", installed.display());
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::write(std::path::Path::new(&aside).join("stale"), b"a run that died left me").unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+        .unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let keep = calls
+        .iter()
+        .position(|c| c.starts_with("cp -p "))
+        .unwrap();
+    replay(&l, &calls[keep..]);
+    assert_eq!(
+        std::fs::read(installed.join("the-old-one")).unwrap(),
+        b"the folder that stood",
+        "the folder that stood did not come back whole to its own place"
+    );
+    assert!(
+        !installed.join("v9.0.0").exists(),
+        "the keep landed inside the copy left from before"
+    );
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the failed release left its folder or its kept copy standing: {aside}"
+    );
 }
