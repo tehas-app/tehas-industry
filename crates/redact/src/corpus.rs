@@ -14,6 +14,19 @@ pub struct Sample {
     pub value: String,
 }
 
+impl Sample {
+    /// Whether `text` still shows the value or its end. A value taken out but
+    /// for its last letters counts as shown: those of a token are a part of
+    /// its secret.
+    pub fn shows_in(&self, text: &str) -> bool {
+        let end = self.value.char_indices().rev().nth(ENDING - 1);
+        text.contains(&self.value[end.map_or(0, |(i, _)| i)..])
+    }
+}
+
+/// How many of a value's last characters are its end.
+const ENDING: usize = 8;
+
 fn sample(shape: Shape, text: String, value: &str) -> Sample {
     Sample {
         shape,
@@ -57,6 +70,12 @@ pub fn secret_samples() -> Vec<Sample> {
     let app = app_token();
     out.push(alone(Shape::GithubToken, app.clone()));
     out.push(sample(Shape::GithubToken, format!("(\"{app}\")."), &app));
+    // Raw JSON: the token stands right behind the letter of a written escape.
+    out.push(sample(
+        Shape::GithubToken,
+        format!(r#"{{"said":"pushed with\n{app}\nand more"}}"#),
+        &app,
+    ));
     out.push(alone(
         Shape::GithubFineGrained,
         format!(
@@ -187,6 +206,9 @@ pub fn plain_lines() -> Vec<String> {
         "risk-free sk-short task-runner",
         "the bearer of news",
         "theghs_word and ghp_short",
+        r"C:\new\ghp_short, C:\nghp_short and \nsk-short",
+        r"100%nghp_short, a%3Dghp_short and \u001b[32mghp_short",
+        r"one\nsk-ecdsa-sha2-nistp256@openssh.com AAAAmadeup someone@host",
         "ghs_short.example.com and theghs_word.txt",
         "sk-ssh-ed25519@openssh.com AAAAmadeup someone@host",
         "sk-ecdsa-sha2-nistp256@openssh.com AAAAmadeup someone@host",

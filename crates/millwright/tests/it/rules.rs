@@ -259,7 +259,7 @@ fn rendered_with(text: &str) -> Vec<String> {
 fn the_model_s_text_holds_no_secret() {
     for s in redact::secret_samples() {
         for body in rendered_with(&s.text) {
-            assert!(!body.contains(&s.value), "{:?}: {body}", s.shape);
+            assert!(!s.shows_in(&body), "{:?}: {body}", s.shape);
             assert!(body.contains(redact::HIDDEN), "{:?}: {body}", s.shape);
         }
     }

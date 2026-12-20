@@ -184,7 +184,7 @@ fn github_tokens_are_scrubbed_by_redacts_prefixes_with_any_length() {
     for sample in redact::secret_samples() {
         if github.contains(&sample.shape) {
             let kept = scrub(&sample.text, &[]);
-            assert!(!kept.contains(&sample.value), "{kept}");
+            assert!(!sample.shows_in(&kept), "{kept}");
             assert!(kept.contains(SCRUBBED), "{kept}");
         }
     }
@@ -198,7 +198,7 @@ fn github_tokens_are_scrubbed_by_redacts_prefixes_with_any_length() {
 fn the_whole_corpus_scrubs_through_a_recording() {
     for sample in redact::secret_samples() {
         let kept = scrub(&sample.text, &[]);
-        assert!(!kept.contains(&sample.value), "{:?}: {kept}", sample.shape);
+        assert!(!sample.shows_in(&kept), "{:?}: {kept}", sample.shape);
         assert!(kept.contains(SCRUBBED), "{:?}: {kept}", sample.shape);
     }
 }

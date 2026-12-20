@@ -999,7 +999,7 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             let (code, out, err) = run(&at, &dir, &args).await;
             assert_eq!((code, out.as_str()), (TOKEN, ""), "{text:?}");
             assert!(err.contains("looks like a token or key"), "{err}");
-            assert!(!err.contains(&sample.value), "{err}");
+            assert!(!sample.shows_in(&err), "{err}");
         }
         let finding = |title: &str, body: &str| Finding {
             component: "comp-a".to_owned(),
@@ -1015,7 +1015,7 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             let stop = file(&settings(), &at, &f).await.unwrap_err();
             assert_eq!(stop.code, TOKEN, "{text:?}");
             assert!(stop.why.starts_with(place), "{stop:?}");
-            assert!(!stop.why.contains(&sample.value), "{stop:?}");
+            assert!(!sample.shows_in(&stop.why), "{stop:?}");
         }
         let stop = comment(&settings(), &at, 42, text).await.unwrap_err();
         assert_eq!(stop.code, TOKEN, "{text:?}");
