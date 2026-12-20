@@ -48,6 +48,7 @@ use std::path::Path;
 
 use provision::Output;
 use provision::create::{Runner, System};
+use provision::layout::Layout;
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
 };
@@ -70,6 +71,20 @@ pub trait HostRunner: Runner {
     fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
         let line = provision::host_as_user(user, cmd);
         self.ask(line.program, &line.args)
+    }
+
+    /// The release of the adapter files this host stands, the one this
+    /// program carries. A test gives a pin of bytes it holds: the carried
+    /// one names the real release's.
+    fn adapter_pin(&self) -> Result<adapter::Pin, String> {
+        adapter::parse_pin(adapter::ADAPTER_PIN)
+    }
+
+    /// Put the `tehas` command in place, read through the adapter files
+    /// that stand on `l`. A test gives its own release in place of the
+    /// child host and the network.
+    fn tehas_command(&self, l: &Layout) -> Result<Option<String>, String> {
+        install(l, &pinned()?, std::env::consts::ARCH)
     }
 }
 

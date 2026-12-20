@@ -103,6 +103,13 @@ pub fn instance_home(l: &Layout, id: &str) -> PathBuf {
     at(l, "var/lib/industry/adapter").join(id)
 }
 
+/// There while the pinned files were put in place and the hosts that run
+/// have not been told: a run that ends waiting for a person tells them
+/// nothing, and the next one finds the files already standing.
+pub fn hosts_stale(l: &Layout) -> PathBuf {
+    at(l, "etc/industry/adapter-stale")
+}
+
 /// The record of one host: one line, the absolute path of its folder.
 pub fn instance_record(l: &Layout, id: &str) -> PathBuf {
     at(l, "etc/tehas/instances").join(id)
@@ -511,23 +518,24 @@ pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool 
     std::fs::remove_dir_all(&installer).is_ok()
 }
 
-/// Stand the adapter hosts of these settings up: the program's folder, the
-/// users, the certificates and the factories' pairs, the directories and
-/// records, the rows file, the units, and then systemd's word on each row.
-/// A row that fails is said and does not stop the others.
+/// Stand the adapter hosts of these settings up, on the program's folder
+/// that `init` placed before ([`place_program`]): the users, the
+/// certificates and the factories' pairs, the directories and records, the
+/// rows file, the units, and then systemd's word on each row. A row that
+/// fails is said and does not stop the others.
 pub fn sync<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
     named: &Named,
-    src: Option<&Path>,
+    pin: &Pin,
     own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<Sync, String> {
     let mut out = Sync::default();
-    let pin = parse_pin(ADAPTER_PIN)?;
-    // The program's folder first: every unit names it.
-    let placed = place_program(l, &pin, src, own_tag, say)?;
+    // The program's files are new under the hosts that run: each is
+    // restarted below, though its unit may read the same.
+    let placed = hosts_stale(l).exists();
     out.changed |= placed;
     // The sweep the upgrade may not make, made by the one who knows both
     // folders: once the folder of the pin stands, answers the pin and
@@ -536,7 +544,7 @@ pub fn sync<R: Runner>(
     // pin's folder. Where the two are one folder, or where the pin's does
     // not answer, the helper takes nothing away.
     if let Some(tag) = own_tag {
-        out.changed |= take_installer_folder_away(l, tag, &pin);
+        out.changed |= take_installer_folder_away(l, tag, pin);
     }
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
     let (name, port, address) = listener_of(s);

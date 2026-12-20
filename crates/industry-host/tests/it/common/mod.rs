@@ -16,6 +16,7 @@ use industry_host::HostRunner;
 use industry_host::Prompt;
 use provision::Output;
 use provision::create::Runner;
+use provision::layout::Layout;
 use provision::{
     Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
 };
@@ -129,7 +130,34 @@ pub struct Host(
     RefCell<Vec<(String, Vec<String>)>>,
     /// The Incus project the run names, as a `--project` flag gives it.
     std::cell::OnceCell<String>,
+    /// The releases a law gives for the `tehas` command, `None` for the
+    /// pins this program carries.
+    RefCell<Option<Tehas>>,
+    /// What stood at each ask for the `tehas` command, in order.
+    RefCell<Vec<Asked>>,
 );
+
+/// A tehas release as a law makes it: the pin of the adapter files, and
+/// the release whose tarball holds the command.
+pub struct Tehas {
+    pub adapter: industry_host::adapter::Pin,
+    pub front: industry_host::Pin,
+    pub site: Arc<dyn Site>,
+}
+
+/// The host at the moment the `tehas` command was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The folder of the adapter's pin held exactly the pinned files.
+    pub folder: bool,
+    /// The account the child host runs as had been made.
+    pub account: bool,
+}
+
+/// The adapter pin this program carries.
+pub fn carried_pin() -> industry_host::adapter::Pin {
+    industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap()
+}
 
 /// The bridge of the example's `[gateway] listen`.
 const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
@@ -152,6 +180,8 @@ impl Default for Host {
             RefCell::default(),
             RefCell::default(),
             std::cell::OnceCell::new(),
+            RefCell::default(),
+            RefCell::default(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -182,6 +212,16 @@ impl Host {
     /// The run names the Incus project `name`, as `--project` does.
     pub fn on_project(&self, name: &str) {
         self.6.set(name.to_owned()).unwrap();
+    }
+
+    /// The release the `tehas` command and the adapter files are of.
+    pub fn of_tehas(&self, t: Tehas) {
+        *self.7.borrow_mut() = Some(t);
+    }
+
+    /// What stood at each ask for the `tehas` command since the last look.
+    pub fn asked_tehas(&self) -> Vec<Asked> {
+        self.8.take()
     }
 
     /// Who and what the host was asked to run as a user, in order: each
@@ -326,6 +366,33 @@ impl HostRunner for Host {
         self.5.borrow_mut().push((user.to_owned(), cmd.to_vec()));
         let line = provision::host_as_user(user, cmd);
         out(self.call(line.program, &line.args))
+    }
+
+    fn adapter_pin(&self) -> Result<industry_host::adapter::Pin, String> {
+        Ok(match &*self.7.borrow() {
+            Some(t) => t.adapter.clone(),
+            None => carried_pin(),
+        })
+    }
+
+    /// Notes what stands, and refuses as the child host does where its
+    /// files do not; then the shipped install, on the law's release.
+    fn tehas_command(&self, l: &Layout) -> Result<Option<String>, String> {
+        let t = self.7.borrow();
+        let Some(t) = &*t else {
+            return industry_host::install(l, &industry_host::pinned()?, std::env::consts::ARCH);
+        };
+        let dir = industry_host::adapter::program_dir(l, &t.adapter.tag);
+        let folder = industry_host::adapter::folder_holds(&dir, &t.adapter);
+        let account = self.ran("useradd --system --create-home");
+        self.8.borrow_mut().push(Asked { folder, account });
+        industry_host::install_from(l, &t.front, "x86_64", || {
+            if folder {
+                Ok(t.site.clone())
+            } else {
+                Err(format!("{}: the files do not stand here", dir.display()))
+            }
+        })
     }
 }
 
