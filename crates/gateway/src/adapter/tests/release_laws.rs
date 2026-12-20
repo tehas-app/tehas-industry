@@ -124,10 +124,11 @@ async fn a_list_written_empty_reaches_nothing() {
     let run = start_shipped_as(sup.addr, SHIPPED_LIST, list, &[], None).await;
     let [release, _] = release_reads(&own_project());
     let store = format!("{}/a", host_of("objects"));
+    let person = format!("Authorization: {PERSON_TOKEN}\r\nTehas-Port-Method: code-host.facts\r\n");
     for text in [
         adapter_v2(&release, "read", FAR),
         download(&store, "code-host.download"),
-        request_v2("GET", "person", &release, "", "", FAR),
+        request_v2("GET", "person", &release, &person, "", FAR),
         none_get(&store),
         person_get(&release),
     ] {

@@ -902,6 +902,7 @@ fn the_only_copy_of_the_app_key_is_never_unset() {
 #[test]
 fn an_upgrade_that_goes_on_never_unsets_the_only_copy_either() {
     let (_r, l, h) = host();
+    stand_unpack(&l, "v9.0.0");
     h.answer(
         "systemd-creds decrypt",
         0,
