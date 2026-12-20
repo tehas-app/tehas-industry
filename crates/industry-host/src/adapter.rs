@@ -161,19 +161,40 @@ pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
     true
 }
 
+/// Whether every pinned member that must run carries the executable bit,
+/// as the write below leaves them: a folder of 0644 files can hold the
+/// pinned bytes and still answer [`folder_holds`], yet a program that
+/// cannot run is no program. Such a folder may not take the fast return,
+/// it must go through the swap that ends it executable.
+fn folder_endures(dir: &Path, pin: &Pin) -> bool {
+    pin.files.keys().all(|member| {
+        if member.ends_with(".wasm") || member.ends_with(".json") {
+            return true;
+        }
+        std::fs::symlink_metadata(dir.join(member))
+            .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
+    })
+}
+
 /// Stand the program folder of the pinned release, taking the members from
 /// `src` when given (the package's `adapter/` folder or its adapter tar), else from the tar
 /// the old release put in the programs folder. True when the folder was
 /// made anew. A folder that already holds exactly the pinned files is left;
 /// with no good folder and no source the run says what to do instead.
+/// The tag of the release the running program is, when its caller knows
+/// it: the installer folder of that tag holds this shape's adapter files
+/// beside the programs, and is the source read when no tar answers from
+/// the programs folder. A folder that stands and does not answer the pin
+/// is refused naming it; a folder that is not there leaves the old words.
 pub fn place_program(
     l: &Layout,
     pin: &Pin,
     src: Option<&Path>,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let dir = program_dir(l, &pin.tag);
-    if folder_holds(&dir, pin) {
+    if folder_holds(&dir, pin) && folder_endures(&dir, pin) {
         return Ok(false);
     }
     let members: BTreeMap<String, Vec<u8>> = match src {
@@ -192,14 +213,37 @@ pub fn place_program(
             match std::fs::read(&tar) {
                 Ok(bytes) => untar_plain(&bytes)?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // The release's own paths put the tar here: a host
-                    // whose init runs before them says so and lets each row
-                    // answer for itself, the check naming those that do not.
-                    say(&format!(
-                        "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
-                        tar.display()
-                    ));
-                    return Ok(false);
+                    // A release whose package carries no flat tar leaves
+                    // its adapter files in the installer folder of its own
+                    // tag: read them there, whole and against the pin,
+                    // before saying there are no adapter files here yet.
+                    // Read before the swap below, which ends at that same
+                    // folder when the running tag is the pin's.
+                    let installer = own_tag.map(|t| program_dir(l, t));
+                    let stands = installer
+                        .as_deref()
+                        .map(std::fs::symlink_metadata)
+                        .is_some_and(|m| m.is_ok_and(|m| m.is_dir()));
+                    if stands {
+                        // A folder that stands and does not answer the pin
+                        // is refused naming it: a person hears which folder
+                        // to look at.
+                        let folder = installer.unwrap();
+                        let members = read_members(&folder, pin)?;
+                        check_members(&members, pin)
+                            .map_err(|e| format!("{}: {e}", folder.display()))?;
+                        members
+                    } else {
+                        // The release's own paths put the tar here: a host
+                        // whose init runs before them says so and lets each
+                        // row answer for itself, the check naming those
+                        // that do not.
+                        say(&format!(
+                            "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
+                            tar.display()
+                        ));
+                        return Ok(false);
+                    }
                 }
                 Err(e) => return Err(format!("{}: {e}", tar.display())),
             }
@@ -449,6 +493,24 @@ pub fn settings_repo(url: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// Take the installer folder of the running release's own tag away, once
+/// the folder of the pin stands, holds the pinned bytes and ends its
+/// members runnable: the init read the adapter files from the installer
+/// folder to stand that folder, and its work there is done. Only where
+/// the two are not one folder: a release that pins a factory of its own
+/// name has its installer folder BE the folder of the pin, and that one
+/// stays while the units run on it. This is the sweep the upgrade may not
+/// make: the old program cannot know the new release's pin, and would
+/// take the folder the units run on. True when a folder was taken away.
+pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool {
+    let installer = program_dir(l, own_tag);
+    let home = program_dir(l, &pin.tag);
+    if installer == home || !folder_holds(&home, pin) || !folder_endures(&home, pin) {
+        return false;
+    }
+    std::fs::remove_dir_all(&installer).is_ok()
+}
+
 /// Stand the adapter hosts of these settings up: the program's folder, the
 /// users, the certificates and the factories' pairs, the directories and
 /// records, the rows file, the units, and then systemd's word on each row.
@@ -459,13 +521,23 @@ pub fn sync<R: Runner>(
     s: &Settings,
     named: &Named,
     src: Option<&Path>,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<Sync, String> {
     let mut out = Sync::default();
     let pin = parse_pin(ADAPTER_PIN)?;
     // The program's folder first: every unit names it.
-    let placed = place_program(l, &pin, src, say)?;
+    let placed = place_program(l, &pin, src, own_tag, say)?;
     out.changed |= placed;
+    // The sweep the upgrade may not make, made by the one who knows both
+    // folders: once the folder of the pin stands, answers the pin and
+    // ends its members runnable, the installer folder of the running
+    // release's own tag has served its turn, its bytes having stood the
+    // pin's folder. Where the two are one folder, or where the pin's does
+    // not answer, the helper takes nothing away.
+    if let Some(tag) = own_tag {
+        out.changed |= take_installer_folder_away(l, tag, &pin);
+    }
     let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
     let (name, port, address) = listener_of(s);
     // The address a host is told to reach: the name, and the port when it

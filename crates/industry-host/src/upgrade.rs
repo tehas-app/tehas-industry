@@ -82,15 +82,16 @@ struct Kept {
 }
 
 /// The programs a release puts in place beside [`PROGRAMS`]: those this
-/// release names, then every other program the unpacked release in `new`
-/// carries. This program's lists are only as new as this release: a program
+/// release names, then every other program the unpacked release carries
+/// in `progs`, the programs folder the judge answered for it. This
+/// program's lists are only as new as this release: a program
 /// a later release adds is put in place from the release itself, so an
 /// upgrade to it needs no second, forced run (#753). `back` is a move to an
 /// older release, which may carry the program this one has a stub of.
-fn added_programs(new: &Path, back: bool) -> Result<Vec<String>, String> {
+fn added_programs(progs: &Path, back: bool) -> Result<Vec<String>, String> {
     let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
     let aside = not_a_hosts(back)?;
-    let mut more: Vec<String> = std::fs::read_dir(new)
+    let mut more: Vec<String> = std::fs::read_dir(progs)
         .into_iter()
         .flatten()
         .flatten()
@@ -413,20 +414,13 @@ pub fn run<R: HostRunner>(
         .and_then(|()| release::sum_holds(&work, &tag, arch))
         .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
-    run_steps(
-        r,
-        &[Step::new(
-            "unpack it",
-            "tar",
-            vec![
-                "-xzf".into(),
-                tarball.display().to_string(),
-                "-C".into(),
-                new.display().to_string(),
-            ],
-        )],
-        say,
-    )?;
+    // The walk reads the tarball only after the sum and the signature
+    // checks above, streaming each member onto the disk of the folder
+    // this run cleared and made: the plain root-run tar is gone.
+    say("unpack it");
+    let top = provision::layout::release_is_new(&tag).then(|| provision::layout::top_folder(&tag));
+    unpack_release(&tarball, top.as_deref(), &new)
+        .map_err(|e| format!("{e}; nothing was changed"))?;
     // The new release judges the settings as the rewrite leaves them.
     let check_settings = vec![
         "settings".to_owned(),
@@ -434,7 +428,8 @@ pub fn run<R: HostRunner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let program = unpacked_program(l, &new)?;
+    let at = members_of(&new, &tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    let program = unpacked_program(l, &at)?;
     let checked = r.ask(&program, &check_settings);
     match checked {
         Ok(o) if o.ok() => {}
@@ -517,7 +512,8 @@ fn hand_over<R: Runner>(
         "{tag} reads the settings and this release does not: {tag}'s own program finishes \
          the upgrade"
     ));
-    let program = unpacked_program(l, new)?;
+    let at = members_of(new, tag)?;
+    let program = unpacked_program(l, &at)?;
     let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
     if let Some(p) = r.project() {
         args.extend(strs(&["--project", p]));
@@ -550,6 +546,78 @@ fn hand_over<R: Runner>(
 /// `new` beside it, and the skills repositories' copies.
 fn work_folder(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
+}
+
+/// Unpack the verified tarball `tarball` into `new` through the shared
+/// walk, writing each member to disk as it is read: never the whole
+/// package in memory, never a member held whole past its own buffer.
+/// Only the root-owned work folder this run cleared and made (`new`,
+/// 0700, root's alone) is written, only regular files and directories
+/// are ever written, a name that stands already is refused rather than
+/// written through (the walk opens with exclusive create), directories
+/// go in with the host's own mode 0755 and files 0644, and the programs
+/// are made executable later by the swap's `install -m 0755`, as today.
+/// `top` is [`provision::layout::top_folder`] of the tag when the
+/// package has its one top folder, None for the flat shape.
+fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), String> {
+    use std::io::BufReader;
+    let file = std::fs::File::open(tarball).map_err(|e| format!("{tarball:?}: {e}"))?;
+    // A folder the walk makes is written by its owner alone, the folders
+    // above it too: create_dir_all gives every new ancestor the mode of
+    // the umask, and a release must not lean on that.
+    let made = |what: &Path| -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = what;
+        while !at.exists() {
+            missing.push(at.to_owned());
+            match at.parent() {
+                Some(p) => at = p,
+                None => break,
+            }
+        }
+        std::fs::create_dir_all(what)?;
+        for dir in missing {
+            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        }
+        Ok(())
+    };
+    let shown = tarball.display().to_string();
+    provision::layout::walk_release(
+        BufReader::new(file),
+        &shown,
+        top,
+        |e| -> Result<(), provision::layout::EntryRefusal> {
+            let at = new.join(e.path);
+            let say = |e: std::io::Error| format!("{}: {e}", at.display());
+            if e.dir {
+                made(&at).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+                return Ok(());
+            }
+            if let Some(p) = at.parent() {
+                made(p).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            }
+            let mut out = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&at)
+            {
+                Ok(f) => f,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(provision::layout::EntryRefusal::Say(format!(
+                        "{shown}: {} stands already: the release writes no member \
+                         through a name that exists",
+                        at.display()
+                    )));
+                }
+                Err(err) => return Err(provision::layout::EntryRefusal::Say(say(err))),
+            };
+            std::io::copy(e.bytes, &mut out)
+                .map_err(provision::layout::EntryRefusal::Unreadable)?;
+            out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                .map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            Ok(())
+        },
+    )
 }
 
 /// What standing the pinned adapter program before the fetch added: a
@@ -590,14 +658,65 @@ pub(crate) fn under_way(l: &Layout) -> bool {
 /// loads of the settings use too.
 pub use provision::layout::root_only;
 
+/// Where the members of an unpacked release stand: the judge is asked
+/// once, here, and every host read of an unpacked release goes through
+/// this answer, so the flat roads of a 2.1 hand and the new roads ride
+/// the same code and hear the judge's word one time. The base folder,
+/// the folder the programs stand in, the skills folder, and the adapter
+/// folder a new-shape release carries beside them.
+struct Members {
+    base: std::path::PathBuf,
+    programs: std::path::PathBuf,
+    skills: std::path::PathBuf,
+    /// The adapter folder a new-shape package carries beside its `bin`,
+    /// `None` where the release carries its adapter files as the one flat
+    /// tar instead.
+    adapter: Option<std::path::PathBuf>,
+}
+
+fn members_of(new: &Path, tag: &str) -> Result<Members, String> {
+    let (base, programs, adapter) = match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => (new.to_owned(), new.to_owned(), None),
+        provision::layout::Unpacked::New => {
+            let base = new.join(provision::layout::top_folder(tag));
+            (base.clone(), base.join("bin"), Some(base.join("adapter")))
+        }
+    };
+    Ok(Members {
+        skills: base.join("skills"),
+        programs,
+        adapter,
+        base,
+    })
+}
+
+/// The installer folder a new-shape release's adapter folder stands at:
+/// the folder in the package, its place beside the adapter's other
+/// folders, and whether a folder stood there before this run. Made
+/// through a folder beside its place renamed in, so a put that fails
+/// halfway leaves the folder that stood untouched.
+struct Installer {
+    package: std::path::PathBuf,
+    installed: std::path::PathBuf,
+    stood: bool,
+}
+
+/// The program of an unpacked release, on the judge's answer already
+/// taken: its programs folder with `industry` on it, both shapes alike.
+fn unpacked_at(at: &Members) -> std::path::PathBuf {
+    at.programs.join("industry")
+}
+
 /// The path of the program unpacked in `new`, once it is shown that only
 /// root can change it, right before root runs it
-/// ([`provision::layout::roots_alone`]). A user who could rename or write
+/// ([`provision::layout::roots_alone`]). The judge says where the program
+/// stands, so the flat roads of a 2.1 hand and the new roads ride the
+/// same code. A user who could rename or write
 /// the program or a folder above it could put another program at that
 /// path between the signature check and the run. The owner's half of the
 /// rule needs root to be shown false, so the tests show the rest.
-fn unpacked_program(l: &Layout, new: &Path) -> Result<String, String> {
-    let program = new.join("industry");
+fn unpacked_program(l: &Layout, at: &Members) -> Result<String, String> {
+    let program = unpacked_at(at);
     provision::layout::roots_alone(l, &program).map_err(|(at, why)| {
         format!(
             "{} {why}: root runs no program another user could change or move; \
@@ -635,7 +754,13 @@ pub fn carry_on<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let new = work_folder(l).join("new");
-    if !unpacked_here(exe, &new.join("industry")) {
+    // The judge admits the running program at either place: the flat
+    // `new/industry` a 2.1 host's hand leaves, and the `new/<top>/bin`
+    // program of a new-shape run. Both shapes at once, and neither, are
+    // refused by name before anything is read.
+    let at = members_of(&new, tag)?;
+    let program = unpacked_at(&at);
+    if !unpacked_here(exe, &program) {
         return Err(format!(
             "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
              nothing was changed",
@@ -702,6 +827,28 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
+    // The judge says where this release's members stand; everything below
+    // reads the unpacked release from there.
+    let at = members_of(&new, tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    // The adapter folder a new-shape package carries stands as the
+    // installer folder of its own tag, made beside its place and renamed
+    // in before the units step: the new release's own init reads the
+    // adapter files from there when no flat tar answers from the programs
+    // folder. A rollback takes away a folder this run made and puts back
+    // the one that stood; after a good settle it stays, for the new
+    // release's own init is the one that reads it and takes it away once
+    // the folder of its pin answers. The old release's pinned folders
+    // stay: this run writes none of them directly.
+    let mut installer = at.adapter.as_ref().map(|package| {
+        let installed = crate::adapter::program_dir(l, tag);
+        Installer {
+            package: package.clone(),
+            installed,
+            // Read for real just before the swap below, where the keeping
+            // of that folder is decided.
+            stood: false,
+        }
+    });
     // Armed until the swap begins: a refusal before it takes back what the placing added.
     let mut take = TakesBack::default();
     let fetched = if s.skills.is_empty() {
@@ -719,10 +866,18 @@ fn finish<R: HostRunner>(
         if !crate::adapter::folder_holds(&dir, &pin) {
             // Only a folder this run made where none stood goes back.
             let stood = dir.exists();
-            let tar = new.join(crate::adapter::ADAPTER_FILES);
-            let src = tar.is_file().then_some(tar.as_path());
-            let made = crate::adapter::place_program(l, &pin, src, say)
-                .map_err(|e| format!("{e}; nothing was changed"))?;
+            // The new shape hands the folder the package carries beside
+            // its programs; the flat shape, the one tar at its top.
+            let folder = at
+                .adapter
+                .as_ref()
+                .filter(|d| d.is_dir())
+                .map(|d| d.as_path());
+            let tar = at.base.join(crate::adapter::ADAPTER_FILES);
+            let src = folder.or_else(|| tar.is_file().then_some(tar.as_path()));
+            let made =
+                crate::adapter::place_program(l, &pin, src, Some(&format!("v{current}")), say)
+                    .map_err(|e| format!("{e}; nothing was changed"))?;
             take.made_dir = (!stood && made).then_some(dir);
         }
         // Each repository is read by the asking, its own site opened
@@ -732,7 +887,7 @@ fn finish<R: HostRunner>(
             r.release_site(repo)
         })
         .map_err(|e| format!("{e}\nnothing was changed"))?;
-        let release = skill_repos::release_skills(&new.join("skills"))
+        let release = skill_repos::release_skills(&at.skills)
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
         let clashes = skill_repos::clashes(&release, &fetched);
         if !clashes.is_empty() {
@@ -745,7 +900,8 @@ fn finish<R: HostRunner>(
         fetched
     };
     let older = version(tag)? < version(current)?;
-    let added = added_programs(&new, older).map_err(|e| format!("{e}; nothing was changed"))?;
+    let added =
+        added_programs(&at.programs, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -763,7 +919,15 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
+    // What stands at the installer place decides its keeping in the swap.
+    // The placing above may have stood that very folder in this very run
+    // (the old pin's tag equal to the tag being installed), so `stood` is
+    // read right here, just before the swap is made, and not before the
+    // placing had its turn.
+    if let Some(i) = installer.as_mut() {
+        i.stood = i.installed.exists();
+    }
+    let (keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -779,7 +943,7 @@ fn finish<R: HostRunner>(
     take.done();
     if let Err(e) = run_steps(r, &put, say) {
         // Halfway is worse than either release: the old ones go back.
-        restore(r, l, &kept, &added, say)?;
+        restore(r, l, &kept, &added, installer.as_ref(), say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
     let mut enabled = Vec::new();
@@ -795,6 +959,22 @@ fn finish<R: HostRunner>(
                     path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
                 ],
             );
+            // The installer folder this run stood keeps its files for the
+            // new release's own init, which reads the adapter files from
+            // it to stand the folder of its pin. This run is the OLD
+            // program: it cannot know the new release's pin, and a sweep
+            // here would take the very folder the units run on when the
+            // new release pins a factory of its own name. The sweep
+            // belongs to the one who knows both folders, the new program
+            // at the end of its sync. The upgrade keeps nothing but the
+            // removal of its `.prev`, the copy the swap made of a folder
+            // that stood before it.
+            if let Some(i) = installer.as_ref().filter(|i| i.stood) {
+                let _ = r.ask(
+                    "rm",
+                    &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
+                );
+            }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
@@ -821,7 +1001,7 @@ fn finish<R: HostRunner>(
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
-            restore(r, l, &kept, &added, say)
+            restore(r, l, &kept, &added, installer.as_ref(), say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             // What the new release turned on goes off again: the old program
             // may not have what those units run.
@@ -869,15 +1049,17 @@ fn prev(p: &Path) -> std::path::PathBuf {
 }
 
 /// The steps that keep what is there as `.prev`, and those that put the
-/// release's programs, [`PROGRAMS`] and `added`, and its skills in place. The
+/// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
+/// read from the folders the judge answered for the unpacked release. The
 /// skills are replaced, not merged, so a skill or file the release dropped
 /// does not stay.
 fn swap(
     l: &Layout,
-    new: &Path,
+    at: &Members,
     tag: &str,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
@@ -919,7 +1101,7 @@ fn swap(
             vec![
                 "-m".into(),
                 "0755".into(),
-                path(&new.join(p)),
+                path(&at.programs.join(p)),
                 path(&bin.join(p)),
             ],
         ));
@@ -935,10 +1117,113 @@ fn swap(
         Step::new(
             &format!("put {tag}'s skills in place"),
             "cp",
-            vec!["-a".into(), path(&new.join("skills")), path(&skills)],
+            vec!["-a".into(), path(&at.skills), path(&skills)],
         ),
     ]);
+    // The release's adapter folder, whole, at the installer place of its
+    // own tag: made beside that place and renamed in, so a failure in the
+    // putting leaves the folder that stood untouched. The keeping of that
+    // folder travels with the other keeps, before the swap begins: a put
+    // that then fails finds the way back whole, the folder in `.prev` and
+    // nothing of ours standing at its place.
+    if let Some(i) = installer {
+        let fresh = format!("{}.new", i.installed.display());
+        if i.stood {
+            // A `.prev` left by a run that died would make the plain mv
+            // take the folder INSIDE it, where the way back is wrong:
+            // the place is cleared first, as the skills keep does its own.
+            keep.push(Step::new(
+                "clear the adapter kept before",
+                "rm",
+                vec!["-rf".into(), format!("{}.prev", i.installed.display())],
+            ));
+            keep.push(Step::new(
+                "keep the adapter folder that stood",
+                "mv",
+                vec![
+                    "-T".into(),
+                    path(&i.installed),
+                    format!("{}.prev", i.installed.display()),
+                ],
+            ));
+        }
+        // The adapter folders stand under one parent a host that never
+        // saw the new shape never made: the steps make that parent first,
+        // as the skills make their own. Without it the copy below cannot
+        // create its destination, and an upgrade to a new-shape package
+        // dies in the swap on a host that never installed one.
+        put.push(Step::new(
+            "a directory for the adapter folders",
+            "install",
+            vec![
+                "-d".into(),
+                "-m".into(),
+                "0755".into(),
+                path(i.installed.parent().unwrap_or(&i.installed)),
+            ],
+        ));
+        put.push(Step::new(
+            "clear the adapter folder left from before",
+            "rm",
+            vec!["-rf".into(), fresh.clone()],
+        ));
+        put.push(Step::new(
+            &format!("make {tag}'s adapter folder beside its place"),
+            "cp",
+            vec!["-a".into(), path(&i.package), fresh.clone()],
+        ));
+        // The host's own walk leaves every member of the package at 0644:
+        // the folder the units run on may not end unrunnable. Each member
+        // that must run takes the executable end the program puts and the
+        // pinned folder take, after the copy and before the rename; the
+        // data files keep the mode of the road.
+        for member in adapter_members(&i.package) {
+            let name = member.display().to_string();
+            if name.ends_with(".wasm") || name.ends_with(".json") {
+                continue;
+            }
+            put.push(Step::new(
+                &format!("end {name} of {tag}'s adapter runnable"),
+                "install",
+                vec![
+                    "-m".into(),
+                    "0755".into(),
+                    path(&i.package.join(&member)),
+                    path(&std::path::Path::new(&fresh).join(&member)),
+                ],
+            ));
+        }
+        put.push(Step::new(
+            &format!("put {tag}'s adapter folder in place"),
+            "mv",
+            vec!["-T".into(), fresh, path(&i.installed)],
+        ));
+    }
     (keep, put)
+}
+
+/// The members a package's adapter folder holds, by path beside it, in
+/// one order: the swap reads them at step time to end its runnable ones
+/// runnable. A folder that is not there holds nothing, and the copy
+/// below says so when it runs.
+fn adapter_members(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dir) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// What was kept as `.prev` put back in place, and what the host did not
@@ -948,6 +1233,7 @@ fn restore<R: Runner>(
     l: &Layout,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let bin = l.bin();
@@ -986,6 +1272,32 @@ fn restore<R: Runner>(
             "cp",
             vec!["-a".into(), path(&prev(&skills)), path(&skills)],
         ));
+    }
+    // Nothing of ours stands where the failed release put its installer
+    // folder: the folder this run made goes, and the one that stood comes
+    // back.
+    if let Some(i) = installer {
+        back.push(Step::new(
+            "take away the adapter copy made beside its place",
+            "rm",
+            vec!["-rf".into(), format!("{}.new", i.installed.display())],
+        ));
+        back.push(Step::new(
+            "take away the adapter folder of the failed release",
+            "rm",
+            vec!["-rf".into(), path(&i.installed)],
+        ));
+        if i.stood {
+            back.push(Step::new(
+                "put the old adapter folder back",
+                "mv",
+                vec![
+                    "-T".into(),
+                    format!("{}.prev", i.installed.display()),
+                    path(&i.installed),
+                ],
+            ));
+        }
     }
     run_steps(r, &back, say)
 }

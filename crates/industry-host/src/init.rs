@@ -90,6 +90,7 @@ fn adapter_plan<R: Runner>(
     l: &Layout,
     s: &Settings,
     settings_url: &str,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<crate::adapter::Sync, Stop> {
     let repo = crate::adapter::settings_repo(settings_url).map_err(Stop::Settings)?;
@@ -101,7 +102,7 @@ fn adapter_plan<R: Runner>(
     // Rows that do not read are the settings' own fault, answered with 78
     // like every other settings error; a row that fails to stand is 1.
     settings::view::rows(s, settings::view::Place::Host, &named).map_err(Stop::Settings)?;
-    crate::adapter::sync(r, l, s, &named, None, say).map_err(Stop::Failed)
+    crate::adapter::sync(r, l, s, &named, None, own_tag, say).map_err(Stop::Failed)
 }
 
 /// systemd's word on each row, after it has read the units. A row that
@@ -144,7 +145,12 @@ fn reload(r: &impl Runner, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
 /// written from them could drop millwright's lines it still needs. So does
 /// a release whose program list cannot be read, the list the removal of a
 /// left-behind program is decided from. True when a unit changed.
-pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
+pub fn units_only<R: Runner>(
+    r: &R,
+    l: &Layout,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
     let a = provision::layout::load(l)
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
@@ -158,7 +164,7 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     take_away_left_behind(l, &listed, say);
     // The adapter's units stand with the rest: the plan first, systemd's
     // word only after it has read the units, once for both parts.
-    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, say)?;
+    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, own_tag, say)?;
     changed |= hosts.changed;
     if changed {
         reload(r, say)?;
@@ -222,6 +228,7 @@ fn put_front(l: &Layout, say: &mut impl FnMut(&str)) {
 pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
+    own_tag: Option<&str>,
     preseed: Option<Answers>,
     p: &mut P,
     say: &mut impl FnMut(&str),
@@ -282,7 +289,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     }
 
     // The adapter hosts stand before the check opens their sockets.
-    let mut hosts = adapter_plan(r, l, s, &a.settings_url, say)?;
+    let mut hosts = adapter_plan(r, l, s, &a.settings_url, own_tag, say)?;
     if hosts.changed {
         reload(r, say)?;
     }

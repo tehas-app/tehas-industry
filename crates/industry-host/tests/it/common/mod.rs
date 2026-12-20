@@ -365,6 +365,51 @@ impl Prompt for Script {
     }
 }
 
+/// A release's tarball as bytes: each member of `members`, a name, its
+/// bytes and its mode, written as one regular file, or as a directory
+/// when the name ends in `/` and it holds no bytes. The headers are the
+/// raw tar format the release walk reads, one name per entry under the
+/// GNU magic, and the whole is gzipped.
+pub fn release_tar(members: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    fn header(name: &str, mode: u32, size: u64, dir: bool) -> [u8; 512] {
+        let mut b = [0u8; 512];
+        let put = |b: &mut [u8; 512], at: usize, text: &str| {
+            b[at..at + text.len()].copy_from_slice(text.as_bytes());
+        };
+        put(&mut b, 0, name);
+        put(&mut b, 100, &format!("{mode:07o}\0"));
+        put(&mut b, 108, "0000000\0");
+        put(&mut b, 116, "0000000\0");
+        put(&mut b, 124, &format!("{size:011o}\0"));
+        put(&mut b, 136, "00000000000\0");
+        b[148..156].copy_from_slice(b"        ");
+        b[156] = if dir { b'5' } else { b'0' };
+        b[257..265].copy_from_slice(b"ustar  \0");
+        let sum: u32 = b.iter().map(|x| *x as u32).sum();
+        put(&mut b, 148, &format!("{sum:07o}\0"));
+        b
+    }
+    let mut raw = Vec::new();
+    for (name, bytes, mode) in members {
+        let dir = name.ends_with('/');
+        let size = if dir { 0 } else { bytes.len() as u64 };
+        raw.extend_from_slice(&header(name, *mode, size, dir));
+        if !dir {
+            raw.extend_from_slice(bytes);
+            let rem = bytes.len() % 512;
+            if rem != 0 {
+                raw.resize(raw.len() + 512 - rem, 0);
+            }
+        }
+    }
+    raw.extend_from_slice(&[0u8; 1024]);
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap()
+}
+
 /// The host command a step runs.
 pub fn line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")

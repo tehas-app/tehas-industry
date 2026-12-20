@@ -44,15 +44,44 @@ pub fn install_steps(
         a.extend(args.iter().map(|x| (*x).to_owned()));
         Step::new(what, "ssh", a)
     };
+    // The new package stands its members under the one top folder: each
+    // read strips the folders above what the host wants by its own hand,
+    // and nothing is read from a flat top. The flat package is read as it
+    // always was.
+    let new_shape = provision::layout::release_is_new(tag);
+    let top = provision::layout::top_folder(tag);
     let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
-    // Named one by one: a bare tar would unpack the laptop's program too.
-    programs.extend(release::host_programs()?);
-    // The adapter's files travel as one uncompressed tar of their own,
-    // kept where the programs are; the release carries none for a machine
-    // of another kind.
-    if arch == "x86_64" {
-        programs.push(super::adapter::ADAPTER_FILES);
+    let members: Vec<String>;
+    if new_shape {
+        programs.push("--strip-components=2");
+        // Named one by one: a bare tar would unpack the laptop's program too.
+        members = release::host_programs()?
+            .into_iter()
+            .map(|p| format!("{top}/bin/{p}"))
+            .collect();
+        programs.extend(members.iter().map(String::as_str));
+    } else {
+        // Named one by one: a bare tar would unpack the laptop's program too.
+        programs.extend(release::host_programs()?);
+        // The adapter's files travel as one uncompressed tar of their own,
+        // kept where the programs are; the release carries none for a
+        // machine of another kind.
+        if arch == "x86_64" {
+            programs.push(super::adapter::ADAPTER_FILES);
+        }
     }
+    let skill_top;
+    let skill_member: &str = if new_shape {
+        skill_top = format!("{top}/skills");
+        &skill_top
+    } else {
+        "skills"
+    };
+    let mut skill_args = vec!["sudo", "tar", "-xzf", &remote, "-C", &share];
+    if new_shape {
+        skill_args.push("--strip-components=1");
+    }
+    skill_args.push(skill_member);
     let mut steps = vec![
         Step::new(
             "copy the release",
@@ -73,12 +102,41 @@ pub fn install_steps(
         // Replaced, not merged, so a skill or file the release dropped does
         // not stay.
         ssh("clear the skills", &["sudo", "rm", "-rf", &skills]),
-        ssh(
-            "install the skills",
-            &["sudo", "tar", "-xzf", &remote, "-C", &share, "skills"],
-        ),
-        ssh("remove the copy", &["rm", "-f", &remote]),
+        ssh("install the skills", &skill_args),
     ];
+    // The new shape hands the adapter's files from under its top into the
+    // installer folder of its tag, where the release's own init reads them
+    // when no flat tar answers from the programs folder: made new, and
+    // written by root's own hand alone. The release carries none for a
+    // machine of another kind.
+    if new_shape && arch == "x86_64" {
+        let dir = super::adapter::program_dir(&host, tag)
+            .display()
+            .to_string();
+        let member = format!("{top}/adapter");
+        steps.push(ssh(
+            "clear the adapter folder",
+            &["sudo", "rm", "-rf", &dir],
+        ));
+        steps.push(ssh(
+            "a directory for the adapter's files",
+            &["sudo", "install", "-d", "-m", "0755", &dir],
+        ));
+        steps.push(ssh(
+            "install the adapter's files",
+            &[
+                "sudo",
+                "tar",
+                "-xzf",
+                &remote,
+                "-C",
+                &dir,
+                "--strip-components=2",
+                &member,
+            ],
+        ));
+    }
+    steps.push(ssh("remove the copy", &["rm", "-f", &remote]));
     if let Some(p) = preseed {
         steps.push(Step::new(
             "copy the preseed",

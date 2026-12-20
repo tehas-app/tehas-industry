@@ -89,7 +89,7 @@ fn quiet() -> impl FnMut(&str) {
 #[test]
 fn init_twice_changes_nothing() {
     let (_r, l, h) = ready();
-    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     let first = h.calls.borrow().len();
     assert!(
@@ -97,7 +97,7 @@ fn init_twice_changes_nothing() {
         "the first run wrote the units"
     );
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done, "the saved answers are used");
     let calls = h.calls.borrow();
     assert!(
@@ -144,11 +144,11 @@ const LOOP_RESTART: &str = "systemctl try-restart industry-loop.service";
 #[test]
 fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_factory(&l);
     h.calls.borrow_mut().clear();
 
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     assert_eq!(h.count(GATEWAY_RESTART), 1);
     assert_eq!(h.count(LOOP_RESTART), 1, "the loop reads the layer too");
@@ -163,9 +163,9 @@ fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
 #[test]
 fn no_new_key_no_restart() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0);
 }
 
@@ -175,7 +175,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     // The example names the adapter listener, and a gateway with one reads
     // the App's key; this law is about a gateway with none.
     common::without_adapter_listener(&l.settings());
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -184,7 +184,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     h.calls.borrow_mut().clear();
     let mut p = Script::default();
     p.hidden.push_back("a-token".to_owned());
-    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut p, &mut quiet()).unwrap();
     assert!(h.ran("systemd-creds encrypt"), "the app key was written");
     assert_eq!(h.count(GATEWAY_RESTART), 0);
     assert_eq!(
@@ -195,14 +195,14 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     assert_eq!(h.count("systemctl try-restart"), 1);
 
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0, "once is enough");
 }
 
 #[test]
 fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_factory(&l);
     // A pool's token is missing: a restart now would stop a gateway that runs.
     h.answer(
@@ -211,7 +211,7 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
         &SECRETS.replace("INDUSTRY_MODEL_TOKEN_MAIN=b\n", ""),
     );
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
     assert!(h.ran("systemd-creds encrypt"));
     assert_eq!(h.count(GATEWAY_RESTART), 0);
@@ -221,13 +221,13 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
         format!("{SECRETS}INDUSTRY_GATEWAY_KEY_ACME_SITE=0123456789abcdef0123456789abcdef9999\n");
     h.answer("systemd-creds decrypt", 0, &keys);
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     assert!(!h.ran("systemd-creds encrypt"));
     assert_eq!(h.count(GATEWAY_RESTART), 1);
 
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count(GATEWAY_RESTART), 0, "once is enough");
 }
 
@@ -236,7 +236,7 @@ fn preflight_problem_stops_before_any_step() {
     let (_r, l, h) = ready();
     h.answer("uname -r", 0, "6.8.0-31-generic\n");
     h.answer("sh -c snap list lxd", 0, "lxd 5.21\n");
-    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+    match run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(
                 e.contains("6.12") && e.contains("LXD"),
@@ -255,7 +255,7 @@ fn waiting_does_not_start_units() {
     let (_r, l, h) = ready();
     h.answer("systemd-creds decrypt", 0, "");
     h.answer("systemctl is-enabled", 1, "");
-    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     match out {
         Outcome::Waiting(needs) => assert_eq!(needs.secrets.len(), 3),
         other => panic!("{other:?}"),
@@ -272,7 +272,7 @@ fn units_start_once_the_secrets_are_there() {
     let (_r, l, h) = ready();
     h.answer("sh -c systemctl is-enabled", 1, "");
     let mut p = Script::default();
-    run(&h, &l, Some(answers()), &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut p, &mut quiet()).unwrap();
     for u in [
         "industry-gateway.service",
         "industry-loop.service",
@@ -288,7 +288,7 @@ fn done_prints_create_lines_for_missing_factories() {
     let next = "next: sudo industry factory create acme-web".to_owned();
     let said_of = |h: &Host, l: &Layout| {
         let mut said = Vec::new();
-        run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+        run(h, l, None, Some(answers()), &mut Never, &mut |s: &str| {
             said.push(s.to_owned())
         })
         .unwrap();
@@ -327,7 +327,7 @@ fn done_prints_create_lines_for_missing_factories() {
 fn the_storage_says_and_fails_in_init_s_words() {
     let said_of = |h: &Host, l: &Layout| {
         let mut said = Vec::new();
-        let done = run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+        let done = run(h, l, None, Some(answers()), &mut Never, &mut |s: &str| {
             said.push(s.to_owned())
         });
         (done, said)
@@ -365,7 +365,7 @@ fn the_storage_says_and_fails_in_init_s_words() {
 #[test]
 fn no_answers_and_no_one_to_ask_stops() {
     let (_r, l, h) = ready();
-    match run(&h, &l, None, &mut Never, &mut quiet()) {
+    match run(&h, &l, None, None, &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => assert!(e.contains("settings"), "{e}"),
         other => panic!("{other:?}"),
     }
@@ -377,7 +377,7 @@ fn asked_answers_are_kept() {
     let mut p = Script::default();
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
-    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut p, &mut quiet()).unwrap();
     let kept = provision::layout::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
 }
@@ -582,9 +582,9 @@ fn doctor_asks_nothing_of_who_runs_the_workshop_unit() {
 fn units_only_reads_the_units_only_when_one_changed() {
     let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
-    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1);
-    assert!(!units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(!units_only(&h, &l, None, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1, "nothing changed");
 }
 
@@ -619,7 +619,7 @@ fn units_only_takes_away_the_program_left_out_with_its_prev() {
     std::fs::write(l.bin().join("industry-concierge"), "x").unwrap();
     std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     let listed = industry_host::host_programs().unwrap();
     assert!(
         !listed.contains(&"industry-concierge"),
@@ -648,7 +648,7 @@ fn units_only_takes_away_the_2_0_wizard_program() {
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("industry-wizard"), "x").unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     assert!(
         !industry_host::host_programs()
             .unwrap()
@@ -671,7 +671,7 @@ fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
     // the run says it rather than pass it by.
     std::fs::create_dir(l.bin().join("industry-concierge")).unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     assert!(l.bin().join("industry-concierge").is_dir(), "still there");
     assert!(
         said.iter()
@@ -686,7 +686,7 @@ fn units_only_writes_nothing_from_settings_that_do_not_load() {
     save(&l, &answers()).unwrap();
     std::fs::write(l.settings().join("industry.toml"), "not = [toml").unwrap();
     assert!(matches!(
-        units_only(&h, &l, &mut quiet()),
+        units_only(&h, &l, None, &mut quiet()),
         Err(Stop::Settings(_))
     ));
     assert!(!l.units().join("industry-pull.service").exists());
@@ -887,7 +887,7 @@ fn a_stopped_unit_is_started_again() {
         3,
         "",
     );
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     assert!(h.ran("systemctl enable --now industry-loop.service"));
     assert!(
         !h.ran("systemctl enable --now industry-gateway.service"),
@@ -898,7 +898,7 @@ fn a_stopped_unit_is_started_again() {
 #[test]
 fn the_lxd_check_asks_the_packages_not_the_path() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     let calls = h.calls.borrow();
     let lxd = calls.iter().find(|c| c.contains("lxd")).unwrap();
     assert!(
@@ -940,7 +940,7 @@ fn units_only_refuses_a_link_in_the_checkout() {
     let (r, l, h) = ready();
     save(&l, &answers()).unwrap();
     linked_out(&r, &l);
-    match units_only(&h, &l, &mut quiet()) {
+    match units_only(&h, &l, None, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(e.contains("industry.toml is a symbolic link"), "{e}");
         }
@@ -952,7 +952,7 @@ fn units_only_refuses_a_link_in_the_checkout() {
     // The same checkout as it was, with the file in its place, loads.
     std::fs::remove_file(l.settings().join("industry.toml")).unwrap();
     std::fs::rename(r.join("elsewhere.toml"), l.settings().join("industry.toml")).unwrap();
-    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
     no_copy_left(&l);
 }
 
@@ -962,7 +962,7 @@ fn units_only_refuses_a_link_in_the_checkout() {
 fn init_refuses_a_link_in_the_checkout() {
     let (r, l, h) = ready();
     linked_out(&r, &l);
-    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+    match run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(e.contains("industry.toml is a symbolic link"), "{e}");
         }
