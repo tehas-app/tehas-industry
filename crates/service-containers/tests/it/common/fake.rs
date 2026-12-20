@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use provision::Output;
 use provision::create::Runner;
 use provision::{
-    Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,
-    Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport, Who,
+    Call, Ended, FakeMachines, Files, GuestPath, How, IncusMachines, Keep, Line as Sent,
+    MachineState, Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport,
+    Who,
 };
 use tehas_ports::Site;
 use tehas_ports::fake::{FakeSite, World as CodeWorld};
@@ -38,16 +39,13 @@ struct Shared {
 }
 
 impl Shared {
-    fn reply(&self, line: &str) -> (i32, String, String) {
+    fn reply(&self, line: &str) -> Option<(i32, String, String)> {
         let best = self
             .answers
             .iter()
             .filter(|(parts, ..)| parts.iter().all(|p| line.contains(p.as_str())))
             .max_by_key(|(parts, ..)| parts.iter().map(String::len).sum::<usize>());
-        match best {
-            Some((_, status, out, err)) => (*status, out.clone(), err.clone()),
-            None => (0, String::new(), String::new()),
-        }
+        best.map(|(_, status, out, err)| (*status, out.clone(), err.clone()))
     }
 
     fn run(&self, line: &str) -> (i32, String, String) {
@@ -57,6 +55,24 @@ impl Shared {
             (0, String::new(), String::new())
         }
     }
+}
+
+/// Where a release up to 2.1.3, and an alpha of 2.2, keeps the digest it has
+/// applied.
+pub const APPLIED_BEFORE: &str = "/var/lib/industry-workshop/applied";
+
+/// What the question whether [`APPLIED_BEFORE`] is one line gets from `files`.
+/// Nothing for any other run.
+fn is_line(run: &Run, files: &Files) -> String {
+    let [_, _, _, at, word] = run.cmd.args() else {
+        return String::new();
+    };
+    if at != APPLIED_BEFORE {
+        return String::new();
+    }
+    let at = GuestPath::new(at).unwrap();
+    let alike = files.get(&at).map(Vec::as_slice) == Some(format!("{word}\n").as_bytes());
+    if alike { "yes\n" } else { "no\n" }.to_owned()
 }
 
 /// The fake host and its machines.
@@ -97,7 +113,9 @@ impl Fake {
                     .push((line.clone(), String::from_utf8_lossy(stdin).into_owned()));
             }
             let (status, stdout, said) = if run.keep == Keep::FirstLine {
-                let (status, out, err) = s.reply(&line);
+                let (status, out, err) = s
+                    .reply(&line)
+                    .unwrap_or_else(|| (0, is_line(run, files), String::new()));
                 let said = if status != 0 && err.is_empty() {
                     "failed".to_owned()
                 } else {
@@ -308,6 +326,11 @@ impl Fake {
         adapter.transport().0.borrow().clone()
     }
 
+    /// The words alone of [`Fake::adapter_lines`].
+    pub fn guest_lines(&self) -> Vec<Vec<String>> {
+        self.adapter_lines().into_iter().map(|(l, _)| l).collect()
+    }
+
     /// The code host's world.
     pub fn code(&self) -> &CodeWorld {
         &self.code.as_ref().expect("this host has no code host").1
@@ -387,7 +410,7 @@ impl Runner for Fake {
         if s.unstarted.iter().any(|u| l.starts_with(u.as_str())) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
         }
-        Ok(Fake::out(s.reply(&l)))
+        Ok(Fake::out(s.reply(&l).unwrap_or_default()))
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -505,8 +528,12 @@ pub fn told(c: &Call) -> String {
         Call::Nic(t) => format!("nic {}", t.name()),
         Call::SetNic(t, nic) => format!("set nic {} {}", t.name(), nic_text(nic)),
         Call::Push(t, from, to, tree) => format!(
-            "push{} {} {}:{}",
+            "push{}{} {} {}:{}",
             if *tree { " tree" } else { "" },
+            match &to.owner {
+                Some(Owner::User(u)) => format!(" as {}", u.as_str()),
+                _ => String::new(),
+            },
             from.as_str(),
             t.name(),
             to.path.as_str()
@@ -516,7 +543,6 @@ pub fn told(c: &Call) -> String {
                 Owner::Root => "root:root".to_owned(),
                 Owner::User(u) => format!("{0}:{0}", u.as_str()),
                 Owner::Group(g) => format!("root:{}", g.as_str()),
-                Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
             };
             format!(
                 "put {}:{} {owner} {:04o}",

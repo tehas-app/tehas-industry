@@ -104,6 +104,55 @@ impl Runner for Host {
     }
 }
 
+/// A transport that keeps each line, and answers it with exit 0 and nothing
+/// printed.
+#[derive(Default)]
+struct Lines(std::cell::RefCell<Vec<Vec<String>>>);
+
+impl provision::Transport for Lines {
+    fn call(
+        &self,
+        line: &provision::Line,
+        _: Option<&[u8]>,
+        _: provision::How,
+    ) -> io::Result<Output> {
+        self.0.borrow_mut().push(line.argv());
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+}
+
+/// Every line that Incus gets for what the calls of `port` did in machines.
+pub fn guest_lines(port: &provision::FakeMachines) -> Vec<Vec<String>> {
+    use provision::{Call, Machines as _};
+    let adapter = provision::IncusMachines::new(Lines::default());
+    let body = provision::Secret::new("");
+    for c in port.calls() {
+        // What a call answers is no matter here: only its lines are.
+        let _ = match &c {
+            Call::Exec(t, run, _) => adapter.exec(t, run).map(|_| ()),
+            Call::RunFed(feed, t, run, _) => adapter.run_fed(feed, t, run).map(|_| ()),
+            Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
+            Call::Put(t, to, _) => adapter.put(t, to, &body),
+            Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
+            Call::Remove(t, at) => adapter.remove(t, at),
+            _ => Ok(()),
+        };
+    }
+    adapter.transport().0.borrow().clone()
+}
+
+/// The lines of a run that the pins of the home do not cover.
+pub fn roots_at_home(port: &provision::FakeMachines) -> Vec<String> {
+    provision::roots_in(
+        &guest_lines(port),
+        &["/home/tehas".to_owned()],
+        &[provision::create::CLEAR_SH, " ./bootstrap.sh root tehas"],
+    )
+}
+
 /// The host command a step runs.
 pub fn step_line(s: &provision::create::Step) -> &provision::create::HostLine {
     s.line().expect("a step on the host")

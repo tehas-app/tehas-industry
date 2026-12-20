@@ -21,7 +21,7 @@ use provision::lifecycle::{
 use provision::{Backend, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
-    Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
+    Machines, Note, Op, Owner, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
 use tehas_ports::Site;
@@ -455,9 +455,12 @@ fn told(c: &Call) -> String {
             run.cmd.args().join(" ")
         ),
         Call::Push(t, from, to, tree) => {
-            let owned = match (to.owner, to.mode) {
-                (Some(ids), Some(mode)) => {
-                    format!(" as {}:{} mode {:04o}", ids.uid, ids.gid, mode.bits())
+            let owned = match (&to.owner, to.mode) {
+                (Some(Owner::Root), Some(mode)) => {
+                    format!(" as root:root mode {:04o}", mode.bits())
+                }
+                (Some(Owner::User(u)), Some(mode)) => {
+                    format!(" as {0}:{0} mode {1:04o}", u.as_str(), mode.bits())
                 }
                 _ => String::new(),
             };
@@ -2121,13 +2124,16 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         &[
             "tehas@a drain --wait",
             "git clone --quiet --branch v2.31.0",
-            ": rm -rf -- /home/tehas/tehas-upgrade",
+            " clear /home/tehas tehas-upgrade",
             "port push --recursive",
             ": mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
             ": mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
             "./install.sh --check",
             "tehas@a api --json",
-            "port exec a as Root within Within(25s): rm -rf -- /home/tehas/tehas-upgrade",
+            &format!(
+                "port exec a as Root within Within(25s): sh -c {} clear /home/tehas tehas-upgrade",
+                provision::create::CLEAR_SH
+            ),
             "tehas@a limit clear",
         ],
     );
@@ -2137,6 +2143,63 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         "staged beside ~/tehas, not in it: {calls:#?}"
     );
     assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
+}
+
+/// A checkout that its user cannot set aside is named, with the command that
+/// gives it back to that user.
+#[tokio::test]
+async fn a_checkout_that_is_not_its_users_is_named_with_the_command_that_gives_it_back() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let at = "/home/tehas/tehas/platform";
+    user_exits(&f, &["mv", "-T", at, "/home/tehas/tehas-upgrade/old"], &[1]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let said = format!("{:?}", r.unwrap_err());
+    assert!(said.contains("set the old checkout aside"), "{said}");
+    let gives = format!(" exec a -- chown -R tehas:tehas {at} gives it back");
+    assert!(said.contains(&gives), "{said}");
+}
+
+/// Files of a user are written as that user: asked of every step of an
+/// upgrade, from a checkout and from a release, on the adapter upstream's
+/// path and off it, where it ends well and where its check fails.
+#[tokio::test]
+async fn files_of_a_user_are_written_as_that_user() {
+    for (what, release, on_path) in [
+        ("a checkout", false, false),
+        ("a release", true, false),
+        ("a release on the path", true, true),
+    ] {
+        for fails in [false, true] {
+            let mut d = if release {
+                Dirs::release("v2.31.0")
+            } else {
+                Dirs::new("v2.31.0")
+            };
+            let f = upgradable("v2.30.0", "v2.31.0");
+            if release {
+                publish(&f, "v2.31.0");
+            }
+            if on_path {
+                beside_a_listener(&mut d, Some("gw.example.org"));
+                *f.words.lock().unwrap() = Some(upstream_open());
+                runs_on(&f, &upstream_block());
+            }
+            if fails {
+                user_exits(&f, &["./install.sh", "--check"], &[1]);
+            }
+            let (r, _) = run_upgrade(&f, &d).await;
+            assert_eq!(r.is_err(), fails, "{what}: {r:?}");
+            let lines = common::guest_lines(f.port());
+            let env = "/home/tehas/.config/tehas/env";
+            assert!(
+                lines.iter().any(|l| l.join(" ").contains(env)),
+                "{what}: the files were not reached: {lines:#?}"
+            );
+            let roots = common::roots_at_home(f.port());
+            assert!(roots.is_empty(), "{what}, {fails}: {roots:#?}");
+        }
+    }
 }
 
 /// The old checkout is removed once the upgrade is proven: machines out of
@@ -2360,7 +2423,7 @@ async fn a_failed_install_leaves_the_factory_drained() {
     assert_eq!(
         f.calls()
             .iter()
-            .filter(|c| c.contains("rm -rf -- /home/tehas/tehas-upgrade"))
+            .filter(|c| c.contains(" clear /home/tehas tehas-upgrade"))
             .count(),
         1,
         "only the clearing before; the old checkout is kept"
@@ -2518,7 +2581,7 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     let parts = |line: &str| {
         let a: Vec<&str> = line.split_whitespace().collect();
         assert_eq!(a[..2], ["port", "push"], "{line}");
-        assert_eq!(a[4..], ["as", "1001:1001", "mode", "0600"], "{line}");
+        assert_eq!(a[4..], ["as", "tehas:tehas", "mode", "0600"], "{line}");
         (a[2].to_owned(), a[3].to_owned())
     };
     // The push of `instance.env` is the only one industry reads from a
@@ -3497,7 +3560,14 @@ fn export_answer(next: &str) -> String {
     v.to_string()
 }
 
-/// Factory `a` with `[archive]` in a directory of the test's own, and its
+/// The host's Incus client says `version`.
+fn on_incus(f: &Fake, version: Option<(u32, u32)>) {
+    let version = version.map(|(major, minor)| provision::Version { major, minor });
+    f.port().host(version, true, true);
+}
+
+/// Factory `a` with `[archive]` in a directory of the test's own, on a host
+/// whose Incus copies a history, and its
 /// archive job's answers: `mktemp` names the export's directory, the export
 /// writes its cycles there and moves the cursor on, and the factory's tehas
 /// has no analytics.
@@ -3505,6 +3575,7 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
     d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
+    on_incus(f, Some((7, 7)));
     user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
@@ -3805,6 +3876,80 @@ async fn an_upgrade_at_its_tag_already_archives_nothing() {
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert!(!f.calls().iter().any(|c| c.contains("tehas export")));
+}
+
+/// An upgrade that copies the history asks the host's Incus client before its
+/// first write: an older one than 7.7, and one whose version does not read,
+/// stops it with the factory as it was.
+#[tokio::test]
+async fn an_upgrade_that_archives_needs_incus_7_7_before_it_changes_anything() {
+    for (version, stands) in [
+        (Some((7, 6)), "Incus is 7.6; "),
+        (None, "the version of Incus could not be read; "),
+    ] {
+        for (checkout, no_drain, tag) in [
+            (false, false, Some("v2.31.0")),
+            (false, false, None),
+            (false, true, Some("v2.31.0")),
+            (true, false, Some("v2.31.0")),
+        ] {
+            // Without a tag the file names the release to move to already.
+            let file = if tag.is_some() { "v2.30.0" } else { "v2.31.0" };
+            let mut d = if checkout {
+                Dirs::new(file)
+            } else {
+                Dirs::release(file)
+            };
+            let f = upgradable("v2.30.0", "v2.31.0");
+            let dir = archived(&mut d, &f);
+            on_incus(&f, version);
+            let (r, _) = run_at(&f, &d, no_drain, tag).await;
+            let (code, e) = outcome(r);
+            assert_eq!(code, 1, "{e}");
+            let line = format!(
+                "the archive before the upgrade: {stands}copying a factory's history \
+                 needs Incus 7.7 or newer. "
+            );
+            assert!(e.starts_with(&line), "{e}");
+            assert_eq!(d.factory(), factory_toml(file), "nothing is written");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+            let calls = f.calls();
+            let update = update_head();
+            for changes in ["drain", "set note", "port push", "port exec", &update] {
+                assert!(
+                    !calls.iter().any(|c| c.contains(changes)),
+                    "{changes}: {calls:#?}"
+                );
+            }
+            assert!(f.did(&Call::Version));
+        }
+    }
+}
+
+/// An upgrade that copies no history never asks for the Incus it would need:
+/// a factory without `[archive]`, and one at its tag already.
+#[tokio::test]
+async fn an_upgrade_that_archives_nothing_asks_nothing_of_the_copy() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    on_incus(&f, Some((7, 6)));
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert!(f.calls().iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
+    assert!(!f.did(&Call::Version), "{:#?}", f.calls());
+
+    let mut d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.30.0");
+    archived(&mut d, &f);
+    on_incus(&f, Some((7, 6)));
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(said.contains(&"already at v2.30.0".to_owned()), "{said:?}");
+    assert!(!f.did(&Call::Version), "{:#?}", f.calls());
+    // Under an upgrade's drain that one did not finish, so it copies.
+    f.drain_note("upgrade");
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("Incus is 7.6; "), "{e}");
 }
 
 /// The first run of a factory never archived finds no history directory:
@@ -4620,7 +4765,7 @@ async fn the_upgrade_with_the_pair_taken_out_pushes_the_app_key_before_the_updat
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
     let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
-    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
     assert!(
         u.calls[..at].iter().any(|c| c.ends_with(&key)),
         "the App key goes up before tehas update: {:#?}",
@@ -4658,7 +4803,7 @@ async fn the_retry_after_a_stopped_upgrade_pushes_the_app_key_before_the_update(
     assert_eq!(u.code, 0, "{}", u.e);
     let up = update_cmd("v2.31.0");
     let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
-    let key = format!("{APP_KEY} as 1001:1001 mode 0600");
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
     assert!(
         u.calls[..at].iter().any(|c| c.ends_with(&key)),
         "the App key goes up again before the retry's update: {:#?}",
@@ -5492,8 +5637,8 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
         assert_eq!(pushes.len(), 2, "{from}: {calls:#?}");
         assert!(pushes.iter().all(|i| *i > update), "{from}: {calls:#?}");
         assert!(
-            calls[pushes[0]].ends_with("client.pem as 0:0 mode 0644")
-                && calls[pushes[1]].ends_with("client.key as 0:0 mode 0600"),
+            calls[pushes[0]].ends_with("client.pem as root:root mode 0644")
+                && calls[pushes[1]].ends_with("client.key as root:root mode 0600"),
             "{from}: {calls:#?}"
         );
     }
@@ -5521,7 +5666,7 @@ async fn an_upgrade_off_the_path_removes_the_client_files() {
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("/client.") && c.contains(" as 0:0 mode ")),
+            .any(|c| c.contains("/client.") && c.contains(" as root:root mode ")),
         "{calls:#?}"
     );
     let (_, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
@@ -5706,7 +5851,7 @@ fn root_step_of(tag: &str, options: &str, repo: &str) -> Vec<String> {
     vec![
         "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
         format!("sh -c … sh {WORK} /root /"),
-        format!("push a{WORK}/{tarball} as 0:0 mode 0600"),
+        format!("push a{WORK}/{tarball} as root:root mode 0600"),
         format!("sh -c … sh {WORK} {tarball} tehas-{tag}"),
         format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}{repo}"),
         format!("rm -rf -- {WORK}"),
@@ -5758,11 +5903,11 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
             "sh /etc/tehas /etc/tehas/upstream",
             "install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
             "cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/",
-            "client.pem as 0:0 mode 0644",
-            "client.key as 0:0 mode 0600",
+            "client.pem as root:root mode 0644",
+            "client.key as root:root mode 0600",
             "mktemp -d /root/tehas-plugins.",
             &format!("sh {WORK} /root /"),
-            &format!("a{WORK}/tehas-v2.31.0-linux-x86_64.tar.gz as 0:0 mode 0600"),
+            &format!("a{WORK}/tehas-v2.31.0-linux-x86_64.tar.gz as root:root mode 0600"),
             &format!("sh {WORK} tehas-v2.31.0-linux-x86_64.tar.gz tehas-v2.31.0"),
             "bootstrap.sh plugins tehas",
             &format!("rm -rf -- {WORK}"),
@@ -5801,7 +5946,7 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     // and the check is said while the run is still on its own folder.
     assert!(
         at(&u.calls, "said: check the tarball of tehas v2.31.0")
-            < at(&u.calls, "client.pem as 0:0 mode 0644"),
+            < at(&u.calls, "client.pem as root:root mode 0644"),
         "the check holds before the machine is touched: {:#?}",
         u.calls
     );

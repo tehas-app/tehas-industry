@@ -7,9 +7,11 @@
 //! `<dir>/history/<project>/cycles`, where the copies land: the cursor names
 //! what the factory has already given and is written only after the copy of
 //! those cycles is in place. A run that fails halfway copies them again next
-//! time rather than losing them. [`cycles_dir`] and [`cursor_path`] are what
-//! name that layout, so a reader of the archive (the timer of #244 part 3,
-//! the analytics copy of #58) goes through them rather than re-deriving it.
+//! time rather than losing them. A copy arrives in a folder of its run's own
+//! and moves into `cycles` once it is looked at ([`arrival`]). [`cycles_dir`]
+//! and [`cursor_path`] are what name that layout, so a reader of the archive
+//! (the timer of #244 part 3, the analytics copy of #58) goes through them
+//! rather than re-deriving it.
 //!
 //! `tehas export` writes an export nowhere but the directory it is given —
 //! tehas's `console/src/export.rs`, which is also where `cursor_shaped`, the
@@ -32,7 +34,11 @@ use factory_api::factory::quote;
 use crate::analytics;
 use crate::bounds::STEP_BOUND;
 use crate::create::{Ids, Machine, Runner, ask_as_user, ids, streamed};
-use crate::machines::{Ended, GuestPath, HostPath, Machines};
+use crate::machines::{Ended, GuestPath, HostPath, MachineHost, Machines, Version};
+
+mod arrival;
+
+use arrival::{Arrival, Kind};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
 /// yet: tehas's own start, the `0-1-1` its `cursor_shaped` in
@@ -54,6 +60,10 @@ pub const CURSOR: &str = "cursor";
 /// same discipline as millwright's lock). `main.rs` takes it for the run, and
 /// the test here holds it to show what a second run meets.
 pub const LOCK: &str = "archive.lock";
+
+/// The lowest Incus client that copies a factory's history. It is the copy's
+/// own: the lowest Incus of a host is init's question.
+const COPIES_FROM: Version = Version { major: 7, minor: 7 };
 
 /// How long a cursor is allowed to be on its line: a cursor is three groups
 /// of digits, so this is room to spare. The file is the operator's to read,
@@ -337,8 +347,10 @@ fn copy_down<R: Runner>(
 }
 
 /// The copy down, once the export has arrived in `tmp`: one pull of the
-/// whole export, so a copy that fails costs the batch again rather than
-/// resuming. The cursor is written after it and never before.
+/// whole export into the run's own folder ([`Arrival`]), then its move into
+/// `history`'s cycles, which are in one folder first
+/// ([`arrival::one_layout`]). A copy that fails costs the batch again rather
+/// than resuming. The cursor is written after the move and never before.
 fn copy_cycles<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -346,15 +358,13 @@ fn copy_cycles<R: Runner>(
     history: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    copy_down(
-        runner,
-        m,
-        &format!("copy the cycles to {}", history.display()),
-        &format!("{tmp}/{CYCLES}"),
-        &history.join(CYCLES),
-        true,
-        say,
-    )
+    let what = format!("copy the cycles to {}", history.display());
+    let failed = |e: String| format!("{what}: {e}");
+    arrival::one_layout(history, say).map_err(failed)?;
+    let fresh = Arrival::new(history, say).map_err(failed)?;
+    let on_machine = format!("{tmp}/{CYCLES}");
+    copy_down(runner, m, &what, &on_machine, &fresh.target(), true, say)?;
+    fresh.put_in(history).map_err(failed)
 }
 
 /// The file the analytics copy writes, in the run's own directory.
@@ -366,8 +376,8 @@ const ANALYTICS_FILE: &str = "analytics.db";
 /// [`analytics::SETTINGS`] with [`analytics::SAYS_OFF`] on standard error),
 /// is skipped and said. Anything else that keeps the copy from arriving is
 /// an error, another 78 among them: `upgrade` stops on it. The copy lands
-/// under a partial name and is renamed only once whole, so a post never
-/// sends half a file.
+/// under a partial name and is renamed only once whole and a plain file, so a
+/// post never sends half a file.
 fn fetch_analytics<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -438,7 +448,9 @@ fn fetch_analytics<R: Runner>(
     let part = pending.join(format!("{name}.part"));
     let whole = pending.join(&name);
     let what = format!("copy the analytics to {}", whole.display());
-    if let Err(e) = copy_down(runner, m, &what, &on_machine, &part, false, say) {
+    let copied = copy_down(runner, m, &what, &on_machine, &part, false, say)
+        .and_then(|()| arrival::arrived(&part, Kind::File).map_err(|e| format!("{what}: {e}")));
+    if let Err(e) = copied {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -455,10 +467,10 @@ fn fetch_analytics<R: Runner>(
 /// down, so a caller that writes it cannot move past cycles it does not hold.
 /// None when the export gave back `cursor`, having copied nothing.
 ///
-/// What a failed pull leaves under `cycles` is not claimed to be whole:
-/// a pull has no resume and this does not check completeness
-/// after it, so the guarantee is that a failure asks for the same cycles
-/// again, not that a partial tree never appears.
+/// What a failed pull brought goes with the run's folder: a pull has no
+/// resume, so a failure asks for the same cycles again. A run cut during the
+/// move leaves the cycles moved so far, and the next run copies them again
+/// over those.
 fn export_and_copy<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -475,10 +487,34 @@ fn export_and_copy<R: Runner>(
     Ok((next != *cursor).then_some(next))
 }
 
+/// Refuse a host whose Incus client is older than [`COPIES_FROM`], or does
+/// not say its version. [`archive`] asks this first, and `upgrade` asks it
+/// before its first write as well.
+pub(crate) fn copies_here<R: Runner>(runner: &R) -> Result<(), String> {
+    let (stands, then) = match runner.machine_host().version() {
+        Ok(Some(v)) if v >= COPIES_FROM => return Ok(()),
+        Ok(Some(v)) => (
+            format!("Incus is {}.{}", v.major, v.minor),
+            "Upgrade Incus, then run this again: on Debian or Ubuntu, with Zabbly's stable \
+             packages, sudo apt-get update && sudo apt-get install --only-upgrade incus",
+        ),
+        Ok(None) | Err(_) => (
+            "the version of Incus could not be read".to_owned(),
+            "Run incus --version and see what it says, then run this again",
+        ),
+    };
+    Err(format!(
+        "{stands}; copying a factory's history needs Incus {}.{} or newer. {then}; \
+         \"Upgrading Incus\" in deploy/README.md has the rest",
+        COPIES_FROM.major, COPIES_FROM.minor
+    ))
+}
+
 /// Copy one factory's history into the archive `dir` and keep its cursor,
 /// then fetch its analytics and send the waiting copies to the warehouse
 /// (`post`, None without `[warehouse]`). `dir` is `[archive] dir`, and
-/// [`check_dir`] has said it is there. `now` names the analytics copy.
+/// [`check_dir`] has said it is there. `now` names the analytics copy. A host
+/// whose Incus does not copy a history is refused first ([`copies_here`]).
 ///
 /// The export and the copy are one step of the run, and the temporary
 /// directory comes off the machine whichever way they went: the name is this
@@ -495,6 +531,7 @@ pub fn archive<R: Runner>(
     post: Option<&analytics::Post<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    copies_here(runner)?;
     let project = m.name;
     // The machine's ids first: with none of them no step below would run,
     // and a factory whose machine is not up is said before its archive is

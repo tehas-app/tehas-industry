@@ -5,6 +5,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::common::fake::APPLIED_BEFORE;
 use crate::common::{self, Fake};
 
 use base64::Engine;
@@ -105,7 +106,9 @@ fn rukas_run(f: &Fake, tools: &toolchain::Toolchain) -> (Result<(), Stop>, Vec<S
 }
 
 /// Where the container keeps the digest it has applied.
-const APPLIED: &str = "/var/lib/industry-workshop/applied";
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+/// What a whole run leaves at [`APPLIED_BEFORE`].
+const MOVED: &str = "moved\n";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
 
 /// The settings repository the example names.
@@ -128,9 +131,10 @@ fn made(f: &Fake) {
     f.made(ON, provision::create::ISOLATED);
 }
 
-/// The digest the container says it has applied.
+/// The digest the container says it has applied, as a whole run leaves it.
 fn applied_is(f: &Fake, digest: &str) {
     f.seed(ON, APPLIED, digest);
+    f.seed(ON, APPLIED_BEFORE, MOVED);
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -359,7 +363,7 @@ fn steps_in_order() {
         "launch workshop",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
-        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
+        "install -d -m 0700 -- /var/lib/industry-workshop/tmp",
         "install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys",
         "apt-get install",
         node.as_str(),
@@ -375,7 +379,7 @@ fn steps_in_order() {
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
         "/var/lib/industry-gate/.ssh/authorized_keys",
-        "rm -f -- /var/lib/industry-workshop/applied",
+        "rm -f -- /var/lib/industry-workshop.applied",
         "/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
@@ -393,7 +397,7 @@ fn steps_in_order() {
         "systemctl restart industry-workshop-relay.service",
         "systemctl enable industry-workshop.service",
         "systemctl restart industry-workshop.service",
-        "put workshop:/var/lib/industry-workshop/applied",
+        "put workshop:/var/lib/industry-workshop.applied",
     ];
     let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
     for (i, pair) in at.windows(2).enumerate() {
@@ -462,7 +466,7 @@ fn a_changed_url_restarts_the_chat() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -480,7 +484,7 @@ fn a_changed_url_restarts_the_chat() {
         "the chat reads the setting from its clone: {ran:#?}"
     );
     let now = again
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     assert_ne!(applied, now);
 
@@ -502,7 +506,7 @@ fn second_run_changes_nothing() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -536,7 +540,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -556,7 +560,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
         "{said:#?}"
     );
     let ran = again.ran();
-    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop/applied");
+    let forget = position(&ran, "rm -f -- /var/lib/industry-workshop.applied");
     let key = position(
         &ran,
         "put workshop:/var/lib/industry-workshop-keys/INDUSTRY_GITHUB_CLIENT_ID",
@@ -568,7 +572,7 @@ fn a_sign_in_file_in_the_secrets_is_taken_out_though_the_digest_is_the_same() {
     );
     let unit = position(&ran, "/etc/systemd/system/industry-workshop.service");
     let start = position(&ran, "systemctl restart industry-workshop.service");
-    let record = position(&ran, "put workshop:/var/lib/industry-workshop/applied");
+    let record = position(&ran, "put workshop:/var/lib/industry-workshop.applied");
     let order = [forget, key, take, unit, start, record];
     assert!(order.is_sorted(), "{order:?} in {ran:#?}");
 }
@@ -583,7 +587,7 @@ fn secrets_that_do_not_answer_stop_the_run() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .expect("the run records what it applied");
     written_on_the_host(&first, &w);
 
@@ -611,7 +615,7 @@ fn a_missing_applied_file_applies_everything() {
         said.iter().any(|l| l.contains("none applied yet")),
         "{said:#?}"
     );
-    assert!(f.input_of("/var/lib/industry-workshop/applied").is_some());
+    assert!(f.input_of("/var/lib/industry-workshop.applied").is_some());
     assert!(
         f.ran().iter().any(|l| l.contains("systemctl")),
         "{:#?}",
@@ -620,12 +624,11 @@ fn a_missing_applied_file_applies_everything() {
 }
 
 /// The paths 1.x's patrol left in the workshop's container.
-const PATROL_PATHS: [&str; 6] = [
+const PATROL_PATHS: [&str; 5] = [
     "/etc/sudoers.d/industry-patrol",
     "/etc/sudoers.d/.industry-patrol.new",
     "/usr/local/bin/industry-patrol",
     "/var/lib/industry-patrol",
-    "/var/lib/industry-workshop/patrol-gh",
     "/var/lib/patrol-scan",
 ];
 
@@ -642,9 +645,10 @@ fn patrol_cleanup(ran: &[String]) -> (usize, String) {
     (at, script.to_owned())
 }
 
-/// What 1.x's patrol left goes, as root: in the container its sudoers rules,
-/// `industry-patrol`, its folder, the token directory and the scan user,
-/// and on the host the program and the `.prev` an upgrade kept of it.
+/// What 1.x's patrol left goes: in the container its sudoers rules,
+/// `industry-patrol`, its folder and the scan user as root, and the token
+/// directory as the workshop's user, whose it is; on the host the program
+/// and the `.prev` an upgrade kept of it.
 /// Nothing pushes `industry-patrol` any more.
 #[test]
 fn what_the_patrol_left_is_taken_away() {
@@ -663,6 +667,8 @@ fn what_the_patrol_left_is_taken_away() {
         script.contains("userdel patrol-scan") && script.contains("groupdel patrol-scan"),
         "{script}"
     );
+    let token = as_millwright("rm -rf -- /var/lib/industry-workshop/patrol-gh");
+    assert!(ran.contains(&token), "{ran:#?}");
     let bin = w.l.bin().join("industry-patrol").display().to_string();
     assert!(
         ran.contains(&format!("rm -f -- {bin} {bin}.prev")),
@@ -682,7 +688,8 @@ fn the_patrol_cleanup_runs_after_the_workshop_restarts() {
     let ran = f.ran();
     let restart = position(&ran, "systemctl restart industry-workshop.service");
     let (cleanup, _) = patrol_cleanup(&ran);
-    assert!(restart < cleanup, "{ran:#?}");
+    let token = position(&ran, "patrol-gh");
+    assert!(restart < cleanup && restart < token, "{ran:#?}");
     assert_eq!(
         ran.iter().filter(|l| l.contains("patrol-gh")).count(),
         1,
@@ -758,9 +765,9 @@ fn unreadable(f: &Fake, w: &World, fault: provision::Fault) -> String {
     let Err(Stop::Failed(e)) = run(f, w) else {
         panic!("the run must stop");
     };
-    assert!(e.contains("/var/lib/industry-workshop/applied"), "{e}");
+    assert!(e.contains("/var/lib/industry-workshop.applied"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
-    assert!(f.input_of("/var/lib/industry-workshop/applied").is_none());
+    assert!(f.input_of("/var/lib/industry-workshop.applied").is_none());
     e
 }
 
@@ -776,7 +783,7 @@ fn an_applied_digest_that_cannot_be_read_stops_and_pushes_nothing() {
     let f = fake();
     let denied = Fault::Refused(
         Refusal::Invalid,
-        Said::new("exit 1: cat: /var/lib/industry-workshop/applied: Permission denied"),
+        Said::new("exit 1: cat: /var/lib/industry-workshop.applied: Permission denied"),
     );
     let e = unreadable(&f, &w, denied);
     assert!(e.contains("Permission denied"), "{e}");
@@ -828,7 +835,7 @@ fn a_changed_secret_is_applied_again() {
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
     let applied = first
-        .input_of("/var/lib/industry-workshop/applied")
+        .input_of("/var/lib/industry-workshop.applied")
         .unwrap();
 
     let mut s = all_secrets();
@@ -2035,7 +2042,7 @@ fn node_is_pinned_by_its_sha256_and_checked() {
         "the install fails when node is not the pinned one: {node}"
     );
 
-    let bun = &ran[position(&ran, "install -m 0755 /tmp/bun/bun /usr/local/bin/bun")];
+    let bun = &ran[position(&ran, "install -m 0755 \"$d/bun\" /usr/local/bin/bun")];
     let (zip, sha) = t.bun_zip("x86_64").unwrap();
     assert!(bun.contains(&zip) && bun.contains(&sha), "{bun}");
     assert!(bun.contains("sha256sum -c"), "{bun}");
@@ -2442,21 +2449,17 @@ fn the_skills_commit_goes_in_when_the_release_has_one() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
+    // The millwright's, as the skills are: that user writes it.
+    let from = w.skills.join("COMMIT").display().to_string();
     let push = position(
         &ran,
-        "skills/COMMIT workshop:/home/millwright/.pi/agent/skills/COMMIT",
+        &format!("push tree as millwright {from} workshop:/home/millwright/.pi/agent/skills/"),
     );
     assert_eq!(
         position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT"),
         clear
     );
     assert!(clear < push);
-    assert!(
-        push < position(
-            &ran,
-            "chown millwright:millwright /home/millwright/.pi/agent/skills/COMMIT"
-        )
-    );
 }
 
 const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
@@ -2473,6 +2476,10 @@ fn with_repo_skill(w: &World, name: &str) {
     *w.installed.borrow_mut() = settings::installed_skill_repos(&record);
 }
 
+/// Where the container keeps them, root's and read only. The user's own
+/// skills folder names each one's place there.
+const REPO_SKILLS: &str = "/var/lib/industry-workshop-skills";
+
 #[test]
 fn a_skill_from_another_repository_goes_in_beside_the_releases() {
     let w = full_world();
@@ -2483,12 +2490,16 @@ fn a_skill_from_another_repository_goes_in_beside_the_releases() {
     run(&f, &w).unwrap();
     let ran = f.ran();
     let skills = "/home/millwright/.pi/agent/skills";
-    let clear = position(&ran, &format!("rm -rf -- {skills}/deploy"));
-    let push = position(&ran, &format!("skills/deploy workshop:{skills}/"));
-    let own = position(&ran, &format!("chown -R root:root {skills}/deploy"));
-    let read_only = position(&ran, &format!("chmod -R a-w {skills}/deploy"));
-    assert!(clear < push && push < own && own < read_only);
-    let record = position(&ran, &format!("skills/REPOS workshop:{skills}/REPOS"));
+    let clear = position(&ran, &format!("clear {skills} deploy"));
+    let push = position(&ran, &format!("skills/deploy workshop:{REPO_SKILLS}/"));
+    let own = position(&ran, &format!("chown -R root:root {REPO_SKILLS}/deploy"));
+    let read_only = position(&ran, &format!("chmod -R a-w {REPO_SKILLS}/deploy"));
+    let named = position(
+        &ran,
+        &format!("ln -s -T -- {REPO_SKILLS}/deploy {skills}/deploy"),
+    );
+    assert!(clear < push && push < own && own < read_only && read_only < named);
+    let record = position(&ran, &format!("skills/REPOS workshop:{skills}/"));
     assert!(position(&ran, &format!("rm -f -- {skills}/REPOS")) < record);
     assert!(record < position(&ran, "systemctl restart industry-workshop.service"));
 }
@@ -2505,16 +2516,25 @@ fn a_skill_from_another_repository_is_never_the_millwrights_to_write() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
-    let at = "/home/millwright/.pi/agent/skills/deploy";
-    assert!(
-        !ran.iter()
-            .any(|l| l.contains("chown") && l.contains("millwright:") && l.ends_with(at)),
-        "{ran:#?}"
+    let from = |s: &str| w.skills.join(s).display().to_string();
+    let deploy = from("deploy");
+    let pushes: Vec<&String> = ran.iter().filter(|l| l.contains(&deploy)).collect();
+    assert_eq!(
+        pushes,
+        [&format!("push tree {deploy} workshop:{REPO_SKILLS}/")],
+        "root's own, and never the user's"
+    );
+    position(
+        &ran,
+        &format!("install -d -m 0755 -o root -g root {REPO_SKILLS}"),
     );
     // The release's skills stay the millwright's, as they were.
     position(
         &ran,
-        "chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright",
+        &format!(
+            "push tree as millwright {} workshop:/home/millwright/.pi/agent/skills/",
+            from("millwright")
+        ),
     );
 }
 
@@ -2544,7 +2564,7 @@ fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
     );
     run(&f, &w).unwrap();
     let ran = f.ran();
-    position(&ran, "rm -rf -- /home/millwright/.pi/agent/skills/gone");
+    position(&ran, "clear /home/millwright/.pi/agent/skills gone");
     assert!(
         !ran.iter()
             .any(|l| l.contains("clear the skill millwright of before")),
@@ -2575,7 +2595,7 @@ fn a_repository_skill_changes_what_the_container_has_applied() {
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let before = digest(&w);
@@ -2596,7 +2616,7 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
         fresh(&f);
         fix_repo_answers(&f, w);
         run(&f, w).unwrap();
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let factory = w.repo.join("factories/acme-web");
@@ -2634,7 +2654,7 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
 fn the_files_the_workshop_starts_with_are_read_from_roots_copy() {
     let w = full_world();
     let applied = |f: &Fake| {
-        f.input_of("/var/lib/industry-workshop/applied")
+        f.input_of("/var/lib/industry-workshop.applied")
             .expect("the digest is written")
     };
     let f = fake();
@@ -2875,8 +2895,8 @@ fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
         "the clone's token must not reach pi's gh"
     );
     assert!(
-        f.ran().iter().any(|l| l.contains(
-            "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh"
+        f.ran().contains(&as_millwright(
+            "install -d -m 0700 -- /var/lib/industry-workshop/pull-gh"
         )),
         "the pull's directory is made"
     );
@@ -2941,4 +2961,177 @@ fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
         "{:#?}",
         f.ran()
     );
+}
+
+/// A container that has the mark of an earlier release alone has applied
+/// nothing this release knows of: all is applied once more, and the old mark
+/// is taken away by the user whose folder it is in. Last the new mark is
+/// written, and after it that user's word where the old one stood. The run
+/// after it changes nothing.
+#[test]
+fn a_container_with_the_mark_of_before_is_applied_once_more() {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let digest = first.input_of(APPLIED).unwrap();
+    written_on_the_host(&first, &w);
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    again.seed(ON, APPLIED_BEFORE, &digest);
+    run(&again, &w).unwrap();
+    assert_eq!(again.input_of(APPLIED).unwrap(), digest);
+    let ran = again.ran();
+    let old = as_millwright(&format!("rm -f -- {APPLIED_BEFORE}"));
+    let written = position(&ran, &format!("put workshop:{APPLIED} root:root 0600"));
+    assert!(position(&ran, &old) < written, "{ran:#?}");
+    let word = format!("put workshop:{APPLIED_BEFORE} millwright:millwright 0600");
+    assert_eq!(again.input_of(&word).as_deref(), Some(MOVED));
+    let last = [written, position(&ran, &word)];
+    assert_eq!(last, [ran.len() - 2, ran.len() - 1], "{ran:#?}");
+    let third = fake();
+    host_answers(&third);
+    fix_repo_answers(&third, &w);
+    made(&third);
+    applied_is(&third, &digest);
+    run(&third, &w).unwrap();
+    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+}
+
+/// A run with the same settings over a container that a whole run left, and
+/// in which `before` stands now where an earlier release keeps its mark.
+/// What it said, and what it ran.
+fn over_what_stands_before(before: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    written_on_the_host(&first, &w);
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    again.seed(ON, APPLIED, &first.input_of(APPLIED).unwrap());
+    if let Some(text) = before {
+        again.seed(ON, APPLIED_BEFORE, text);
+    }
+    (run(&again, &w).unwrap(), again.ran())
+}
+
+/// Everything is applied again, the programs and the last two marks too.
+fn applies_everything((said, ran): (Vec<String>, Vec<String>)) {
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    let order = [
+        format!("rm -f -- {APPLIED}"),
+        "as workshop:/usr/local/bin/industry-workshop".to_owned(),
+        "systemctl restart industry-workshop.service".to_owned(),
+        format!("put workshop:{APPLIED} "),
+        format!("put workshop:{APPLIED_BEFORE} "),
+    ];
+    let at = order.map(|step| position(&ran, &step));
+    assert!(at.is_sorted(), "{at:?}: {ran:#?}");
+}
+
+/// An earlier release ends its run with its own digest at the one place it
+/// knows, and leaves the mark of this one as it is.
+#[test]
+fn after_a_whole_run_of_an_earlier_release_everything_is_applied() {
+    applies_everything(over_what_stands_before(Some(&format!(
+        "{}\n",
+        "ab".repeat(32)
+    ))));
+}
+
+/// An earlier release takes its mark away before its first file, so one that
+/// was cut leaves nothing there. The same stands where a run of this release
+/// was cut between its last two writes.
+#[test]
+fn after_a_cut_run_of_an_earlier_release_everything_is_applied() {
+    applies_everything(over_what_stands_before(None));
+}
+
+/// The word of the last run alone makes its mark count, and a container that
+/// does not say whether it stands stops the run before it writes anything.
+#[test]
+fn the_mark_counts_while_the_word_stands() {
+    let (said, ran) = over_what_stands_before(Some(MOVED));
+    assert!(
+        said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    assert!(ran.is_empty(), "{ran:#?}");
+    let w = full_world();
+    let f = fake();
+    host_answers(&f);
+    fix_repo_answers(&f, &w);
+    made(&f);
+    applied_is(&f, "of before");
+    f.answer(&["sh -c", APPLIED_BEFORE], 1, "");
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run went on");
+    };
+    assert!(e.contains(APPLIED_BEFORE), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+/// Another release that keeps its mark at the same two places has a digest of
+/// its own: what it wrote is no more taken as applied than what an older one
+/// wrote.
+#[test]
+fn after_a_run_of_a_release_with_the_same_marks_everything_is_applied() {
+    let w = full_world();
+    let f = fake();
+    host_answers(&f);
+    fix_repo_answers(&f, &w);
+    made(&f);
+    applied_is(&f, &format!("{}\n", "cd".repeat(32)));
+    applies_everything((run(&f, &w).unwrap(), f.ran()));
+}
+
+/// Files of a user are written as that user: asked of every step of a create
+/// with a skill from another repository, the first time and over what stands
+/// in the container.
+#[test]
+fn files_of_a_user_are_written_as_that_user() {
+    let w = full_world();
+    with_repo_skill(&w, "deploy");
+    std::fs::write(w.skills.join("COMMIT"), "abc\n").unwrap();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    written_on_the_host(&first, &w);
+    let lines = first.guest_lines();
+    let mut owned = provision::users_folders(&lines);
+    owned.sort();
+    assert_eq!(
+        owned,
+        [workshop::HOME, workshop::STATE, workshop::RELAY_HOME],
+        "the folders that root makes for a user"
+    );
+    // Every file is written again.
+    let again = fake();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    made(&again);
+    applied_is(&again, "of before");
+    again.seed(
+        ON,
+        "/home/millwright/.pi/agent/skills/REPOS",
+        &format!("acme/skills {SKILLS_COMMIT} v0.9.0 deploy gone\n"),
+    );
+    run(&again, &w).unwrap();
+    assert!(again.input_of(APPLIED).is_some(), "the run wrote nothing");
+    for (what, lines) in [("made", lines), ("again", again.guest_lines())] {
+        let clear = provision::create::CLEAR_SH;
+        let roots = provision::roots_in(&lines, &owned, &[clear]);
+        assert!(roots.is_empty(), "{what}: {roots:#?}");
+    }
 }

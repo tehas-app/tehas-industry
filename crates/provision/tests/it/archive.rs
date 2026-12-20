@@ -16,7 +16,8 @@ use provision::Output;
 use provision::create::{Machine, Runner};
 use provision::{
     Bound, Call, Ended, FakeMachines, Fault as MachineFault, GuestPath, HostPath, Ids, Keep,
-    MachineName, Machines, Op, Presence, Ran, Refusal, Run, Said, Target, Times, UserName, Who,
+    MachineName, Machines, Op, Presence, Ran, Refusal, Run, Said, Target, Times, UserName, Version,
+    Who,
 };
 use provision::{FIRST_CURSOR, archive, check_dir};
 use testing::TestDir;
@@ -85,6 +86,11 @@ struct Fake {
     bounds: RefCell<Vec<Duration>>,
 }
 
+/// What the host says of its Incus client.
+fn incus(major: u32, minor: u32) -> Option<Version> {
+    Some(Version { major, minor })
+}
+
 fn acme() -> Target {
     Target::Factory(MachineName::new("acme-web").unwrap())
 }
@@ -102,10 +108,11 @@ fn written(words: &str) -> Option<String> {
 
 impl Fake {
     /// A machine whose factory user has uid and gid 1000, so the steps that
-    /// run as that user can be built.
+    /// run as that user can be built, on a host whose Incus copies a history.
     fn new() -> Self {
         let answers = Arc::new(Mutex::new(Answers::default()));
         let port = FakeMachines::new();
+        port.host(incus(7, 7), true, true);
         port.machine(&acme(), Presence::Running).user(
             &acme(),
             &UserName::new("tehas").unwrap(),
@@ -266,7 +273,7 @@ impl Fake {
 
 impl Runner for Fake {
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
-        provision::over_runner(self)
+        &self.port
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -382,13 +389,6 @@ fn no_analytics(f: &Fake) {
 /// `mktemp` command of the run however `Fake::new` answered before it.
 fn mktemp_answers(f: &Fake, stdout: &str) {
     f.containing("mktemp -d", out(0, stdout, ""));
-}
-
-/// What the copy makes of the export: the port's fake makes no tree on
-/// the host, so the directory the copy names is made here for the tests that
-/// read it back.
-fn copied(d: &Path) {
-    std::fs::create_dir_all(d.join("history/acme-web/cycles")).unwrap();
 }
 
 /// The cursor of `project` as the archive holds it, or None when it has no
@@ -538,7 +538,6 @@ fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.two", "2-1-1");
     run_archive(&f, d.path()).unwrap();
-    copied(d.path());
 
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "2-1-1");
     let mut left: Vec<String> = std::fs::read_dir(d.path().join("history/acme-web"))
@@ -546,7 +545,7 @@ fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    // The cursor and the copies, and no staging file left behind.
+    // The cursor and the copies, and no staging file or folder left behind.
     assert_eq!(left, ["cursor", "cycles"]);
 }
 
@@ -759,14 +758,16 @@ fn the_copy_lands_in_the_archive_by_factory() {
     steps(&f, "/tmp/industry-archive.exp", "7-1-1");
     run_archive(&f, d.path()).unwrap();
 
-    // The whole export, from its cycles into the factory's history, bounded.
+    // The whole export, from its cycles into the run's own folder in the
+    // factory's history, bounded, and from there into the history's cycles.
     let pulls: Vec<Call> = f
         .port
         .calls()
         .into_iter()
         .filter(|c| matches!(c, Call::Pull(..)))
         .collect();
-    let to = HostPath::new(&d.path().join("history/acme-web/cycles")).unwrap();
+    let fresh = format!("history/acme-web/.cycles.new.{}/cycles", process::id());
+    let to = HostPath::new(&d.path().join(fresh)).unwrap();
     assert_eq!(
         pulls,
         [Call::Pull(
@@ -778,6 +779,10 @@ fn the_copy_lands_in_the_archive_by_factory() {
         )]
     );
     assert_eq!(provision::COPY_BOUND, Duration::from_secs(4 * 60 * 60));
+    assert_eq!(
+        tree(&d.path().join("history/acme-web")),
+        ["cursor = 7-1-1", "cycles/"]
+    );
 }
 
 /// A copy down past its bound may have happened in part: the cursor stays,
@@ -1042,6 +1047,689 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
     assert!(f.ran("pull: --recursive"), "{:?}", f.calls());
 }
 
+// --- The copy's arrival -----------------------------------------------------
+
+/// What stands under `at`, each name once and sorted: a folder with a `/`, a
+/// file with its text, a link with where it leads.
+fn tree(at: &Path) -> Vec<String> {
+    fn walk(top: &Path, at: &Path, all: &mut Vec<String>) {
+        for e in std::fs::read_dir(at).unwrap() {
+            let e = e.unwrap();
+            let name = e.path().strip_prefix(top).unwrap().display().to_string();
+            let kind = e.file_type().unwrap();
+            if kind.is_symlink() {
+                let to = std::fs::read_link(e.path()).unwrap();
+                all.push(format!("{name} -> {}", to.display()));
+            } else if kind.is_dir() {
+                all.push(format!("{name}/"));
+                walk(top, &e.path(), all);
+            } else {
+                let text = std::fs::read_to_string(e.path()).unwrap();
+                all.push(format!("{name} = {}", text.trim_end()));
+            }
+        }
+    }
+    let mut all = Vec::new();
+    walk(at, at, &mut all);
+    all.sort();
+    all
+}
+
+/// One thing under a factory's `cycles`.
+#[derive(Clone)]
+enum Holds {
+    Folder,
+    File(&'static str),
+    Link(PathBuf),
+    Pipe,
+}
+
+/// `what` laid at `at`, as the fake's copy down lays it.
+fn lay(at: &Path, what: &Holds) {
+    match what {
+        Holds::Folder if at.is_dir() => {}
+        Holds::Folder => std::fs::create_dir(at).unwrap(),
+        Holds::File(text) => std::fs::write(at, text).unwrap(),
+        Holds::Link(to) => std::os::unix::fs::symlink(to, at).unwrap(),
+        Holds::Pipe => {
+            let made = process::Command::new("mkfifo").arg(at).status().unwrap();
+            assert!(made.success());
+        }
+    }
+}
+
+/// A run of acme-web whose export holds `cycles` and names `next`. The copy
+/// goes into the target, or into a folder `cycles` below it when the target is
+/// there.
+fn holding(next: &str, cycles: &[(&'static str, Holds)]) -> Fake {
+    let tmp = "/tmp/industry-archive.exp";
+    let f = Fake::new();
+    steps(&f, tmp, next);
+    let cycles = cycles.to_vec();
+    f.port.lays(
+        &GuestPath::new(&format!("{tmp}/cycles")).unwrap(),
+        move |to| {
+            let to = if to.exists() {
+                to.join("cycles")
+            } else {
+                to.to_owned()
+            };
+            lay(&to, &Holds::Folder);
+            for (name, what) in &cycles {
+                lay(&to.join(name), what);
+            }
+        },
+    );
+    f
+}
+
+/// The history of acme-web in `d`, made, and a second folder with a file in
+/// it.
+fn history_and_other(d: &Path) -> (PathBuf, PathBuf) {
+    let (history, other) = (provision::history_dir(d, "acme-web"), d.join("other"));
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("kept"), "as it was").unwrap();
+    (history, other)
+}
+
+/// Two runs with a copy that the history does not take for what it holds at
+/// `at`, then two with `copy`, which it takes.
+fn refused_then_taken(
+    (at, to): (&'static str, &str),
+    copy: &[(&'static str, Holds)],
+    then: &[&str],
+) {
+    let d = dir();
+    let (history, other) = history_and_other(d.path());
+    let mut refused: Vec<_> = copy.iter().take_while(|(n, _)| *n != at).cloned().collect();
+    refused.push((at, Holds::Link(other.join(to))));
+    let mut runs = Vec::new();
+    let mut stood = Vec::new();
+    for holds in [&refused, &refused, &copy.to_vec(), &copy.to_vec()] {
+        runs.push(run_archive(&holding("1-1-1", holds), d.path()));
+        stood.push(tree(&history));
+    }
+
+    assert_eq!(
+        tree(&other),
+        ["kept = as it was"],
+        "the second folder stays as it is"
+    );
+    for n in [0, 1] {
+        let e = runs[n].as_ref().unwrap_err();
+        assert!(e.starts_with("copy the cycles to "), "{e}");
+        let named = format!("\"cycles/{at}\" on the machine is a link");
+        assert!(e.contains(&named), "{e}");
+        assert!(stood[n].is_empty(), "nothing moved: {:?}", stood[n]);
+    }
+    for n in [2, 3] {
+        runs[n].as_ref().unwrap();
+        assert_eq!(stood[n], then);
+    }
+}
+
+#[test]
+fn a_copy_refused_for_a_folder_s_name_leaves_nothing_and_the_next_one_is_taken() {
+    refused_then_taken(
+        ("a", ""),
+        &[("a", Holds::Folder), ("a/kept", Holds::File("the copy's"))],
+        &[
+            "cursor = 1-1-1",
+            "cycles/",
+            "cycles/a/",
+            "cycles/a/kept = the copy's",
+        ],
+    );
+}
+
+#[test]
+fn a_copy_refused_for_a_file_s_name_leaves_nothing_and_the_next_one_is_taken() {
+    refused_then_taken(
+        ("1-1-1/log", "kept"),
+        &[
+            ("1-1-1", Holds::Folder),
+            ("1-1-1/log", Holds::File("the copy's")),
+        ],
+        &[
+            "cursor = 1-1-1",
+            "cycles/",
+            "cycles/1-1-1/",
+            "cycles/1-1-1/log = the copy's",
+        ],
+    );
+}
+
+/// Folders and files alone are taken, and what stands at `cycles` itself is a
+/// folder of them.
+#[test]
+fn a_copy_of_any_other_kind_stops_the_run_and_the_cursor_stays() {
+    for (name, what, kind) in [
+        ("1-1-1", Holds::Pipe, "neither a folder nor a file"),
+        ("1-1-1", Holds::Link("nowhere".into()), "a link"),
+    ] {
+        let d = dir();
+        put_cursor(d.path(), "acme-web", "0-1-1");
+        let f = holding("1-1-1", &[(name, what)]);
+        let e = run_archive(&f, d.path()).unwrap_err();
+        assert!(
+            e.contains(&format!("\"cycles/{name}\" on the machine is {kind}")),
+            "{e}"
+        );
+        let history = provision::history_dir(d.path(), "acme-web");
+        assert_eq!(tree(&history), ["cursor = 0-1-1"]);
+        assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
+    }
+    for (what, kind) in [
+        (Holds::Link("nowhere".into()), "a link"),
+        (Holds::File("x"), "a file"),
+    ] {
+        let d = dir();
+        let f = holding("1-1-1", &[]);
+        let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+        f.port.lays(&cycles, move |to| lay(to, &what));
+        let e = run_archive(&f, d.path()).unwrap_err();
+        assert!(
+            e.contains(&format!("what arrived is {kind}, not a folder")),
+            "{e}"
+        );
+        assert!(tree(&provision::history_dir(d.path(), "acme-web")).is_empty());
+    }
+}
+
+#[test]
+fn two_runs_leave_the_cycles_in_one_folder() {
+    let d = dir();
+    let one = [
+        ("1-1-1", Holds::Folder),
+        ("1-1-1/history.json", Holds::File("one")),
+    ];
+    run_archive(&holding("1-1-1", &one), d.path()).unwrap();
+    let two = [
+        ("2-1-1", Holds::Folder),
+        ("2-1-1/history.json", Holds::File("two")),
+    ];
+    run_archive(&holding("2-1-1", &two), d.path()).unwrap();
+    assert_eq!(
+        tree(&provision::history_dir(d.path(), "acme-web")),
+        [
+            "cursor = 2-1-1",
+            "cycles/",
+            "cycles/1-1-1/",
+            "cycles/1-1-1/history.json = one",
+            "cycles/2-1-1/",
+            "cycles/2-1-1/history.json = two",
+        ]
+    );
+}
+
+/// A folder comes down with the mode it had on the machine, after what it
+/// holds.
+#[test]
+fn a_folder_that_came_down_closed_is_opened_to_its_owner() {
+    let d = dir();
+    let f = holding("1-1-1", &[]);
+    let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+    f.port.lays(&cycles, |to| {
+        std::fs::create_dir_all(to.join("1-1-1/logs")).unwrap();
+        std::fs::write(to.join("1-1-1/logs/a"), "one").unwrap();
+        for closed in ["1-1-1/logs", "1-1-1"] {
+            let none = std::fs::Permissions::from_mode(0o000);
+            std::fs::set_permissions(to.join(closed), none).unwrap();
+        }
+    });
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(
+        tree(&provision::cycles_dir(d.path(), "acme-web")),
+        ["1-1-1/", "1-1-1/logs/", "1-1-1/logs/a = one"]
+    );
+}
+
+/// The history as an earlier release left it: the first copy in `cycles`, all
+/// later ones in `cycles/cycles`.
+#[test]
+fn the_two_folders_of_an_earlier_release_become_one() {
+    let d = dir();
+    let (history, _) = history_and_other(d.path());
+    for (at, text) in [
+        ("cycles/1-1-1/log", "first"),
+        ("cycles/1-1-1/only-first", "first"),
+        ("cycles/2-1-1/log", "first"),
+        ("cycles/cycles/1-1-1/log", "later"),
+        ("cycles/cycles/1-1-1/only-later", "later"),
+        ("cycles/cycles/3-1-1/log", "later"),
+    ] {
+        let at = history.join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let f = holding(
+        "4-1-1",
+        &[("4-1-1", Holds::Folder), ("4-1-1/log", Holds::File("new"))],
+    );
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(
+        tree(&history),
+        [
+            "cursor = 4-1-1",
+            "cycles/",
+            "cycles/1-1-1/",
+            "cycles/1-1-1/log = later",
+            "cycles/1-1-1/only-first = first",
+            "cycles/1-1-1/only-later = later",
+            "cycles/2-1-1/",
+            "cycles/2-1-1/log = first",
+            "cycles/3-1-1/",
+            "cycles/3-1-1/log = later",
+            "cycles/4-1-1/",
+            "cycles/4-1-1/log = new",
+        ]
+    );
+    let moved = |f: &Fake| f.said().iter().filter(|l| l.contains("moved up")).count();
+    assert_eq!(moved(&f), 1, "{:?}", f.said());
+    let f = holding("4-1-1", &[]);
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(moved(&f), 0, "{:?}", f.said());
+}
+
+/// What an earlier release left at a name the copy needs, and is no folder for
+/// a folder or no file for a file: the run stops at it, by name, and it and
+/// all else stay as they are.
+#[test]
+fn what_stands_in_the_way_of_a_copy_stops_the_run_and_stays() {
+    let d = dir();
+    let (_, other) = history_and_other(d.path());
+    let to_other = || Holds::Link(other.clone());
+    let to_file = || Holds::Link(other.join("kept"));
+    let folder = || Holds::Folder;
+    type Stood = Vec<(&'static str, Holds)>;
+    let cases: [(&str, Stood, &str); 11] = [
+        ("cycles", vec![("cycles", to_other())], "a link"),
+        ("cycles", vec![("cycles", Holds::File("x"))], "a file"),
+        (
+            "cycles/cycles",
+            vec![("cycles", folder()), ("cycles/cycles", to_other())],
+            "a link",
+        ),
+        (
+            "cycles/a",
+            vec![("cycles", folder()), ("cycles/a", to_other())],
+            "a link",
+        ),
+        (
+            "cycles/a",
+            vec![("cycles", folder()), ("cycles/a", Holds::File("x"))],
+            "a file",
+        ),
+        (
+            "cycles/a/kept",
+            vec![
+                ("cycles", folder()),
+                ("cycles/a", folder()),
+                ("cycles/a/kept", to_file()),
+            ],
+            "a link",
+        ),
+        (
+            "cycles/a/kept",
+            vec![
+                ("cycles", folder()),
+                ("cycles/a", folder()),
+                ("cycles/a/kept", folder()),
+            ],
+            "a folder",
+        ),
+        // The first copy's, and the later copies' folder of its name.
+        (
+            "cycles/a",
+            vec![
+                ("cycles", folder()),
+                ("cycles/a", to_other()),
+                ("cycles/cycles", folder()),
+                ("cycles/cycles/a", folder()),
+                ("cycles/cycles/a/kept", Holds::File("later")),
+            ],
+            "a link",
+        ),
+        // The first copy's folder, and the later copies' of its name, which
+        // is the one to put somewhere else.
+        (
+            "cycles/cycles/a",
+            vec![
+                ("cycles", folder()),
+                ("cycles/a", folder()),
+                ("cycles/a/kept", Holds::File("first")),
+                ("cycles/cycles", folder()),
+                ("cycles/cycles/a", to_other()),
+            ],
+            "a link",
+        ),
+        (
+            "cycles/cycles/a",
+            vec![
+                ("cycles", folder()),
+                ("cycles/a", folder()),
+                ("cycles/a/kept", Holds::File("first")),
+                ("cycles/cycles", folder()),
+                ("cycles/cycles/a", Holds::File("x")),
+            ],
+            "a file",
+        ),
+        // The later copies' folder stays, and the one inside it is named.
+        (
+            "cycles/cycles/cycles",
+            vec![
+                ("cycles", folder()),
+                ("cycles/cycles", folder()),
+                ("cycles/cycles/b", folder()),
+                ("cycles/cycles/b/log", Holds::File("later")),
+                ("cycles/cycles/cycles", folder()),
+            ],
+            "a folder",
+        ),
+    ];
+    for (n, (at, stood, kind)) in cases.into_iter().enumerate() {
+        let archive = d.path().join(format!("archive-{n}"));
+        put_cursor(&archive, "acme-web", "0-1-1");
+        let history = provision::history_dir(&archive, "acme-web");
+        for (name, what) in &stood {
+            lay(&history.join(name), what);
+        }
+        let before = tree(&history);
+        let copy = [
+            ("b", Holds::Folder),
+            ("b/log", Holds::File("new")),
+            ("a", Holds::Folder),
+            ("a/kept", Holds::File("new")),
+        ];
+        let done = run_archive(&holding("1-1-1", &copy), &archive);
+        assert_eq!(
+            tree(&other),
+            ["kept = as it was"],
+            "{n}: the second folder stays as it is"
+        );
+        let e = done.unwrap_err();
+        let named = format!(
+            "copy the cycles to {}: {:?} is {kind}, ",
+            history.display(),
+            history.join(at)
+        );
+        assert!(e.starts_with(&named), "{n}: {e}");
+        assert!(e.contains(": put it somewhere else, "), "{n}: {e}");
+        assert_eq!(tree(&history), before, "{n}: nothing moved");
+    }
+}
+
+/// What stands in the history where no copy goes is left there.
+#[test]
+fn what_is_in_no_copys_way_stays_as_it_is() {
+    let d = dir();
+    let (history, other) = history_and_other(d.path());
+    lay(&history.join("cycles"), &Holds::Folder);
+    lay(&history.join("cycles/cycles"), &Holds::Folder);
+    lay(&history.join("cycles/a"), &Holds::Link(other.clone()));
+    lay(
+        &history.join("cycles/cycles/b"),
+        &Holds::Link(other.clone()),
+    );
+    let f = holding("1-1-1", &[("1-1-1", Holds::Folder)]);
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(
+        tree(&history),
+        [
+            "cursor = 1-1-1".to_owned(),
+            "cycles/".to_owned(),
+            "cycles/1-1-1/".to_owned(),
+            format!("cycles/a -> {}", other.display()),
+            format!("cycles/b -> {}", other.display()),
+        ]
+    );
+    assert_eq!(tree(&other), ["kept = as it was"]);
+}
+
+/// A copy that stops on its way leaves nothing in the history, and what a run
+/// that was cut left there goes with the next one.
+#[test]
+fn a_cut_run_leaves_a_folder_that_the_next_one_clears() {
+    let d = dir();
+    let (history, other) = history_and_other(d.path());
+    let copy = [("1-1-1", Holds::Folder), ("1-1-1/log", Holds::File("one"))];
+    let f = holding("1-1-1", &copy);
+    f.port
+        .lose_answer(Op::Pull, Times::Always, provision::LostAs::NoAnswer);
+    run_archive(&f, d.path()).unwrap_err();
+    assert!(tree(&history).is_empty(), "{:?}", tree(&history));
+
+    let left = history.join(".cycles.new.1");
+    for at in [left.clone(), left.join("cycles"), left.join("cycles/a")] {
+        lay(&at, &Holds::Folder);
+    }
+    lay(&left.join("cycles/a/log"), &Holds::File("half"));
+    lay(&left.join("cycles/b"), &Holds::Link(other.clone()));
+    lay(&left.join("cycles/c"), &Holds::Link(other.join("kept")));
+    let closed = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(left.join("cycles/a"), closed).unwrap();
+    lay(&history.join(".cycles.new.2"), &Holds::Link(other.clone()));
+
+    run_archive(&holding("1-1-1", &copy), d.path()).unwrap();
+    assert_eq!(
+        tree(&history),
+        [
+            "cursor = 1-1-1",
+            "cycles/",
+            "cycles/1-1-1/",
+            "cycles/1-1-1/log = one"
+        ]
+    );
+    assert_eq!(tree(&other), ["kept = as it was"]);
+}
+
+/// A folder of a cut run that can not be cleared is said and stays, and the
+/// run goes on. This one is deeper than a path can name.
+#[test]
+fn a_folder_that_can_not_be_cleared_is_said_and_the_run_goes_on() {
+    let d = dir();
+    let (history, _) = history_and_other(d.path());
+    let deep = |top: &Path| {
+        let mut at = top.to_owned();
+        for _ in 0..15 {
+            at.push("a".repeat(200));
+        }
+        std::fs::create_dir_all(&at).unwrap();
+        at
+    };
+    let left = history.join(".cycles.new.1");
+    let below = d.path().join("below");
+    deep(&below);
+    std::fs::rename(&below, deep(&left).join("below")).unwrap();
+
+    let f = holding("1-1-1", &[("1-1-1", Holds::Folder)]);
+    run_archive(&f, d.path()).unwrap();
+    let said = f.said();
+    let stays = said
+        .iter()
+        .filter(|l| l.starts_with("a folder that a cut run left stays: "));
+    assert_eq!(stays.count(), 1, "{said:?}");
+    assert!(left.is_dir());
+    assert!(history.join("cycles/1-1-1").is_dir());
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1-1-1");
+}
+
+/// The folder a copy arrives in is its owner's alone.
+#[test]
+fn the_folder_a_copy_arrives_in_has_mode_700() {
+    let d = dir();
+    let f = holding("1-1-1", &[]);
+    let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let mode = Arc::clone(&seen);
+    f.port.lays(&cycles, move |to| {
+        let fresh = std::fs::metadata(to.parent().unwrap()).unwrap();
+        *mode.lock().unwrap() = Some(fresh.permissions().mode() & 0o7777);
+        lay(to, &Holds::Folder);
+    });
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some(0o700));
+}
+
+const THREE: [&str; 3] = ["1-1-1", "2-1-1", "3-1-1"];
+
+/// A copy of [`THREE`] cycles, each with its log.
+fn three() -> Fake {
+    let copy: Vec<_> = [
+        ("1-1-1", "1-1-1/log"),
+        ("2-1-1", "2-1-1/log"),
+        ("3-1-1", "3-1-1/log"),
+    ]
+    .into_iter()
+    .flat_map(|(cycle, log)| [(cycle, Holds::Folder), (log, Holds::File("the copy's"))])
+    .collect();
+    holding("3-1-1", &copy)
+}
+
+/// The history [`three`] leaves when the cycle `first` stood there with a file
+/// of its own.
+fn whole(first: &str) -> Vec<String> {
+    let mut all = vec!["cursor = 3-1-1".to_owned(), "cycles/".to_owned()];
+    for cycle in THREE {
+        all.push(format!("cycles/{cycle}/"));
+        if cycle == first {
+            all.push(format!("cycles/{cycle}/kept = first"));
+        }
+        all.push(format!("cycles/{cycle}/log = the copy's"));
+    }
+    all
+}
+
+/// The cycle `name` standing in acme-web's history in `d` with a file of its
+/// own, closed to writing: a move stops there.
+fn closed(d: &Path, name: &str) -> PathBuf {
+    let at = provision::cycles_dir(d, "acme-web").join(name);
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("kept"), "first").unwrap();
+    set_mode(&at, 0o555);
+    at
+}
+
+fn set_mode(at: &Path, mode: u32) {
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Whichever cycle the move stops at, the first, the last or one between, the
+/// cursor stays and the next run brings them all.
+#[test]
+fn a_move_into_the_history_that_is_cut_ends_whole_with_the_next_run() {
+    let mut between = 0;
+    for name in THREE {
+        let d = dir();
+        put_cursor(d.path(), "acme-web", "0-1-1");
+        let at = closed(d.path(), name);
+        run_archive(&three(), d.path()).unwrap_err();
+        assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "0-1-1");
+        let cycles = provision::cycles_dir(d.path(), "acme-web");
+        let moved = |n: &&str| cycles.join(n).join("log").exists();
+        between += usize::from(THREE.iter().filter(|n| moved(n)).count() == 1);
+
+        set_mode(&at, 0o755);
+        run_archive(&three(), d.path()).unwrap();
+        assert_eq!(
+            tree(&provision::history_dir(d.path(), "acme-web")),
+            whole(name)
+        );
+    }
+    assert!(between > 0, "no move was cut between two cycles");
+}
+
+/// The same for the move of the later copies up to the first: what did not
+/// move stands where it was, and the next run moves it.
+#[test]
+fn a_move_into_one_folder_that_is_cut_ends_whole_with_the_next_run() {
+    let mut between = 0;
+    for name in THREE {
+        let d = dir();
+        put_cursor(d.path(), "acme-web", "3-1-1");
+        let at = closed(d.path(), name);
+        let cycles = provision::cycles_dir(d.path(), "acme-web");
+        for later in THREE {
+            let later = cycles.join("cycles").join(later);
+            std::fs::create_dir_all(&later).unwrap();
+            std::fs::write(later.join("log"), "the copy's").unwrap();
+        }
+        let f = holding("3-1-1", &[]);
+        run_archive(&f, d.path()).unwrap_err();
+        assert!(!f.ran("pull: "), "{:?}", f.calls());
+        let mut up = 0;
+        for later in THREE {
+            let moved = cycles.join(later).join("log").exists();
+            let waits = cycles.join("cycles").join(later).join("log").exists();
+            assert!(moved != waits, "{later} stands in one of the two");
+            up += usize::from(moved);
+        }
+        between += usize::from(up == 1);
+
+        set_mode(&at, 0o755);
+        run_archive(&holding("3-1-1", &[]), d.path()).unwrap();
+        assert_eq!(
+            tree(&provision::history_dir(d.path(), "acme-web")),
+            whole(name)
+        );
+    }
+    assert!(between > 0, "no move was cut between two cycles");
+}
+
+// --- The Incus of the host ---------------------------------------------------
+
+/// The run asks the host's Incus client first, and takes 7.7 and later. An
+/// older one, and one whose version does not read, ends it with nothing asked
+/// of the machine and the archive as it was.
+#[test]
+fn a_copy_needs_incus_7_7() {
+    let lost = MachineFault::Refused(Refusal::Invalid, Said::new("exit 1"));
+    let upgrade = "Upgrade Incus, then run this again: on Debian or Ubuntu, with Zabbly's \
+                   stable packages, sudo apt-get update && sudo apt-get install \
+                   --only-upgrade incus; ";
+    let look = "Run incus --version and see what it says, then run this again; ";
+    let unread = "the version of Incus could not be read";
+    for (says, fails, stands, then) in [
+        (incus(7, 6), None, "Incus is 7.6", upgrade),
+        (incus(6, 23), None, "Incus is 6.23", upgrade),
+        (None, None, unread, look),
+        (incus(7, 7), Some(lost), unread, look),
+    ] {
+        let d = dir();
+        put_cursor(d.path(), "acme-web", "0-1-1");
+        let f = holding("1-1-1", &[("1-1-1", Holds::Folder)]);
+        f.port.host(says, true, true);
+        if let Some(fault) = fails {
+            f.port.fail(Op::Version, Times::Always, fault);
+        }
+        let e = run_archive(&f, d.path()).unwrap_err();
+        let line = format!(
+            "{stands}; copying a factory's history needs Incus 7.7 or newer. \
+             {then}\"Upgrading Incus\" in deploy/README.md has the rest"
+        );
+        assert_eq!(e, line);
+        assert_eq!(f.port.calls(), [Call::Version]);
+        assert!(f.host.borrow().is_empty(), "{:?}", f.calls());
+        assert_eq!(f.said(), Vec::<String>::new());
+        assert_eq!(
+            tree(d.path()),
+            [
+                "history/",
+                "history/acme-web/",
+                "history/acme-web/cursor = 0-1-1"
+            ]
+        );
+    }
+    for says in [incus(7, 7), incus(7, 10), incus(8, 0)] {
+        let d = dir();
+        let f = holding("1-1-1", &[("1-1-1", Holds::Folder)]);
+        f.port.host(says, true, true);
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1-1-1");
+    }
+}
+
 // --- The analytics copy -----------------------------------------------------
 
 /// A run whose factory has analytics, its export answering as tehas does.
@@ -1286,6 +1974,33 @@ fn a_failed_analytics_pull_leaves_no_copy() {
         provision::read_state(d.path(), "acme-web").unwrap().fetched,
         None
     );
+}
+
+/// The analytics come down as a plain file or not at all, and a waiting copy
+/// is one.
+#[test]
+fn a_copy_of_the_analytics_is_a_plain_file() {
+    let d = dir();
+    let (_, other) = history_and_other(d.path());
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    let file = GuestPath::new("/tmp/industry-archive.exp/analytics.db").unwrap();
+    let kept = other.join("kept");
+    f.port
+        .lays(&file, move |to| lay(to, &Holds::Link(kept.clone())));
+    let pending = provision::pending_dir(d.path());
+    std::fs::create_dir_all(&pending).unwrap();
+    let older = pending.join(provision::pending_name("acme-web", 1_792_000_000));
+    lay(&older, &Holds::Link(other.join("kept")));
+    let before = tree(&pending);
+    f.containing("curl", warehouse(200, "{}"));
+
+    let done = run_archive_at(&f, d.path(), NOW, Some(&post()));
+    assert!(!f.ran("curl"), "nothing is posted: {:?}", f.calls());
+    let e = done.unwrap_err();
+    assert!(e.contains("what arrived is a link, not a file"), "{e}");
+    assert_eq!(tree(&pending), before);
+    assert_eq!(tree(&other), ["kept = as it was"]);
 }
 
 /// A copy of 256 MB over a slow link takes minutes. The post is not a
