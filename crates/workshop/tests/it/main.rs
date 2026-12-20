@@ -34,6 +34,7 @@ mod ports_fake;
 mod ports_forward;
 mod program;
 mod prototype_kit;
+mod reads_as_app;
 mod record;
 mod route_snapshots;
 mod samples;

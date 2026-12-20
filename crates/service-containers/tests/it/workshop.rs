@@ -221,7 +221,6 @@ fn all_secrets() -> Vec<(&'static str, String)> {
         ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_MCP_KEY_ACME_WEB", MCP_KEY.to_owned()),
         ("INDUSTRY_GITHUB_CLIENT_ID", "Iv1.client".to_owned()),
-        ("INDUSTRY_GITHUB_CLIENT_SECRET", "client-secret".to_owned()),
     ]
 }
 
@@ -385,7 +384,6 @@ fn steps_in_order() {
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID",
-        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET",
         "as workshop:/usr/local/bin/industry-workshop",
         "/etc/systemd/system/industry-workshop.service",
         "systemctl daemon-reload",
@@ -878,10 +876,11 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
     );
 }
 
-/// The App's sign-in: its key, client id and client secret are root's files
-/// of mode 0600 under their own folder, which is root's and 0700, beside the
-/// other folders. No put owned by the user carries one of the three names,
-/// and every apply takes the three files out of the secrets.
+/// The App's sign-in: its key and client id are root's files of mode 0600
+/// under their own folder, which is root's and 0700, beside the other
+/// folders. The workshop asks no client secret and holds none (I-P15b): no
+/// put carries its name at all. No put owned by the user carries one of
+/// the two names, and every apply takes the two files out of the secrets.
 #[test]
 fn the_sign_in_secrets_are_root_s_under_their_own_folder() {
     let w = full_world();
@@ -896,11 +895,7 @@ fn the_sign_in_secrets_are_root_s_under_their_own_folder() {
                 .contains("install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys")),
         "the keys folder is not made root's and 0700: {ran:#?}"
     );
-    for name in [
-        "INDUSTRY_GITHUB_APP_KEY",
-        "INDUSTRY_GITHUB_CLIENT_ID",
-        "INDUSTRY_GITHUB_CLIENT_SECRET",
-    ] {
+    for name in ["INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_GITHUB_CLIENT_ID"] {
         let at = format!("/var/lib/industry-workshop-keys/{name}");
         let push = ran
             .iter()
@@ -924,6 +919,16 @@ fn the_sign_in_secrets_are_root_s_under_their_own_folder() {
             }),
             "the {name} is left in the secrets: {ran:#?}"
         );
+    }
+    // The secret of the pair is the gateway's to hold: the workshop gets
+    // no word of it, under either spelling (I-P15b).
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+    ] {
+        for l in &ran {
+            assert!(!l.contains(name), "the {name} is handed about: {l}");
+        }
     }
 }
 
@@ -1397,7 +1402,6 @@ fn a_missing_secret_is_78_before_any_step() {
         "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
         "INDUSTRY_MCP_KEY_ACME_WEB",
         "INDUSTRY_GITHUB_CLIENT_ID",
-        "INDUSTRY_GITHUB_CLIENT_SECRET",
     ] {
         let s = all_secrets();
         let pairs: Vec<(&str, &str)> = s
@@ -1418,7 +1422,6 @@ fn a_missing_secret_is_78_before_any_step() {
                 let named = match missing {
                     "INDUSTRY_GITHUB_APP_KEY" => settings::ADAPTER_APP_KEY,
                     "INDUSTRY_GITHUB_CLIENT_ID" => settings::ADAPTER_CLIENT_ID,
-                    "INDUSTRY_GITHUB_CLIENT_SECRET" => settings::ADAPTER_CLIENT_SECRET,
                     other => other,
                 };
                 assert!(e.contains(named), "{e}")
@@ -1426,6 +1429,24 @@ fn a_missing_secret_is_78_before_any_step() {
             other => panic!("{missing}: {other:?}"),
         }
         assert!(f.ran().is_empty(), "{missing}: {:?}", f.ran());
+    }
+    // The secret of the pair is no one the workshop stops for: it asks no
+    // client secret and holds none, under either spelling (I-P15b).
+    for missing in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+    ] {
+        let s = all_secrets();
+        let pairs: Vec<(&str, &str)> = s
+            .iter()
+            .filter(|(k, _)| *k != missing)
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        let w = world(true, &pairs);
+        let f = fake();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        run(&f, &w).unwrap_or_else(|e| panic!("{missing}: {e:?}"));
     }
 }
 
@@ -2565,10 +2586,17 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
             .trim(),
         "Iv1.client"
     );
-    assert!(
-        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_SECRET"))
-            .is_some()
-    );
+    // The secret of the pair is the gateway's to hold: no put carries it
+    // under either spelling (I-P15b).
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+    ] {
+        assert!(
+            f.input_of(&format!("{dir}/{name}")).is_none(),
+            "the {name} is handed to the container"
+        );
+    }
 }
 
 /// The same, read under the new spellings: when both speak, the new name's
@@ -2597,14 +2625,22 @@ fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
         "the new name's value is given, under the new name"
     );
     assert!(
-        f.input_of(&format!("{dir}/INDUSTRY_ADAPTER_CLIENT_SECRET"))
-            .is_some()
-    );
-    assert!(
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
             .is_none(),
         "the old name speaks nowhere once the new one does"
     );
+    // The secret is in the industry's secrets here, under the new spelling,
+    // and reaches no put all the same: the workshop asks no client secret
+    // (I-P15b).
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
+    ] {
+        assert!(
+            f.input_of(&format!("{dir}/{name}")).is_none(),
+            "the {name} is handed to the container"
+        );
+    }
 }
 
 /// A host with neither spelling of an owner-held pair is a fresh one: the
@@ -2614,11 +2650,7 @@ fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
 #[test]
 fn a_fresh_host_is_refused_under_the_new_names_alone() {
     let mut s = all_secrets();
-    s.retain(|(k, _)| {
-        *k != "INDUSTRY_GITHUB_APP_KEY"
-            && *k != "INDUSTRY_GITHUB_CLIENT_ID"
-            && *k != "INDUSTRY_GITHUB_CLIENT_SECRET"
-    });
+    s.retain(|(k, _)| *k != "INDUSTRY_GITHUB_APP_KEY" && *k != "INDUSTRY_GITHUB_CLIENT_ID");
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     let f = fake();
@@ -2627,22 +2659,18 @@ fn a_fresh_host_is_refused_under_the_new_names_alone() {
     let Err(Stop::Settings(e)) = run(&f, &w) else {
         panic!("a host with no key and no sign-in client must be refused");
     };
-    for name in [
-        "INDUSTRY_ADAPTER_APP_KEY",
-        "INDUSTRY_ADAPTER_CLIENT_ID",
-        "INDUSTRY_ADAPTER_CLIENT_SECRET",
-    ] {
+    for name in ["INDUSTRY_ADAPTER_APP_KEY", "INDUSTRY_ADAPTER_CLIENT_ID"] {
         assert!(e.contains(name), "{name} must be named: {e}");
     }
+    // The client secret of the pair is not asked for at all, under either
+    // spelling: the workshop asks none and holds none (I-P15b).
     for name in [
         "INDUSTRY_GITHUB_APP_KEY",
         "INDUSTRY_GITHUB_CLIENT_ID",
         "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
     ] {
-        assert!(
-            !e.contains(name),
-            "the old name {name} must not be said: {e}"
-        );
+        assert!(!e.contains(name), "the name {name} must not be said: {e}");
     }
 }
 
@@ -2668,9 +2696,9 @@ fn a_sign_in_file_under_the_new_spelling_is_taken_out_too() {
     made(&again);
     applied_is(&again, &applied);
     again.answer(
-        &["for f; do if [ -e", "INDUSTRY_ADAPTER_CLIENT_SECRET"],
+        &["for f; do if [ -e", "INDUSTRY_ADAPTER_CLIENT_ID"],
         0,
-        "/var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_SECRET\n",
+        "/var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_ID\n",
     );
     let said = run(&again, &w).unwrap();
     assert!(
@@ -2680,13 +2708,13 @@ fn a_sign_in_file_under_the_new_spelling_is_taken_out_too() {
     let ran = again.ran();
     let take_new = position(
         &ran,
-        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_SECRET \
-         /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_SECRET.new",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_ID \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_ID.new",
     );
     let take_old = position(
         &ran,
-        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_SECRET \
-         /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_SECRET.new",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID \
+         /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new",
     );
     let start = position(&ran, "systemctl restart industry-workshop.service");
     assert!(take_new < start && take_old < start, "{ran:#?}");

@@ -1036,36 +1036,6 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
 
 // --- the workshop's tokens ---------------------------------------------------
 
-/// Sites that must never be reached: the cut mint built its request on a
-/// site, so a watch that still minted would reach for one here.
-fn no_sites() -> workshop_sync::SiteOf {
-    Arc::new(|repo| -> Result<Arc<dyn Site>, String> {
-        panic!("the watch reached for the site of {repo} to mint through")
-    })
-}
-
-/// The mint of the workshop's own token is cut: every check of a `gh`
-/// directory is a plain refusal in the want's own words, with nothing
-/// written and no site reached. pi's gh holds no agent token over the
-/// factories, and the settings pull no files token.
-#[test]
-fn the_watch_refuses_to_mint_the_workshops_own_token() {
-    let d = dir();
-    let sites = no_sites();
-    let scrub = Known::default();
-    let want = workshop_sync::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
-    let err = workshop_sync::token_once(&sites, &d.path().join("gh"), &scrub, &want).unwrap_err();
-    assert!(err.contains("mints no agent token"), "{err}");
-    assert!(err.contains("acme/acme-web"), "{err}");
-    assert!(!d.path().join("gh").join("hosts.yml").exists());
-    let want = workshop_sync::pull_want("acme/industry-settings").unwrap();
-    let err =
-        workshop_sync::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want).unwrap_err();
-    assert!(err.contains("mints no files token"), "{err}");
-    assert!(err.contains("acme/industry-settings"), "{err}");
-    assert!(!d.path().join("pull-gh").join("hosts.yml").exists());
-}
-
 /// The want's words are said before anything else is asked of a name, so a
 /// name that is not a repository is refused by the want itself.
 #[test]
@@ -1082,7 +1052,7 @@ use redact::REMOVED;
 use tehas_ports::{
     AppFacts, AppMade, At, Credentials, Got, Login, Minted, Outcome, Passing, ProjectId,
     ProjectName, Refusal, Report, Reports, Scope, Secret, Sent, SetupCode, SignInCode, SignedIn,
-    Token, WebLink,
+    Token, Unread, WebLink,
 };
 use workshop_sync::{PullKeeper, pull_keeper_step};
 
@@ -1164,8 +1134,8 @@ fn answered(token: &str, scope: Scope, project: &str, until: i64) -> Result<Mint
 /// The mint of the pull's token is back: one check asks the credential
 /// port the files token over the settings repository ALONE, and the answer
 /// lands as the two `gh` files with their contents, mode 0600 under 0700,
-/// with the scrub knowing the token before it is written. pi's keeper is
-/// refused still, and pi gets nothing by this unit.
+/// with the scrub knowing the token before it is written. pi's own agent
+/// token has its keeper and its laws of its own.
 #[test]
 fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let d = dir();
@@ -1205,14 +1175,6 @@ fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         scrub.clean(PULL_TOKEN),
         REMOVED,
         "the scrub knows the token before the write"
-    );
-    let pi = workshop_sync::pi_want(&[SETTINGS.into()]).unwrap();
-    let err = workshop_sync::token_once(&sites, &d.path().join("gh"), &Known::default(), &pi)
-        .unwrap_err();
-    assert!(err.contains("mints no agent token"), "{err}");
-    assert!(
-        !d.path().join("gh").join("hosts.yml").exists(),
-        "pi gets nothing by this unit"
     );
 }
 
@@ -1570,6 +1532,361 @@ async fn a_passing_outage_from_the_half_leaves_the_pair_until_the_true_end() {
             assert_eq!(held, None, "the end takes the pair");
         }
     }
+    assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
+}
+
+// --- pi's own token (tehas-app/tehas-industry#2904) ------------------------
+
+const PI_HOME: &str = "acme/acme-web";
+const PI_OTHER: &str = "acme/acme-api";
+const PI_TOKEN: &str = "ghs_law_pi_token";
+
+/// The keeper of pi's laws over `gh`, serving the home with its sibling
+/// factory beside it.
+fn pi_keeper(gh: PathBuf, sites: workshop_sync::SiteOf, open: github::PortOf) -> PullKeeper {
+    PullKeeper {
+        open,
+        sites,
+        dir: gh,
+        scrub: Known::default(),
+        want: workshop_sync::pi_want(&[PI_HOME.into(), PI_OTHER.into()]).unwrap(),
+    }
+}
+
+/// The seed of the laws that need a live pair: the first check at 6_400
+/// mints `token` and writes the pair, held to the true end 10_000;
+/// `answers` then script the mint past that first check.
+async fn pi_seeded(
+    token: &'static str,
+    mut answers: Vec<Result<Minted, Outcome>>,
+) -> (testing::TestDir, PullKeeper) {
+    answers.insert(0, answered(token, Scope::Agent, PI_HOME, 10_000));
+    let (sites, open, _) = pull_rig(answers);
+    let d = dir();
+    let keeper = pi_keeper(d.path().join("gh"), sites, open);
+    let mut stood = github::Stood::default();
+    let (held, _) = pull_keeper_step(&keeper, None, 6_400, &mut stood).await;
+    assert!(held.is_some(), "the first check mints and writes");
+    (d, keeper)
+}
+
+/// The mint of pi's token is back through the port: one check asks the
+/// home's credential port the agent scope over the home FIRST, and the
+/// answer lands in the written hosts.yml with the scrub knowing the token
+/// before the write. A mint that answers a wider scope or another project
+/// stands the pair down, and the written pair goes with it.
+#[test]
+fn the_pi_ask_names_the_agent_scope_and_the_home_first() {
+    let d = dir();
+    let gh = d.path().join("gh");
+    let want = workshop_sync::pi_want(&[PI_HOME.into(), PI_OTHER.into()]).unwrap();
+    let scrub = Known::default();
+    let (sites, open, asks) = pull_rig(vec![answered(PI_TOKEN, Scope::Agent, PI_HOME, 4e9 as i64)]);
+    assert_eq!(
+        workshop_sync::token_once(&sites, &open, &gh, &scrub, &want).unwrap(),
+        PI_TOKEN
+    );
+    assert_eq!(
+        *asks.lock().unwrap(),
+        [format!("open {PI_HOME}"), "mint Agent".to_owned()],
+        "the agent scope, over the home and the home first"
+    );
+    assert_eq!(
+        std::fs::read_to_string(gh.join("hosts.yml")).unwrap(),
+        format!("github.com:\n    oauth_token: {PI_TOKEN}\n    git_protocol: https\n")
+    );
+    assert_eq!(
+        scrub.clean(PI_TOKEN),
+        REMOVED,
+        "the scrub knows the token before the write"
+    );
+    for (tok, scope, project, why) in [
+        ("pi-wide", Scope::Full, PI_HOME, "wider scope"),
+        ("pi-stray", Scope::Agent, PI_OTHER, "another project"),
+    ] {
+        let (sites, open, _) = pull_rig(vec![answered(tok, scope, project, 4e9 as i64)]);
+        let err =
+            workshop_sync::token_once(&sites, &open, &gh, &Known::default(), &want).unwrap_err();
+        assert!(err.contains(why), "{why} stands pi down: {err}");
+        assert!(
+            !gh.join("hosts.yml").exists() && !gh.join("config.yml").exists(),
+            "{why} writes nothing"
+        );
+    }
+}
+
+/// The pi keeper walked for an hour through its own timestamps, as the
+/// pull keeper's laws walk theirs: the first check mints and writes, a
+/// check inside half the answered life asks nothing, a check past the half
+/// renews and the NEW answered end decides the next time, and the minted
+/// token reaches the written hosts.yml while no line ever holds it.
+#[tokio::test]
+async fn the_pi_keeper_walks_the_hour_through_its_own_timestamps() {
+    let d = dir();
+    let gh = d.path().join("gh");
+    let (sites, open, asks) = pull_rig(vec![
+        answered("pi-1", Scope::Agent, PI_HOME, 4_600),
+        answered("pi-2", Scope::Agent, PI_HOME, 8_200),
+    ]);
+    let keeper = pi_keeper(gh.clone(), sites, open);
+    let (mut stood, mut held, mut lines) = (github::Stood::default(), None, Vec::new());
+    for m in 0..=60 {
+        let now = 1_000 + 60 * m;
+        let (next, line) = pull_keeper_step(&keeper, held, now, &mut stood).await;
+        held = next;
+        if let Some(l) = line {
+            assert!(
+                !l.contains("pi-1") && !l.contains("pi-2"),
+                "a line holds a token: {l}"
+            );
+            lines.push(l);
+        }
+        let asked = asks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.starts_with("mint"))
+            .count();
+        let file = std::fs::read_to_string(gh.join("hosts.yml")).unwrap_or_default();
+        if now < 2_860 {
+            assert_eq!(
+                asked, 1,
+                "no ask before the half of the answered life: {now}"
+            );
+            assert_eq!(
+                held,
+                Some(("pi-1".to_owned(), At::new(4_600), 1_000)),
+                "the asked second at {now}"
+            );
+            assert!(
+                file.contains("pi-1"),
+                "the minted token is written at {now}"
+            );
+        } else {
+            assert_eq!(
+                asked, 2,
+                "the next ask came at the half of the answered life"
+            );
+            assert_eq!(
+                held,
+                Some(("pi-2".to_owned(), At::new(8_200), 2_860)),
+                "the new end decides at {now}"
+            );
+            assert!(
+                file.contains("pi-2"),
+                "the renewed token reaches hosts.yml at {now}"
+            );
+        }
+    }
+    assert!(lines.is_empty(), "the whole walk held its token: {lines:?}");
+}
+
+/// The pi leg keeps pair and token over a failure that passes: a check
+/// past the half asks again, the mint is Unavailable, and the pair on
+/// disk stands on its held token; its line is said once, with no token
+/// in it.
+#[tokio::test]
+async fn a_passing_mint_failure_keeps_pis_live_token_and_says_its_line_once() {
+    let (_d, keeper) = pi_seeded("pi-good", vec![unavailable(Passing::Timeout)]).await;
+    let (mut stood, mut lines) = (github::Stood::default(), Vec::new());
+    let mut held = Some(("pi-good".to_owned(), At::new(10_000), 6_400));
+    for _ in 0..2 {
+        let (next, line) = pull_keeper_step(&keeper, held, 9_500, &mut stood).await;
+        held = next;
+        lines.extend(line);
+    }
+    assert_eq!(
+        held.as_ref().map(|(t, ..)| t.as_str()),
+        Some("pi-good"),
+        "the pair stands on its held token"
+    );
+    assert_eq!(lines.len(), 1, "said once: {lines:?}");
+    let line = &lines[0];
+    assert!(
+        line.contains("held token") && line.contains(PI_HOME) && !line.contains("pi-good"),
+        "{line}"
+    );
+    assert!(
+        std::fs::read_to_string(keeper.dir.join("hosts.yml"))
+            .unwrap()
+            .contains("pi-good")
+    );
+}
+
+/// A word that is an answer goes at once, and in the want's own words:
+/// the mint answers Forbidden, the pair goes, and the one line says
+/// plainly which App right is missing, with no token in it.
+#[tokio::test]
+async fn a_hard_mint_failure_takes_pis_pair_away_in_the_wants_words() {
+    let (_d, keeper) = pi_seeded("pi-forbid", vec![Err(Outcome::Forbidden)]).await;
+    let mut stood = github::Stood::default();
+    let held = Some(("pi-forbid".to_owned(), At::new(10_000), 6_400));
+    let (held, line) = pull_keeper_step(&keeper, held, 9_500, &mut stood).await;
+    assert_eq!(held, None, "the hard failure takes the pair away");
+    let line = line.expect("the stand is said");
+    assert!(
+        line.contains(PI_HOME) && line.contains("agent right"),
+        "one line names what the App lacks: {line}"
+    );
+    assert!(!line.contains("pi-forbid"), "{line}");
+    assert!(!keeper.dir.join("hosts.yml").exists() && !keeper.dir.join("config.yml").exists());
+}
+
+/// While the mint is unreachable forever the pi leg says the outcome's
+/// own line once, the clause of the silent host with it and no sentence
+/// of the App right, and writes nothing; when the mint answers, the
+/// working again is said once after.
+#[tokio::test]
+async fn the_pi_standing_refusal_is_said_once_and_the_working_again_once_after() {
+    let d = dir();
+    let gh = d.path().join("gh");
+    let (sites, open, _) = pull_rig(vec![
+        unavailable(Passing::Unreachable),
+        unavailable(Passing::Unreachable),
+        answered("pi-back", Scope::Agent, PI_HOME, 90_000),
+    ]);
+    let keeper = pi_keeper(gh.clone(), sites, open);
+    let (mut stood, mut held, mut lines) = (github::Stood::default(), None, Vec::new());
+    for at in [1_000, 1_060, 1_120, 1_180] {
+        let (next, line) = pull_keeper_step(&keeper, held, at, &mut stood).await;
+        held = next;
+        lines.extend(line);
+        if at < 1_120 {
+            assert!(!gh.join("hosts.yml").exists(), "the refusal writes nothing");
+        }
+    }
+    assert_eq!(
+        held,
+        Some(("pi-back".to_owned(), At::new(90_000), 1_120)),
+        "the third check mints: {lines:?}"
+    );
+    assert_eq!(
+        lines.len(),
+        2,
+        "the refusal once, the working again once: {lines:?}"
+    );
+    assert!(
+        lines[0].contains(PI_HOME)
+            && lines[0].contains("the host answers nothing")
+            && !lines[0].contains("agent right"),
+        "the refusal says itself, not the right: {}",
+        lines[0]
+    );
+    assert!(!lines[1].contains("pi-back"), "{lines:?}");
+}
+
+/// With nothing held each kind of refusal says itself, and only a
+/// Forbidden says the right: every line names the home and the kind's own
+/// word, the Spent names its time too, the Unavailable carries the clause
+/// of reachability, and no other line speaks the App right. A refusal
+/// writes nothing.
+#[tokio::test]
+async fn each_kind_of_refusal_says_itself_and_only_a_forbidden_says_the_right() {
+    let spent_at = 4_000_000_000i64;
+    let kinds = [
+        (Outcome::SignedOut, "SignedOut"),
+        (Outcome::NotFound, "NotFound"),
+        (Outcome::Unread(Unread::Inconsistent), "Inconsistent"),
+        (
+            Outcome::Spent {
+                pool: Pool::Calls,
+                until: At::new(spent_at),
+            },
+            "Spent",
+        ),
+        (
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            "Unavailable",
+        ),
+        (Outcome::Forbidden, "Forbidden"),
+    ];
+    for (o, word) in kinds {
+        let d = dir();
+        let gh = d.path().join("gh");
+        let (sites, open, _) = pull_rig(vec![Err(o)]);
+        let keeper = pi_keeper(gh.clone(), sites, open);
+        let mut stood = github::Stood::default();
+        let (held, line) = pull_keeper_step(&keeper, None, 1_000, &mut stood).await;
+        assert_eq!(held, None, "{word} holds nothing");
+        let line = line.expect("the refusal is said");
+        assert!(line.contains(PI_HOME), "{word} names the home: {line}");
+        if word == "Forbidden" {
+            assert!(line.contains("agent right"), "the right is named: {line}");
+        } else {
+            assert!(line.contains(word), "{word} says itself: {line}");
+            assert!(
+                !line.contains("agent right"),
+                "{word} speaks no right: {line}"
+            );
+        }
+        if word == "Spent" {
+            assert!(
+                line.contains(&spent_at.to_string()),
+                "the Spent names its time: {line}"
+            );
+        }
+        if word == "Unavailable" {
+            assert!(
+                line.contains("the host answers nothing") && line.contains(queue::UNREACHABLE),
+                "the clause of reachability stands: {line}"
+            );
+        }
+        assert!(
+            !gh.join("hosts.yml").exists() && !gh.join("config.yml").exists(),
+            "{word} writes nothing"
+        );
+    }
+}
+
+/// The standing before the first write says why: a start whose first
+/// open fails has never written a pair, so its one line names the port
+/// road that does not read and says pi holds no token, said once while
+/// the reason stands, and the next step asks the port again at the
+/// loop's own pace. No file is written by it.
+#[tokio::test]
+async fn a_start_whose_first_open_fails_says_why_it_holds_no_token_and_asks_again() {
+    let d = dir();
+    let gh = d.path().join("gh");
+    let (sites, _, asks) = pull_rig(vec![]);
+    let record = Arc::clone(&asks);
+    let open: github::PortOf = Arc::new(move |repo: &str| {
+        record.lock().unwrap().push(format!("open {repo}"));
+        Err("the rows file /laws/road/rows.json does not read: No such file".to_owned())
+    });
+    let keeper = pi_keeper(gh.clone(), sites, open);
+    let (mut stood, mut held, mut lines) = (github::Stood::default(), None, Vec::new());
+    for at in [1_000, 1_060, 1_120] {
+        let (next, line) = pull_keeper_step(&keeper, held, at, &mut stood).await;
+        held = next;
+        lines.extend(line);
+    }
+    assert_eq!(held, None, "a failed open holds nothing");
+    assert_eq!(
+        lines.len(),
+        1,
+        "said once while the reason stands: {lines:?}"
+    );
+    let line = &lines[0];
+    assert!(
+        line.contains(PI_HOME) && line.contains("holds no token"),
+        "the line says why there is no token: {line}"
+    );
+    assert!(
+        line.contains("the rows file /laws/road/rows.json"),
+        "the line names the port road that does not read: {line}"
+    );
+    assert_eq!(
+        asks.lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.starts_with("open"))
+            .count(),
+        3,
+        "the next step asks the port again"
+    );
     assert!(!gh.join("hosts.yml").exists() && !gh.join("config.yml").exists());
 }
 

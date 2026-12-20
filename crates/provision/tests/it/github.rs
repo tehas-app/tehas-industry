@@ -1,9 +1,9 @@
-//! What industry asks of GitHub from the laptop and from the served
-//! release reader: the token `gh` is signed in with here, the two
-//! credential calls of the gateway road, `app` and `mint`, on the vendored
-//! port over the fake world's recorded answers, and the stranger's reads
-//! of a release over the child host's site (I-P17b). The laws hand the
-//! fake site at the reader's seam; no law of them starts a child.
+//! What industry asks of GitHub from the gateway road and from the served
+//! release reader: the two credential calls, `app` and `mint`, on the
+//! vendored port over the fake world's recorded answers, and the
+//! stranger's reads of a release over the child host's site (I-P17b).
+//! The laws hand the fake site at the reader's seam; no law of them
+//! starts a child, and none asks `gh` for a token.
 
 use std::io;
 use std::sync::Arc;
@@ -11,9 +11,9 @@ use std::sync::Arc;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, archive_source, download_release,
-    download_release_as, files_actor, label_rows, label_rows_at, mint_of, release_files_as,
-    release_files_if_any, resolve_ref, shown_to_stranger, stranger_site,
+    ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, download_release, download_release_as,
+    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
+    resolve_ref, shown_to_stranger, stranger_site,
 };
 use provision::layout::Layout;
 use std::path::Path;
@@ -113,25 +113,6 @@ fn the_two_calls_answer_from_the_world_and_never_from_gh() {
         Vec::<String>::new(),
         "gh was never asked"
     );
-}
-
-const GH_TOKEN: &str = "gho_laptop_token_0123456789";
-
-#[test]
-fn the_ambient_token_is_gh_s_sign_in_or_none() {
-    let l = Laptop::new(Some((0, "gho_laptop_token_0123456789\n")));
-    assert_eq!(ambient_token(&l).as_deref(), Some(GH_TOKEN));
-    assert_eq!(*l.asked.borrow(), ["gh auth token"]);
-    for gh in [
-        Some((1, "")),
-        Some((4, "")),
-        Some((0, "")),
-        Some((0, " \n")),
-        None,
-    ] {
-        let l = Laptop::new(gh);
-        assert_eq!(ambient_token(&l), None, "{gh:?}");
-    }
 }
 
 // --- The release read as a stranger, over the injected site (I-P17b) --------

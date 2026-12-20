@@ -1,8 +1,8 @@
 //! What runs beside the sessions: the factory's events handed to its
 //! session, its queue kept in step with GitHub, and industry's status and
-//! token use for the landing page. The mint of the workshop's own agent
-//! token is cut: pi's keeper refuses and writes nothing. The settings
-//! pull's files token is minted again through the credential port.
+//! token use for the landing page. Both token keepers are loops over the
+//! credential port: pi's agent token over the factories' repositories,
+//! and the settings pull's files token over the settings alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use factory_api::mcp::Event;
 use mcp::{FactoryTool, McpError};
 use queue::{Notice, View};
 use serde_json::Value;
-use tehas_ports::{At, Site};
+use tehas_ports::{At, Outcome, Scope, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
@@ -42,10 +42,9 @@ pub const FEATURES_EVERY: Duration = Duration::from_secs(600);
 pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
 /// How often industry's status is read for the landing page.
 pub const STATUS_EVERY: Duration = Duration::from_secs(30);
-/// How often a token keeper checks the directory it keeps. The mint of the
-/// workshop's own token is cut, so a check is a refusal; this is what a
-/// keeper sleeps between checks, and what renewal will use again once the
-/// mint comes back with the mint unit of the adapter plugin.
+/// How often a token keeper checks the directory it keeps: what a keeper
+/// sleeps between checks. The time of the next ask is never this, only the
+/// mint's answered end.
 pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
 /// How often `/tmp` and the sessions' scratch are measured. Under the time
 /// a session takes to write a gigabyte of clones, and a walk of both is
@@ -571,30 +570,46 @@ pub fn unsure_lines(
 }
 
 /// The site of a repository (`owner/name`) on tehas's ports, as the program
-/// builds it on its one `Program` (I4 slice 20a). The refused keeper is
-/// handed one and never reaches it: the mint that built its request on a
-/// site is cut. The pull's keeper reads its repository's row through it and
-/// asks the credential port beside it ([`github::pull_pass`]).
+/// builds it on its one `Program` (I4 slice 20a). Each keeper reads the row
+/// of the repository it keeps through it and asks the credential port
+/// beside it: [`github::pull_pass`] for the pull, [`pi_pass`] for pi.
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
 
 /// A token the watch refuses: the shape of what each `gh` directory of the
 /// workshop used to hold, kept so a refusal can name what it refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    /// pi's: one agent's grant over `projects`, `home` first, which was
-    /// asked as a single token of `Scope::Agent`.
+    /// pi's: the agent grant over `home` alone, one token for one
+    /// repository. The `projects` name what the tools of the factories
+    /// serve, not what this token reaches; the port mints it as
+    /// `Scope::Agent` over the home's row.
     Pi { home: String, projects: Vec<String> },
     /// The settings pull's: code read over `repo` alone (`Scope::Files`).
     Pull { repo: String },
 }
 
-/// Keeps pi's `gh` directory `dir` tokenless: the mint of the workshop's own
-/// agent token over the factories is cut, so each check of `dir` is a
-/// refusal in `want`'s words, said once while it stands. Nothing is written
-/// into `dir`, nothing is told to `scrub`, and `sites` is never reached: pi
-/// holds no token, and the workshop does not pretend otherwise.
+/// Keeps pi's `gh` directory `dir` on a fresh agent token over the home's
+/// repository ALONE, one token for one repository: with several factories
+/// the gh of pi reaches the repository of the first only, and the tools
+/// of the factories serve the others. Each
+/// check reads the home's row through `sites` and asks the credential
+/// port of that row the agent token [`Want::Pi`] names, through
+/// [`pi_pass`]. The port opens at the rows of the run, `rows`
+/// ([github::keeper_port], None being the shipped road), so the keeper
+/// asks the same host as every other site of the boot. The rules are
+/// the pull keeper's: the held token is
+/// renewed at half its answered end, a failure that passes keeps pair
+/// and token, and everything else takes the pair away and says why pi
+/// stands, once while it stands ([`github::Stood`]). While the mint is
+/// refused forever, one plain line says the refusal: only a Forbidden
+/// names the App right that is missing ([`refused`]), every other kind
+/// says itself, the Spent with its time, and the clause of reachability
+/// stands with the Unavailable alone; nothing is written by a refusal.
+/// `scrub` is told each token before the files go, and no token stands
+/// in any line.
 pub async fn keep_token(
     sites: SiteOf,
+    rows: Option<PathBuf>,
     dir: PathBuf,
     scrub: Known,
     repos: Vec<String>,
@@ -607,13 +622,21 @@ pub async fn keep_token(
             return;
         }
     };
-    refused_forever(&sites, &dir, &scrub, &want, every).await;
+    let keeper = Keeper {
+        open: github::keeper_port(rows),
+        sites,
+        dir,
+        scrub,
+        want,
+    };
+    keep(keeper, every).await;
 }
 
 /// Keeps the settings pull's own `gh` directory `dir` on a fresh files
 /// token over `settings_repo` alone: each check reads that repository's
 /// row through `sites` and asks the credential port what its `pull_want`
-/// names, through [`github::pull_port`]. A held token is renewed by its
+/// names, opened at the rows of the run, `rows` ([`github::keeper_port`],
+/// None being the shipped road). A held token is renewed by its
 /// TRUE end, from the mint's answer, while a good part of its life is
 /// left; the renewed answer reaches the pull's `gh` on this pass or the
 /// next. A check that holds no token takes the written pair away and says
@@ -622,6 +645,7 @@ pub async fn keep_token(
 /// the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
+    rows: Option<PathBuf>,
     dir: PathBuf,
     scrub: Known,
     settings_repo: String,
@@ -634,18 +658,26 @@ pub async fn keep_pull_token(
             return;
         }
     };
-    let keeper = PullKeeper {
-        open: Arc::new(github::pull_port),
+    let keeper = Keeper {
+        open: github::keeper_port(rows),
         sites,
         dir,
         scrub,
         want,
     };
+    keep(keeper, every).await;
+}
+
+/// One keeper's loop, shared by both arms: the step outside the sleep, the
+/// held state carried from check to check, and the second read at the check
+/// itself, so the step stays the only writer of an ask time. A line the step
+/// hands back is said once through the keeper's `Stood`.
+async fn keep(keeper: Keeper, every: Duration) {
     let mut stood = github::Stood::default();
     let mut held: Option<(String, At, i64)> = None;
     loop {
         let now = net::now();
-        let (next, line) = pull_keeper_step(&keeper, held, now, &mut stood).await;
+        let (next, line) = keeper_step(&keeper, held, now, &mut stood).await;
         held = next;
         if let Some(line) = line {
             eprintln!("industry-workshop: {line}");
@@ -656,11 +688,12 @@ pub async fn keep_pull_token(
 
 /// The keeper's world, fixed for the life of its loop: the port that answers
 /// its asks, the site builder, the `gh` directory it keeps, the scrubber each
-/// token is told to before the files go, and the token the pull wants. The
+/// token is told to before the files go, and the token the keeper wants. The
 /// step takes this beside the held state and the second it runs at, so the
-/// step's word stays small enough for clippy to keep it whole.
+/// step's word stays small enough for clippy to keep it whole. The pull
+/// keeper taught the shape; the pi keeper shares it.
 #[derive(Clone)]
-pub struct PullKeeper {
+pub struct Keeper {
     pub open: github::PortOf,
     pub sites: SiteOf,
     pub dir: PathBuf,
@@ -668,13 +701,19 @@ pub struct PullKeeper {
     pub want: Want,
 }
 
-/// One check of the pull keeper's loop, outside the sleep: the step takes
+/// The pull arm's name for the shared keeper, kept for the export that
+/// grew up on the pull.
+pub type PullKeeper = Keeper;
+
+/// One check of either keeper's loop, outside the sleep: the step takes
 /// the keeper, the held state and the second it runs at and gives the next
 /// held state and the line to say out. It is the only writer of an ask time:
 /// the pass carries it, so the loop stores what the step hands back and can
-/// never write a `now` it did not witness.
-pub async fn pull_keeper_step(
-    keeper: &PullKeeper,
+/// never write a `now` it did not witness. One step serves both wants: the
+/// pull's check is [`github::pull_pass`], pi's is [`pi_pass`], and the want
+/// itself decides the scope and the project the answer must name.
+pub async fn keeper_step(
+    keeper: &Keeper,
     held: Option<(String, At, i64)>,
     now: i64,
     stood: &mut github::Stood,
@@ -688,18 +727,14 @@ pub async fn pull_keeper_step(
         held.clone(),
     );
     let pass = tokio::task::spawn_blocking(move || {
-        github::pull_pass(
-            &sites,
-            &open,
-            &dir,
-            &scrub,
-            &want,
-            last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a)),
-            now,
-        )
+        let last = last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a));
+        match &want {
+            Want::Pull { .. } => github::pull_pass(&sites, &open, &dir, &scrub, &want, last, now),
+            Want::Pi { .. } => pi_pass(&sites, &open, &dir, &scrub, &want, last, now),
+        }
     })
     .await
-    .unwrap_or_else(|e| github::PullPass::Stands(format!("the pull keeper died: {e}")));
+    .unwrap_or_else(|e| github::PullPass::Stands(format!("the keeper died: {e}")));
     match pass {
         github::PullPass::Holds(token, until, asked) => {
             (Some((token, until, asked)), stood.pass(None))
@@ -709,53 +744,141 @@ pub async fn pull_keeper_step(
     }
 }
 
-/// What the refused keeper last said, so a refusal that stands is said
-/// once and not on every pass. The queue's [`Notice`] says a hold or an
-/// outage once each way, but a plain refusal is one an operator must act
-/// on, so it repeats; the standing refusal of the cut mint is no fault to
-/// act on but the shape of the world until the mint comes back. So the
-/// keeper remembers what stands and says it once, through the same
-/// `Notice`, until the answer changes.
-#[derive(Debug, Default)]
-struct Said {
-    notice: Notice,
-    stood: Option<String>,
-}
+/// The pull arm's name for the shared step, kept for the export that grew
+/// up on the pull.
+pub use self::keeper_step as pull_keeper_step;
 
-impl Said {
-    /// The line to print for a pass that answered `why`: none while the
-    /// same answer stands already said, one line when it first stands or
-    /// when a different answer stands in its place.
-    fn pass(&mut self, why: &str) -> Option<String> {
-        if self.stood.as_deref() == Some(why) {
-            return None;
-        }
-        self.stood = Some(why.to_owned());
-        self.notice.failed(why)
+/// One check of pi's `dir`, at `now`, beside the held state: the answer the
+/// want names is the agent token of the App over the home alone, so the
+/// check reads the home's row through `sites` and asks that row's port
+/// [`tehas_ports::Credentials::mint`] for `Scope::Agent`. It Holds only when
+/// the mint answers the agent scope exactly, names the home as its project
+/// (the same case-insensitive check the pull pass makes) and carries an end
+/// after `now`; anything else stands and takes the written pair away. The
+/// time rules are the pull pass's, taught by it: a held token with at least
+/// half of its answered life left asks nothing; on renewal the new answer's
+/// end decides the next time, never a made time; a failure that passes
+/// ([`tehas_ports::Outcome::Unavailable`], [`tehas_ports::Outcome::Spent`],
+/// [`tehas_ports::Outcome::Unread`]) keeps pair and token while the held
+/// token's true end has not come. The mint's refusal says itself: only a
+/// Forbidden names the App right that is missing ([`refused`]), every
+/// other kind stands in the outcome's own words, the Spent with its time,
+/// and the clause of reachability goes with the Unavailable alone; nothing
+/// stands written by a refusal. A failed open while nothing has ever been written
+/// stands in words that name the port road that does not read and say pi
+/// holds no token; the loop asks again at its own pace. The token goes to
+/// `scrub` before the write, and stands in no line.
+pub fn pi_pass(
+    sites: &SiteOf,
+    open: &github::PortOf,
+    dir: &Path,
+    scrub: &Known,
+    want: &Want,
+    held: Option<(&str, At, i64)>,
+    now: i64,
+) -> github::PullPass {
+    let Want::Pi { home, .. } = want else {
+        return github::PullPass::Stands(refused(want));
+    };
+    let stands = |line: String| {
+        let _ = github::clear_gh_config(dir);
+        github::PullPass::Stands(line)
+    };
+    if let Err(e) = sites(home) {
+        return stands(format!(
+            "{home}: pi stands: the home repository is gone: {e}"
+        ));
     }
-}
-
-/// One keeper, refused: the loop the keepers share. Each check of `dir` is
-/// [`token_once`]'s refusal, said once while it stands (the queue's
-/// `Notice`, the same one the sync says its holds with, remembered by
-/// [`Said`] so a standing refusal is not said again on every check); a
-/// check that ever answered a token would say that too, once, and `dir`
-/// is left alone either way.
-async fn refused_forever(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
-    let mut said = Said::default();
-    loop {
-        let why = match token_once(sites, dir, scrub, want) {
-            Ok(_) => format!(
-                "{}: a token reached the watch where it must mint none",
-                dir.display()
-            ),
-            Err(why) => why,
-        };
-        if let Some(line) = said.pass(&why) {
-            eprintln!("industry-workshop: {line}");
-        }
-        tokio::time::sleep(every).await;
+    if let Some((token, until, asked)) = held
+        && now < until.secs()
+        && 2 * (until.secs() - now) >= until.secs() - asked
+    {
+        return github::PullPass::Holds(token.to_owned(), until, asked);
     }
+    let held_alive = held.is_some_and(|(_, until, _)| now < until.secs());
+    let passed = |why: String| {
+        if held_alive {
+            github::PullPass::Passes(format!("{home}: pi stands on its held token: {why}"))
+        } else {
+            stands(why)
+        }
+    };
+    let mut port = match open(home) {
+        Ok(port) => port,
+        Err(e) => {
+            if held.is_none() && !github::holds_pair(dir) {
+                // The standing before the first write says why: nothing
+                // of this keeper's was ever written, so the line names
+                // the port road that does not read and says pi holds no
+                // token; the loop asks the port again at its own pace.
+                return github::PullPass::Stands(format!(
+                    "{home}: pi holds no token: the credential port does not open: {e}"
+                ));
+            }
+            return passed(format!("the credential port: {e}"));
+        }
+    };
+    let minted = match port.mint(Scope::Agent) {
+        Ok(minted) => minted,
+        Err(o) => {
+            // The pi leg keeps its own refusal shape: a refusal is said
+            // in the outcome's own words; only while a live token is held
+            // does a failure that passes keep the pair instead.
+            let why = format!("the mint: {o:?}");
+            if held_alive
+                && matches!(
+                    o,
+                    Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::Unread(..)
+                )
+            {
+                return github::PullPass::Passes(format!(
+                    "{home}: pi stands on its held token: {why}"
+                ));
+            }
+            // Each kind says itself, so no line sends a person to the
+            // settings of the App for nothing. Only a Forbidden names the
+            // App right that is missing, and only the Unavailable carries
+            // the host's reachability clause with its own words.
+            let line = if matches!(o, Outcome::Forbidden) {
+                refused(want)
+            } else if matches!(o, Outcome::Unavailable { .. }) {
+                format!(
+                    "{home}: pi holds no token: {why}; the host answers nothing: {}",
+                    queue::UNREACHABLE
+                )
+            } else {
+                format!("{home}: pi holds no token: {why}")
+            };
+            return stands(line);
+        }
+    };
+    if minted.scope != Scope::Agent {
+        return stands(format!(
+            "{home}: pi stands: the mint answered a wider scope: {:?}",
+            minted.scope
+        ));
+    }
+    if !minted.project.as_str().eq_ignore_ascii_case(home) {
+        return stands(format!(
+            "{home}: pi stands: the mint answered another project: {}",
+            minted.project.as_str()
+        ));
+    }
+    if minted.token.until.secs() <= now {
+        return stands(format!(
+            "{home}: pi stands: the answered token is past its end"
+        ));
+    }
+    let token = minted.token.secret.expose();
+    if held.is_some_and(|(old, _, _)| old == token) {
+        return github::PullPass::Holds(token.to_owned(), minted.token.until, now);
+    }
+    scrub.rotate(token);
+    if let Err(e) = github::write_gh_config(dir, token) {
+        let _ = github::clear_gh_config(dir);
+        return stands(format!("{home}: pi stands: {e}"));
+    }
+    github::PullPass::Holds(token.to_owned(), minted.token.until, now)
 }
 
 /// pi's token: the factories' repositories of the first one's owner, whose
@@ -783,28 +906,39 @@ pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
     })
 }
 
-/// One refused check of the token in `dir`, pi's arm: there is none while
-/// its mint is cut. Every check gives back [`refused`]: no site is asked,
-/// nothing is written into `dir`, and nothing is told to `scrub`. The
-/// settings pull's own check is [`github::pull_pass`], not this.
+/// One check of the token in `dir` with nothing held, at the second it
+/// runs at: the want's own pass answers it, [`pi_pass`] for pi and
+/// [`github::pull_pass`] for the pull, over `open`'s port. Ok is the
+/// token the directory now holds; Err is the line that says why it
+/// stands. The keepers carry their held state and run [`keeper_step`];
+/// this is the single check for a caller outside a loop.
 pub fn token_once(
-    _sites: &SiteOf,
-    _dir: &Path,
-    _scrub: &Known,
+    sites: &SiteOf,
+    open: &github::PortOf,
+    dir: &Path,
+    scrub: &Known,
     want: &Want,
 ) -> Result<String, String> {
-    Err(refused(want))
+    let now = net::now();
+    let pass = match want {
+        Want::Pull { .. } => github::pull_pass(sites, open, dir, scrub, want, None, now),
+        Want::Pi { .. } => pi_pass(sites, open, dir, scrub, want, None, now),
+    };
+    match pass {
+        github::PullPass::Holds(token, ..) => Ok(token),
+        github::PullPass::Passes(why) | github::PullPass::Stands(why) => Err(why),
+    }
 }
 
-/// The refusal of `want` in its own words. The mint of the workshop's own
-/// agent token is cut because the socket side refuses it by design; it
-/// comes back with the mint unit of the adapter plugin, and until then pi's
-/// directory stays empty and the factories' `gh` goes unauthenticated.
+/// The refusal of `want` in its own words. Pi's leg is said by it alone
+/// when the mint answers Forbidden: the one line names the App right that
+/// is missing over the home, so a person reads from it alone what the App
+/// lacks and pi's gh holds. Every other kind is said by the outcome's own
+/// words in [`pi_pass`].
 pub(crate) fn refused(want: &Want) -> String {
     match want {
-        Want::Pi { home, projects } => format!(
-            "{home}: the watch mints no agent token over the factories' {} repositories; pi's gh holds none",
-            projects.len()
+        Want::Pi { home, .. } => format!(
+            "{home}: the App lacks the agent right over the home: the watch mints no agent token; pi's gh holds none"
         ),
         Want::Pull { repo } => {
             format!("{repo}: the watch mints no files token; the settings pull holds none")
@@ -1172,39 +1306,5 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             }
         }
         tokio::time::sleep(SCRATCH_EVERY).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The cadence of the refused keepers: a refusal that stands is said
-    /// once, not on every check; a different answer that stands is said
-    /// once when it takes the place; the first answer is said again when
-    /// it stands again. This is the law of the cut mint's once said
-    /// refusal, pinned so a passing fix cannot make the keepers shout.
-    #[test]
-    fn the_refused_keeper_says_its_standing_refusal_once() {
-        let want = Want::Pull {
-            repo: "acme/settings".to_owned(),
-        };
-        let refusal = refused(&want);
-        let mut said = Said::default();
-        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
-        for _ in 0..64 {
-            assert_eq!(
-                said.pass(&refusal),
-                None,
-                "the standing refusal was said again",
-            );
-        }
-        let fault = "a token reached the watch where it must mint none".to_owned();
-        assert_eq!(said.pass(&fault).as_deref(), Some(fault.as_str()));
-        for _ in 0..8 {
-            assert_eq!(said.pass(&fault), None, "the standing fault was said again");
-        }
-        assert_eq!(said.pass(&refusal).as_deref(), Some(refusal.as_str()));
-        assert_eq!(said.pass(&refusal), None);
     }
 }

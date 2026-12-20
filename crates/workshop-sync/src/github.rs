@@ -14,7 +14,7 @@ use std::fs;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use factory_api::OrderShow;
@@ -1627,6 +1627,13 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `dir` holds the pair a keeper wrote: the standing before the
+/// first write holds nothing, so a keeper can tell a start that never
+/// wrote from a pair taken over from an earlier one.
+pub fn holds_pair(dir: &Path) -> bool {
+    GH_FILES.iter().any(|name| dir.join(name).exists())
+}
+
 /// The pair goes: a keeper that can hold no token leaves no old one lying
 /// about. Files that were never written are the settled state.
 pub fn clear_gh_config(dir: &Path) -> io::Result<()> {
@@ -1651,6 +1658,28 @@ pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
     let entry =
         adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).map_err(|e| format!("{repo}: {e}"))?;
     port_site::sites::Sites::open_credentials(repo, &entry)
+}
+
+/// The credential port of a keeper's loop: when the boot named its rows
+/// file, the port opens at the rows and state folder of the run, the ones
+/// its sites opened at too (the row's sockets stand beside its rows file),
+/// so a keeper asks the same host as every other site of the boot; with no
+/// rows named the port is the shipped road, [`pull_port`]. The same vetted
+/// entry gates the ride either way. Err names why, with no token in it.
+pub fn keeper_port(rows: Option<PathBuf>) -> PortOf {
+    match rows {
+        None => Arc::new(pull_port),
+        Some(rows) => Arc::new(move |repo: &str| {
+            let entry = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+                .map_err(|e| format!("{repo}: {e}"))?;
+            port_site::sites::Sites::open_credentials_at(
+                &rows,
+                rows.parent().unwrap_or(Path::new(".")),
+                repo,
+                &entry,
+            )
+        }),
+    }
 }
 
 /// What one check of the pull's `dir` decided. No `Debug`: nothing of a

@@ -63,6 +63,7 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
         ]),
         endpoints: Vec::new(),
     });
+    let jules = Person::new("jules".into(), PERSON_TOKEN.into());
     app.keep_tickets(
         vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
@@ -72,19 +73,17 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
             machine: Default::default(),
         }],
         // A private repository with no tickets, jules signed in to it and
-        // able to read it.
+        // able to read it, known to it by the key of their own session.
         BTreeMap::from([(
             FACTORY.to_owned(),
             Arc::new(tehas_ports::fake::FakeSite::new(
                 &tehas_ports::fake::World::new()
                     .private()
-                    .person(workshop::web::person_key("jules").as_str(), "jules"),
+                    .person(jules.key(), "jules"),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
     );
-    let id = auth
-        .session_for(Person::new("jules".into(), PERSON_TOKEN.into()), now())
-        .unwrap();
+    let id = auth.session_for(jules, now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));

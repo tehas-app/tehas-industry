@@ -276,6 +276,16 @@ fn whole_road() -> World {
         .install(ROAD_REPO, "9876543210")
 }
 
+/// The world of a road whose App holds every permission but stands
+/// installed on no project: the App arm answers that state as a state,
+/// and the facts still carry the account.
+fn uninstalled_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+}
+
 /// The credential port of a law that says the site is down or its budget
 /// spent: every call answers one outcome. The fake world holds neither.
 pub(crate) struct CredRefused {
@@ -5978,9 +5988,11 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
 
 // --- A factory's own app ------------------------------------------------------
 
-/// The ID of a factory's own app in these tests. Its key is the test key too:
-/// only the ID tells the two apps apart here.
+/// The ID of a factory's own app in these tests, and the key of another
+/// app: the two offline checks of the own-App arm tell a factory's own
+/// pair from industry's by key and ID alike.
 const FACTORY_APP_ID: u64 = 77;
+const OWN_APP_KEY: &str = include_str!("../../fixtures/test-app-key-pkcs8.pem");
 
 /// Settings whose factory acts as an app of its own at `tag`, its key in
 /// its own layer beside industry's.
@@ -5993,7 +6005,11 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
     });
     f.tag = tag.to_owned();
     let own = if key {
-        format!("{}INDUSTRY_FACTORY_APP_KEY={}\n", own_layer(), b64(APP_KEY))
+        format!(
+            "{}INDUSTRY_FACTORY_APP_KEY={}\n",
+            own_layer(),
+            b64(OWN_APP_KEY)
+        )
     } else {
         own_layer()
     };
@@ -10763,6 +10779,93 @@ fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
         let again = checkout_create(&d, Some(login_open()));
         assert!(!again.calls().is_empty(), "the next run went through");
     }
+}
+
+/// A factory with an app of its own is given industry's app as its
+/// millwright: the own-App arm asks industry's App's facts through the
+/// credential port, after the two offline checks, and the pushed
+/// instance.env names the answered login on the millwright's line beside
+/// the factory's own ID. The ask is the run's only credential call.
+#[test]
+fn the_own_app_arm_asks_industrys_app_through_the_port_and_writes_the_millwright_line() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains(&format!("TEHAS_GITHUB_APP_ID={FACTORY_APP_ID}\n")),
+        "the factory's own app: {env}"
+    );
+    assert!(
+        env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+        "industry's app, answered by the port: {env}"
+    );
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned()],
+        "the millwright's ask, once, and nothing else"
+    );
+}
+
+/// The facts carry the account also in the not-installed state, and the
+/// millwright's read takes the account and no state word: a factory with
+/// an App of its own whose repository holds no installation of industry's
+/// App still creates, and the pushed instance.env names the answered
+/// login on the millwright's line. The run's credential asks stay the
+/// single app.
+#[test]
+fn a_factory_with_its_own_app_creates_though_industrys_app_is_not_installed() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.cred.borrow_mut() = Some(uninstalled_road());
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+        "the account is answered though no installation stands: {env}"
+    );
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned()],
+        "the millwright's ask, once, and nothing else"
+    );
+}
+
+/// A create on the road asks the road alone: its two calls, the facts and
+/// the proof, in their order, and nothing beyond them. A factory paired to
+/// the upstream names no app of its own, so no millwright ask joins the
+/// road's two.
+#[test]
+fn a_road_install_asks_nothing_beyond_the_roads_two_calls() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(login_open()));
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned(), "mint".to_owned()],
+        "the road's two calls, in their order"
+    );
+}
+
+/// The millwright's ask refused stops the run where the old direct ask
+/// stopped it: the error names the kind of the answer, no machine is
+/// asked, and no byte is pushed.
+#[test]
+fn a_refused_millwright_ask_stops_the_create_before_the_machine() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.cred_refusal.borrow_mut() = Some(Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the refusal stops the create");
+    assert!(e.contains("may not"), "{e}");
+    assert!(e.contains("nothing was touched"), "{e}");
+    assert!(
+        fake.calls().is_empty(),
+        "no machine is asked: {:?}",
+        fake.calls()
+    );
+    assert!(fake.pushed().is_empty(), "no byte is pushed");
 }
 
 // --- The factory's record of the project's id (tehas-app/tehas-factory#5226) ---

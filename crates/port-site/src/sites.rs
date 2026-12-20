@@ -123,6 +123,11 @@ struct Inner {
     markers: Mutex<HashMap<Marker, String>>,
     /// The site of the row's own questions, connected once and kept.
     asking: Mutex<HashMap<String, Arc<dyn Site>>>,
+    /// The workshop's lender of persons, when the program gave one: it
+    /// answers the person of a session for a press. None lends no
+    /// person's token, and such a call answers signed-out with nothing
+    /// sent.
+    person: std::sync::OnceLock<Arc<dyn Lender>>,
 }
 
 /// The rows with the file version they were read at.
@@ -239,8 +244,18 @@ impl Sites {
                 marks: Mutex::new(HashMap::new()),
                 markers: Mutex::new(HashMap::new()),
                 asking: Mutex::new(HashMap::new()),
+                person: std::sync::OnceLock::new(),
             }),
         })
+    }
+
+    /// From now on `lender` answers the person of the workshop's sessions
+    /// to the adapter hosts: a handle opened as a person asks it for their
+    /// token at every call, and a key of no session answers signed-out with
+    /// nothing sent (I-P15b, #2926). A second lender is refused: the first
+    /// one holds.
+    pub fn lend_people(&self, lender: Arc<dyn Lender>) {
+        let _ = self.inner.person.set(lender);
     }
 
     /// The site of `repo` (`owner/name`, any case): a `Site` that holds
@@ -353,6 +368,7 @@ impl Sites {
         }
         let lender: Arc<dyn Lender> = Arc::new(Resolved {
             listener: self.inner.listener(),
+            people: self.inner.person.get().cloned(),
         });
         Ok(Box::new(AdapterCredentials::new(
             &dir,
@@ -759,11 +775,16 @@ fn socket_of(by: &Actor) -> Socket {
 /// so the host needs no name lookup (DS2, 3.10).
 struct Resolved {
     listener: Option<(String, Vec<IpAddr>)>,
+    /// The workshop's lender of persons, where the program gave one.
+    people: Option<Arc<dyn Lender>>,
 }
 
 impl Lender for Resolved {
     fn lend(&self) -> Option<Token> {
         None
+    }
+    fn person(&self, key: &tehas_ports::PersonKey) -> Option<tehas_ports::PersonToken> {
+        self.people.as_ref().and_then(|l| l.person(key))
     }
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         self.listener.clone().map(|l| vec![l]).unwrap_or_default()
@@ -787,6 +808,7 @@ fn connect(
     };
     let lender: Arc<dyn Lender> = Arc::new(Resolved {
         listener: inner.listener(),
+        people: inner.person.get().cloned(),
     });
     let started = Instant::now();
     let mut wait = RETRY_FIRST;

@@ -4336,6 +4336,7 @@ async fn upgraded_with_the_pair_taken_out(
             .collect(),
         calls: f.calls(),
         said,
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
         d,
     }
 }
@@ -4501,6 +4502,52 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
             "the key of the App its settings name rides no other push: {to}"
         );
     }
+}
+
+/// The upgrade of a factory with an app of its own names industry's app
+/// as its millwright on both pushes: the answer comes from the pre-bump
+/// Apps, asked once of the credential port with the other pre-bump
+/// checks, and the pushes after the bump write the line from it rather
+/// than asking the site again.
+#[tokio::test]
+async fn an_upgrade_carries_the_millwright_answer_from_before_the_bump() {
+    let u = upgraded_with_the_pair_taken_out(
+        "v2.30.0",
+        "v2.31.0",
+        Some(&upstream_block()),
+        |f| {
+            update_wants_the_app_key(f, "v2.31.0");
+        },
+        |d| {
+            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+                app_id: OWN_APP_ID,
+                slug: "acme-a-app".to_owned(),
+            });
+            let own = d.secrets.join("a.env");
+            let mut text = std::fs::read_to_string(&own).unwrap();
+            text.push_str(&format!("INDUSTRY_FACTORY_APP_KEY={}\n", other_key_b64()));
+            std::fs::write(&own, text).unwrap();
+        },
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(
+        u.envs.len(),
+        2,
+        "before and after tehas update: {:#?}",
+        u.envs
+    );
+    for env in &u.envs {
+        assert!(
+            env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+            "the millwright line, answered before the bump: {env}"
+        );
+    }
+    assert_eq!(
+        u.cred_calls,
+        ["app".to_owned()],
+        "asked once, before the bump, and the pushes after it carry that answer"
+    );
 }
 
 /// A factory running a release before the vendored kit's never lost its
@@ -5375,6 +5422,8 @@ struct Upgraded {
     pushed: Vec<(String, Vec<u8>)>,
     calls: Vec<String>,
     said: Vec<String>,
+    /// The credential calls made, in their order.
+    cred_calls: Vec<String>,
     d: Dirs,
 }
 
@@ -5410,6 +5459,7 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
             .collect(),
         calls: f.calls(),
         said,
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
         d,
     }
 }
@@ -5781,6 +5831,7 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
             .collect(),
         calls: f.calls(),
         said,
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
         d,
     }
 }

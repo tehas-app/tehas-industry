@@ -1,14 +1,17 @@
 //! What Obeya asks the workshop to do on a person's behalf: who they are to
 //! a repository, file an issue, withdraw it, change it, add a point to it.
 //!
-//! Every read is made through tehas's ports on the factory's site as the
-//! factory's App, which may read any collaborator's. A press as the person
-//! (`Actor::Person`) is not served yet: the workshop holds no way to take a
-//! person's token, so every such press is refused, fail closed, with one
-//! plain sentence, until a host can take a lent person's token. The
-//! workshop keeps no ticket state yet, so the state is read from the
-//! ticket's marks, its comments and its history each time it matters. No
-//! token is put in a URL, a log line or a reply.
+//! A person's writes go through tehas's ports on the factory's site as the
+//! person (`Actor::Person`), with their own token, so GitHub shows the work
+//! as theirs (I4 slice 20b). The reads go as the factory's App, which may
+//! read any collaborator's: what a person is to the repository, their
+//! standing, the ticket as the board reads it, and a person's own filings.
+//! The host refuses those reads to a person's handle, so they never go the
+//! person's way; each runs only after `standing` has said, as the person,
+//! that they may read the repository. The workshop keeps no ticket state
+//! yet, so the state is read from the ticket's marks, its comments and its
+//! history each time it matters. No token is put in a URL, a log line or a
+//! reply.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -17,12 +20,16 @@ use port_site::{callers, pass};
 use queue::ticket::{self, Ticket};
 use serde_json::{Value, json};
 use site::param;
-use tehas_ports::{Actor, Item, Outcome, Scope, Site, Standing as Rank, Unread, WorkItem};
+use tehas_ports::{
+    ALL_MAX, AccountId, Actor, At, Body, Bound, CloseReason, Item, MarkerEdit, NewTicket, Outcome,
+    PersonKey, Priority, Revision, Scope, Sent, Site, Standing as Rank, Step, Unread, WorkItem,
+};
 use workshop_sync::ticket_chat;
 
-use crate::web::ticket_port;
+use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
 use workshop_sync::github::{Speaker, outcome_clause, split_repo};
+use workshop_sync::{Filed, Store};
 
 /// The line a filed issue's body starts with. Obeya's filings carry the
 /// line 2.0's ticket wizard wrote, unchanged, so the issues filed before
@@ -32,11 +39,17 @@ pub const SHAPED: &str = "Shaped with the ticket wizard.";
 pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
 pub(crate) const KEEP: i64 = 5 * 60;
+/// How long a press with no answer is taken to be still under way, in
+/// seconds. Past it, a press GitHub shows no issue for is taken as lost.
+const PRESS_LOST: i64 = 300;
 const TITLE_MAX: usize = 256;
 const BODY_MAX: usize = 60_000;
-/// Who the workshop reads as: the factory's App, for reading. A person's
-/// standing is read through it too, which may read any collaborator's; a
-/// person's own token is not served yet.
+/// The most issues of one person since a lost press that are looked
+/// through for it. More is a failure to read, never a short list.
+const FILED_MAX: u32 = 100;
+/// Who a person's standing on a repository is read as: the factory's App,
+/// for reading. GitHub tells a collaborator's permission only to one who
+/// may push, so the person's own token would not do for a reader.
 const READER: Actor = Actor::Ours(Scope::Read);
 
 /// An answer: a status and a JSON body, and whether GitHub no longer took
@@ -234,6 +247,8 @@ struct Standing {
     private: bool,
     /// Triage standing or above: may close issues that are not theirs.
     triage: bool,
+    /// The person's account, where they may read the repository.
+    id: Option<AccountId>,
 }
 
 /// What the workshop keeps between requests.
@@ -245,15 +260,23 @@ pub struct Kept {
     /// sign-in (tehas-app/tehas-industry#2943). Only a read that reached
     /// GitHub is kept: no answer is no page, never a guess.
     pub(crate) public: Mutex<HashMap<String, (i64, bool)>>,
+    /// Held from reading the filed draft to writing it, so two calls with
+    /// one draft file one issue.
+    filing: tokio::sync::Mutex<()>,
+    /// Held from reading a ticket's text to writing it back with a point
+    /// added, so two points pressed at once do not both start from the
+    /// same text and the second write drop the first.
+    adding: tokio::sync::Mutex<()>,
 }
 
 /// What a request is served with.
 pub struct Env<'a> {
     pub kept: &'a Kept,
+    pub store: &'a Store,
     /// Each factory's repository, `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
-    /// Each factory's site on tehas's ports: every read goes through it,
-    /// as the App. None, or a factory without one: nothing reaches GitHub
+    /// Each factory's site on tehas's ports: every call for a person goes
+    /// through it. None, or a factory without one: nothing reaches GitHub
     /// for it.
     pub sites: Option<&'a BTreeMap<String, Arc<dyn Site>>>,
     pub access: &'a dyn Served,
@@ -309,13 +332,13 @@ pub enum Walk {
 }
 
 /// A withdraw or a change, the factory and the number in `body`, with the
-/// checks of the body. Both are presses as the person, which are not served
-/// yet, so each answers the refusal once its shape is checked.
-pub async fn walk(env: &Env<'_>, which: Walk, body: &[u8], _person: &Person) -> Reply {
+/// checks of the body. Both are presses as the person, each with the
+/// session's own key.
+pub async fn walk(env: &Env<'_>, which: Walk, body: &[u8], person: &Person) -> Reply {
     match (which, parse(body)) {
         (_, Err(r)) => r,
-        (Walk::Withdraw, Ok(v)) => withdraw(env, &v).await,
-        (Walk::Change, Ok(v)) => change(env, &v).await,
+        (Walk::Withdraw, Ok(v)) => withdraw(env, &v, person).await,
+        (Walk::Change, Ok(v)) => change(env, &v, person).await,
     }
 }
 
@@ -349,12 +372,16 @@ pub(crate) fn site_of(env: &Env<'_>, factory: &str) -> Result<Arc<dyn Site>, Rep
         .ok_or_else(|| fail(503, "the workshop does not reach GitHub for this factory"))
 }
 
-/// The answer of a press the person would have made: refused fail closed,
-/// with nothing asked of GitHub and nothing written to the store, until a
-/// host can take a lent person's token. The sentence is the one every such
-/// path says, the pages included.
-fn not_served() -> Reply {
-    fail(503, ticket_port::PERSON_NOT_SERVED)
+/// The key of the person's session, which the sites act for them by. The
+/// workshop's lender knows the session by it and lends its token for the
+/// pass alone; a key of no session answers signed out with nothing sent.
+fn hold(person: &Person) -> PersonKey {
+    PersonKey::new(person.key().to_owned())
+}
+
+/// The person as the sites act for them.
+fn person_actor(person: &Person) -> Actor {
+    Actor::Person(hold(person))
 }
 
 /// What an outcome of a call `what` means to the person, in a plain
@@ -384,9 +411,9 @@ fn refused(o: &Outcome, what: &str) -> Reply {
 }
 
 /// What GitHub says the person may do with the repository, kept five
-/// minutes, all as the App: the repository's facts, the person's account by
-/// their login, and their standing. A repository GitHub has no answer for,
-/// or no account of the person, is one they may not read.
+/// minutes: the repository's facts and the person's account as the person,
+/// then their standing as the App. A repository GitHub hides from them is
+/// one they may not read, and private.
 async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Standing, Reply> {
     let key = (factory.to_owned(), person.login.to_ascii_lowercase());
     if let Some((at, s)) = env
@@ -400,18 +427,18 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
         return Ok(s.clone());
     }
     let site = site_of(env, factory)?;
-    let login = tehas_ports::Login::new(person.login.as_str());
+    let me = person_actor(person);
     let got = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
-        let facts = match h.code_host(&READER).and_then(|mut c| c.facts()) {
+        let facts = match h.code_host(&me).and_then(|mut c| c.facts()) {
             Ok(f) => f,
             Err(Outcome::NotFound) => return Ok(None),
             Err(o) => return Err(o),
         };
-        let id = match h.identity(&READER)?.account_by_login(&login) {
-            Ok(a) => a.id.ok_or(Outcome::Unread(Unread::Malformed))?,
-            Err(Outcome::NotFound) => return Ok(None),
-            Err(o) => return Err(o),
-        };
+        let id = h
+            .identity(&me)?
+            .me()?
+            .id
+            .ok_or(Outcome::Unread(Unread::Malformed))?;
         let rank = match h.identity(&READER)?.standing(&id) {
             Ok(r) => r,
             Err(Outcome::NotFound) => Rank::None,
@@ -421,17 +448,19 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
     })
     .await;
     let s = match got {
-        Ok(Some((facts, _, rank))) => Standing {
+        Ok(Some((facts, id, rank))) => Standing {
             can_read: true,
             can_file: facts.tracker_on && !facts.archived,
             private: !facts.public,
             triage: rank >= Rank::Triage,
+            id: Some(id),
         },
         Ok(None) => Standing {
             can_read: false,
             can_file: false,
             private: true,
             triage: false,
+            id: None,
         },
         Err(o) => return Err(refused(&o, "read the repository")),
     };
@@ -443,27 +472,37 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
     Ok(s)
 }
 
-/// What a walk back needs of an issue to decide. The press's own parts of
-/// the issue, its text and comments, went with the press: what is left
-/// decides whether the page may show the person a walk back.
+/// What a walk back needs of an issue to decide.
 struct Seen {
     open: bool,
     author: String,
+    title: String,
+    /// The issue's text, without our markers: an edit keeps them.
+    body: String,
+    /// The issue's address, as the tracker gives it.
+    url: String,
+    /// What the text was when read: an edit writes only if it still is.
+    revision: Revision,
     ticket: Ticket,
     has_pr: bool,
     cycle_started: bool,
+    /// Each comment's author and body, oldest first.
+    comments: Vec<(String, String)>,
 }
 
-/// Reads the ticket as the App, as the board reads it, and builds its
-/// state as 1.x did from the issue and its timeline: its marks, and the
-/// live hold of its comments against the newest `tehas:ready`.
+/// Reads the ticket as the App, as the board reads it, once `standing`
+/// has said the person may read the repository: the host refuses the
+/// board, the what-is and the filings to a person's own handle, so these
+/// reads never go that way. Builds the state as 1.x did from the issue
+/// and its timeline: its marks, and the live hold of its comments against
+/// the newest `tehas:ready`.
 async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
     let site = site_of(env, factory)?;
     let item = match ticket_port::work_item(&site, n).await {
         Ok(Some(item)) => item,
         Ok(None) | Err(Outcome::NotFound) => {
             let number = std::num::NonZeroU64::new(n).ok_or_else(|| fail(404, "no such issue"))?;
-            let what = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
+            let what = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
                 h.tickets(&READER)?.what_is(number)
             })
             .await;
@@ -490,9 +529,27 @@ fn seen_of(item: &WorkItem) -> Seen {
             .as_ref()
             .map_or("", |a| a.login.as_str())
             .to_owned(),
+        title: d.title.clone(),
+        body: item.ticket.text.clone(),
+        url: d.link.as_str().to_owned(),
+        revision: d.revision.clone(),
         ticket: now,
         has_pr: has_pr(item),
         cycle_started: cycle_started(item),
+        comments: item
+            .ticket_comments()
+            .items
+            .iter()
+            .map(|c| {
+                (
+                    c.author
+                        .as_ref()
+                        .map_or("", |a| a.login.as_str())
+                        .to_owned(),
+                    c.body.clone(),
+                )
+            })
+            .collect(),
     }
 }
 
@@ -652,11 +709,8 @@ fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
     })
 }
 
-/// Each issue of an Obeya filing: one issue as the person. A press as the
-/// person is not served yet: the shape of the body is checked as before,
-/// and then the press is refused, so nothing of a filing is asked of GitHub
-/// and nothing is written to the store.
-pub async fn file(env: &Env<'_>, v: &Value) -> Reply {
+/// Each issue of an Obeya filing: one issue as the person, once per draft.
+pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
         text(v, "factory"),
         text(v, "draft"),
@@ -678,33 +732,224 @@ pub async fn file(env: &Env<'_>, v: &Value) -> Reply {
     if let Some(r) = secret_refused(title, body) {
         return r;
     }
-    if let Err(r) = repo_of(env, factory) {
-        return r;
+    let repo = match repo_of(env, factory) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let s = match standing(env, person, factory).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !s.can_file {
+        return fail(403, &format!("you cannot open issues on {repo}"));
     }
-    not_served()
+    let _filing = env.kept.filing.lock().await;
+    let login = person.login.as_str();
+    let body = format!("{SHAPED}\n\n{}", body.trim_start());
+    match env.store.filed(factory, login, draft) {
+        Ok(Some(Filed::Issue { number, url })) => return filed(number, &url),
+        Ok(Some(Filed::Pending { at })) => {
+            // A press began and nothing was recorded: GitHub may have made
+            // the issue. Look before filing again.
+            match found(env, factory, &s, title, &body, at).await {
+                Ok(Some((number, url))) => {
+                    let row = Filed::Issue {
+                        number,
+                        url: url.clone(),
+                    };
+                    return match env.store.set_filed(factory, login, draft, &row) {
+                        Ok(()) => filed(number, &url),
+                        Err(e) => fail(500, &e),
+                    };
+                }
+                // GitHub may not list a new issue yet: a young press waits.
+                Ok(None) if at.is_some_and(|at| env.now - at <= PRESS_LOST) => {
+                    return fail(409, PRESS_WAITS);
+                }
+                // Long enough that GitHub would list it: the press was lost,
+                // so it files as new.
+                Ok(None) => {}
+                Err(r) => return r,
+            }
+        }
+        Ok(None) => {}
+        Err(e) => return fail(500, &e),
+    }
+    // Written before the call, so no failure after it can lose the press.
+    if let Err(e) =
+        env.store
+            .set_filed(factory, login, draft, &Filed::Pending { at: Some(env.now) })
+    {
+        return fail(500, &e);
+    }
+    // No label: how a ticket gets one is the ticket page's business.
+    let new = NewTicket {
+        title: title.to_owned(),
+        text: Body::Text(body),
+        markers: Vec::new(),
+        marks: Vec::new(),
+        kind: None,
+        priority: Priority::Normal,
+        target: None,
+        parent: None,
+    };
+    let site = match site_of(env, factory) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let me = person_actor(person);
+    let made = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
+        h.ticket_writes(&me)?.file(&new)
+    })
+    .await;
+    let posted = match made {
+        Ok(p) => p,
+        // GitHub may have made the issue: the row stays pending and a
+        // retry looks first.
+        Err(o @ Outcome::Unavailable { sent, .. }) if sent != Sent::No => {
+            return refused(&o, "open the issue");
+        }
+        // GitHub made nothing.
+        Err(o) => {
+            if let Err(e) = env.store.forget_filed(factory, login, draft) {
+                return fail(500, &e);
+            }
+            return refused(&o, "open the issue");
+        }
+    };
+    let Some(number) = workshop_sync::github::number_of(&posted.id) else {
+        return fail(502, "GitHub's answer to the new issue could not be read");
+    };
+    let url = posted.link.as_str();
+    let first = Filed::Issue {
+        number,
+        url: url.to_owned(),
+    };
+    if let Err(e) = env.store.set_filed(factory, login, draft, &first) {
+        return fail(
+            500,
+            &format!("issue #{number} was filed but the workshop could not record it: {e}"),
+        );
+    }
+    filed(number, url)
 }
 
-/// A withdraw: the reason's shape is checked as before, and the press as
-/// the person is refused.
-async fn withdraw(env: &Env<'_>, v: &Value) -> Reply {
-    if let Err(e) = reason_of(text(v, "reason").unwrap_or("")) {
-        return fail(400, &e);
+/// The answer to a press that filed issue `number` at `url`.
+fn filed(number: u64, url: &str) -> Reply {
+    ok(json!({ "number": number, "url": url }))
+}
+
+/// The issue a press that never answered did make: the newest of the
+/// person's since `since` with this title and this first line, if GitHub
+/// lists one. The reading is the App's, once `standing` has said the
+/// person may read the repository: the host refuses a person's own
+/// filings to that person.
+async fn found(
+    env: &Env<'_>,
+    factory: &str,
+    s: &Standing,
+    title: &str,
+    body: &str,
+    since: Option<i64>,
+) -> Result<Option<(u64, String)>, Reply> {
+    let (Some(since), Some(id)) = (since, s.id.clone()) else {
+        return Ok(None);
+    };
+    let site = site_of(env, factory)?;
+    let filed = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
+        h.tickets(&READER)?.filed_by(
+            &id,
+            At::new(since - 60),
+            Bound::new(FILED_MAX).unwrap_or(ALL_MAX),
+        )
+    })
+    .await
+    .map_err(|o| refused(&o, "look for the issue"))?;
+    let first = body.lines().next().unwrap_or("");
+    Ok(filed
+        .into_items()
+        .into_iter()
+        .filter(|f| f.title == title && f.first_line == first)
+        .filter_map(|f| {
+            Some((
+                workshop_sync::github::number_of(&f.key)?,
+                f.link.as_str().to_owned(),
+            ))
+        })
+        .max_by_key(|(n, _)| *n))
+}
+
+/// The issue named in `v`, its state and what the person may do with it.
+async fn target(
+    env: &Env<'_>,
+    factory: &str,
+    n: u64,
+    person: &Person,
+) -> Result<(String, u64, Seen, Standing), Reply> {
+    let repo = repo_of(env, factory)?.to_owned();
+    let s = standing(env, person, factory).await?;
+    if !s.can_read {
+        return Err(fail(403, &format!("you cannot read {repo}")));
     }
+    let t = seen(env, factory, n).await?;
+    Ok((factory.to_owned(), n, t, s))
+}
+
+async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+    let reason = match reason_of(text(v, "reason").unwrap_or("")) {
+        Ok(r) => r,
+        Err(e) => return fail(400, &e),
+    };
     let Some(factory) = text(v, "factory") else {
         return fail(400, "the body needs a factory");
     };
-    if let Err(r) = number_of(v) {
-        return r;
+    let n = match number_of(v) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let (factory, n, t, s) = match target(env, factory, n, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "only the person who filed it, or someone who may close issues, can withdraw it",
+        );
     }
-    if let Err(r) = repo_of(env, factory) {
-        return r;
+    if !t.open {
+        return fail(409, "the issue is already closed");
     }
-    not_served()
+    if !ticket::may_withdraw(&t.ticket, t.has_pr, t.cycle_started) {
+        return fail(
+            409,
+            "it is being worked on, so it cannot be withdrawn. Hold it or ask in the chat.",
+        );
+    }
+    // A retry after a close that failed finds its comment already there.
+    let mine = format!("Withdrawn by {}:", person.login);
+    let commented = t
+        .comments
+        .iter()
+        .any(|(by, b)| by.eq_ignore_ascii_case(&person.login) && b.starts_with(&mine));
+    let mut step = Step::default();
+    if !commented {
+        step.note = Some(format!("{mine} {reason}"));
+    }
+    step.close = Some(CloseReason::NotPlanned);
+    let site = match site_of(env, &factory) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let key = hold(person);
+    match ticket_port::press_as(&site, callers::WORKSHOP_PERSON, key, n, step).await {
+        Pressed::Done(_) => ok(json!({ "number": n, "closed": true })),
+        Pressed::Failed(o) | Pressed::Unsure(o) => refused(&o, "withdraw the issue"),
+        Pressed::Cut { why, .. } => refused(&why, "close the issue"),
+    }
 }
 
-/// A change: the title and the body are checked as before, and the press as
-/// the person is refused.
-async fn change(env: &Env<'_>, v: &Value) -> Reply {
+async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(title), Some(body)) = (text(v, "title"), text(v, "body")) else {
         return fail(400, "the body needs a title and a body");
     };
@@ -718,25 +963,123 @@ async fn change(env: &Env<'_>, v: &Value) -> Reply {
     let Some(factory) = text(v, "factory") else {
         return fail(400, "the body needs a factory");
     };
-    if let Err(r) = number_of(v) {
-        return r;
+    let n = match number_of(v) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let (factory, n, t, s) = match target(env, factory, n, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "only the person who filed it, or someone who may close issues, can change it",
+        );
     }
-    if let Err(r) = repo_of(env, factory) {
-        return r;
+    if !t.open {
+        return fail(409, "the issue is closed");
     }
-    not_served()
+    if !ticket::may_change(&t.ticket) {
+        return fail(
+            409,
+            "a cycle, a blueprint turn or a refresh runs on it. Change it when that stops.",
+        );
+    }
+    match save(env, n, &t, title, body, person, &factory).await {
+        Ok(saved) => ok(json!({ "number": n, "changed": saved.is_some() })),
+        Err(r) => r,
+    }
 }
 
-/// Obeya's "Add to the ticket": `point` added to issue `n`'s text as the
-/// person. A press as the person is not served yet: the press is refused
-/// with the one sentence, so the ticket's text is neither read nor written.
-/// The answer would be `{"ok": true, "url"}`.
-pub async fn append(env: &Env<'_>, factory: &str, n: u64, _point: &str) -> Reply {
-    if n == 0 {
-        return fail(400, "the body needs the issue's number");
+/// Writes `title` and `body` to issue `n` as the person, once the caller
+/// checked they may: Some with the issue's address when it changed, None
+/// when the text was the same and nothing was written. It writes only if
+/// the issue's title and text are still as read (`edit` since its
+/// revision), so an edit made meanwhile is never lost: the press is then
+/// refused and the person looks again.
+async fn save(
+    env: &Env<'_>,
+    n: u64,
+    t: &Seen,
+    title: &str,
+    body: &str,
+    person: &Person,
+    factory: &str,
+) -> Result<Option<String>, Reply> {
+    // An issue filed with [`SHAPED`] keeps saying so.
+    let body = if t.body.starts_with(SHAPED) && !body.starts_with(SHAPED) {
+        format!("{SHAPED}\n\n{}", body.trim_start())
+    } else {
+        body.to_owned()
+    };
+    // The same text writes nothing, here or on GitHub.
+    if t.title == title && t.body == body {
+        return Ok(None);
     }
-    if let Err(r) = repo_of(env, factory) {
-        return r;
+    let site = site_of(env, factory)?;
+    let me = person_actor(person);
+    let key = ticket_chat::key(n).ok_or_else(|| fail(404, "no such issue"))?;
+    let (title, since) = (title.to_owned(), t.revision.clone());
+    let edited = pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
+        h.ticket_writes(&me)?.edit(
+            &key,
+            Some(&title),
+            Some(&body),
+            &MarkerEdit::default(),
+            &since,
+        )
+    })
+    .await;
+    let url = match edited {
+        Ok(link) => link.as_str().to_owned(),
+        Err(o) => return Err(refused(&o, "change the issue")),
+    };
+    // No comment: on a ticket that waits on a planning question a comment
+    // reads as the answer. The change is noted in the workshop's store.
+    match env.store.note_change(factory, n, &person.login, env.now) {
+        Ok(()) => Ok(Some(url)),
+        Err(e) => Err(fail(
+            500,
+            &format!("the change is saved, but the workshop could not note it: {e}"),
+        )),
     }
-    not_served()
+}
+
+/// Obeya's "Add to the ticket": `point`, which [`workshop_sync::obeya::point_of`]
+/// made one line, added to issue `n`'s text under the heading of points
+/// agreed in the chat, as the person, with the checks of a change. The
+/// title stays. The caller checked the ticket is not frozen; the issue's
+/// labels are read again here, so a cycle that began since refuses too.
+/// The text is read afresh at the press and written back with no other
+/// point of this workshop's in between, and only if the tracker still holds
+/// the text read: an edit made on the tracker meanwhile refuses the point
+/// (409), never lost.
+/// The answer is `{"ok": true, "url"}`.
+pub async fn append(env: &Env<'_>, factory: &str, n: u64, point: &str, person: &Person) -> Reply {
+    let _adding = env.kept.adding.lock().await;
+    let (_, n, t, s) = match target(env, factory, n, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "Only the person who filed this ticket, or someone who may triage it, can add to its text.",
+        );
+    }
+    if !t.open {
+        return fail(409, "This ticket is closed.");
+    }
+    if !ticket::may_change(&t.ticket) {
+        return fail(409, &workshop_sync::obeya::being_built(n));
+    }
+    let body = workshop_sync::obeya::append_agreed(&t.body, point);
+    if body.len() > BODY_MAX {
+        return fail(400, "The ticket's text would be too long with this point.");
+    }
+    match save(env, n, &t, &t.title, &body, person, factory).await {
+        Ok(url) => ok(json!({ "ok": true, "url": url.unwrap_or(t.url) })),
+        Err(r) => r,
+    }
 }
