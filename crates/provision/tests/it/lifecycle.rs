@@ -8236,8 +8236,8 @@ async fn an_instance_env_that_cannot_be_read_stops_the_upgrade_and_says_the_read
 /// factory to the gateway, what to do instead, and that nothing was changed.
 /// The factory keeps running.
 #[tokio::test]
-async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_before_the_bump_and_keeps_running(
-) {
+async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_before_the_bump_and_keeps_running()
+ {
     let u = crossing_at(Some("TEHAS_MAX_CYCLES=3\n")).await;
     assert_eq!(
         u.code, 78,
