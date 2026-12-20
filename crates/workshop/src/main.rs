@@ -64,9 +64,9 @@ const USAGE: &str =
           --github-api  GitHub's API root, for a
                      stand-in in tests; the App's reads are not made yet
                      (I-P26a), so it stands in for nothing until they are
-          --github-web  GitHub's sign-in root (https://github.com), for a
-                     stand-in in tests; the sign-in is not served yet
-                     (I-P15a), so it stands in for nothing until it is
+          --github-web  GitHub's sign-in root (https://github.com); the
+                     sign-in's link is the vetted entry's, so it stands
+                     in for nothing (I-P15b)
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when GitHub was last
           read for it, and age, its seconds now (both null before the first
@@ -427,11 +427,15 @@ struct ReadyFactory {
     own_login: Option<String>,
 }
 
-/// The numeric id of the App's bot account, read with `Identity::me` on
-/// `home`'s site (`port_site::pass::bot_id`): what the workshop gives every
-/// row's host, so the factory's own account is told by GitHub's type and
-/// that id, never by a login.
-async fn bot_id(sites: &workshop_sync::SiteOf, home: Option<&str>) -> Result<u64, String> {
+/// The numeric id of the App's bot account and its login, read with
+/// `Identity::me` on `home`'s site (`port_site::pass::bot_id`): the id is
+/// what the workshop gives every row's host, so the factory's own account
+/// is told by GitHub's type and that id, never by a login; the login is
+/// what pi is told as the App's own word.
+async fn bot_id(
+    sites: &workshop_sync::SiteOf,
+    home: Option<&str>,
+) -> Result<(u64, String), String> {
     let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
     let site = sites(home)?;
     port_site::pass::bot_id(&site, port_site::callers::WORKSHOP_TOKENS)
@@ -452,6 +456,9 @@ struct Ready {
     archive: bool,
     scrub: redact::Known,
     sites: auth::Sites,
+    /// The client id the sign-in's authorize link names. Not a secret;
+    /// the secret of the pair is the gateway's to hold.
+    client_id: String,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
@@ -496,11 +503,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     let Some(workshop) = settings.workshop.clone() else {
         return Err(vec!["industry.toml: no [workshop]".to_owned()]);
     };
-    if settings.gateway.is_none() {
-        return Err(vec![
-            "industry.toml: [workshop] needs a [gateway]".to_owned(),
-        ]);
-    }
     let mut problems = Vec::new();
     // The App's reads are cut, so nothing mints with the ID; the setting
     // is still read, and a start that lost it stops here as it did.
@@ -518,6 +520,9 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     // mints with it until the credential port returns it (I-P15b,
     // I-P17b, I-P18b).
     let _ = kept(&scrub, sign_in.app_key, &mut problems);
+    // The client id the sign-in's link names: no secret, but a start
+    // that lost it can send no one to GitHub, so it stops here too.
+    let client_id = kept(&scrub, sign_in.client_id, &mut problems);
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: the landing page and the chats answer under it"
@@ -712,6 +717,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         sites,
+        client_id: client_id.unwrap_or_default(),
         obeya,
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
@@ -792,18 +798,19 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // and that id, never by a login. Not read, no account is ours
     // (fail closed): the queues' sites ask again at the start of each sync
     // until one reads it (`github::ask_me`).
-    let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
-        Ok(id) => {
+    let (bot, login) = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await
+    {
+        Ok((id, login)) => {
             // Held for every connection the seam's sites make after it, so
             // an account is the App's own by its id.
             sites.bot(id);
-            Some(id)
+            (Some(id), login)
         }
         Err(e) => {
             eprintln!(
                 "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
             );
-            None
+            (None, String::new())
         }
     };
     // One flag for every queue: once one sync reads the App's account, no
@@ -836,10 +843,6 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             }
         }
     }
-    // The ask who the App is went with the built-in client: the sign-in
-    // exchange stops working in the alpha and returns on the credential
-    // port (I-P15b). The empty login marks no account.
-    let login = String::new();
     tokio::spawn(workshop_sync::keep_token(
         Arc::clone(&sites_of),
         s.rows.clone(),
@@ -880,6 +883,9 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
     let kept_env = workshop_sessions::KeptEnv::read(|k| std::env::var(k).ok());
+    // The row the sign-in's code is traded on: the first factory's
+    // repository, the same row the App's bot id was read from.
+    let home = r.factories.first().map(|f| f.c.repo.clone());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -959,20 +965,32 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         ));
     }
     // Each factory of [workshop] has a site of its own for its ticket pages.
-    let sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
+    let page_sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
     if history.is_none() {
         app.history_off();
     }
-    // The sign-in itself is cut (I-P15a): the workshop serves no GitHub
-    // sign-in until the credential host takes a person's token (I-P15b),
-    // so no origin has a sign-in site. The auth below still opens the
-    // sessions the hand-off hands over.
-    app.sign_in_with(Arc::new(
+    // A person signs in, and the code the sign-in carries is traded on the
+    // credential host of the home row (I-P15b): the workshop asks no secret
+    // of the sign-in and holds none, and the token of a signed-in person
+    // lives in this process's memory alone.
+    // The seam's sites lend persons from these sessions: a press asks its
+    // host, the host asks the lender, and the lender answers with the
+    // session's own token, for that pass alone.
+    let auth = Arc::new(
         auth::Auth::new(r.sites)
-            .with_factories(sites)
+            .with_factories(page_sites)
             .with_host_sites(r.workshop.url.is_some()),
-    ));
+    );
+    sites.lend_people(web::people_lender(Arc::clone(&auth)));
+    app.sign_in_with(auth);
+    app.sign_in_via(r.client_id);
+    // Where industry has no row yet, the opener's refusal answers the one
+    // plain sentence and nobody signs in (fail closed).
+    app.credential_via(Arc::new(HomeCredentials {
+        sites: sites.clone(),
+        repo: home,
+    }));
     app.senders_with(r.senders);
     // The annexes the list poll asks, and those whose view site is
     // served, for every annex of the registry, not only Obeya's (#2528):
@@ -986,8 +1004,8 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
     // Each factory's ticket pages read through tehas's ports, on the seam's
-    // site of its repository. A person's press is refused where it would
-    // go to the site (I-P14), until a host can take a lent person's token.
+    // site of its repository. A person's press goes to that site as the
+    // person, its host lending nothing the workshop does not lend (I-P15b).
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
         match sites_of(&w.repo) {
@@ -1015,8 +1033,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         })
         .collect();
     // Obeya's debug output is filed in its repository, on the seam's site
-    // of that repository. The filing itself waits on a person's credential
-    // (I-P14), as the presses do.
+    // of that repository, as the person who presses.
     match sites_of(workshop::report::REPO) {
         Ok(site) => app.keep_report_site(site),
         Err(e) => {
@@ -1168,20 +1185,48 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The App's key, the one read the workshop still needs from the sign-in
-/// folder: the client id and secret served the GitHub sign-in alone and
-/// left with it (I-P15a). `ready` takes this handed: read as root from the
-/// keys folder before the drop, or from the secrets folder as the user.
+/// What the workshop reads from the sign-in folder: the App's key, and
+/// the client id the sign-in's link names. The client secret served the
+/// gateway's exchange, a road that is gone; the sign-in's code is traded
+/// on a credential host and needs no secret here (I-P15b, #2926).
+/// `ready` takes this handed: read as root from the keys folder before
+/// the drop, or from the secrets folder as the user.
 struct SignIn {
     app_key: Result<String, String>,
+    client_id: Result<String, String>,
 }
 
-/// The one, read from `dir` as the settings' writes name it.
+/// Opens the credential port of the row industry calls home: the first
+/// factory's repository. Each open is one connection to that row's
+/// console socket, under the vetted entry; the workshop keeps nothing
+/// between two. A row that never stood is refused in plain words, and
+/// the sign-in answers its one plain sentence (fail closed).
+struct HomeCredentials {
+    sites: port_site::sites::Sites,
+    repo: Option<String>,
+}
+
+impl web::CredentialOpener for HomeCredentials {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let Some(repo) = &self.repo else {
+            return Err("no factory: the workshop has no home row to trade a code".to_owned());
+        };
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )?;
+        self.sites.credentials(repo, &adapter)
+    }
+}
+
+/// The reads, from `dir` as the settings' writes name them.
 fn read_sign_in(dir: &Path) -> SignIn {
     SignIn {
         // Both spellings of the key file, the new one first: the owner's
         // hand renames these, and the read works either way until 2.3.
         app_key: settings::app_secret_file(dir, settings::AppSecret::Key),
+        client_id: settings::app_secret_file(dir, settings::AppSecret::ClientId),
     }
 }
 
@@ -1222,13 +1267,10 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
     };
     // The sign-in secrets under either spelling of their owner-held pairs:
     // the owner's hand renames them, and no file of either spelling belongs
-    // beside the user until 2.3.
+    // beside the user until 2.3. The secret of the pair is not among them:
+    // the workshop asks none and holds none (I-P15b).
     let mut names: Vec<&'static str> = Vec::new();
-    for secret in [
-        settings::AppSecret::Key,
-        settings::AppSecret::ClientId,
-        settings::AppSecret::ClientSecret,
-    ] {
+    for secret in [settings::AppSecret::Key, settings::AppSecret::ClientId] {
         names.extend(secret.names());
     }
     let left: Vec<&'static str> = names

@@ -71,6 +71,12 @@ mod annex_view;
 mod ask;
 mod debug_output;
 mod fragments;
+mod lender;
+/// The lender the adapter's hosts ask for a person's token (I-P15b): the
+/// one way in, as the module that owns it stays the workshop's own.
+pub fn people_lender(auth: Arc<Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::Sessions::new(auth)
+}
 mod obeya;
 mod reader;
 mod relay;
@@ -84,10 +90,9 @@ pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothin
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 mod view_lists;
-/// What the ticket pages ask of the board, the key a person's token is
-/// held under, and what a page says of an outcome: the tests build their
-/// fake sites and their expectations by them.
-pub use ticket_port::{page_ask, person_key, says};
+/// What the ticket pages ask of the board and what a page says of an
+/// outcome: the tests build their fake sites and their expectations by them.
+pub use ticket_port::{page_ask, says};
 
 /// The header a person's frame session rides in: on an annex's calls of
 /// the door, and on the relay's calls of an annex.
@@ -220,11 +225,35 @@ struct Walk<'a> {
 }
 
 /// The sign-in as the App holds it: the sessions. GitHub's side of a
-/// sign-in goes through the sign-in sites ([`App::sign_in_sites`]), and a
-/// signed-in person's calls through the factories' sites as them (I4
-/// slice 20b).
+/// sign-in goes through the home row's credential host
+/// ([`App::sign_in_via`] and [`App::credential_via`]), and a signed-in
+/// person's presses through the factories' sites as them (I4 slice 20b,
+/// I-P15b).
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
+}
+
+/// The workshop's side of the sign-in: the client id the authorize link
+/// names. The workshop asks no secret of the sign-in itself and never
+/// holds one: the row's credential host trades the code (I-P15b, #2926).
+pub(crate) struct SignIn {
+    client_id: String,
+}
+
+/// The workshop's way to the credential port of a row: the port a
+/// finished sign-in's code is traded on. `signin/exchange` stands on the
+/// adapter listener alone, behind the client certificate and the rest of
+/// the adapter headers, and the credential port is the road that reaches
+/// it: [`port_site::sites::Sites::credentials`] over the home row's
+/// sockets. Every call is one connection and one instance, bound by the
+/// vendored caller's own deadline (I-P15b, #2926).
+pub trait CredentialOpener: Send + Sync {
+    /// Open the row's credential port. Err, in plain words, fail closed:
+    /// the row or its sockets never stood, or the vetted entry marks no
+    /// origin a credential may ride. Where the industry has no row yet
+    /// for the repository, this refusal is what the person hears, in the
+    /// one plain sentence.
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String>;
 }
 
 impl std::ops::Deref for SignedIn {
@@ -280,11 +309,21 @@ struct Tickets {
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
 
-/// What both sign-in routes answer while the sign-in is cut (I-P15a): the
-/// link and the code exchange come back with a host that can take a
-/// person's token (I-P15b).
-pub const SIGN_IN_NOT_SERVED: &str =
-    "the workshop does not serve the sign-in yet, so no one can sign in.";
+/// The one plain sentence both sign-in routes answer when no person came
+/// of the trade: a refusal of the port, and an answer without the
+/// account or its id, all say this, in our words. The row's own refusals
+/// never reach the person as themselves (I-P15b, #2926).
+const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
+
+/// The callback as the credential port names it and as the browser's link
+/// names it: the link a browser is sent to is https, as the port's links
+/// are; a stand-in on plain http (a test's) keeps its host and path.
+fn https_back(callback: &str) -> String {
+    match callback.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => callback.to_owned(),
+    }
+}
 
 /// How old an issue read may be for what it is read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,6 +428,15 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<SignedIn>,
+    /// The client id the sign-in's link names, once boot read it: what
+    /// the sign-in starts and finishes with (I-P15b).
+    sign_in: OnceLock<SignIn>,
+    /// The opener of the home row's credential port, once boot sets it:
+    /// where a finished sign-in's code is traded, on the row's sockets
+    /// alone (I-P15b, #2926). Without it no sign-in finishes: the road
+    /// that exists is the credential port, and a workshop without one
+    /// sends no code anywhere.
+    credential: OnceLock<Arc<dyn CredentialOpener>>,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
@@ -2226,6 +2274,8 @@ impl App {
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
             auth: OnceLock::new(),
+            sign_in: OnceLock::new(),
+            credential: OnceLock::new(),
             obeya: OnceLock::new(),
             annex_keys: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
@@ -2583,11 +2633,11 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// The key `person`'s presses would be held under. The holder is cut
-    /// with the sign-in (I-P15a): a press says it is not served before
-    /// this key reaches a site.
+    /// The key of `person`'s session, which their presses name: the
+    /// workshop's lender knows them by it and lends its token for the
+    /// pass alone.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
-        ticket_port::person_key(&person.login)
+        tehas_ports::PersonKey::new(person.key().to_owned())
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -2645,8 +2695,7 @@ impl App {
     }
 
     /// From now on a person files Obeya's debug output in `report::REPO`
-    /// through `site`. The filing waits on a person's credential
-    /// (`ticket_acts`), as every press does.
+    /// through `site`, as themselves, with the token of their session.
     pub fn keep_report_site(&self, site: Arc<dyn tehas_ports::Site>) {
         let _ = self.report_site.set(site);
     }
@@ -2758,31 +2807,107 @@ impl App {
         annex_view::answer(views, annex, &annex_view::Ask::of(req), &ancestors)
     }
 
-    /// GitHub's sign-in for someone on `here`, back to `back`: the sign-in
-    /// is cut (I-P15a), so nothing starts and no one is sent to GitHub.
-    /// The link comes back with a host that can take a person's token
-    /// (`SIGN_IN_NOT_SERVED`).
-    async fn start_sign_in(
-        &self,
-        _auth: &Arc<Auth>,
-        _here: &str,
-        _back: &str,
-    ) -> Result<auth::Started, String> {
-        Err(SIGN_IN_NOT_SERVED.to_owned())
+    /// From now on a person signs in with GitHub through the home row's
+    /// credential host: `client_id` is the one the authorize link names.
+    /// The workshop asks no secret of the sign-in itself and never holds
+    /// one (I-P15b, #2926).
+    pub fn sign_in_via(&self, client_id: String) {
+        let _ = self.sign_in.set(SignIn { client_id });
     }
 
-    /// GitHub's answer on `here`: the sign-in is cut (I-P15a), so no code
-    /// is traded and no session opens. The exchange comes back with a host
-    /// that can take a person's token (`SIGN_IN_NOT_SERVED`).
+    /// From now on a finished sign-in's code is traded on the credential
+    /// port `opener` opens: the home row's, over its sockets. Without
+    /// this the sign-in never finishes, fail closed (I-P15b, #2926).
+    pub fn credential_via(&self, opener: Arc<dyn CredentialOpener>) {
+        let _ = self.credential.set(opener);
+    }
+
+    /// GitHub's sign-in for someone on `here`, back to `back`: the state
+    /// and the nonce ride the browser that began the flow and are used
+    /// once, as in 2.1, and the link is the vetted entry's, made with
+    /// the client id. The workshop sends nothing of its own and asks no
+    /// secret (I-P15b).
+    async fn start_sign_in(
+        &self,
+        auth: &Arc<Auth>,
+        here: &str,
+        back: &str,
+    ) -> Result<auth::Started, String> {
+        let Some(s) = self.sign_in.get() else {
+            return Err("no one signs in here".to_owned());
+        };
+        let entry = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )
+        .map_err(|why| format!("the sign-in cannot start here: {why}"))?;
+        let (auth, client_id, flow_site) = (Arc::clone(auth), s.client_id.clone(), here.to_owned());
+        auth.start(here, back, now(), move |state| {
+            // The link a browser is sent to is https, as the port's
+            // links are: a stand-in on plain http (a test's) trades its
+            // code under the https spelling the port is given.
+            let back = https_back(&auth::callback(&flow_site));
+            tehas_ports::reach::pages::sign_in(&entry.reach, &client_id, &back, state)
+                .map_err(|why| format!("the sign-in cannot start here: {why}"))
+        })
+    }
+
+    /// GitHub's answer on `here`: the state checked by the sign-in, then
+    /// the code traded once on the home row's credential port for the
+    /// person, their session opened, and their token kept in the memory
+    /// of this process alone. Returns the session id and the path back.
+    /// A refusal of the port, and an answer without the account or its
+    /// id, all answer the one plain sentence; the opener's own refusals,
+    /// the row's and the entry's, keep plain words and name no unit
+    /// (I-P15b, #2926).
     async fn finish_sign_in(
         &self,
-        _auth: &Arc<Auth>,
-        _here: &str,
-        _code: &str,
-        _state: &str,
-        _cookie: Option<&str>,
+        auth: &Arc<Auth>,
+        here: &str,
+        code: &str,
+        state: &str,
+        cookie: Option<&str>,
     ) -> Result<(String, String), String> {
-        Err(SIGN_IN_NOT_SERVED.to_owned())
+        let finished = auth.finish(here, code, state, cookie, now())?;
+        let Some(opener) = self.credential.get().cloned() else {
+            return Err(SIGN_IN_REFUSED.to_owned());
+        };
+        let back = https_back(&auth::callback(here));
+        // One connection, one instance of the port, the vendored caller's
+        // own deadline on the call: the trade waits on the row's host, not
+        // on this handler's task.
+        let traded = tokio::task::spawn_blocking(move || {
+            let mut port = opener.open().map_err(|why| {
+                eprintln!("industry-workshop: the sign-in's row: {why}");
+                SIGN_IN_REFUSED.to_owned()
+            })?;
+            let link = tehas_ports::WebLink::new(back).map_err(|_| SIGN_IN_REFUSED.to_owned())?;
+            port.signed_in(&tehas_ports::SignInCode::new(finished.code), &link)
+                .map_err(|why| {
+                    eprintln!("industry-workshop: the sign-in's row: {}", why.line());
+                    SIGN_IN_REFUSED.to_owned()
+                })
+        })
+        .await
+        .map_err(|_| SIGN_IN_REFUSED.to_owned())??;
+        let login = traded.account.login.as_str().to_owned();
+        if !queue::login::is_login(&login) {
+            return Err("the sign-in's answer of who signed in has no login".to_owned());
+        }
+        // The account the person carries, as the lender lends it, and the
+        // token with its true end: nothing of them is kept or said beyond
+        // the ride into the session.
+        let account = traded
+            .account
+            .id
+            .map(|id| id.as_str().to_owned())
+            .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
+        let token = traded.token.secret.expose().to_owned();
+        let ends = traded.token.until.secs();
+        let person = auth::Person::signed_in(login, account, token, ends);
+        let id = auth.open_session(person, now())?;
+        Ok((id, finished.path))
     }
 
     /// The program whose origin `origin` is, of those this run serves.
@@ -2915,6 +3040,7 @@ impl App {
                 let repos = lock(&self.board.known).repos.clone();
                 let env = ticket_acts::Env {
                     kept: &self.obeya_kept,
+                    store: &self.store,
                     repos: &repos,
                     sites: self.tickets.get().map(|t| &t.sites),
                     access: o,
@@ -4440,6 +4566,7 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: walk.kept,
+            store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
             access: walk.access,
@@ -5306,11 +5433,12 @@ impl App {
             .await
     }
 
-    /// Sends `step` of `action` as `person`. A press acts as the person,
-    /// and a person's credential is not served yet: the press is refused
-    /// fail closed, with nothing asked. The step and the cut stay in the
-    /// signature so a host that can take a lent person's token answers the
-    /// press as before.
+    /// Sends `step` of `action` as `person` and keeps what came of it: a
+    /// whole press in the chats and as pending, as every press; a press
+    /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
+    /// press of the same action finishes. `base` is the cut this finishes.
+    /// A token that ends in the middle of a press answers the one plain
+    /// sentence, with the session ended beside it.
     #[allow(clippy::too_many_arguments)]
     async fn send_press(
         &self,
@@ -5318,20 +5446,114 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         person: &auth::Person,
-        _action: &queue::ticket::Action,
+        action: &queue::ticket::Action,
         step: tehas_ports::Step,
-        _base: Option<&ticket_chat::Cut>,
-        _logs: Option<i64>,
+        base: Option<&ticket_chat::Cut>,
+        logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
         let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
-        let key = ticket_port::person_key(login);
-        let _ = ticket_port::press(&site, key, n, step).await;
-        Err(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ticket_port::PERSON_NOT_SERVED,
-        ))
+        let key = self.hold_person(person);
+        let started = base.map_or_else(now, |c| c.at);
+        let failed = |o: &tehas_ports::Outcome, says: String| {
+            eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
+            if *o == tehas_ports::Outcome::SignedOut
+                && let Some(auth) = self.auth.get()
+            {
+                auth.end_login(login);
+                return refuse(StatusCode::UNAUTHORIZED, "sign in first");
+            }
+            refuse(StatusCode::BAD_GATEWAY, &says)
+        };
+        // What is left to finish, the note as first pressed kept to find it by.
+        let keep = |mut cut: ticket_chat::Cut| {
+            if let Some(b) = base {
+                cut.note.clone_from(&b.note);
+                cut.markers.clone_from(&b.markers);
+                cut.posted = cut.posted.or_else(|| b.posted.clone());
+            }
+            if let Err(e) = self.store.set_cut(f, n, login, &cut) {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+            }
+        };
+        let url = match ticket_port::press(&site, key, n, step.clone()).await {
+            ticket_port::Pressed::Done(link) => link.unwrap_or_default(),
+            ticket_port::Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
+            ticket_port::Pressed::Unsure(o) => {
+                keep(ticket_chat::Cut::of(action, &step, &[], None, started));
+                t.read.forget(&(f.to_owned(), n));
+                return Err(failed(
+                    &o,
+                    format!(
+                        "{} GitHub did not say whether the note was posted. Press it again: \
+                         it is finished, and the note is not posted twice.",
+                        ticket_port::says(&o)
+                    ),
+                ));
+            }
+            ticket_port::Pressed::Cut {
+                link,
+                posted,
+                done,
+                why,
+            } => {
+                keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
+                self.keep_cut(t, (f, n), login, action, link.as_deref(), logs);
+                return Err(failed(
+                    &why,
+                    format!(
+                        "GitHub took part of the press and stopped: {} Press it again to \
+                         finish it: the note is not posted twice.",
+                        ticket_port::says(&why)
+                    ),
+                ));
+            }
+        };
+        if let Err(e) = self.store.clear_cut(f, n, login) {
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        self.keep_press(
+            t,
+            f,
+            n,
+            login,
+            action,
+            Some(url.as_str()).filter(|u| !u.is_empty()),
+            logs,
+        );
+        Ok(url)
+    }
+
+    /// A press cut after its note: the note is kept in the chats as
+    /// written, logged at `url`, with nothing pending, and every page reads
+    /// the ticket afresh.
+    fn keep_cut(
+        &self,
+        t: &Tickets,
+        (f, n): (&str, u64),
+        login: &str,
+        action: &queue::ticket::Action,
+        url: Option<&str>,
+        logs: Option<i64>,
+    ) {
+        let words = format!("{} (cut short)", ticket_chat::pressed(action, login));
+        let kept = self
+            .store
+            .chat_add(f, n, login, now(), ChatKind::Press, &words)
+            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
+            .and_then(|()| match (logs, url) {
+                (Some(id), Some(u)) => self.store.chat_logged(id, u),
+                _ => Ok(()),
+            });
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        t.read.forget(&(f.to_owned(), n));
+        if let Some(tab) = self.board.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
     }
 
     /// The tail of every press once the factory or GitHub has it: the press

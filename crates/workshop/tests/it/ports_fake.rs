@@ -18,9 +18,9 @@ use std::time::Duration;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got, Happened,
-    Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, QuestionKind, Realm,
-    Report, Reports, Site, TicketKey, WorkItem,
+    Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got,
+    Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, QuestionKind,
+    Realm, Report, Reports, Site, TicketKey, WorkItem,
 };
 
 /// The user token string the laws give a person when they sign a session.
@@ -754,5 +754,74 @@ fn once_after(
             f();
         }
         item
+    }
+}
+
+/// `inner` over `world`, which signs in any person whose session key it
+/// has not seen under `login`: the serve laws hold one person, and the
+/// key of their session is the random word of their own session, which no
+/// test names ahead of time. The key arrives on the pass from the
+/// workshop's own lender, so the World learns it as the pass opens
+/// (I-P15b).
+pub(crate) fn person_keep(world: &World, login: &str, inner: Arc<dyn Site>) -> Arc<dyn Site> {
+    let mut hooks = crate::ports_forward::Hooks::default();
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.tickets = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.tickets(by, c)
+        }));
+    }
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.ticket_writes = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.ticket_writes(by, c)
+        }));
+    }
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.code_host = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.code_host(by, c)
+        }));
+    }
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.code_host_writes = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.code_host_writes(by, c)
+        }));
+    }
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.identity = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.identity(by, c)
+        }));
+    }
+    {
+        let (w, l) = (world.clone(), login.to_owned());
+        hooks.board = Some(Arc::new(move |site, by, c| {
+            keep(&w, &l, by);
+            site.board(by, c)
+        }));
+    }
+    // A call that carries its deadline is answered on `inner.until(until)`:
+    // the keep hooks must ride on that derived site too, or the person's
+    // open meets the World before this rig has learned their key.
+    hooks.until = Some(Arc::new(|pass, until| {
+        Arc::new(pass.rebase(pass.inner().until(until)))
+    }));
+    Arc::new(crate::ports_forward::PassSite::with(inner, hooks))
+}
+
+/// The World learns a person's session key as their pass opens, paired
+/// with the one login these laws sign in under.
+fn keep(world: &World, login: &str, by: &Actor) {
+    if let Actor::Person(k) = by
+        && world.person_account(k, Realm::CodeHost).is_none()
+    {
+        world.clone().person(k.as_str(), login);
     }
 }

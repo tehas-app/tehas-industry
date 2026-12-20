@@ -73,25 +73,75 @@ pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
-/// A signed-in person: their GitHub login and their user token, which the
-/// pages write to GitHub with. Its `Debug` shows the token as `Secret(..)`.
+/// A signed-in person: their GitHub login and account id, the kept end of
+/// their user token, and the Secret of it, which the pages write to GitHub
+/// with. The token lives in this process's memory alone: nothing of it goes
+/// to a keyring, a folder or a file, and a restart leaves nothing to sweep.
+/// The key is the session's own: a random word made with the person, for it
+/// rides in the adapter's frames while the cookie must not. Two browsers of
+/// one person are two sessions with two keys and two tokens. The `Debug` of
+/// a person shows the token as `Secret(..)` and nothing of it elsewhere.
 #[derive(Clone, Debug)]
 pub struct Person {
     pub login: String,
+    /// GitHub's account id, as the exchange answered it. The sessions a
+    /// test opens without a sign-in carry one account of their own.
+    account: String,
     token: Secret,
+    /// The token's true end, in seconds since the epoch, as the gateway
+    /// answered it. The sessions a test opens end far away.
+    ends: i64,
+    /// The session's key: what the workshop's lender knows this person by.
+    key: String,
 }
 
 impl Person {
+    /// A person with a token, for a test and for the hand-offs of one
+    /// already signed in: account "1", an account of the test's own, and
+    /// a kept end far away.
     pub fn new(login: String, token: String) -> Person {
+        Person::signed_in(login, "1".into(), token, i64::MAX)
+    }
+
+    /// The person the gateway's exchange answered, whose token is good as
+    /// `account` until `ends`, the true end it answered.
+    pub fn signed_in(login: String, account: String, token: String, ends: i64) -> Person {
         Person {
             login,
+            account,
             token: Secret::new(token),
+            ends,
+            // A key without randomness would let one session lend another
+            // browser's token, so the word comes from the system's source
+            // and the process stops when that one cannot answer.
+            key: random_id().expect("the system hands out random words"),
         }
     }
 
     /// The person's GitHub token, for a write made as them.
     pub fn token(&self) -> &str {
         self.token.expose()
+    }
+
+    /// GitHub's account id, for the person token the lender lends.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    /// The token's true end, in seconds since the epoch.
+    pub fn ends(&self) -> i64 {
+        self.ends
+    }
+
+    /// The session's key: what the lender knows this person by.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// True when the token's kept end has come: nothing is lent after it,
+    /// and the session goes with it.
+    pub fn ended(&self, now: i64) -> bool {
+        now >= self.ends
     }
 }
 
@@ -348,8 +398,40 @@ impl Auth {
             sessions.remove(id);
             return None;
         }
+        if kept.person.ended(now) {
+            // The kept end is end_login's second reason, beside the
+            // refusal it answers today: the token died in the middle of
+            // the person's day, so every session of the login goes and
+            // the person sees the sign-in page again.
+            let login = kept.person.login.clone();
+            drop(sessions);
+            self.end_login(&login);
+            return None;
+        }
         kept.last = now;
         Some(kept.person.clone())
+    }
+
+    /// The person of the session or frame made with `key`, the session's
+    /// own random word: the door the workshop's lender lends through. A
+    /// token that reached its kept end lends nothing and ends its login
+    /// on the way out, so a press after the end answers the one sentence.
+    pub fn person_by_key(&self, key: &str, now: i64) -> Option<Person> {
+        let found = lock(&self.sessions)
+            .values()
+            .find(|k| k.person.key() == key)
+            .map(|k| k.person.clone())
+            .or_else(|| {
+                lock(&self.frames)
+                    .values()
+                    .find(|f| f.person.key() == key)
+                    .map(|f| f.person.clone())
+            })?;
+        if found.ended(now) {
+            self.end_login(&found.login);
+            return None;
+        }
+        Some(found)
     }
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
@@ -595,8 +677,9 @@ impl Auth {
         self.end_frames(&login);
     }
 
-    /// Ends every session of `login`: GitHub no longer takes its token, so
-    /// the next sign-in has to go through GitHub again.
+    /// Ends every session of `login`, and its frames: GitHub no longer
+    /// takes its token, or the kept end of the token has come, so the next
+    /// press has to go through the sign-in again.
     pub fn end_login(&self, login: &str) {
         lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
         self.end_frames(login);

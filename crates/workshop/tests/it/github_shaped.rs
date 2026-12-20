@@ -4,7 +4,7 @@
 //! GitHub's address, an edit answers GitHub's address, a mark is named by
 //! its label, and the debug output's read of a ticket can be set whole.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +46,9 @@ pub struct State {
     pub holding: AtomicBool,
     /// How many press applies have arrived at `holding`.
     pub arrived: AtomicUsize,
+    /// Each session key the rig signed a person in under, with their login:
+    /// the key is a random word, so the login is known only here.
+    pub people: Mutex<HashMap<String, String>>,
 }
 
 impl State {
@@ -76,17 +79,31 @@ impl Shaped {
             lose: Mutex::default(),
             holding: AtomicBool::new(false),
             arrived: AtomicUsize::new(0),
+            people: Mutex::default(),
         });
         let mut hooks = crate::ports_forward::Hooks::default();
         {
             let state = Arc::clone(&state);
             let world = world.clone();
             hooks.ticket_writes = Some(Arc::new(move |site: &dyn Site, by, c| {
+                // The session's key is a random word, so the login is the
+                // one the rig paired with it; the old name-shaped keys
+                // still read from their own shape.
+                let who = match by {
+                    Actor::Person(k) => state
+                        .people
+                        .lock()
+                        .unwrap()
+                        .get(k.as_str())
+                        .cloned()
+                        .or_else(|| login_of(by)),
+                    _ => login_of(by),
+                };
                 Ok(Box::new(ShapedWrites {
                     world: world.clone(),
                     inner: site.ticket_writes(by, c)?,
                     state: Arc::clone(&state),
-                    who: login_of(by),
+                    who,
                 }))
             }));
         }
@@ -124,6 +141,16 @@ impl Shaped {
     /// This site as the tests hold it.
     pub fn site(&self) -> Arc<dyn Site> {
         self.pass.clone()
+    }
+
+    /// A person with `login` is signed in under session `key`: filings as
+    /// that key name this login.
+    pub fn as_person(&self, key: &str, login: &str) {
+        self.state
+            .people
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), login.to_owned());
     }
 }
 
