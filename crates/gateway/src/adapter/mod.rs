@@ -33,11 +33,11 @@
 //! Each request goes through the whole gate ([`gate`]), in the version its
 //! target names, and one that fails is answered with the status the gate
 //! gives. An origin request that passes goes to its destination check
-//! ([`destination`]): the factory's own list, `adapter_origins`, interim
-//! until the signed list takes over. `person` and `adapter` reach only an
-//! origin whose `credential` is true, `none` only one whose `credential`
-//! is false, and any other host, in every class, is refused with `403` and
-//! `Tehas-Upstream-Error: destination`; an empty list refuses everything.
+//! ([`destination`]): the origins of the vetted entry, or the factory's own
+//! list, `adapter_origins`, where its settings still write one. `person`
+//! and `adapter` reach only an origin whose `credential` is true, `none`
+//! only one whose `credential` is false, and any other host, in every
+//! class, is refused with `403` and `Tehas-Upstream-Error: destination`.
 //! A `none` or `person` request that passes is forwarded ([`forward`]),
 //! and the supplier's answer, or the upstream's own failure, goes back. A
 //! sink call — one whose `Tehas-Port-Method` names `download`, `archive`
@@ -127,6 +127,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use port_site::entry::Origin;
 use serde::Serialize;
 use tehas_ports::{Asked, Class as ReachClass, Exact, Fit as ReachFit, Reach as ReachTable};
 use tokio::io::AsyncWriteExt;
@@ -200,9 +201,10 @@ pub(crate) struct Setup {
     /// set here directly.
     table: Option<Arc<ReachTable>>,
     /// The entry's origins by host: the one place a request's host is
-    /// matched to the origin id the rows name. The reader brings it with
-    /// the table; a host it does not name stands on no row.
-    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    /// matched to the origin id the rows name, and where a binding that
+    /// holds no list of its own takes its hosts from. The reader brings
+    /// it with the table; a host it does not name stands on no row.
+    entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     /// The entry's released queries by name: the sha256 of each text.
     /// The reader brings them with the table; a listener without them
     /// serves the persisted document to no one.
@@ -431,7 +433,7 @@ pub(crate) struct Ready {
     signin: Arc<Exchanger>,
     pub(crate) key_missing: Option<Failure>,
     table: Option<Arc<ReachTable>>,
-    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
@@ -502,7 +504,7 @@ struct Reach {
     signin: Arc<Exchanger>,
     table: Option<Arc<ReachTable>>,
     key_missing: Option<Failure>,
-    entry_origins: Option<Arc<BTreeMap<String, String>>>,
+    entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
 }
 
@@ -1206,14 +1208,47 @@ const REPOSITORY: Failure = Failure::of(
     "the request is not an exact row of the reach of the factory's class, on the factory's own repository",
 );
 
-/// 10.4's destinations, by the factory's list: `person` and `adapter`
-/// reach a host whose `credential` is true, `none` one whose `credential`
-/// is false; any other host, and every host of an empty list, is refused.
-fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bool {
+/// 10.4's destinations: `person` and `adapter` reach a host whose
+/// `credential` is true, `none` one whose `credential` is false, and any
+/// other host is refused. The hosts are the origins of the vetted entry.
+/// A factory whose settings still write the interim `adapter_origins` is
+/// held to that list alone; a row of the rows file has no settings, so
+/// the entry is its only list. Without an entry and without a list
+/// nothing is reached.
+fn destination(bound: &Bound, reach: &Reach, class: Class, host: &str) -> bool {
+    let credential = if bound.origins.is_empty() {
+        origin(reach, host).map(|o| o.credential)
+    } else {
+        bound.origins.get(host).copied()
+    };
     matches!(
-        (class, origins.get(host)),
+        (class, credential),
         (Class::Person | Class::Adapter, Some(true)) | (Class::None, Some(false))
     )
+}
+
+/// The origin of the entry that `host` is, None for a host it does not
+/// name and for a listener without an entry.
+fn origin<'a>(reach: &'a Reach, host: &str) -> Option<&'a Origin> {
+    reach.entry_origins.as_ref()?.get(host)
+}
+
+/// The most bytes of a store's signature a download carries, the adapter
+/// host's own bound (tehas-app/tehas-factory#5526).
+const SIGNED_QUERY: usize = 8 << 10;
+
+/// Whether `out` follows the signed address of a file store: a download
+/// of the `none` class, read from an origin the entry gives no
+/// credential. Its query is the store's own signature, which no row
+/// lists, and the adapter host carries it on the same terms
+/// (tehas-app/tehas-factory#5526). The row is then held by its path
+/// alone, and no credential rides the request.
+fn signed_address(reach: &Reach, out: &Outgoing) -> bool {
+    out.class == Class::None
+        && out.sink
+        && out.method == hyper::Method::GET
+        && out.query.as_ref().is_some_and(|q| q.len() <= SIGNED_QUERY)
+        && origin(reach, &out.host).is_some_and(|o| !o.credential)
 }
 
 /// Whether `row` names a method of the credential exchange: its method
@@ -1224,14 +1259,14 @@ fn credentials(row: &Exact) -> bool {
     row.methods.iter().any(|m| m.starts_with("credentials."))
 }
 
-/// The map from the hosts the requests carry to the ids the rows name:
-/// the one place the entry's origins are matched to the hosts. The
-/// product's [`Setup::reading`] makes it for the listener, and the laws
-/// that plan from a read entry ask it for their own.
-pub(crate) fn origin_hosts(origins: &[port_site::entry::Origin]) -> BTreeMap<String, String> {
+/// The map from the hosts the requests carry to the entry's origins, each
+/// with the id the rows name it by: the one place the two are matched.
+/// The product's [`Setup::reading`] makes it for the listener, and the
+/// laws that plan from a read entry ask it for their own.
+pub(crate) fn origin_hosts(origins: &[Origin]) -> BTreeMap<String, Origin> {
     origins
         .iter()
-        .map(|o| (o.host.clone(), o.id.clone()))
+        .map(|o| (o.host.clone(), o.clone()))
         .collect()
 }
 
@@ -1267,11 +1302,11 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
     // A row names its origin by the entry's id; the request carries the
     // host. The entry's list of origins is the one place the two are
     // matched, and a host it does not name stands on no row.
-    let Some(id) = reach.entry_origins.as_ref().and_then(|o| o.get(ask.host)) else {
+    let Some(origin) = origin(reach, ask.host) else {
         return false;
     };
     let asked = Asked {
-        origin: id.as_str(),
+        origin: origin.id.as_str(),
         method: ask.method,
         path: ask.path,
         query: ask.query,
@@ -1377,7 +1412,7 @@ fn answer<B>(
             if *class == Class::Open {
                 return refuse(NOT_SERVED);
             }
-            if !destination(&bound.origins, *class, host) {
+            if !destination(bound, reach, *class, host) {
                 return refuse(OUTSIDE);
             }
             let out = Outgoing {
@@ -1406,7 +1441,7 @@ fn answer<B>(
                                 method: req.method().as_str(),
                                 host: host.as_str(),
                                 path: path.as_str(),
-                                query: query.as_deref(),
+                                query: query.as_deref().filter(|_| !signed_address(reach, &out)),
                             },
                         ) =>
                 {

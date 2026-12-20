@@ -45,7 +45,7 @@ pub(crate) fn stands(reach: &Reach, method: &Method, host: &str, path: &str) -> 
                         .entry_origins
                         .as_ref()
                         .and_then(|origins| origins.get(host))
-                        .is_some_and(|id| *id == persisted.origin)
+                        .is_some_and(|origin| origin.id == persisted.origin)
             })
         })
 }

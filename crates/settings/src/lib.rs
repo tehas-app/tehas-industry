@@ -2140,7 +2140,7 @@ pub struct Factory {
     /// listener forwards its requests to (issue #1773, building), by host:
     /// each `https://<host>` and its `credential` flag. `person` reaches
     /// only a host whose flag is true, `none` only one whose flag is
-    /// false. Empty, or left out: every request is refused.
+    /// false. Empty, or left out: the origins of the vetted entry.
     pub adapter_origins: BTreeMap<String, bool>,
 }
 
@@ -5609,8 +5609,8 @@ fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>)
 /// A factory's `adapter_origins` as written, checked, by host: each
 /// origin `https://<host>` alone, with no path, query, user info or port,
 /// its host a lower-case DNS name, none twice, each with its `credential`
-/// flag written. Left out, or empty: none, and the listener refuses every
-/// request.
+/// flag written. Left out, or empty: none, and the listener takes the
+/// origins of the vetted entry.
 fn adapter_origins(
     at: &str,
     origins: Option<Vec<AdapterOriginFile>>,
