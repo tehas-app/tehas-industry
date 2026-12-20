@@ -870,6 +870,10 @@ fn the_only_copy_of_the_app_key_is_never_unset() {
             "the value was said"
         );
         assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
+        assert!(
+            !said.iter().any(|s| s.contains("delete it with rm")),
+            "a person was told to delete a copy: {said:#?}"
+        );
         assert_eq!(h.1.sent(), 0, "{:?}", h.1.reaches());
         assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
     }
