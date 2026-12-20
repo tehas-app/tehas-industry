@@ -106,7 +106,7 @@ pub fn install_steps(
     ];
     // The new shape hands the adapter's files from under its top into the
     // installer folder of its tag, where the release's own init reads them
-    // when no flat tar answers from the programs folder: made new, and
+    // before any flat tar in the programs folder: made new, and
     // written by root's own hand alone. The release carries none for a
     // machine of another kind.
     if new_shape && arch == "x86_64" {
