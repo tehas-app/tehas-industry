@@ -562,11 +562,11 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
     Bound {
         factory: factory.into(),
         repo: repo.into(),
-        origins: BTreeMap::from([
+        origins: Some(BTreeMap::from([
             (API.to_owned(), true),
             (ELSEWHERE.to_owned(), true),
             ("files.supplier.test".to_owned(), false),
-        ]),
+        ])),
         own_app,
         row: false,
     }
