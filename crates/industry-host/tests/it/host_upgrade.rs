@@ -4233,6 +4233,7 @@ fn a_failed_check_past_the_old_tar_leaves_the_tar_to_the_release_put_back() {
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     let e = s.upgrade(next.tag).unwrap_err();
     assert!(e.contains("industry-loop.service"), "{e}");
+    assert!(next.stands(&l), "the next release never stood: {e}");
     let calls = h.calls.borrow().clone();
     let units = format!("{}/industry init --units-only", l.bin().display());
     let ran = calls.iter().filter(|c| **c == units).count();
