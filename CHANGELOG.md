@@ -4,6 +4,10 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-beta.3 (2026-12-21)
+
+v2.2.0-beta.2 was tagged but never released: its release run stopped on a test of the workshop that assumed an order the program does not keep. This release carries all of v2.2.0-beta.2, as its section below says, and nothing else: the test now holds its own order. Read the notes of v2.2.0-beta.2 as this release's, its adopter action too. These versions belong together: industry v2.2.0-beta.3 and tehas v2.2.0-beta.1. For test hosts only.
+
 ## v2.2.0-beta.2 (2026-12-20)
 
 The second beta of the 2.2 line. Private repositories are read again: a private `[[skills]]` repository, a private release repository and a private annex. The millwright in the workshop's chat works through `industry-millwright` with no login of GitHub, and the gateway gives the workshop's sessions a narrower token. The Release press of a managed factory merges and tags only the version's own bump. The workshop knows the App's own account again, a filed problem gets its label, and the public files and pictures of an issue reach a factory again. `industry secrets list` shows no part of a value with no name, and `industry secrets unset --line` takes such a line out. These versions belong together: industry v2.2.0-beta.2 and tehas v2.2.0-beta.1. For test hosts only. What has not been tried on a real host yet: a person signing in to the workshop, `industry github setup` making the App, and `industry factory create` against GitHub.

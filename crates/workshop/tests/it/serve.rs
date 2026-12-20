@@ -21,7 +21,7 @@ use hyper_util::rt::TokioIo;
 use port_site::testing::{ById, Hosts};
 use serde_json::{Value, json};
 use tehas_ports::fake::{
-    BoardOp, FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, IdentityOp, Op, World,
+    BoardOp, FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
 };
 use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
 use testing::{TestDir, free_port, write_exe};
@@ -2462,9 +2462,23 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
         json!([{"name": queue::ticket::NEEDS_PERSON}]),
         "<!-- tehas:millwright issue=9 action=ask -->\n**The question**\n\n> Which one?",
     );
+    // The start's read fails, and every later read of the App's account
+    // waits until the first pi has started: so that pi is started before
+    // any sync learns the login, whichever runs first, and the next pi
+    // after it.
+    // The workshop promises no empty login to the first pi: on a host whose
+    // sync reads the App's account before pi starts, pi is told it at once.
+    // What it promises is the hand-over when the start's read failed: a pi
+    // started before the first read that works gets the login at its next
+    // start. This gate holds every later read until the first pi has
+    // started, so that case is the one this test proves, on any runner.
+    let first_pi = Gate::new();
     let failing = Faulty::new(FakeSite::new(&s.world))
         .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
-        .times(1);
+        .times(1)
+        .on(Op::Identity(IdentityOp::Me), Fault::Held(first_pi))
+        .by(Actor::Ours(Scope::Read))
+        .after(1);
     s.serve_site(ports_fake::person_keep(&s.world, LOGIN, Arc::new(failing)));
     s.fakes();
     let secrets = s.secrets();
@@ -2485,11 +2499,15 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
         let (status, body) = s.door_ask_at("annex-key", path).await;
         assert_eq!(status, 200, "{body}");
         rows = serde_json::from_str::<Value>(&body).unwrap()["tickets"].take();
+        if log("starts").is_some() {
+            first_pi.open();
+        }
         if rows.as_array().is_some_and(|r| !r.is_empty()) && log("starts").is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    first_pi.open();
     assert_eq!(log("login").as_deref(), Some(""), "pi started before it");
     // pi stops, and the session starts the next one.
     let (status, _) = s
