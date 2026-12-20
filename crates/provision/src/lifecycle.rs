@@ -1078,11 +1078,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // refusals stop it in their own words. A file that does not read is
         // the read's failure, never "no lines". The answer goes to the push
         // before `tehas update` through `PreBump`, so the machine is asked
-        // its lines once per run; a run already at the tag leaves the
-        // machine to `move_at`, as it was.
+        // its lines once per run. The machine is asked whenever the target
+        // is on the path, also when it runs that tag already: the same-tag
+        // answer proved no install, and a plain factory at the target tag
+        // crossed when the skip left its machine unasked. One that holds
+        // its four lines answers the question and passes, which is how a
+        // resumed upgrade keeps its exception.
         let mut lines = None;
         let mut taken = None;
-        if target_road && running.as_ref().and_then(|r| r.as_deref()) != Some(to_now) {
+        if target_road {
             let settings::Backend::Incus { user, image, .. } = &settings.backend;
             let size = &f.limits;
             let m = create::Machine {
@@ -1434,8 +1438,8 @@ async fn move_at<R: Runner, B: Backend>(
         match create::upstream_push(settings, f, &runner.kit_words(), running)? {
             // The lines read before the bump, from the one question of
             // this run: the push gives them back byte for byte from that
-            // read. A run the pre-bump left unasked (one already at the
-            // tag) reads its machine here, as it did.
+            // read. A run the pre-bump left unasked (one whose target is
+            // off the path) reads its machine here, as it did.
             Some(names) => match pre.and_then(|p| p.lines.as_ref()) {
                 Some(lines) => Ok(Some(lines.clone())),
                 None => create::upstream_on_machine(runner, &m, ids, &names),
@@ -1469,7 +1473,8 @@ async fn move_at<R: Runner, B: Backend>(
     if let settings::Source::Release { .. } = source {
         // The ids the pre-bump read of the machine's lines took, carried
         // so the machine gives them once per run; a run that never asked
-        // (a no-drain move, or one already at the tag) asks here, as it did.
+        // (a no-drain move, or one whose target is off the path) asks
+        // here, as it did.
         let ids = match pre.and_then(|p| p.ids) {
             Some(ids) => ids,
             None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
