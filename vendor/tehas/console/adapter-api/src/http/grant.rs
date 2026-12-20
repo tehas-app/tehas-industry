@@ -191,6 +191,9 @@ pub enum Type {
     Ref,
     /// A tag name under git's rules, with no `/`.
     Tag,
+    /// A file's name: 1 to 255 bytes of visible ASCII, no `/`, `?`, `#`,
+    /// `%` or `\`, and never the lone `.` or `..`.
+    Filename,
     /// At most 50 bytes of letters, digits, `:`, `-` and `_`.
     Label,
     /// A supplier account name.
@@ -859,7 +862,8 @@ impl Call {
     /// the entry's own grammar, which the acceptance of the entry held
     /// once; the rules above judge a template the adapter speaks, and no
     /// word of a row goes through them. Each route must be one of the
-    /// entry's credential rows — the same origin, verb and place — under
+    /// entry's credential rows, or for the standing port method one of
+    /// its standing pair, the same origin, verb and place under
     /// the entry's name of this very call, so one call goes under its own
     /// row and no row answers for another. Such a route names the place
     /// alone: no source of its own, for the host fills the row from the
@@ -886,8 +890,12 @@ impl Call {
                 row.origin == r.origin
                     && row.method == r.method
                     && row.path == r.path
-                    && row.is_credential()
                     && row.methods.iter().any(|m| m == &self.method)
+                    && if self.method == "identity.standing" {
+                        row.is_standing()
+                    } else {
+                        row.is_credential()
+                    }
             }) {
                 return Err(format!(
                     "{at}: the entry carries no row of this call at this place"
@@ -923,6 +931,31 @@ impl Call {
             });
             if twin {
                 return Err(format!("{at}: one place of two classes"));
+            }
+        }
+        // The standing read is read from both rows or not at all: the
+        // plan of the standing port method must carry the rows of the
+        // entry whole, so no host reads a standing from the account
+        // alone, nor leaves a row of the pair unplanned (the pair is
+        // read as one, the login of the first filling the second).
+        if self.method == "identity.standing" {
+            let pair: Vec<(String, String, String)> = reach
+                .exact
+                .iter()
+                .filter(|row| row.is_standing())
+                .map(|row| (row.origin.clone(), row.method.clone(), row.path.clone()))
+                .collect();
+            let whole = pair.len() == self.routes.len()
+                && pair.iter().all(|place| {
+                    self.routes
+                        .iter()
+                        .any(|r| r.origin == place.0 && r.method == place.1 && r.path == place.2)
+                });
+            if !whole {
+                return Err(format!(
+                    "{}: the standing read goes under both rows of the entry or not at all",
+                    self.method
+                ));
             }
         }
         Ok(())

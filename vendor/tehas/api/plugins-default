@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "0292a9673506ecb87d26b89e4f30f531405589a8",
-        "version": "2.0.0-alpha.12",
-        "dist_sha256": "a16fb9c765b2d29ed39b0a28fbded85c559ff8948dd8643b8eeb57cca35503ab",
-        "manifest_sha256": "d6b3e715b6293d5a35ec391444d3d3f714b7ff7a5a4f274ac5aaf24ceb6c9e0a",
-        "routes_sha256": "fca8e0bd88aeaf0b69f02ac0e317439a7e4dcfd47019248c5820fdc75cc26b2d",
+        "commit": "3789293a6c835bcd8feeb41fe5d299a47a5016a8",
+        "version": "2.0.0-alpha.15",
+        "dist_sha256": "074e5324bbf46458660b69285fe497ddb2dad6cf15d1703f511a9f1250103ce0",
+        "manifest_sha256": "6f59716906205f0a47b2e796bc4e1d9271770aa7c54102c62a7dabc8878fcdce",
+        "routes_sha256": "20aecd545ee43c0c4161bc4abff6cfa8c65155902a2e301e08d5761474583aaa",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "6ca36c26a14527e4842d4d108c0fe8d2d202998a1ea34a514a2a222933837a66",
+            "sha256": "88ed0e352e921a2ff3871efb02c1e9f1693f84b6f009be204ec71edac9cde33c",
             "rebuilt": true
           }
         },
@@ -150,7 +150,8 @@
               "credential": "factory",
               "methods": [
                 "identity.assignable",
-                "ticket-writes.assign"
+                "ticket-writes.assign",
+                "tickets.filed_by"
               ]
             },
             {
@@ -160,7 +161,7 @@
               "vars": {
                 "id": {
                   "ty": "bigid",
-                  "source": "adapter"
+                  "source": "argument"
                 }
               },
               "keys": {},
@@ -603,9 +604,9 @@
               },
               "keys": {},
               "body": null,
-              "credential": "taken",
+              "credential": "factory",
               "methods": [
-                "credentials.standing_permission"
+                "identity.standing"
               ],
               "answer": {
                 "take": {
@@ -620,6 +621,14 @@
                   "level": [
                     "role_name"
                   ]
+                },
+                "standings": {
+                  "admin": "admin",
+                  "maintain": "maintain",
+                  "none": "none",
+                  "read": "read",
+                  "triage": "triage",
+                  "write": "write"
                 }
               }
             },
@@ -663,7 +672,7 @@
               "path": "/user-attachments/files/{no}/{file}",
               "vars": {
                 "file": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "adapter"
                 },
                 "no": {
@@ -713,7 +722,7 @@
               "path": "/{owner}/{name}/files/{no}/{file}",
               "vars": {
                 "file": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "adapter"
                 },
                 "name": {
@@ -742,7 +751,7 @@
               "path": "/{uid}/{file}",
               "vars": {
                 "file": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "adapter"
                 },
                 "uid": {
@@ -763,7 +772,7 @@
               "path": "/{no}/{file}",
               "vars": {
                 "file": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "adapter"
                 },
                 "no": {
@@ -1004,8 +1013,11 @@
           "codeload.github.com",
           "objects.githubusercontent.com"
         ],
-        "kit_sha256": null,
-        "kit_names": null,
+        "kit_sha256": "b036449f6decc9a56b2db5b6a17168b78d1d8be97aa1ade5f5cdc5959cc0c720",
+        "kit_names": [
+          "gh",
+          "gh-cli"
+        ],
         "token_shapes": [
           {
             "prefix": "ghp_",
@@ -1025,7 +1037,8 @@
           {
             "prefix": "ghu_",
             "rest": "alnum",
-            "least": 16
+            "least": 16,
+            "person": true
           },
           {
             "prefix": "ghr_",

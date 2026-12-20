@@ -2026,7 +2026,7 @@ pub mod blueprints {
         let body = got(LAW, "the blueprint", h.blueprint(no, Depth::All))?.body;
         let held = got(LAW, "the attachments", h.attachments(no))?.into_items();
         hold(!held.is_empty(), LAW, || "the fixture links no file".into())?;
-        let found = h.attachments_in(&body);
+        let found = got(LAW, "the text's links", h.attachments_in(&body))?;
         let ids = |all: &[crate::Attachment]| -> Vec<(String, String)> {
             all.iter()
                 .map(|a| (a.id.as_str().to_string(), a.link.as_str().to_string()))
@@ -2039,11 +2039,12 @@ pub mod blueprints {
                 ids(&held)
             )
         })?;
-        let twice = h.attachments_in(&format!("{body}\n{body}"));
+        let twice_text = format!("{body}\n{body}");
+        let twice = got(LAW, "links twice", h.attachments_in(&twice_text))?;
         hold(ids(&twice) == ids(&held), LAW, || {
             "a link given twice is given twice".into()
         })?;
-        let none = h.attachments_in("no link here");
+        let none = got(LAW, "plain text", h.attachments_in("no link here"))?;
         hold(none.is_empty(), LAW, || {
             format!("plain text gives {none:?}")
         })

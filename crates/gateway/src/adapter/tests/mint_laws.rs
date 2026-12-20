@@ -20,7 +20,7 @@ use settings::view::LISTENER_NAME;
 
 /// The API host of the laws: one of the test certificate's names, and
 /// listed with the credential, so `adapter` reaches it.
-const API: &str = "supplier.test";
+pub(super) const API: &str = "supplier.test";
 /// A host listed with the credential that is not GitHub's API.
 const ELSEWHERE: &str = "other.supplier.test";
 /// What the fake's installation grants: what a mint may ask, and no more.
@@ -43,6 +43,10 @@ pub(super) const MINTED: &str = "minted-token-";
 /// The GitHub id the fake gives each repository of a mint's answer, the
 /// number GitHub puts in `repositories` beside `name` and `full_name`.
 const REPOSITORY_ID: u64 = 123_456_789;
+/// The slug of the fake's published App.
+pub(super) const SLUG: &str = "tehas-factory";
+/// The bot id of the fake's published App.
+pub(super) const BOT_ID: u64 = 9001;
 
 /// How the fake answers a mint.
 #[derive(Clone, Copy)]
@@ -80,10 +84,51 @@ pub(super) enum Goes {
     NoUser,
     /// A mint that answers after six seconds, to keep a place held.
     Slow,
+    /// The three look ups answer as the contract's one sample: the App's
+    /// own record with its slug, the bot account of type `Bot`, and an
+    /// installed installation granting the sample's four permissions
+    /// with its `suspended_at` null.
+    Sample,
+    /// The App's own look up answers this status instead.
+    AppStatus(u16),
+    /// The installation's look up answers this status instead.
+    InstallStatus(u16),
+    /// The App's own look up answers this status with the rate headers
+    /// the bits name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
+    /// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at
+    /// zero, bit 8 `x-ratelimit-remaining` at forty.
+    AppSpent(u16, u8),
+    /// The installation's look up answers as [`Goes::AppSpent`] does.
+    InstallSpent(u16, u8),
+    /// The bot's user ask answers as [`Goes::AppSpent`] does.
+    BotSpent(u16, u8),
+    /// The bot's user ask answers this status with no rate headers, as
+    /// [`Goes::AppStatus`] does.
+    BotStatus(u16),
+    /// The App stands uninstalled: the installation's look up answers 404.
+    Missing,
+    /// The installation's `suspended_at` is this date-time, and the
+    /// field is missing when None.
+    Suspension(Option<&'static str>),
+    /// Both answers hold one field no reader knows: it is taken, never
+    /// refused, and never reaches the answer.
+    UnknownField,
+    /// The installation grants one permission at a level no one knows.
+    UnknownLevel,
+    /// The installation holds more than the four of the contract, one of
+    /// them at a level no reader knows: the answer hands on every
+    /// permission of a level GitHub names, and none of the other.
+    Wide,
+    /// The bot's user answer names no id.
+    NoBotId,
+    /// The bot's user answer gives this account type, never `Bot`.
+    BotType(&'static str),
+    /// The App's own answer names no slug.
+    NoSlug,
 }
 
 /// The test App: the one test key testing keeps for the whole tree.
-fn app() -> App {
+pub(super) fn app() -> App {
     let pem = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testing/fixtures/test-app-key.pem"),
     )
@@ -93,7 +138,7 @@ fn app() -> App {
 
 /// Whether the fake saw the App's own JSON web token on `g`: GitHub's
 /// look up or mint, never a forwarded request.
-fn as_app(g: &Got) -> bool {
+pub(super) fn as_app(g: &Got) -> bool {
     g.header("authorization")
         .is_some_and(|a| a.starts_with(b"Bearer eyJ"))
 }
@@ -125,26 +170,202 @@ fn json_headers(id: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The App's own path as the gateway names it: the fake dials what the
+/// listener asks, from the one place the path lives.
+pub(super) fn app_target() -> String {
+    crate::adapter::app::app_path()
+}
+
+/// The bot account's path as the gateway names it: the fake dials what
+/// the listener asks, from the one place the path lives.
+pub(super) fn bot_target() -> String {
+    crate::adapter::app::bot_path(SLUG)
+}
+
+/// The App's own record as GitHub's published description draws an app:
+/// every required field of the app object, with the one `goes` leaves
+/// out and the one it adds.
+fn app_record(goes: Goes) -> String {
+    let mut parts: Vec<String> = vec![
+        "\"id\":4242".into(),
+        "\"node_id\":\"I_kgDOAtF4c7\"".into(),
+        "\"owner\":{\"id\":4241,\"login\":\"{SLUG}\",\"type\":\"Organization\"}".into(),
+        "\"name\":\"Tehas Factory\"".into(),
+        "\"description\":\"the factory's App\"".into(),
+        "\"external_url\":\"https://ghe.test/tehas-factory\"".into(),
+        "\"html_url\":\"https://ghe.test/apps/tehas-factory\"".into(),
+        "\"created_at\":\"2026-01-01T00:00:00Z\"".into(),
+        "\"updated_at\":\"2026-01-01T00:00:00Z\"".into(),
+        "\"permissions\":{\"contents\":\"write\",\"issues\":\"write\"}".into(),
+        "\"events\":[\"push\"]".into(),
+    ];
+    if !matches!(goes, Goes::NoSlug) {
+        parts.push(format!("\"slug\":\"{SLUG}\""));
+    }
+    if let Goes::UnknownField = goes {
+        parts.push("\"future\":\"pro\"".into());
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+/// A GitHub user as the published description draws one: every required
+/// field, of the account type `kind`. The fake's answer to the bot ask
+/// and the `account` of every installation answer are made of it.
+fn user_body(login: &str, kind: &str) -> String {
+    format!(
+        "{{\"login\":\"{login}\",\"id\":{BOT_ID},\"node_id\":\"MDQ6VXNlcjkwMDE=\",\
+         \"avatar_url\":\"https://ghe.test/u/{login}\",\"gravatar_id\":\"\",\
+         \"url\":\"https://ghe.test/users/{login}\",\"html_url\":\"https://ghe.test/{login}\",\
+         \"followers_url\":\"https://ghe.test/f\",\"following_url\":\"https://ghe.test/g\",\
+         \"gists_url\":\"https://ghe.test/h\",\"starred_url\":\"https://ghe.test/i\",\
+         \"subscriptions_url\":\"https://ghe.test/j\",\"organizations_url\":\"https://ghe.test/k\",\
+         \"repos_url\":\"https://ghe.test/l\",\"events_url\":\"https://ghe.test/m\",\
+         \"received_events_url\":\"https://ghe.test/n\",\"type\":\"{kind}\",\"site_admin\":false,\
+         \"name\":\"{login}\",\"company\":null,\"blog\":\"\",\"location\":null,\"email\":null,\
+         \"hireable\":null,\"bio\":null,\"public_repos\":0,\"public_gists\":0,\"followers\":0,\
+         \"following\":0,\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\
+         \"private_gists\":0,\"total_private_repos\":0,\"owned_private_repos\":0,\"disk_usage\":0,\
+         \"collaborators\":0,\"two_factor_authentication\":false,\
+         \"plan\":{{\"collaborators\":0,\"name\":\"free\",\"space\":0,\"private_repos\":0}}}}"
+    )
+}
+
+/// An installation as the published description draws one: every
+/// required field, with these `permissions` and this `suspended_at`,
+/// both written as GitHub writes them (None leaves the field out). No
+/// reader of the gateway reads more than it needs of the two.
+fn installation_body(id: u64, permissions: &str, suspended_at: Option<&str>) -> String {
+    let account = user_body("acme", "Organization");
+    // The mint's place is written in the clear, counted by the minting
+    // laws' own check: the fake answers the published shape and drives
+    // nothing along GitHub's own path.
+    let suspension = suspended_at.map_or_else(String::new, |at| format!(",\"suspended_at\":{at}"));
+    format!(
+        "{{\"id\":{id},\"account\":{account},\"repository_selection\":\"all\",\
+         \"access_tokens_url\":\"https://ghe.test/a/{id}/access_tokens\",\
+         \"repositories_url\":\"https://ghe.test/r/{id}\",\"html_url\":\"https://ghe.test/v/{id}\",\
+         \"app_id\":4242,\"target_id\":4241,\"target_type\":\"Organization\",\
+         \"permissions\":{permissions},\"events\":[\"push\"],\
+         \"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\
+         \"single_file_name\":null,\"app_slug\":\"{SLUG}\",\"suspended_by\":null{suspension}}}"
+    )
+}
+
+/// The installation of the row's repository as the contract's sample
+/// draws it: the four grants, unsuspended unless `goes` says another
+/// date, with `metadata` at a level no reader knows when `goes` is
+/// [`Goes::UnknownLevel`] or [`Goes::Wide`], and the wide holding on.
+fn sample_installation(id: u64, goes: Goes) -> String {
+    let metadata = match goes {
+        Goes::UnknownLevel | Goes::Wide => "pro",
+        _ => "read",
+    };
+    let mut permissions = format!(
+        "{{\"contents\":\"write\",\"issues\":\"write\",\"metadata\":\"{metadata}\",\
+         \"pull_requests\":\"write\"}}"
+    );
+    if let Goes::Wide = goes {
+        permissions = permissions.replace(
+            "}",
+            ",\"actions\":\"read\",\"checks\":\"admin\",\"statuses\":\"none\"}",
+        );
+    }
+    let suspended = match goes {
+        Goes::Suspension(None) => None,
+        Goes::Suspension(Some(at)) => Some(format!("\"{at}\"")),
+        _ => Some("null".to_owned()),
+    };
+    let mut body = installation_body(id, &permissions, suspended.as_deref());
+    if let Goes::UnknownField = goes {
+        body.insert_str(body.len() - 1, ",\"plan\":\"free\"");
+    }
+    body
+}
+
+/// A refused answer of `status` with the rate headers the bits of `h`
+/// name: bit 1 `x-ratelimit-reset` ten minutes ahead, bit 2
+/// `Retry-After` of thirty seconds, bit 4 `x-ratelimit-remaining` at
+/// zero, bit 8 `x-ratelimit-remaining` at forty.
+fn spent_answer(
+    status: u16,
+    h: u8,
+    id: &str,
+    now: Duration,
+) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) {
+    let mut headers = json_headers(id);
+    if h & 1 != 0 {
+        headers.push((
+            "x-ratelimit-reset",
+            (Utc::now().timestamp() + 600).to_string(),
+        ));
+    }
+    if h & 2 != 0 {
+        headers.push(("retry-after", "30".into()));
+    }
+    if h & 4 != 0 {
+        headers.push(("x-ratelimit-remaining", "0".into()));
+    }
+    if h & 8 != 0 {
+        headers.push(("x-ratelimit-remaining", "40".into()));
+    }
+    let body = json!({"message": "refused"}).to_string().into_bytes();
+    (status, headers, body, now)
+}
+
 /// The fake: GitHub's installation look up and mint as `goes` says, and
 /// the supplier's `200` for anything else.
 pub(super) fn github(goes: Goes) -> Script {
     let minted = Arc::new(AtomicUsize::new(0));
     Script::Route(Arc::new(move |got: &Got| {
         let now = Duration::ZERO;
+        if is_lookup(got) && got.target == app_target() {
+            if let Goes::AppStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                return (s, json_headers("APP:refused"), body, now);
+            }
+            if let Goes::AppSpent(s, h) = goes {
+                return spent_answer(s, h, "APP:refused", now);
+            }
+            let body = app_record(goes);
+            return (200, json_headers("APP:1"), body.into_bytes(), now);
+        }
         if is_lookup(got) {
+            if let Goes::InstallStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                return (s, json_headers("LOOKUP:refused"), body, now);
+            }
+            if let Goes::InstallSpent(s, h) = goes {
+                return spent_answer(s, h, "LOOKUP:refused", now);
+            }
             let Some(id) = fake_installation(&got.target) else {
                 return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
             };
-            let granted: serde_json::Map<String, serde_json::Value> = GRANTED
-                .iter()
-                .map(|(n, l)| ((*n).to_owned(), json!(l)))
-                .collect();
-            let body = json!({"id": id, "permissions": granted});
+            if let Goes::Missing = goes {
+                return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
+            }
+            let sample = matches!(
+                goes,
+                Goes::Sample
+                    | Goes::UnknownField
+                    | Goes::UnknownLevel
+                    | Goes::Wide
+                    | Goes::Suspension(_)
+                    | Goes::NoSlug
+            );
+            let body = if sample {
+                sample_installation(id, goes)
+            } else {
+                let granted: serde_json::Map<String, serde_json::Value> = GRANTED
+                    .iter()
+                    .map(|(n, l)| ((*n).to_owned(), json!(l)))
+                    .collect();
+                installation_body(id, &json!(granted).to_string(), Some("null"))
+            };
             let mut headers = json_headers("LOOKUP:1");
             if let Goes::LookupGzip = goes {
                 headers.push(("content-encoding", "gzip".into()));
             }
-            return (200, headers, body.to_string().into_bytes(), now);
+            return (200, headers, body.into_bytes(), now);
         }
         if is_mint(got) {
             let id = if got.target.contains("/77/") { 77 } else { 88 };
@@ -243,6 +464,30 @@ pub(super) fn github(goes: Goes) -> Script {
             }
             return (201, headers, body.to_string().into_bytes(), delay);
         }
+        if got.method == "GET" && got.target == bot_target() {
+            if let Goes::BotSpent(s, h) = goes {
+                return spent_answer(s, h, "BOT:refused", now);
+            }
+            if let Goes::BotStatus(s) = goes {
+                let body = json!({"message": "refused"}).to_string().into_bytes();
+                return (s, json_headers("BOT:refused"), body, now);
+            }
+            if got.header("authorization").is_some() {
+                // The bot account is asked without any credential: one
+                // that comes signed is refused like the site's budget
+                // would be.
+                return (401, json_headers("BOT:signed"), b"{}".to_vec(), now);
+            }
+            let kind = match goes {
+                Goes::BotType(w) => w,
+                _ => "Bot",
+            };
+            let mut body = user_body(&format!("{SLUG}[bot]"), kind);
+            if let Goes::NoBotId = goes {
+                body = body.replacen(&format!("\"id\":{BOT_ID},"), "", 1);
+            }
+            return (200, json_headers("BOT:1"), body.into_bytes(), now);
+        }
         if got.method == "GET" && got.target == user_path() {
             if let Goes::NoUser = goes {
                 return (404, json_headers("USER:404"), b"{}".to_vec(), now);
@@ -317,11 +562,11 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
     Bound {
         factory: factory.into(),
         repo: repo.into(),
-        origins: BTreeMap::from([
+        origins: Some(BTreeMap::from([
             (API.to_owned(), true),
             (ELSEWHERE.to_owned(), true),
             ("files.supplier.test".to_owned(), false),
-        ]),
+        ])),
         own_app,
         row: false,
     }
@@ -331,7 +576,7 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
 /// (beta/web) and c is solo-web (solo/web, its own App), minting with
 /// `app` at the fake at `addr`, which answers as GitHub's API at [`API`]
 /// and as every supplier.
-async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
+pub(super) async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
     start_reaching(addr, app, None, GITHUB_WEB, Some(table())).await
 }
 
@@ -390,13 +635,16 @@ async fn start_reaching(
     ready.signin = Arc::new(Exchanger::new(holder, web, API));
     // The origins map is made before the table moves into the listener.
     let entry_origins = table.as_ref().map(|_| {
-        Arc::new(BTreeMap::from([
-            (API.to_owned(), API.to_owned()),
-            (ELSEWHERE.to_owned(), ELSEWHERE.to_owned()),
-            (
-                "files.supplier.test".to_owned(),
-                "files.supplier.test".to_owned(),
-            ),
+        // Each host is its own id here, as the rows of [`REACH`] name it.
+        let held = |host: &str, credential| Origin {
+            id: host.to_owned(),
+            host: host.to_owned(),
+            credential,
+        };
+        Arc::new(origin_hosts(&[
+            held(API, true),
+            held(ELSEWHERE, true),
+            held("files.supplier.test", false),
         ]))
     });
     ready.table = table;
@@ -416,7 +664,7 @@ async fn start_reaching(
     }
 }
 
-async fn send_as(run: &Running, letter: &str, text: &str) -> String {
+pub(super) async fn send_as(run: &Running, letter: &str, text: &str) -> String {
     send(
         run.addr,
         client(&[&version::TLS13], Some(letter), ALPN_H1),
@@ -604,7 +852,7 @@ fn object_members(body: &str, open: usize) -> (Vec<(String, usize)>, usize) {
 /// written. Sorting the parsed keys cannot say this: serde_json's map
 /// would answer either way.
 #[track_caller]
-fn keys_written_in_order(body: &str, keys: &[&str]) {
+pub(super) fn keys_written_in_order(body: &str, keys: &[&str]) {
     let members = object_members(body, 0).0;
     let got: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
@@ -635,7 +883,7 @@ fn repository_keys_written_in_order(body: &str, keys: &[&str]) {
 /// The secrets no answer and no record may hold: the App key's body, a
 /// JSON web token, and (with `token_too`) a minted token.
 #[track_caller]
-fn holds_no_secret(what: &str, text: &str, token_too: bool) {
+pub(super) fn holds_no_secret(what: &str, text: &str, token_too: bool) {
     for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
         assert!(!text.contains(line), "{what} holds the App key");
     }
@@ -647,7 +895,7 @@ fn holds_no_secret(what: &str, text: &str, token_too: bool) {
 
 /// The App key went nowhere: not to the fake, not to any record.
 #[track_caller]
-fn key_went_nowhere(sup: &Fake, run: &Running) {
+pub(super) fn key_went_nowhere(sup: &Fake, run: &Running) {
     let (seen, written) = (seen_bytes(sup), written(run));
     for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
         assert!(!seen.contains(line), "the App key was sent");
@@ -843,6 +1091,7 @@ async fn a_deadline_already_past_mints_nothing() {
         adapter_get(&acme_issues(), READ_LIST, past),
         cycle(SESSION_LIST, past),
         signin_by("application/json", GOOD_SIGNIN, past),
+        super::app_laws::app_ask("req-d", past),
     ] {
         let got = send_a(&run, &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -1002,6 +1251,7 @@ async fn a_factory_with_its_own_app_is_refused_by_name() {
         ),
         cycle(SESSION_LIST, FAR),
         signin("application/json", GOOD_SIGNIN),
+        super::app_laws::app_ask("req-o", FAR),
     ] {
         let got = send_as(&run, "c", &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -1056,6 +1306,7 @@ async fn an_unknown_pin_mints_nothing() {
     for text in [
         cycle(SESSION_LIST, FAR),
         adapter_get(&acme_issues(), READ_LIST, FAR),
+        super::app_laws::app_ask("req-u", FAR),
     ] {
         let got = send(addr, client(&[&version::TLS13], Some("c"), ALPN_H1), &text).await;
         refused_in_handshake(&got);
@@ -1818,8 +2069,9 @@ const REACH: &str = r#"{
 
 /// GitHub's paths are written by the adapter's own naming, never here:
 /// `installation_path` gives a repository's root, the laws' rows keep the
-/// entry's brace words in its place, and the person's path is one word
-/// joined to a slash at run time. [`REACH`] names the two markers.
+/// entry's brace words in its place, and the person's path stands in the
+/// clear, counted by the laws' own check. [`REACH`] names the two
+/// markers.
 fn repo_root() -> String {
     installation_path("acme/web")
         .expect("two names make a repository")
@@ -1829,7 +2081,7 @@ fn repo_root() -> String {
 
 /// As [`repo_root`], for the person's own path.
 fn user_path() -> String {
-    "/".to_owned() + "user"
+    "/user".to_owned()
 }
 
 /// The reach of [`REACH`]. Its rows are read by their shape alone, as the
@@ -1862,7 +2114,7 @@ pub(super) fn request_v2(
 }
 
 /// A version 2 `adapter` request of `target` under the scope `scope`.
-fn adapter_v2(target: &str, scope: &str, deadline: &str) -> String {
+pub(super) fn adapter_v2(target: &str, scope: &str, deadline: &str) -> String {
     request_v2(
         "GET",
         "adapter",
@@ -2376,7 +2628,7 @@ pub(super) fn shipped_api() -> String {
 }
 
 /// The shipped root filled for the instance acme/web: the own project.
-fn own_project() -> String {
+pub(super) fn own_project() -> String {
     shipped()
         .reach
         .roots
@@ -2443,7 +2695,7 @@ fn revoked_list() -> String {
 
 /// A listener planned the way the product plans its own: the shipped
 /// example settings read from a folder, as the gateway's main reads them,
-/// and [`Setup::of`] over the three shipped texts. Nothing of the reach,
+/// and [`Setup::reading`] over the three shipped texts. Nothing of the reach,
 /// the origins map, the pins or the bindings is built here: the laws see
 /// every request travel over what the program itself loads. What the rig
 /// exchanges is the wire to the provider alone: the supplier resolves to
@@ -2477,6 +2729,41 @@ async fn start_shipped_held(
     api_held: bool,
     operations: Option<Arc<BTreeMap<String, String>>>,
 ) -> Running {
+    let list = shipped()
+        .origins
+        .iter()
+        .map(|o| {
+            (
+                o.host.clone(),
+                if o.id == "api" {
+                    api_held
+                } else {
+                    o.credential
+                },
+            )
+        })
+        .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
+        .collect();
+    start_shipped_as(
+        addr,
+        port_site::entry::SHIPPED_LIST,
+        Some(list),
+        &[],
+        operations,
+    )
+    .await
+}
+
+/// As [`start_shipped`], with the entry read from the text `entry`, the
+/// factory's own `adapter_origins` as `list` holds them, and the rows
+/// file holding `rows`, as (client letter, row id, repository).
+pub(super) async fn start_shipped_as(
+    addr: SocketAddr,
+    entry: &str,
+    list: Option<BTreeMap<String, bool>>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let conf = testing::TestDir::new("gateway-adapter-shipped-conf");
     testing::copy_example(
@@ -2505,24 +2792,18 @@ async fn start_shipped_held(
         .get_mut("acme-web")
         .expect("the example's acme-web");
     factory.adapter_spki = vec![pin_of("a")];
-    factory.adapter_origins = shipped()
-        .origins
-        .iter()
-        .map(|o| {
-            (
-                o.host.clone(),
-                if o.id == "api" {
-                    api_held
-                } else {
-                    o.credential
-                },
-            )
-        })
-        .chain(std::iter::once((ELSEWHERE.to_owned(), false)))
-        .collect();
-    let mut setup =
-        Setup::of(&settings, |_| None).expect("the listener plans from the shipped entry");
-    setup.rows = None;
+    factory.adapter_origins = list;
+    let mut setup = Setup::reading(
+        &settings,
+        |_| None,
+        entry,
+        port_site::entry::SHIPPED_PIN,
+        port_site::entry::SHIPPED_WORLD,
+    )
+    .expect("the listener plans from the shipped entry");
+    let file = dir.path().join("rows.json");
+    write_rows(&file, rows, &[]);
+    setup.rows = Some(file);
     let mut ready = setup
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");

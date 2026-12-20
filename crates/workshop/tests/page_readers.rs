@@ -22,7 +22,7 @@ use tehas_ports::{AccountKind, Actor, Outcome, Passing, PortName, Sent, Site, St
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{App, person_key};
+use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::milestones::Setup as MilestoneSetup;
@@ -57,8 +57,10 @@ fn pages() -> [&'static str; 6] {
 }
 
 /// The site under the gate: while `facts` holds an outcome, every facts
-/// read as the App answers it, as GitHub answers a call it cannot, and
-/// while `standing_fails` holds one every standing read too.
+/// read answers it, as GitHub answers a call it cannot: the App's read of
+/// a page's public word and the person's own read of a repository it may
+/// hide from them alike. While `standing_fails` holds one, every standing
+/// read answers that too.
 #[derive(Clone)]
 struct GateSite {
     pass: Arc<crate::ports_forward::PassSite>,
@@ -75,7 +77,7 @@ impl GateSite {
             let facts = Arc::clone(&facts);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
                 if let Some(o) = facts.lock().unwrap().clone()
-                    && matches!(by, Actor::Ours(_))
+                    && matches!(by, Actor::Ours(_) | Actor::Person(_))
                 {
                     // The site sees the ask, so its meter holds it.
                     if let Ok(mut h) = site.code_host(by, c) {
@@ -161,9 +163,10 @@ async fn rig(public: bool) -> Rig {
     if !public {
         world = world.private();
     }
+    let reader = Person::new(READER.into(), "gho_fakeuser".into());
     let world = world
         .with_account(READER, AccountKind::Person, Standing::Read)
-        .person(person_key(READER).as_str(), READER);
+        .person(reader.key(), READER);
     world
         .clone()
         .ticket(1, |t| t.title("A ticket of the factory"));
@@ -189,12 +192,7 @@ async fn rig(public: bool) -> Rig {
         }],
         Default::default(),
     );
-    let id = auth
-        .session_for(
-            Person::new(READER.into(), "gho_fakeuser".into()),
-            net::now(),
-        )
-        .unwrap();
+    let id = auth.session_for(reader, net::now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));

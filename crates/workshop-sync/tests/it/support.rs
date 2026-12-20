@@ -295,6 +295,9 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
     };
     world.clone().ticket(n, |t| {
         let mut t = t.title(v["title"].as_str().unwrap_or("")).text(&body);
+        for m in markers_of(&v["markers"]) {
+            t = t.marker(m);
+        }
         if let Some(a) = v["author"]["login"].as_str() {
             t = t.author(a);
         }
@@ -332,11 +335,100 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             .as_str()
             .unwrap_or("someone")
             .to_owned();
-        world
-            .clone()
-            .ticket(n, |t| t.comment(&who, c["body"].as_str().unwrap_or("")));
+        let body = c["body"].as_str().unwrap_or("");
+        let markers = markers_of(&c["markers"]);
+        world.clone().ticket(n, |t| {
+            if markers.is_empty() {
+                t.comment(&who, body)
+            } else {
+                t.comment_marked(&who, body, markers)
+            }
+        });
     }
     world.set_now(then);
+}
+
+/// The markers a fixture node names beside its words, each one a value of
+/// the port's own type, never read out of a text:
+/// `{"blocked": [2, 3]}`, `{"unreadable": "blocked"}`, `{"bare": [2]}`,
+/// `{"hold": {"by": "jules", "waited_on": [4]}}`,
+/// `{"millwright": {"issue": 431, "action": "ask"}}`,
+/// `{"park": {"issue": 7, "step": "build", "kind": "stop", "sig": "0123...ef"}}`.
+/// A millwright action outside the port's set gives the unreadable marker of
+/// its kind, as the adapter's read did.
+pub fn markers_of(v: &serde_json::Value) -> Vec<tehas_ports::Marker> {
+    use tehas_ports::{
+        BlueprintNo, Marker, MarkerKind, MarkerWord, MillwrightAction, MillwrightMarker,
+        ParkMarker, Ref, Sha256, TicketKey,
+    };
+    let nums = |v: &serde_json::Value| -> Vec<u64> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default()
+    };
+    let here = |n: u64| {
+        Ref::Here(TicketKey::Number(
+            std::num::NonZeroU64::new(n.max(1)).unwrap(),
+        ))
+    };
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            if let Some(by) = m.get("blocked") {
+                return Marker::Blocked {
+                    by: nums(by).into_iter().map(here).collect(),
+                };
+            }
+            if let Some(read) = m.get("bare") {
+                let by = nums(read).into_iter().map(here).collect();
+                return Marker::Bare {
+                    kind: MarkerKind::Blocked,
+                    read: Some(Box::new(Marker::Blocked { by })),
+                };
+            }
+            if let Some(h) = m.get("hold") {
+                return queue::ticket::hold_marker(
+                    h["by"].as_str().unwrap_or(""),
+                    &nums(&h["waited_on"]),
+                );
+            }
+            if let Some(w) = m.get("millwright") {
+                let no = BlueprintNo::new(w["issue"].as_u64().unwrap_or(1)).unwrap();
+                let action = match w["action"].as_str().unwrap_or("") {
+                    "retry" => MillwrightAction::Retry,
+                    "change" => MillwrightAction::Change,
+                    "answer" => MillwrightAction::Answer,
+                    "finish" => MillwrightAction::Finish,
+                    "person" => MillwrightAction::Person,
+                    "ask" => MillwrightAction::Ask,
+                    _ => {
+                        return Marker::Unreadable {
+                            kind: MarkerKind::Millwright,
+                        };
+                    }
+                };
+                return Marker::Millwright(MillwrightMarker::new(no, action));
+            }
+            if let Some(p) = m.get("park") {
+                let mut park = ParkMarker::new(
+                    BlueprintNo::new(p["issue"].as_u64().unwrap_or(1)).unwrap(),
+                    Sha256::new(p["sig"].as_str().unwrap_or("")).unwrap(),
+                );
+                park.step = MarkerWord::new(p["step"].as_str().unwrap_or("")).unwrap();
+                park.kind = MarkerWord::new(p["kind"].as_str().unwrap_or("")).unwrap();
+                return Marker::Park(park);
+            }
+            match m["unreadable"].as_str() {
+                Some("millwright") => Marker::Unreadable {
+                    kind: MarkerKind::Millwright,
+                },
+                _ => Marker::Unreadable {
+                    kind: MarkerKind::Blocked,
+                },
+            }
+        })
+        .collect()
 }
 
 /// `item` with what the World cannot hold put back from `v`, its 1.x read:

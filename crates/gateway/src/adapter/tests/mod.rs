@@ -48,7 +48,7 @@ fn acme() -> Bound {
     Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
-        origins: listed(),
+        origins: Some(listed()),
         own_app: false,
         row: false,
     }
@@ -106,7 +106,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
             Bound {
                 factory: (*factory).into(),
                 repo: format!("{factory}/web"),
-                origins: listed(),
+                origins: Some(listed()),
                 own_app: false,
                 row: false,
             },
@@ -290,6 +290,7 @@ struct Seen {
     request_id: Option<String>,
     supplier_request_id: Option<String>,
     status: u16,
+    cause: Option<String>,
 }
 
 /// The adapter records once they hold `n` lines, each with its text.
@@ -591,6 +592,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             request_id: Some("r-1".into()),
             supplier_request_id: None,
             status: 403,
+            cause: None,
         }
     );
     let core = Request::builder()
@@ -791,6 +793,7 @@ fn queue_line(i: usize) -> Line {
         request_id: Some(format!("req-{i}")),
         supplier_request_id: None,
         status: 503,
+        cause: None,
     }
 }
 
@@ -1455,7 +1458,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         Bound {
             factory: "acme-web".into(),
             repo: "acme/web".into(),
-            origins: origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect(),
+            origins: Some(origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect()),
             own_app: false,
             row: false,
         },
@@ -1599,7 +1602,7 @@ async fn a_none_request_reaches_its_supplier_and_its_answer_comes_back_as_it_cam
 }
 
 #[tokio::test]
-async fn an_empty_or_absent_list_refuses_every_none_and_person_request() {
+async fn an_empty_list_refuses_every_none_and_person_request() {
     let sup = fake("supplier", ok_json()).await;
     let run = start_forwarding(&[], supplier_at(sup.addr)).await;
     for text in [
@@ -3057,6 +3060,19 @@ async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
         "the refusal names the cause: {words}"
     );
     assert_eq!((line.class, line.status), (Some("mint"), 503));
+    // The App question on the same keyless start is refused the same way:
+    // the refusal names the missing key, never a silent none.
+    let app = Request::builder()
+        .method("GET")
+        .uri("/v2/app")
+        .header("tehas-request-id", "r-a")
+        .header("tehas-deadline", "2999-01-01T00:00:00Z")
+        .body(())
+        .unwrap();
+    let (resp, line) = answer(&acme(), &reach, &app, false, now).done().unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp.headers()[UPSTREAM_ERROR], "missing-key");
+    assert_eq!((line.class, line.status), (Some("app"), 503));
 }
 
 /// The listener's own setup of the rows laws: a factory from `bind` and
@@ -3337,7 +3353,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
     let factory = Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
-        origins: listed(),
+        origins: Some(listed()),
         own_app: false,
         row: false,
     };
@@ -3601,5 +3617,8 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 
 /// The credential laws of both versions: the mint table, the reach
 /// fence and the two answers.
+mod app_laws;
 mod board_laws;
 mod mint_laws;
+mod open_changes_laws;
+mod release_laws;

@@ -25,8 +25,8 @@ use std::sync::Arc;
 use port_site::pass;
 use queue::ticket;
 use tehas_ports::{
-    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
-    Sent, Site, TicketKey, TicketState, Unread, Within,
+    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, PortName, Priority,
+    Report, Sent, Site, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -397,7 +397,7 @@ pub async fn search_in(
     let took = on(at, &site, move |h, by, reports| {
         let mut t = h.tickets(by)?;
         let got = t.search(&asked, within, open, first);
-        reports.extend(t.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *t));
         got
     })
     .await
@@ -519,7 +519,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         let mut w = h.ticket_writes(by)?;
         let made = w.ensure_mark(&spec).map_err(|o| (o, true));
         let got = made.and_then(|()| w.file(&new).map_err(|o| (o, false)));
-        reports.extend(w.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *w));
         Ok(got)
     })
     .await
@@ -574,7 +574,7 @@ pub async fn comment(
     let posted = on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let got = w.note(&key, &body, &[]);
-        reports.extend(w.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *w));
         got
     })
     .await;
@@ -598,7 +598,7 @@ async fn private(at: &impl Places, repo: &str) -> Result<bool, String> {
     on(at, &site, |h, by, reports| {
         let mut c = h.code_host(by)?;
         let got = c.facts();
-        reports.extend(c.take_reports());
+        reports.extend(crate::site::taken(PortName::CodeHost, &mut *c));
         got
     })
     .await

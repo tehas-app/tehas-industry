@@ -31,15 +31,15 @@
 //!   "private"}`.
 //!
 //! The reads go through tehas's ports on the factory's site as the App. A
-//! filing of the report is a press as the person, whose credential is not
-//! served yet: it is refused, fail closed, until a host can take a lent
-//! person's token.
+//! filing of the report is a press as the person, whose token the
+//! workshop's lender lends to the adapter host for the pass alone.
 
 use std::num::NonZeroU32;
 
 use port_site::{callers, pass};
 use tehas_ports::{
-    Actor, BoardAsk, Depth, HappenedKind, Outcome, Scope, Site, Unread, Window, WorkItem,
+    Actor, BoardAsk, Body, Depth, HappenedKind, NewTicket, Outcome, Priority, Site, Unread, Window,
+    WorkItem,
 };
 
 use super::*;
@@ -65,24 +65,21 @@ const REPORTERS_KEEP: i64 = 10 * 60;
 const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
 const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
+const UNASKED: &str = "GitHub could not say whether your account can open issues there.";
+const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
 
 impl App {
     /// `GET .../ticket/<n>/debug`: what the forge, industry's store and the
     /// factory API say happened to ticket `n`, oldest first. What could not
     /// be read is named in `unread`, never guessed.
-    pub(super) async fn obeya_debug(
-        &self,
-        f: &str,
-        n: &str,
-        person: &auth::Person,
-    ) -> Response<Out> {
+    pub(super) async fn obeya_debug(&self, f: &str, n: &str) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(auth) = self.auth.get() else {
+        if self.auth.get().is_none() {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
+        }
         let issue = match self.read_issue(t, setup, n, Age::Recent).await {
             Ok(Some(i)) => i,
             Ok(None) => return error(StatusCode::NOT_FOUND, NO_TICKET),
@@ -108,10 +105,6 @@ impl App {
         let timeline = match timeline {
             Ok(Some(t)) => t,
             Ok(None) | Err(Outcome::NotFound) => return error(StatusCode::NOT_FOUND, NO_TICKET),
-            Err(Outcome::SignedOut) => {
-                auth.end_login(&person.login);
-                return error(StatusCode::UNAUTHORIZED, "sign in first");
-            }
             Err(o) => {
                 eprintln!(
                     "industry-workshop: {f} #{n}: the timeline: {}",
@@ -170,22 +163,22 @@ impl App {
         json_answer(StatusCode::OK, &v)
     }
 
-    /// Whether `person` may open issues in [`report::REPO`], and whether it
-    /// is private: `Some(private)` when they may. The ask was made of GitHub
-    /// as the person, whose credential is not served yet: nothing is asked
-    /// and nothing kept, so it is refused fail closed. A person with no
-    /// token, or a workshop with no report site, may not.
+    /// Whether `person` may open issues in [`report::REPO`], asked of GitHub
+    /// as them through the report's site, and whether it is private:
+    /// `Some(private)` when they may. Kept [`REPORTERS_KEEP`] unless
+    /// `fresh`. A person with no token, or a workshop with no report site,
+    /// may not.
     async fn reporter(
         &self,
         person: &auth::Person,
         fresh: bool,
     ) -> Result<Option<bool>, Box<Response<Out>>> {
-        if person.token().is_empty()
-            || self.auth.get().is_none()
-            || self.report_site.get().is_none()
-        {
+        if person.token().is_empty() {
             return Ok(None);
         }
+        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
+            return Ok(None);
+        };
         let key = person.login.to_ascii_lowercase();
         let at = now();
         if !fresh
@@ -194,10 +187,29 @@ impl App {
         {
             return Ok(*got);
         }
-        Err(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ticket_port::PERSON_NOT_SERVED,
-        ))
+        let me = Actor::Person(self.hold_person(person));
+        let asked = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
+            h.code_host(&me)?.facts()
+        })
+        .await;
+        let got = match asked {
+            Ok(facts) => (facts.tracker_on && !facts.archived).then_some(!facts.public),
+            Err(Outcome::Forbidden | Outcome::NotFound) => None,
+            Err(Outcome::SignedOut) => {
+                auth.end_login(&person.login);
+                return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+            }
+            Err(o) => {
+                eprintln!(
+                    "industry-workshop: {}: {}",
+                    report::REPO,
+                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                );
+                return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
+            }
+        };
+        lock(&self.reporters).insert(key, (at, got));
+        Ok(got)
     }
 
     /// `GET .../report`: `{"can", "repo", "private"}`, whether the person
@@ -218,10 +230,9 @@ impl App {
     }
 
     /// `POST .../report {"title", "expected", "instead", "body"}`: the debug
-    /// output filed as an issue in [`report::REPO`] as the person. Filing is
-    /// a press as the person, whose credential is not served yet: the body
-    /// is shaped as before, the access is asked as before, and the press
-    /// itself is refused fail closed, so nothing is filed.
+    /// output filed as an issue in [`report::REPO`] as the person, with
+    /// their own token and never the App's, its access asked again first.
+    /// `{"url", "number", "repo", "private"}`.
     pub(super) async fn obeya_report<B>(
         &self,
         person: &auth::Person,
@@ -241,23 +252,58 @@ impl App {
         else {
             return error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
         };
-        // Shaped as before, so a body that is no report still answers its
-        // own 400; the shaped report itself is never sent while a person's
-        // press is not served.
-        if let Err(why) = report::report_of(&v) {
-            return error(StatusCode::BAD_REQUEST, why);
-        }
-        match self.reporter(person, true).await {
-            Ok(Some(_private)) => {
-                // What the access would say is moot: the filing is the
-                // person's press, and it is refused.
-                error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    ticket_port::PERSON_NOT_SERVED,
-                )
+        let r = match report::report_of(&v) {
+            Ok(r) => r,
+            Err(why) => return error(StatusCode::BAD_REQUEST, why),
+        };
+        let private = match self.reporter(person, true).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return error(StatusCode::FORBIDDEN, &report::cannot_file()),
+            Err(r) => return *r,
+        };
+        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let me = Actor::Person(self.hold_person(person));
+        let new = NewTicket {
+            title: report::title(&r),
+            text: Body::Text(report::body(&r)),
+            markers: Vec::new(),
+            marks: Vec::new(),
+            kind: None,
+            priority: Priority::Normal,
+            target: None,
+            parent: None,
+        };
+        let filed = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
+            h.ticket_writes(&me)?.file(&new)
+        })
+        .await;
+        match filed {
+            Ok(posted) => match workshop_sync::github::number_of(&posted.id) {
+                Some(number) => json_answer(
+                    StatusCode::OK,
+                    &json!({"url": posted.link.as_str(), "number": number,
+                            "repo": report::REPO, "private": private}),
+                ),
+                None => error(StatusCode::BAD_GATEWAY, NOT_FILED),
+            },
+            Err(Outcome::SignedOut) => {
+                auth.end_login(&person.login);
+                error(StatusCode::UNAUTHORIZED, "sign in first")
             }
-            Ok(None) => error(StatusCode::FORBIDDEN, &report::cannot_file()),
-            Err(r) => *r,
+            Err(Outcome::Forbidden | Outcome::NotFound) => {
+                lock(&self.reporters).remove(&person.login.to_ascii_lowercase());
+                error(StatusCode::FORBIDDEN, &report::cannot_file())
+            }
+            Err(o) => {
+                eprintln!(
+                    "industry-workshop: filing in {}: {}",
+                    report::REPO,
+                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                );
+                error(StatusCode::BAD_GATEWAY, NOT_FILED)
+            }
         }
     }
 }
@@ -271,7 +317,9 @@ async fn waited<T>(read: workshop_sync::ticket_chat::Fut<'_, T>) -> Result<T, St
 
 /// Ticket `n`'s comments and the marks put on and taken off it, the
 /// newest [`TIMELINE`] of each, read as the App through the factory's
-/// site; None when there is no such ticket.
+/// site, once the reader's gate has said the person may see the debug
+/// output: the host refuses the board to a person's handle, so this read
+/// has no person's spelling. None when there is no such ticket.
 async fn timeline(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
@@ -282,7 +330,7 @@ async fn timeline(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outc
         (HappenedKind::Unmarked, Window::Last(TIMELINE)),
     ];
     let got = pass::blocking(site, callers::WORKSHOP_REPORT, move |h| {
-        let mut board = h.board(&Actor::Ours(Scope::Read))?;
+        let mut board = h.board(&Actor::Ours(tehas_ports::Scope::Read))?;
         match board.work_item(&key, &ask) {
             // A comment too large to give whole: every comment cut to the
             // adapter's bound, and the answer says `capped`.

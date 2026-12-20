@@ -529,7 +529,10 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             assert_eq!(through.cite(&cite), direct.cite(&cite), "{cite:?}");
             assert_eq!(through.link(&cite), direct.link(&cite), "{cite:?}");
         }
-        assert_eq!(through.take_reports(), direct.take_reports());
+        assert_eq!(
+            through.take_reports().unwrap(),
+            direct.take_reports().unwrap()
+        );
     }
 }
 
@@ -574,7 +577,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.tags(b(5)).map(|_| ()), Err(trapped.clone()));
     let mut want = Report::new(PortName::CodeHost, trapped);
     want.calls = 2;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]

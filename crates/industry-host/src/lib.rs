@@ -20,6 +20,7 @@ pub mod upgrade;
 
 mod bootstrap;
 mod check;
+mod front;
 mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
@@ -34,6 +35,7 @@ pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
+pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
@@ -46,6 +48,7 @@ use std::path::Path;
 
 use provision::Output;
 use provision::create::{Runner, System};
+use provision::layout::Layout;
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
 };
@@ -68,6 +71,20 @@ pub trait HostRunner: Runner {
     fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
         let line = provision::host_as_user(user, cmd);
         self.ask(line.program, &line.args)
+    }
+
+    /// The release of the adapter files this host stands, the one this
+    /// program carries. A test gives a pin of bytes it holds: the carried
+    /// one names the real release's.
+    fn adapter_pin(&self) -> Result<adapter::Pin, String> {
+        adapter::parse_pin(adapter::ADAPTER_PIN)
+    }
+
+    /// Put the `tehas` command in place, read through the adapter files
+    /// that stand on `l`. A test gives its own release in place of the
+    /// child host and the network.
+    fn tehas_command(&self, l: &Layout) -> Result<Option<String>, String> {
+        install(l, &pinned()?, std::env::consts::ARCH)
     }
 }
 

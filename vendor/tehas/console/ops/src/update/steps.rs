@@ -153,7 +153,11 @@ fn steps_for_in(sources: &[String], get: &dyn Fn(&str) -> String) -> Vec<String>
     } else if !servers.is_empty() {
         steps.push(format!("units {}", servers.join(" ")));
     }
-    if any(&|s| s.starts_with("sandbox/") || s == "versions.env") {
+    // The kit goes into the image as a context of its own: whatever moved in
+    // it, copied or swept, owes the build as a moved pin does.
+    if any(&|s| {
+        s.starts_with("sandbox/") || s == "versions.env" || s.starts_with("libexec/adapter/kit")
+    }) {
         steps.push("sandbox".to_string());
     }
     if any(&|s| s.starts_with("edge/docs.")) {
@@ -482,6 +486,20 @@ mod tests {
         for step in asked(&["libexec/tehas-plugin-gate"]) {
             assert!(valid(&step), "{step}");
         }
+    }
+
+    #[test]
+    fn a_kit_file_moved_asks_for_the_sandbox_build() {
+        assert_eq!(asked(&["libexec/adapter/kit/kit.json"]), ["sandbox"]);
+        assert_eq!(
+            asked(&[
+                "libexec/adapter/kit/kit.json",
+                "libexec/adapter/kit/bin/forge",
+            ]),
+            ["sandbox"]
+        );
+        // A name beside the folder asks for nothing.
+        assert!(asked(&["libexec/adapter/adapter.wasm"]).is_empty());
     }
 
     #[test]

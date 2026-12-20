@@ -177,7 +177,7 @@ fn blueprints_attachments_in_a_text_are_the_blueprints() {
         let held = h.attachments(bp(no)).unwrap().into_items();
         let sent = w.sent();
         let quoted = format!("> approved with ({})", held[0].link.as_str());
-        assert_eq!(h.attachments_in(&quoted), held[..1]);
+        assert_eq!(h.attachments_in(&quoted).unwrap(), held[..1]);
         assert_eq!(w.sent(), sent);
     }
 }
@@ -686,8 +686,11 @@ fn the_blueprint_reports_of_the_reads_come_first_then_the_writes() {
             .map(drop)
             .unwrap_err();
         assert_ne!(read, wrote, "the two reports tell apart");
-        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert_eq!(
+            h.take_reports().unwrap(),
+            vec![report(read, 1), report(wrote, 1)]
+        );
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
     }
 }
 
@@ -730,10 +733,10 @@ fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
         // The edit of a comment reads its author first, on the read
         // handle, and that read traps: two traps there, three on writes.
         assert_eq!(
-            h.take_reports(),
+            h.take_reports().unwrap(),
             vec![report(trapped.clone(), 2), report(trapped.clone(), 3)]
         );
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
     }
 }

@@ -1,6 +1,6 @@
 //! The files install.sh copies, and the stale ones it sweeps.
 //!
-//!   console update files [--check | --preflight] [--no-steps <source>]... [--from <dir>] [--sync <name>]... <root> <host>
+//!   console update files [--check | --preflight] [--no-steps <source>]... [--from <dir>] [--sync <name>]... [--kit <path>] <root> <host>
 //!   console update files write <path>
 //!
 //! The first form reads the file table on standard input, one `<source>|<path>|<mode>`
@@ -30,7 +30,12 @@
 //! `<dir>/<name>` with `--from <dir>`, which is how install.sh installs the
 //! dashboard's pages from the stage `console update assets` made (see
 //! src/update/assets.rs): the sweep then takes back a hashed name of older
-//! content along with any page that went away.
+//! content along with any page that went away. A `--kit <path>` sweeps as a
+//! mirror of that copy the one folder `<path>` under the home against `<root>`:
+//! what the release's kit folder no longer holds goes, the folder itself when
+//! the release holds none, and nothing above or beside it is touched. The kit
+//! files arrive as ordinary table lines, with the modes the table names, and
+//! the link laws read them the same way.
 //!
 //! Before each copy the steps its source calls for go into the record of steps
 //! owed (src/update/steps.rs), so a run that dies partway still owes them. A
@@ -56,7 +61,7 @@ use tehas_core::file::{write_atomic, Temp};
 use super::assets::served;
 use super::{fault, say, steps, tell};
 
-const USAGE: &str = "console update files: usage: [--check | --preflight] [--no-steps <source>]... [--from <dir>] [--sync <name>]... <root> <host> | write <path>";
+const USAGE: &str = "console update files: usage: [--check | --preflight] [--no-steps <source>]... [--from <dir>] [--sync <name>]... [--kit <path>] <root> <host> | write <path>";
 
 /// One line of the file table.
 #[derive(Debug, PartialEq)]
@@ -106,6 +111,10 @@ struct Copier {
     home: PathBuf,
     check: bool,
     no_steps: Vec<String>,
+    /// The kit folder below `root` and below the home alike, swept as the
+    /// release's entry names none or its folder lost a name (install.sh's
+    /// `--kit`). Nothing is removed above or beside it.
+    kit: Option<String>,
     lines: Vec<String>,
 }
 
@@ -386,13 +395,18 @@ impl Copier {
         }
     }
 
-    /// The syncs' blockers as the refusal says them: before the programs with
-    /// `--preflight`, when nothing is installed yet, in a check, which
-    /// installs nothing, or else after the programs.
+    /// The syncs' and the kit's blockers as the refusal says them: before the
+    /// programs with `--preflight`, when nothing is installed yet, in a check,
+    /// which installs nothing, or else after the programs.
     fn refuse(&self, syncs: &[String], preflight: bool) -> Result<(), String> {
         let mut found = Vec::new();
         for name in syncs {
             blockers(&self.from.join(name), &self.home.join(name), &mut found);
+        }
+        if let Some(kit) = &self.kit {
+            // The kit folder of the release and of the home alike, the folder
+            // itself included: nothing of it is followed when it is a link.
+            blockers(&self.root.join(kit), &self.home.join(kit), &mut found);
         }
         if found.is_empty() {
             return Ok(());
@@ -429,7 +443,144 @@ impl Copier {
         for name in syncs {
             self.sweep(name);
         }
+        if let Some(kit) = self.kit.clone() {
+            self.sweep_kit(&kit);
+        }
         Ok(())
+    }
+
+    /// What $TEHAS_HOME/<kit>/ holds that `<root>/<kit>` no longer has, taken
+    /// away, and the folder itself when the release holds none: the mirror of
+    /// the copy, which removes nothing above or beside the folder. The names
+    /// it reads include the hidden ones, and it follows no link: what it
+    /// takes are files and directories of its own, unlinked or removed whole.
+    fn sweep_kit(&mut self, kit: &str) {
+        let from_dir = self.root.join(kit);
+        let to_dir = self.home.join(kit);
+        if !fs::symlink_metadata(&to_dir).is_ok_and(|m| m.is_dir()) {
+            return; // blockers() refused any other shape before the first copy
+        }
+        let whole = !from_dir.is_dir();
+        let mut stale: Vec<(String, bool)> = Vec::new();
+        if whole {
+            kit_files(&to_dir, "", &mut stale);
+        } else {
+            kit_stale(&from_dir, &to_dir, "", &mut stale);
+        }
+        if stale.is_empty() && !whole {
+            return;
+        }
+        for (rel, _) in &stale {
+            self.changed(&format!("{kit}/{rel}"));
+        }
+        if self.check {
+            for (rel, _) in &stale {
+                self.say(format!("stale: {}", to_dir.join(rel).display()));
+            }
+            if whole {
+                self.say(format!("stale: {}", to_dir.display()));
+            }
+            return;
+        }
+        // Owed before any of it goes: a run that died between two removals
+        // leaves the sandbox build owed as surely as one that copied kit
+        // files, the same record the copies write their sources into.
+        let sources: Vec<String> = if stale.is_empty() {
+            vec![kit.to_string()]
+        } else {
+            stale
+                .iter()
+                .map(|(rel, _)| format!("{kit}/{rel}"))
+                .collect()
+        };
+        if steps::record_lines(&self.home, &steps::steps_for(&sources)).is_err() {
+            fault("could not record the follow-ups of the swept kit files; the kit sweep stops");
+            return;
+        }
+        for (rel, is_dir) in &stale {
+            let to = to_dir.join(rel);
+            let gone = match is_dir {
+                true => fs::remove_dir_all(&to),
+                false => fs::remove_file(&to),
+            };
+            match gone {
+                Ok(()) => self.say(format!("removed: {}", to.display())),
+                Err(_) => fault(&format!("could not remove {}", to.display())),
+            }
+        }
+        if whole {
+            match fs::remove_dir_all(&to_dir) {
+                Ok(()) => self.say(format!("removed: {}", to_dir.display())),
+                Err(_) => fault(&format!("could not remove {}", to_dir.display())),
+            }
+        }
+    }
+}
+
+/// The names under `to` that `<from>` no longer has, with the directories
+/// whole and the files by themselves, in byte order, the hidden ones among
+/// them. A directory the release still has is walked into instead.
+fn kit_stale(from: &Path, to: &Path, rel: &str, stale: &mut Vec<(String, bool)>) {
+    let Ok(entries) = fs::read_dir(to) else {
+        return;
+    };
+    let mut mine: Vec<(String, bool)> = entries
+        .flatten()
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                e.file_type().is_ok_and(|t| t.is_dir()),
+            )
+        })
+        .collect();
+    mine.sort();
+    for (name, is_dir) in mine {
+        let at = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        let (source, target) = (from.join(&name), to.join(&name));
+        match is_dir {
+            true => match source.is_dir() {
+                true => kit_stale(&source, &target, &at, stale),
+                false => stale.push((at, true)),
+            },
+            false => {
+                if !source.is_file() {
+                    stale.push((at, false));
+                }
+            }
+        }
+    }
+}
+
+/// Every file under `dir`, at any depth, the hidden ones among them: all of
+/// it goes when the release holds no kit folder at all.
+fn kit_files(dir: &Path, rel: &str, files: &mut Vec<(String, bool)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut mine: Vec<(String, bool)> = entries
+        .flatten()
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                e.file_type().is_ok_and(|t| t.is_dir()),
+            )
+        })
+        .collect();
+    mine.sort();
+    for (name, is_dir) in mine {
+        let at = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        match is_dir {
+            true => kit_files(&dir.join(&name), &at, files),
+            false => files.push((at, false)),
+        }
     }
 }
 
@@ -461,13 +612,14 @@ pub fn verb(given: &[String]) -> u8 {
     let mut no_steps = Vec::new();
     let mut syncs = Vec::new();
     let mut from = None;
+    let mut kit = None;
     let mut places = Vec::new();
     let mut words = given.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
             "--check" => check = true,
             "--preflight" => preflight = true,
-            "--no-steps" | "--sync" | "--from" => {
+            "--no-steps" | "--sync" | "--from" | "--kit" => {
                 let Some(value) = words.next() else {
                     tell(USAGE);
                     return 64;
@@ -475,6 +627,7 @@ pub fn verb(given: &[String]) -> u8 {
                 match word.as_str() {
                     "--sync" => syncs.push(value.clone()),
                     "--from" => from = Some(PathBuf::from(value)),
+                    "--kit" => kit = Some(value.clone()),
                     _ => no_steps.push(value.clone()),
                 }
             }
@@ -505,6 +658,7 @@ pub fn verb(given: &[String]) -> u8 {
         home: host.home,
         check,
         no_steps,
+        kit,
         lines: Vec::new(),
     };
     let done = if preflight {
@@ -537,6 +691,7 @@ mod tests {
             home: d.0.join("home"),
             check,
             no_steps: Vec::new(),
+            kit: None,
             lines: Vec::new(),
         }
     }
@@ -1058,5 +1213,189 @@ mod tests {
         assert!(!d.0.join("home/fun/panels.ab12cd34ef56.js").exists());
         assert!(!d.0.join("home/fun/panels.ab12cd34ef56.js.prev").exists());
         assert!(d.0.join("home/fun/panels.998877665544.js").is_file());
+    }
+
+    const KIT: &str = "libexec/adapter/kit";
+
+    /// The release's kit folder, as the pack lays it beside the component.
+    fn kit_folder(d: &Dir, programs: &[&str]) {
+        d.file(
+            format!("root/{KIT}/kit.json"),
+            "{{\"kit\":1,\"env_prefixes\":[]}}\n",
+        );
+        for p in programs {
+            d.file(format!("root/{KIT}/bin/{p}"), "#!/bin/sh\n");
+        }
+    }
+
+    /// The home's kit folder, as an install of such a release left it.
+    fn home_kit(d: &Dir, programs: &[&str]) {
+        d.file(
+            format!("home/{KIT}/kit.json"),
+            "{{\"kit\":1,\"env_prefixes\":[]}}\n",
+        );
+        for p in programs {
+            d.file(format!("home/{KIT}/bin/{p}"), "#!/bin/sh\n");
+        }
+    }
+
+    /// The table line install.sh makes for one file of the kit.
+    fn kit_line(d: &Dir, name: &str, mode: &str) -> String {
+        format!(
+            "{KIT}/{name}|{}|{mode}\n",
+            d.0.join("home").join(KIT).join(name).display()
+        )
+    }
+
+    #[test]
+    fn the_kit_copies_and_a_second_run_owes_nothing() {
+        let d = dir("files-kit-current");
+        kit_folder(&d, &["forge"]);
+        let table = format!(
+            "{}{}",
+            kit_line(&d, "kit.json", "644"),
+            kit_line(&d, "bin/forge", "755")
+        );
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        c.run(&table, &[]).unwrap();
+        assert!(d.0.join("home").join(KIT).join("bin/forge").is_file());
+        // Law: the run right after an install owes nothing.
+        let mut c = copier(&d, true);
+        c.kit = Some(KIT.to_string());
+        c.run(&table, &[]).unwrap();
+        assert_eq!(c.lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_kit_sweep_removes_only_below_the_folder() {
+        let d = dir("files-kit-sweep");
+        kit_folder(&d, &["forge"]);
+        home_kit(&d, &["forge", "gone"]);
+        d.file(format!("home/{KIT}/stale/a.js"), "x\n");
+        d.file(format!("home/{KIT}/.left"), "x\n");
+        // Beside and above the folder: the component and a program of the home.
+        d.file("home/libexec/adapter/adapter.wasm", "wasm\n");
+        d.file("home/libexec/console", "console\n");
+        let table = format!(
+            "{}{}",
+            kit_line(&d, "kit.json", "644"),
+            kit_line(&d, "bin/forge", "755")
+        );
+
+        let mut c = copier(&d, true);
+        c.kit = Some(KIT.to_string());
+        c.run(&table, &[]).unwrap();
+        let stale: Vec<&String> = c
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("stale: "))
+            .collect();
+        assert_eq!(stale.len(), 3, "{stale:?}"); // gone, the directory, the hidden file
+
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        c.run(&table, &[]).unwrap();
+        let home = d.0.join("home");
+        assert!(!home.join(KIT).join("bin/gone").exists());
+        assert!(!home.join(KIT).join("stale").exists());
+        assert!(!home.join(KIT).join(".left").exists());
+        assert!(home.join(KIT).join("bin/forge").is_file());
+        // Nothing above or beside the folder is touched.
+        assert!(home.join("libexec/adapter/adapter.wasm").is_file());
+        assert!(home.join("libexec/console").is_file());
+        // The sweep asks for no other step than the sandbox build.
+        assert_eq!(steps::read_record(&home).unwrap(), ["sandbox"]);
+    }
+
+    #[test]
+    fn a_release_without_a_kit_leaves_the_home_without_the_folder() {
+        let d = dir("files-kit-gone");
+        home_kit(&d, &["forge"]);
+        d.file("home/libexec/adapter/adapter.wasm", "wasm\n");
+        let mut c = copier(&d, true);
+        c.kit = Some(KIT.to_string());
+        c.run("", &[]).unwrap();
+        assert!(d.0.join("home").join(KIT).join("kit.json").is_file());
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        c.run("", &[]).unwrap();
+        assert!(!d.0.join("home").join(KIT).exists());
+        assert!(d.0.join("home/libexec/adapter/adapter.wasm").is_file());
+        // The owed build is named and recorded as the other owed builds are.
+        assert!(c
+            .lines
+            .iter()
+            .any(|l| l == "changed libexec/adapter/kit/kit.json"));
+        assert!(c.lines.iter().any(|l| l.starts_with("removed: ")));
+        assert_eq!(steps::read_record(&d.0.join("home")).unwrap(), ["sandbox"]);
+    }
+
+    #[test]
+    fn a_kit_of_either_side_that_is_a_link_is_refused_before_any_copy() {
+        // The release's folder a link: nothing is read through it.
+        let d = dir("files-kit-source-link");
+        d.file("outside/kit.json", "mine\n");
+        fs::create_dir_all(d.0.join("root/libexec/adapter")).unwrap();
+        std::os::unix::fs::symlink(d.0.join("outside"), d.0.join("root").join(KIT)).unwrap();
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        let why = c.run("", &[]).unwrap_err();
+        assert!(
+            why.contains("root/libexec/adapter/kit is a symbolic link"),
+            "{why}"
+        );
+        assert!(
+            why.contains("nothing was installed") || why.contains("were not installed"),
+            "{why}"
+        );
+        assert!(!d.0.join("home").join(KIT).exists());
+
+        // The home's folder a link: the refusal reads like the one for fun/kit.
+        let d = dir("files-kit-home-link");
+        kit_folder(&d, &[]);
+        d.file("elsewhere/kit.json", "mine\n");
+        fs::create_dir_all(d.0.join("home/libexec/adapter")).unwrap();
+        std::os::unix::fs::symlink(d.0.join("elsewhere"), d.0.join("home").join(KIT)).unwrap();
+        for check in [true, false] {
+            let mut c = copier(&d, check);
+            c.kit = Some(KIT.to_string());
+            let why = c.run(&kit_line(&d, "kit.json", "644"), &[]).unwrap_err();
+            assert!(
+                why.contains("home/libexec/adapter/kit is a symbolic link"),
+                "{why}"
+            );
+            assert_eq!(c.lines, Vec::<String>::new());
+        }
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        let why = c.refuse(&[], true).unwrap_err();
+        assert!(why.contains("nothing was installed"), "{why}");
+        assert_eq!(
+            fs::read_to_string(d.0.join("elsewhere/kit.json")).unwrap(),
+            "mine\n"
+        );
+        // The link stands: nothing replaced it and nothing was written
+        // through it, save what its own target held before.
+        assert!(is_link(&d.0.join("home").join(KIT)));
+
+        // A program of the release's folder a link is refused too.
+        let d = dir("files-kit-file-link");
+        kit_folder(&d, &[]);
+        d.file("outside/forge", "x\n");
+        fs::create_dir_all(d.0.join("root").join(KIT).join("bin")).unwrap();
+        std::os::unix::fs::symlink(
+            d.0.join("outside/forge"),
+            d.0.join("root").join(KIT).join("bin/forge"),
+        )
+        .unwrap();
+        let mut c = copier(&d, false);
+        c.kit = Some(KIT.to_string());
+        let why = c.run("", &[]).unwrap_err();
+        assert!(
+            why.contains("root/libexec/adapter/kit/bin/forge is a symbolic link"),
+            "{why}"
+        );
+        assert!(!d.0.join("home").join(KIT).exists());
     }
 }

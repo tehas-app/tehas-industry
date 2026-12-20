@@ -2,7 +2,7 @@
 //! cannot hold, and rolled back when the check fails.
 
 use crate::common;
-use crate::sums::sum_line;
+use crate::sums::{sum_line, sum_line_bytes};
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,6 +14,8 @@ use provision::layout::{Answers, save};
 use provision::{
     Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
 };
+use tehas_ports::Actor;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -52,7 +54,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
         },
     )
     .unwrap();
-    unpacked_by_root(&l);
+    work_of_roots(&l);
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
@@ -69,14 +71,14 @@ fn work(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
-/// The release's program as root's unpack leaves it, which the fake host
-/// does not run: in the upgrade's own folder, every folder from the host's
-/// root down written by its owner alone (the umask of the tests may let
-/// the group write), the owner standing in for root.
-fn unpacked_by_root(l: &Layout) {
+/// The upgrade's work folder, stood up for a run: every folder from the
+/// host's root down to it written by its owner alone (the umask of the
+/// tests may let the group write), the owner standing in for root. What
+/// stands in it the host itself unpacks, through the walk, at 0755 and
+/// 0644 of its own.
+fn work_of_roots(l: &Layout) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(work(l).join("new")).unwrap();
-    std::fs::write(unpacked(l), "the new release's program").unwrap();
     let mode = |p: &Path, m: u32| {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     };
@@ -86,32 +88,88 @@ fn unpacked_by_root(l: &Layout) {
         at.push(c);
         mode(&at, 0o755);
     }
-    mode(&unpacked(l), 0o755);
+}
+
+/// Make `p` under the host's root with the chain to it written by its
+/// owner alone: the state the walk of an earlier run leaves for a law
+/// that pre-makes what a later read passes through.
+fn make_owned(l: &Layout, p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(p).unwrap();
+    let mut at = l.root.clone();
+    for c in p.strip_prefix(&l.root).unwrap() {
+        at.push(c);
+        if at.is_dir() {
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+/// The unpacked state the walk leaves in `new` for `tag`, stood by hand
+/// for a law that runs the second half alone through [`carry_on`]: each
+/// member of [`release_members`] at its own name, directories 0755 and
+/// files at their mode, as the host's own walk writes them.
+fn stand_unpack(l: &Layout, tag: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, bytes, mode) in release_members(tag) {
+        let at = work(l).join("new").join(&name);
+        make_owned(l, at.parent().unwrap());
+        std::fs::write(&at, &bytes).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 /// The release `tag` on the fake object storage, carrying the files for
-/// x86_64: the tarball, its `.sha256` as `sha256sum` writes it, and its
-/// signature.
+/// x86_64: the tarball of [`release_package`], its `.sha256` as
+/// `sha256sum` writes it, and its signature.
 fn released(h: &Host, tag: &str) {
-    let [tarball, _, _] = provision::layout::files(tag, "x86_64");
-    released_with_sum(h, tag, &sum_line(&tarball, TARBALL));
+    release_package_bytes(h, tag, &release_package(tag));
 }
 
-/// The release `tag` as [`released`] makes it, with `sum` as its `.sha256`.
-fn released_with_sum(h: &Host, tag: &str, sum: &str) {
-    let [tarball, sha, sig] = provision::layout::files(tag, "x86_64");
-    h.2.release(
-        tag,
-        &[
-            (tarball.as_str(), TARBALL),
-            (sha.as_str(), sum),
-            (sig.as_str(), "a signature"),
-        ],
+/// The release `tag` carrying `tarball` as its tarball, with the `.sha256`
+/// that holds it and a signature.
+fn release_package_bytes(h: &Host, tag: &str, tarball: &[u8]) {
+    let [tar, sha, sig] = provision::layout::files(tag, "x86_64");
+    h.2.put(&format!("{tag}/{tar}"), tarball);
+    h.2.put(
+        &format!("{tag}/{sha}"),
+        sum_line_bytes(&tar, tarball).as_bytes(),
     );
+    h.2.put(&format!("{tag}/{sig}"), b"a signature");
 }
 
-/// The body of every tarball on the fake object storage.
-const TARBALL: &str = "a file";
+/// The members [`release_package`] carries for `tag`: the host's programs
+/// and the release's millwright skill, of the flat shape or the one-top-
+/// folder shape the tag's shape is.
+fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+    let top = provision::layout::release_is_new(tag).then(|| provision::layout::top_folder(tag));
+    let at = |n: &str| match &top {
+        Some(t) => format!("{t}/bin/{n}"),
+        None => n.to_owned(),
+    };
+    let skills = match &top {
+        Some(t) => format!("{t}/skills/millwright/SKILL.md"),
+        None => "skills/millwright/SKILL.md".to_owned(),
+    };
+    let mut members: Vec<(String, Vec<u8>, u32)> = industry_host::host_programs()
+        .unwrap()
+        .into_iter()
+        .map(|p| (at(p), b"the release's program".to_vec(), 0o755))
+        .collect();
+    members.push((skills, b"# millwright".to_vec(), 0o644));
+    members
+}
+
+/// `tag`'s release tarball as bytes, of its shape: [common::release_tar]
+/// of [`release_members`].
+pub(crate) fn release_package(tag: &str) -> Vec<u8> {
+    let made = release_members(tag);
+    let members: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    common::release_tar(&members)
+}
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
@@ -311,7 +369,7 @@ fn a_latest_that_names_no_stable_tag_stops_before_any_download() {
 #[test]
 fn settings_the_new_release_refuses_stop_before_any_change() {
     let (_r, l, h) = host();
-    h.answer_containing("/new/industry settings check", 78, "");
+    h.answer_containing("settings check", 78, "");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("settings"), "{e}");
     assert!(
@@ -328,7 +386,7 @@ fn the_new_releases_refusal_says_each_reason() {
     let (_r, l, h) = host();
     let why = "factories/a/factory.toml: factory a's tehas v1.0.1 is below the lowest \
                industry 2.0 manages, v2.0.0-alpha.1";
-    h.answer_containing("/new/industry settings check", 78, why);
+    h.answer_containing("settings check", 78, why);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(e.contains(why), "{e}");
@@ -357,7 +415,7 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
          Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
          (deploy/README.md, \"Obeya from 2.0\")"
     );
-    h.answer_containing("/new/industry settings check", 78, &why);
+    h.answer_containing("settings check", 78, &why);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("refuses the settings"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
@@ -393,7 +451,7 @@ fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
         0,
         &format!("INDUSTRY_OBEYA_KEY=k\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     let bin = l.bin().display().to_string();
@@ -456,7 +514,7 @@ fn a_host_running_obeya_on_2_0_is_refused_with_nothing_changed() {
         0,
         &format!("INDUSTRY_OBEYA_KEY=k\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 78, &why);
+    h.answer_containing("settings check", 78, &why);
     let (done, said) = said_by(&h, &l, "v9.0.0");
     let e = done.unwrap_err();
     assert!(e.contains("refuses the settings"), "{e}");
@@ -649,18 +707,28 @@ fn the_release_is_downloaded_with_no_credential() {
     assert_eq!(h.2.asked(), want);
     let work = work(&l);
     let [tarball, sha, sig] = provision::layout::files("v9.0.0", "x86_64");
-    let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap();
-    assert_eq!(read(&tarball), TARBALL);
-    assert_eq!(read(&sha), sum_line(&tarball, TARBALL));
-    assert_eq!(read(&sig), "a signature");
+    assert_eq!(
+        std::fs::read(work.join(&tarball)).unwrap(),
+        release_package("v9.0.0")
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join(&sha)).unwrap(),
+        sum_line_bytes(&tarball, &release_package("v9.0.0"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join(&sig)).unwrap(),
+        "a signature"
+    );
 }
 
 /// What a release whose `.sha256` holds `sum` stops with, and that it
 /// stops before the signature is checked or anything is unpacked.
 fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
     let (_r, l, h) = host();
-    let [tarball, _, _] = provision::layout::files("v9.1.0", "x86_64");
-    released_with_sum(&h, "v9.1.0", &sum(&tarball));
+    let [tarball, sha, sig] = provision::layout::files("v9.1.0", "x86_64");
+    h.2.put(&format!("v9.1.0/{tarball}"), &release_package("v9.1.0"));
+    h.2.put(&format!("v9.1.0/{sha}"), sum(&tarball).as_bytes());
+    h.2.put(&format!("v9.1.0/{sig}"), b"a signature");
     let verified = std::cell::Cell::new(false);
     let verify = |_: &Path, _: &str, _: &str| {
         verified.set(true);
@@ -668,7 +736,13 @@ fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
     };
     let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, verify, &mut quiet()).unwrap_err();
     assert!(!verified.get(), "the signature was checked: {e}");
-    assert!(!h.ran("tar -xzf"), "{e}");
+    assert!(
+        std::fs::read_dir(work(&l).join("new"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the release was unpacked: {e}"
+    );
     assert!(!h.ran("install -m 0755"), "{e}");
     e
 }
@@ -693,7 +767,7 @@ fn a_sum_that_is_not_sha256sums_line_stops_before_any_install() {
         "download v9.1.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
          {tarball}"
     );
-    let good = sum_line(&tarball, TARBALL);
+    let good = sum_line_bytes(&tarball, &release_package("v9.1.0"));
     let hex = good[..64].to_owned();
     for bad in [
         String::new(),
@@ -718,14 +792,21 @@ fn a_release_missing_a_file_stops_before_any_change() {
         "{e}"
     );
     assert!(downloads(&l, "v9.1.0").is_empty());
-    assert!(!h.ran("tar -xzf"));
+    assert!(
+        std::fs::read_dir(work(&l).join("new"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the release was unpacked"
+    );
 }
 
 #[test]
 fn a_swap_that_fails_halfway_puts_the_first_program_back() {
     let (_r, l, h) = host();
     let bin = l.bin().display().to_string();
-    h.answer_containing("/new/industry-gateway ", 1, "");
+    let progs = programs_folder(&l, "v9.0.0");
+    h.answer_containing(&format!("install -m 0755 {progs}/industry-gateway "), 1, "");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("industry-gateway"), "{e}");
     assert!(
@@ -758,6 +839,83 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("GH_TOKEN is refused"), "{e}");
     assert!(h.1.sent() == 0 && !h.ran("gh "), "{:?}", h.1.reaches());
+}
+
+/// A host whose app key stands under the workshop's 1.x name alone: the
+/// rewrite would unset the only copy, so the upgrade stops first, names the
+/// name to set and never a value, and leaves the settings and every layer.
+/// With the key under a name this release reads, in either spelling, the old
+/// one goes.
+#[test]
+fn the_only_copy_of_the_app_key_is_never_unset() {
+    let (_r, l, h) = host();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    with_an_old_millwright_name(&l);
+    let before = std::fs::read_to_string(&env).unwrap();
+    for successor in ["", "INDUSTRY_ADAPTER_APP_KEY=\n"] {
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("INDUSTRY_WORKSHOP_APP_KEY=only-copy\n{successor}"),
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        let e = done.unwrap_err();
+        assert!(
+            e.contains("sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY")
+                && e.ends_with("nothing was changed"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("only-copy") && !said.iter().any(|s| s.contains("only-copy")),
+            "the value was said"
+        );
+        assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
+        assert!(
+            !said.iter().any(|s| s.contains("delete it with rm")),
+            "a person was told to delete a copy: {said:#?}"
+        );
+        assert_eq!(h.1.sent(), 0, "{:?}", h.1.reaches());
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+    }
+    for read in ["INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY"] {
+        let (_r, l, h) = host();
+        let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", read);
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("INDUSTRY_WORKSHOP_APP_KEY=old\n{key}"),
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        assert!(
+            said.iter()
+                .any(|s| s == "INDUSTRY_WORKSHOP_APP_KEY removed from industry.env"),
+            "{read}: {said:#?}"
+        );
+        // The command the refusals above were held not to have run.
+        assert!(h.ran("systemd-creds encrypt"));
+    }
+}
+
+/// The same question where the new release goes on with an upgrade the old
+/// one began: it makes the same rewrite.
+#[test]
+fn an_upgrade_that_goes_on_never_unsets_the_only_copy_either() {
+    let (_r, l, h) = host();
+    stand_unpack(&l, "v9.0.0");
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_WORKSHOP_APP_KEY=only-copy\n",
+    );
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY")
+            && e.ends_with("nothing was changed")
+            && !e.contains("only-copy"),
+        "{e}"
+    );
+    assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
 }
 
 /// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
@@ -890,7 +1048,7 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     // without `[github]`, and 2.0's takes them without `[adapter]`.
     let checked = settings::load(&l.settings());
     assert!(checked.is_ok(), "{:?}", checked.err());
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(!h.2.asked().is_empty(), "the release was downloaded");
@@ -962,12 +1120,38 @@ fn with_the_chat(l: &Layout) {
     std::fs::write(l.skills().join("millwright/SKILL.md"), "old").unwrap();
 }
 
+/// bin, the skills' place, and the folder the programs of a v9.0.0
+/// unpacking stand in: under the release's one top folder, where the
+/// judge reads them for the swap.
 fn paths(l: &Layout) -> (String, String, String) {
     (
         l.bin().display().to_string(),
         l.skills().display().to_string(),
-        work(l).join("new").display().to_string(),
+        programs_folder(l, "v9.0.0"),
     )
+}
+
+/// The folder the programs of a `tag` unpacking stand in: the flat top
+/// for a release that stands flat, `<top>/bin` under the one top folder
+/// of a new one.
+fn programs_folder(l: &Layout, tag: &str) -> String {
+    let new = work(l).join("new");
+    (if provision::layout::release_is_new(tag) {
+        new.join(provision::layout::top_folder(tag)).join("bin")
+    } else {
+        new
+    })
+    .display()
+    .to_string()
+}
+
+/// The folder the skills of a v9.0.0 unpacking stand in, beside the
+/// programs' folder and under the same top folder.
+fn release_skills_folder(l: &Layout) -> String {
+    work(l)
+        .join("new/tehas-industry-v9.0.0/skills")
+        .display()
+        .to_string()
 }
 
 #[test]
@@ -995,8 +1179,9 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
             .position(|c| c == line)
             .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
     };
+    let skills_src = release_skills_folder(&l);
     let cleared = at(&format!("rm -rf {skills}"));
-    let copied = at(&format!("cp -a {new}/skills {skills}"));
+    let copied = at(&format!("cp -a {skills_src} {skills}"));
     assert!(
         cleared < copied,
         "replaced, so a dropped file does not stay"
@@ -1031,11 +1216,12 @@ fn a_failed_check_puts_the_chats_programs_and_skills_back() {
     with_the_chat(&l);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    let (bin, skills, new) = paths(&l);
+    let (bin, skills, _) = paths(&l);
+    let skills_src = release_skills_folder(&l);
     let calls = h.calls.borrow();
     let after = calls
         .iter()
-        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .position(|c| c == &format!("cp -a {skills_src} {skills}"))
         .unwrap();
     let back = &calls[after + 1..];
     for p in CHAT {
@@ -1061,11 +1247,12 @@ fn a_failed_check_takes_away_what_the_host_did_not_have() {
     let (_r, l, h) = host();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    let (bin, skills, new) = paths(&l);
+    let (bin, skills, _) = paths(&l);
+    let skills_src = release_skills_folder(&l);
     let calls = h.calls.borrow();
     let after = calls
         .iter()
-        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .position(|c| c == &format!("cp -a {skills_src} {skills}"))
         .unwrap();
     let back = &calls[after + 1..];
     for p in CHAT {
@@ -1080,8 +1267,9 @@ fn a_failed_check_takes_away_what_the_host_did_not_have() {
 fn a_release_without_the_skills_puts_the_old_one_back() {
     let (_r, l, h) = host();
     with_the_chat(&l);
-    let (bin, skills, new) = paths(&l);
-    h.answer(&format!("cp -a {new}/skills"), 1, "");
+    let (bin, skills, _) = paths(&l);
+    let skills_src = release_skills_folder(&l);
+    h.answer(&format!("cp -a {skills_src}"), 1, "");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("is back in place"), "{e}");
     for p in [
@@ -1124,12 +1312,15 @@ fn skills_that_cannot_be_kept_are_left_as_they_are() {
 fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     let (_r, l, h) = host();
     // An earlier upgrade that stopped after its unpack leaves its release
-    // here; a skill file it had must not reach the new skills.
-    let (_, _, new) = paths(&l);
-    std::fs::create_dir_all(format!("{new}/skills/gone")).unwrap();
-    std::fs::write(format!("{new}/skills/gone/SKILL.md"), "stale").unwrap();
+    // here; a skill file it had must not reach the new skills. The walk
+    // writes no member through a name that exists, so what stands here
+    // must truly go before it reads.
+    let left = release_skills_folder(&l);
+    make_owned(&l, &Path::new(&left).join("gone"));
+    std::fs::write(format!("{left}/gone/SKILL.md"), "stale").unwrap();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let work = work(&l).display().to_string();
+    let work_at = work(&l).display().to_string();
+    let new = work(&l).join("new").display().to_string();
     let calls = h.calls.borrow();
     let at = |line: &str| {
         calls
@@ -1137,9 +1328,16 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
             .position(|c| c.starts_with(line))
             .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
     };
-    let cleared = at(&format!("rm -rf {work}"));
+    let cleared = at(&format!("rm -rf {work_at}"));
     assert!(cleared < at(&format!("install -d -m 0700 {new}")));
-    assert!(cleared < at("tar -xzf"));
+    // The unpack is the host's own walk, not a root-run tar: the release
+    // it read stands on the disk under its top folder.
+    assert!(!calls.iter().any(|c| c.starts_with("tar ")), "{calls:#?}");
+    assert!(
+        work(&l)
+            .join("new/tehas-industry-v9.0.0/bin/industry")
+            .is_file()
+    );
     drop(calls);
 }
 
@@ -1507,9 +1705,8 @@ fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
     if tagged {
         let _ = world.tag("v1.0.0", &commit);
     }
-    let (_, _, new) = paths(l);
-    std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
-    std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
+    // The release's own skills need no pre-making: the host unpacks them
+    // from the tarball it downloaded, through the walk.
     let repo = work(l).join("repos/0/skills");
     for s in ["deploy", "review"] {
         std::fs::create_dir_all(repo.join(s)).unwrap();
@@ -1517,6 +1714,180 @@ fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
     }
     // Not a skill: no SKILL.md.
     std::fs::create_dir_all(repo.join("notes")).unwrap();
+}
+
+#[test]
+fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap();
+    let (bin, skills, _) = paths(&l);
+    let repo = work(&l).join("repos/0/skills").display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let release = at(&format!("cp -a {} {skills}", release_skills_folder(&l)));
+    let deploy = at(&format!("cp -a {repo}/deploy {skills}/deploy"));
+    let review = at(&format!("cp -a {repo}/review {skills}/review"));
+    let record = at(&format!(
+        "install -m 0644 {} {skills}/REPOS",
+        work(&l).join("REPOS").display()
+    ));
+    assert!(release < deploy && deploy < review && review < record);
+    assert!(record < at(&format!("{bin}/industry init --units-only")));
+    assert!(!calls.iter().any(|c| c.contains("/notes")), "{calls:#?}");
+    drop(calls);
+    let text = std::fs::read_to_string(work(&l).join("REPOS")).unwrap();
+    assert_eq!(
+        settings::installed_skill_repos(&text),
+        vec![settings::InstalledSkillRepo {
+            repo: "acme/skills".to_owned(),
+            commit: skills_commit(),
+            git_ref: "v1.0.0".to_owned(),
+            skills: vec!["deploy".to_owned(), "review".to_owned()],
+        }]
+    );
+    assert!(
+        said.iter().any(|s| s.contains("skills of acme/skills at")
+            && s.contains(&skills_commit())
+            && s.contains("deploy, review")),
+        "{said:#?}"
+    );
+}
+
+/// A private skills repository is read as the App, with a token that
+/// reads code over it alone, which the host never holds; `gh` is not
+/// asked.
+#[test]
+fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert!(
+        h.1.read_as_files("acme/skills") >= 2,
+        "the tag and the tarball"
+    );
+    assert!(
+        h.1.reaches()
+            .iter()
+            .any(|(repo, kind)| repo == "acme/skills" && *kind == "app")
+    );
+    assert!(work(&l).join("repos/0.tar.gz").is_file());
+}
+
+fn nothing_changed(h: &Host, l: &Layout) {
+    let (_, skills, _) = paths(l);
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c.contains(".prev")
+            || c == &format!("rm -rf {skills}")
+            || c.starts_with("install -m 0755")),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_repository_this_machine_cannot_read_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo_tagged(&l, &h, false);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    // The asking reads through the seam, not through `gh`: the refusal
+    // says the ref names nothing, which is what a machine that is not
+    // let in the repository gets for its ref.
+    assert!(e.contains("neither a full commit nor a tag of it"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_tarball_that_does_not_come_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    h.1.fail(
+        "acme/skills",
+        Op::CodeHost(CodeHostOp::Archive),
+        Fault::Forbidden,
+    );
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let repo = work(&l).join("repos/0/skills/millwright");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("SKILL.md"), "mine").unwrap();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills acme/skills: skill millwright is one of the release's skills"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_skill_in_two_repositories_stops_before_any_change() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(&format!(
+        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{}\"\n",
+        skills_commit()
+    ));
+    std::fs::write(&toml, text).unwrap();
+    let commit = h.1.world("other/more").push("main", "theirs", "someone");
+    assert_eq!(commit.as_str(), skills_commit());
+    let other = work(&l).join("repos/1/deploy");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills other/more: skill deploy is a skill of acme/skills too"),
+        "{e}"
+    );
+    // Pinned by commit: no tag is asked for, only the tarball, read with
+    // no credential, the repository being public.
+    assert_eq!(
+        h.1.sent_by("other/more", &Actor::Anonymous),
+        2,
+        "its facts and its tarball"
+    );
+    nothing_changed(&h, &l);
+}
+
+#[test]
+fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let same = format!("v{CURRENT}");
+    run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
+    assert!(
+        work(&l).join("repos/0.tar.gz").is_file(),
+        "the tarball came"
+    );
 }
 
 #[test]
@@ -1534,13 +1905,45 @@ fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
     assert!(e.contains("--force"), "{e}");
 }
 
+#[test]
+fn a_failed_check_puts_the_repositories_skills_of_before_back() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    with_skills_repo(&l, &h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (_, skills, _) = paths(&l);
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    // skills.prev holds the whole directory, the repositories' skills and
+    // their record among it.
+    assert!(at(&format!("cp -a {skills} {skills}.prev")) < at(&format!("rm -rf {skills}")));
+    let record = calls
+        .iter()
+        .position(|c| c.ends_with(&format!("{skills}/REPOS")))
+        .unwrap();
+    let back = calls
+        .iter()
+        .rposition(|c| c == &format!("cp -a {skills}.prev {skills}"))
+        .unwrap();
+    assert!(record < back);
+    drop(calls);
+}
+
 /// A release that carries a program this upgrade's lists do not name, as
 /// v0.19.0 carried industry-patrol for a host on v0.18.1 (#753), beside the
 /// laptop's, which a host never puts in place.
 fn with_a_later_program(l: &Layout) {
     let (_, _, new) = paths(l);
-    std::fs::create_dir_all(&new).unwrap();
-    for p in ["industry-later", "industry-fleet", "industry-workshop"] {
+    make_owned(l, Path::new(&new));
+    // Not the release's `industry-workshop`: the unpacking brings that,
+    // and the walk writes no member through a name that exists.
+    for p in ["industry-later", "industry-fleet"] {
         std::fs::write(format!("{new}/{p}"), "new").unwrap();
     }
     // Not a program of the release.
@@ -1616,7 +2019,9 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
 fn a_program_that_is_gone_is_put_in_place_only_on_the_way_back() {
     for (tag, force, put) in [("v9.0.0", false, false), ("v1.0.0", true, true)] {
         let (_r, l, h) = host();
-        let (bin, _, new) = paths(&l);
+        let (bin, _, _) = paths(&l);
+        let new = programs_folder(&l, tag);
+        make_owned(&l, Path::new(&new));
         for p in ["industry-wizard", "industry-fleet"] {
             std::fs::write(format!("{new}/{p}"), "new").unwrap();
         }
@@ -1627,9 +2032,12 @@ fn a_program_that_is_gone_is_put_in_place_only_on_the_way_back() {
     }
 }
 
-/// A host before an upgrade, in files: `programs` and a skill in place, and
-/// the new release of `carried` unpacked in `new`.
-fn in_files(l: &Layout, programs: &[String], new: &Path, carried: &[String]) {
+/// A host before an upgrade, in files: `programs` and a skill in place,
+/// and the new release of `carried` unpacked in `new`. The release's own
+/// skills stand in `new` only when `release_skills` says so: a run the
+/// host drives unpacks them itself, and the walk writes no member
+/// through a name that exists.
+fn in_files(l: &Layout, programs: &[String], new: &Path, carried: &[String], release_skills: bool) {
     std::fs::create_dir_all(l.bin()).unwrap();
     for p in programs {
         std::fs::write(l.bin().join(p), "old").unwrap();
@@ -1638,7 +2046,11 @@ fn in_files(l: &Layout, programs: &[String], new: &Path, carried: &[String]) {
         std::fs::create_dir_all(new).unwrap();
         std::fs::write(new.join(p), "new").unwrap();
     }
-    for (dir, text) in [(l.skills(), "old"), (new.join("skills"), "new")] {
+    let mut sides = vec![(l.skills(), "old")];
+    if release_skills {
+        sides.push((new.join("skills"), "new"));
+    }
+    for (dir, text) in sides {
         std::fs::create_dir_all(dir.join("millwright")).unwrap();
         std::fs::write(dir.join("millwright/SKILL.md"), text).unwrap();
     }
@@ -1656,7 +2068,7 @@ fn replay(l: &Layout, lines: &[String]) {
             continue;
         }
         let words: Vec<&str> = line.split(' ').collect();
-        if !["cp", "install", "rm"].contains(&words[0]) {
+        if !["cp", "install", "rm", "mv"].contains(&words[0]) {
             continue;
         }
         let out = std::process::Command::new(words[0])
@@ -1699,7 +2111,7 @@ fn an_upgrade_driven_by_2_0_whose_check_fails_puts_the_programs_and_skills_back(
     // Where 2.0 unpacks a release.
     let work = l.home().join("upgrade");
     let new = work.join("new");
-    in_files(&l, &of_2_0, &new, &carried);
+    in_files(&l, &of_2_0, &new, &carried, true);
     let (bin, skills, new) = (
         l.bin().display().to_string(),
         l.skills().display().to_string(),
@@ -1746,10 +2158,19 @@ fn an_upgrade_driven_by_this_release_whose_check_fails_puts_them_back_too() {
         .chain(["industry-concierge"])
         .map(str::to_owned)
         .collect();
-    in_files(&l, &programs, &work(&l).join("new"), &programs);
-    unpacked_by_root(&l);
+    // The way back to 1.0, whose release stands flat: the judge reads it
+    // top-less, and the walk itself unpacks its programs and skills, so
+    // only the host's own extra program is pre-made beside what the host
+    // already had.
+    in_files(
+        &l,
+        &programs,
+        &work(&l).join("new"),
+        &["industry-concierge".to_owned()],
+        false,
+    );
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap_err();
     let calls = h.calls.borrow().clone();
     let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).unwrap();
     let units = format!("{}/industry init --units-only", l.bin().display());
@@ -1778,7 +2199,7 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 1, "");
+    h.answer_containing("settings check", 1, "");
     let mut said = Vec::new();
     let e = run(
         &h,
@@ -1824,8 +2245,8 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
-    h.answer_containing("/new/industry upgrade --continue", 1, "");
+    h.answer_containing("settings check", 0, "");
+    h.answer_containing("industry upgrade --continue", 1, "");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
         e.contains("v9.0.0's own program did not finish the upgrade"),
@@ -1838,8 +2259,15 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
     );
 }
 
-/// The program an upgrade unpacked, where [`run`] hands the rest to it.
+/// The program an upgrade unpacked, where [`run`] hands the rest to it:
+/// for a v9.0.0 release, under its one top folder, where the judge reads
+/// it.
 fn unpacked(l: &Layout) -> std::path::PathBuf {
+    work(l).join("new/tehas-industry-v9.0.0/bin/industry")
+}
+
+/// The same program of a release that stands flat, at the flat top.
+fn unpacked_flat(l: &Layout) -> std::path::PathBuf {
     work(l).join("new/industry")
 }
 
@@ -1868,7 +2296,7 @@ fn settings_only_the_new_release_reads_are_finished_by_its_own_program() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(
@@ -1914,7 +2342,7 @@ fn settings_only_the_new_release_reads_are_finished_by_its_own_program() {
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     carry_on(&h, &l, Path::new(program), "v9.0.0", from, &mut quiet()).unwrap();
     let bin = l.bin().display().to_string();
-    let new = work(&l).join("new").display().to_string();
+    let new = unpacked(&l).parent().unwrap().display().to_string();
     let calls = h.calls.borrow().clone();
     let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).expect(line);
     let kept = at(&format!("cp -p {bin}/industry {bin}/industry.prev"));
@@ -1944,7 +2372,7 @@ fn a_new_release_check_that_fails_hands_nothing_over() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 78, "a reason");
+    h.answer_containing("settings check", 78, "a reason");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
@@ -1962,7 +2390,7 @@ fn a_release_whose_signature_fails_hands_nothing_over() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("settings check", 0, "");
     let unsigned = |_: &Path, _: &str, _: &str| Err("the signature does not hold".to_owned());
     let e = run(
         &h,
@@ -1990,8 +2418,7 @@ fn a_release_whose_signature_fails_hands_nothing_over() {
 #[test]
 fn the_hand_over_entry_is_refused_outside_an_upgrades_work_folder() {
     let (_r, l, h) = host();
-    std::fs::create_dir_all(unpacked(&l).parent().unwrap()).unwrap();
-    std::fs::write(unpacked(&l), "the new release's program").unwrap();
+    stand_unpack(&l, "v9.0.0");
     let elsewhere = l.home().join("industry");
     std::fs::write(&elsewhere, "a program").unwrap();
     for exe in [elsewhere.as_path(), &l.bin().join("industry")] {
@@ -2012,8 +2439,7 @@ fn the_hand_over_entry_is_refused_outside_an_upgrades_work_folder() {
 #[test]
 fn a_handed_over_upgrade_that_fails_its_check_puts_the_old_programs_back() {
     let (_r, l, h) = host();
-    std::fs::create_dir_all(unpacked(&l).parent().unwrap()).unwrap();
-    std::fs::write(unpacked(&l), "the new release's program").unwrap();
+    stand_unpack(&l, "v9.0.0");
     let bin = l.bin().display().to_string();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     let units = format!("{bin}/industry init --units-only");
@@ -2043,6 +2469,191 @@ fn a_handed_over_upgrade_that_fails_its_check_puts_the_old_programs_back() {
         "{e}"
     );
     assert!(rest.contains("sudo industry init --units-only"), "{e}");
+}
+
+/// An upgrade handed over with a `[[skills]]` repository set passes the
+/// fetch and reaches the swap: the pinned program is stood up through
+/// the checks of `place_program` before the reading, and the read rides
+/// the eye of the asking.
+#[test]
+fn a_carried_on_upgrade_with_a_skills_repository_places_the_program_before_the_fetch() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    stand_unpack(&l, "v9.0.0");
+    let mut said = Vec::new();
+    carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut |s: &str| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    // The hidden repository was read by the eye that holds the one
+    // files token of it alone, and the placing of the pinned program
+    // was asked before the reading.
+    assert!(
+        h.1.read_as_files("acme/skills") >= 2,
+        "the tag and the tarball"
+    );
+    let placed = said
+        .iter()
+        .position(|s| {
+            s.contains("no adapter files here yet") || s.contains("pinned adapter program")
+        })
+        .unwrap_or_else(|| panic!("the pinned program was never asked of: {said:#?}"));
+    let fetch = said
+        .iter()
+        .position(|s| s.starts_with("fetch the skills of acme/skills at"))
+        .expect("the fetch asked of the repository");
+    assert!(placed < fetch, "{said:#?}");
+    // And it reached the swap: the skills copied, the new program put.
+    let (bin, skills, new) = paths(&l);
+    let repo = work(&l).join("repos/0/skills").display().to_string();
+    assert!(h.ran(&format!("install -m 0755 {new}/industry {bin}/industry")));
+    assert!(h.ran(&format!("cp -a {repo}/deploy {skills}/deploy")));
+    assert!(h.ran(&format!(
+        "install -m 0644 {} {skills}/REPOS",
+        work(&l).join("REPOS").display()
+    )));
+}
+
+/// The hex of the SHA-256 of `bytes`: what a pin holds a member to.
+fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The member names of the pin this program carries, as a tar carries
+/// them and as `place_program` reads them.
+fn member_names() -> Vec<String> {
+    industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN)
+        .unwrap()
+        .files
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// An uncompressed adapter tar: each name of `members` as a plain file
+/// with its bytes, the way the pack writes the release's one tar.
+fn adapter_tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, body) in members {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(body.len() as u64);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o755);
+        header.set_mtime(0);
+        b.append_data(&mut header, name, *body).unwrap();
+    }
+    b.into_inner().unwrap()
+}
+
+/// The placing reads the release's own tar at `new/` through its
+/// argument and never writes the programs folder: a tar whose bytes are
+/// wrong for the pin refuses the run with the pinning's own words, and
+/// the tar the host's install put beside the programs stands byte for
+/// byte, nothing copied over it and none taken away.
+#[test]
+fn a_bad_tar_at_new_refuses_the_run_and_leaves_the_programs_tar() {
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    // The flat shape of a 2.1 hand: the program and the one tar at the
+    // top, which is where the placing reads a tar from.
+    stand_unpack(&l, "v1.0.0");
+    std::fs::create_dir_all(l.bin()).unwrap();
+    let at = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    std::fs::write(&at, "the installed release's own tar").unwrap();
+    let before = sha(&std::fs::read(&at).unwrap());
+    let names = member_names();
+    let wrong: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"wrong for the pin" as &[u8]))
+        .collect();
+    std::fs::write(
+        work(&l)
+            .join("new")
+            .join(industry_host::adapter::ADAPTER_FILES),
+        adapter_tar(&wrong),
+    )
+    .unwrap();
+    let e = carry_on(&h, &l, &unpacked_flat(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(e.contains("its hash is not the pin's"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(!e.contains("no adapter files here yet"), "{e}");
+    assert_eq!(
+        sha(&std::fs::read(&at).unwrap()),
+        before,
+        "the installed tar moved"
+    );
+}
+
+/// The placing answers a tar file through its argument and stands the
+/// pinned folder through its checks: each member hashed on the copy that
+/// will run, the folder left when it answers the pin again. A run whose
+/// fetch is refused leaves no pinned folder standing, for none stood
+/// before it asked. The pin this program carries names the real
+/// release's bytes, so the good tar is stood up at the placing's own
+/// seam over a pin of the law, the way the front's laws stand theirs;
+/// the refusal of the fetch runs whole through the carry-on.
+#[test]
+fn a_good_tar_stands_the_pinned_folder_and_a_refused_fetch_leaves_none_standing() {
+    let d = testing::TestDir::new("industry-upgrade-placing");
+    let l = Layout::under(&d);
+    let names = member_names();
+    let bodies: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"the member" as &[u8]))
+        .collect();
+    let mut pin_text = "tag v9.9.9\n".to_owned();
+    for (name, body) in &bodies {
+        pin_text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    let pin = industry_host::adapter::parse_pin(&pin_text).unwrap();
+    let tar = work(&l)
+        .join("new")
+        .join(industry_host::adapter::ADAPTER_FILES);
+    std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
+    std::fs::write(&tar, adapter_tar(&bodies)).unwrap();
+    let mut said = Vec::new();
+    let made = industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |s: &str| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    assert!(made, "the folder was made anew");
+    assert!(
+        said.iter()
+            .any(|s| s.contains("the pinned adapter program, hashed where it runs")),
+        "{said:?}"
+    );
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the standing folder does not answer the pin"
+    );
+    // Asked again, the folder is left as it stands: nothing was made.
+    assert!(
+        !industry_host::adapter::place_program(&l, &pin, Some(&tar), None, &mut |_| {}).unwrap(),
+        "a standing folder was made over"
+    );
+    // The refusal laid on the asking: the run is refused and no pinned
+    // folder stands, for the folder did not stand before the run.
+    let (_r, l, h) = host();
+    with_skills_repo(&l, &h);
+    stand_unpack(&l, "v9.0.0");
+    h.1.fail(
+        "acme/skills",
+        Op::CodeHost(CodeHostOp::Facts),
+        Fault::Forbidden,
+    );
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(e.contains("acme/skills"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    assert!(
+        !industry_host::adapter::program_dir(&l, &carried.tag).exists(),
+        "a folder the run did not stand was left"
+    );
 }
 
 /// What an upgrade to `tag` said, to the error or the end.
@@ -2096,7 +2707,7 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
         .calls
         .borrow()
         .iter()
-        .find(|c| c.contains("/new/industry settings check"))
+        .find(|c| c.contains("settings check --repo"))
         .cloned()
         .unwrap();
     assert!(
@@ -2130,7 +2741,7 @@ fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
     );
     assert!(!l.upgrade().join("settings").exists(), "the copy goes");
 
-    h.answer_containing("/new/industry settings check", 78, "");
+    h.answer_containing("settings check", 78, "");
     let (done, _) = said_by(&h, &l, "v9.0.0");
     assert!(done.unwrap_err().contains("refuses the settings"));
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
@@ -2366,7 +2977,7 @@ fn handed_over_host() -> (testing::TestDir, Layout, Host) {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("settings check", 0, "");
     (r, l, h)
 }
 
@@ -2440,7 +3051,7 @@ fn a_hand_over_ended_at_its_bound_says_the_host_may_be_half_swapped() {
 fn the_release_is_unpacked_in_a_folder_of_roots_alone() {
     use std::os::unix::fs::PermissionsExt;
     let (_r, l, h) = host();
-    h.answer_containing("/new/industry settings check", 78, "a reason");
+    h.answer_containing("settings check", 78, "a reason");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(!work(&l).starts_with(l.home()), "{}", work(&l).display());
@@ -2448,16 +3059,21 @@ fn the_release_is_unpacked_in_a_folder_of_roots_alone() {
     let calls = h.calls.borrow().clone();
     let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
     let made = at(&format!("install -d -m 0700 {}", new.display()));
-    let unpacked_at = calls
-        .iter()
-        .position(|c| c.starts_with("tar -xzf ") && c.ends_with(&format!(" -C {}", new.display())))
-        .expect("unpacked");
+    // The unpack is the host's own walk over the verified tarball, not a
+    // root-run tar: no tar line stands anywhere, and the program the
+    // walk wrote really stands under the top folder, in the folder of
+    // root's alone that its check then ran from.
+    assert!(
+        !calls.iter().any(|c| c.starts_with("tar ")),
+        "a root-run tar: {calls:#?}"
+    );
     let checked = at(&format!(
         "{} settings check --repo {}",
         unpacked(&l).display(),
         l.upgrade().join("settings").display()
     ));
-    assert!(made < unpacked_at && unpacked_at < checked, "{calls:#?}");
+    assert!(made < checked, "{calls:#?}");
+    assert!(unpacked(&l).is_file(), "the walk wrote no program");
     let home = l.home().display().to_string();
     assert!(
         !calls.iter().any(|c| c.contains(&format!("{home}/upgrade"))),
@@ -2507,9 +3123,17 @@ fn a_program_another_user_could_change_is_not_run() {
     mode(&lib, 0o775);
     refused(&l, &h, &lib, "can be written by others than root");
 
+    // The walk writes each member itself at 0644, so the program cannot
+    // stand group-writable on a run of this release; the folder it is
+    // put into can, and stands refused: a user who could write the
+    // folder could move the program before root runs it.
     let (_r, l, h) = host();
-    mode(&unpacked(&l), 0o775);
-    refused(&l, &h, &unpacked(&l), "can be written by others than root");
+    let top = work(&l).join("new/tehas-industry-v9.0.0");
+    let progs = top.join("bin");
+    std::fs::create_dir_all(&progs).unwrap();
+    mode(&top, 0o755);
+    mode(&progs, 0o775);
+    refused(&l, &h, &progs, "can be written by others than root");
 
     let (_r, l, h) = host();
     let new = work(&l).join("new");
@@ -2517,4 +3141,1218 @@ fn a_program_another_user_could_change_is_not_run() {
     std::fs::rename(&new, &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &new).unwrap();
     refused(&l, &h, &new, "is a link");
+}
+
+/// The judge admits the hand-over's program by the folder, not by a
+/// guess: the new-shape program stands at `new/<top>/bin/industry` and
+/// the entry admits it there, so a new-shape run rides the same entry as
+/// the flat hand of a 2.1 host.
+#[test]
+fn the_hand_over_entry_admits_the_program_under_the_top_folder() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let _ = std::fs::remove_file(new.join("industry"));
+    let exe = new
+        .join("tehas-industry-v9.0.0")
+        .join("bin")
+        .join("industry");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "the new release's program").unwrap();
+    carry_on(&h, &l, &exe, "v9.0.0", "v1.2.3", &mut quiet())
+        .unwrap_or_else(|e| panic!("the entry refused the program under the top: {e}"));
+}
+
+/// A work folder where both shapes stand at once is refused by name
+/// before the entry reads anything.
+#[test]
+fn the_hand_over_refuses_a_work_folder_holding_both_shapes_by_name() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    // The flat top's regular file and the top folder's program, both.
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(unpacked_flat(&l), "x").unwrap();
+    let both = new
+        .join("tehas-industry-v9.0.0")
+        .join("bin")
+        .join("industry");
+    std::fs::create_dir_all(both.parent().unwrap()).unwrap();
+    std::fs::write(&both, "x").unwrap();
+    let e = carry_on(&h, &l, &unpacked_flat(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    assert!(e.contains("both"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains("tehas-industry-v9.0.0"), "{e}");
+    assert!(
+        e.ends_with("nothing was changed") || !e.contains("run by an upgrade"),
+        "{e}"
+    );
+}
+
+/// A work folder that answers neither shape is refused by name, naming
+/// the two places the judge weighed.
+#[test]
+fn the_hand_over_refuses_a_work_folder_holding_neither_shape_by_name() {
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let _ = std::fs::remove_file(new.join("industry"));
+    let e = carry_on(
+        &h,
+        &l,
+        &new.join("industry"),
+        "v9.0.0",
+        "v1.2.3",
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    assert!(e.contains("tehas-industry-v9.0.0/bin/industry"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(!e.contains("run by an upgrade alone"), "{e}");
+}
+
+/// The host unpacks a new-shape release through the walk itself: every
+/// member stands on the disk under the one top folder, the programs in
+/// its `bin` and the skill under `skills`, the folders 0755 and the
+/// files 0644 of their own making, no flat `new/industry` beside them.
+/// The swap reads the programs from under the top folder.
+#[test]
+fn the_new_shape_stands_its_members_under_the_one_top_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let new = work(&l).join("new");
+    let top = new.join("tehas-industry-v9.0.0");
+    for p in industry_host::host_programs().unwrap() {
+        let at = top.join("bin").join(p);
+        let m = std::fs::symlink_metadata(&at).unwrap();
+        assert!(m.is_file(), "{at:?} is not a regular file");
+        assert_eq!(m.permissions().mode() & 0o777, 0o644, "{at:?}");
+    }
+    assert!(top.join("skills/millwright/SKILL.md").is_file());
+    assert!(
+        !new.join("industry").exists(),
+        "a flat program stands beside the top folder"
+    );
+    for dir in [&top, &top.join("bin"), &top.join("skills")] {
+        let m = std::fs::symlink_metadata(dir).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o755, "{dir:?}");
+    }
+    let (bin, skills, progs) = paths(&l);
+    assert!(
+        h.ran(&format!("install -m 0755 {progs}/industry {bin}/industry")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert!(h.ran(&format!("cp -a {} {skills}", release_skills_folder(&l))));
+}
+
+/// The way back to a flat tag walks its release top-less: the programs
+/// stand at the top of `new` themselves, no top folder is made, and the
+/// swap reads them from there.
+#[test]
+fn the_back_run_to_a_flat_tag_walks_it_top_less() {
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    let new = work(&l).join("new");
+    for p in industry_host::host_programs().unwrap() {
+        assert!(new.join(p).is_file(), "{p}");
+    }
+    assert!(new.join("skills/millwright/SKILL.md").is_file());
+    assert!(
+        !new.join("tehas-industry-v1.0.0").exists(),
+        "a top folder stands under a flat walk"
+    );
+    let bin = l.bin().display().to_string();
+    let progs = programs_folder(&l, "v1.0.0");
+    assert!(
+        h.ran(&format!("install -m 0755 {progs}/industry {bin}/industry")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The walk writes each member as it is read and holds no name twice:
+/// a file that stands where a member is written stops the run with the
+/// unpacking's own words, the file untouched, and nothing else changed.
+#[test]
+fn the_walk_writes_no_member_through_a_name_that_exists() {
+    let (_r, l, h) = host();
+    let at = work(&l).join("new/tehas-industry-v9.0.0/bin/industry-gateway");
+    make_owned(&l, at.parent().unwrap());
+    std::fs::write(&at, "a file left by another").unwrap();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("stands already: the release writes no member through a name that exists"),
+        "{e}"
+    );
+    assert!(e.ends_with("nothing was changed"), "{e}");
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.contains(".prev")),
+        "a keep ran: {:#?}",
+        h.calls.borrow()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&at).unwrap(),
+        "a file left by another"
+    );
+}
+
+/// The tarball is opened only after the sum and the signature have
+/// answered for it: bytes that are no gzip tarball are refused with the
+/// walk's own words, no member written and nothing changed.
+#[test]
+fn a_tarball_that_is_not_a_gzip_tarball_is_refused_after_the_checks() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", b"not a tarball at all");
+    let verified = std::cell::Cell::new(false);
+    let verify = |_: &Path, _: &str, _: &str| {
+        verified.set(true);
+        Ok(())
+    };
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, verify, &mut quiet()).unwrap_err();
+    assert!(verified.get(), "the tarball opened before its signature");
+    assert!(e.contains("does not read as a gzip tarball"), "{e}");
+    assert!(e.ends_with("nothing was changed"), "{e}");
+    assert!(
+        std::fs::read_dir(work(&l).join("new"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "a member was written"
+    );
+}
+
+/// A 2.1 hand's work folder stands flat and the entry reads it whole:
+/// the judge answers the flat top for a new tag, and the swap and the
+/// skills ride that answer. The shape stood before this work; the law
+/// pins the flat road the judge now walks over both shapes with one
+/// code, so it is a law that also holds today and is named as one.
+#[test]
+fn the_hand_over_reads_a_flat_work_folder_whole() {
+    let (_r, l, h) = host();
+    stand_unpack(&l, "v1.0.0");
+    carry_on(&h, &l, &unpacked_flat(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap();
+    let (bin, skills, _) = paths(&l);
+    let new = work(&l).join("new").display().to_string();
+    assert!(
+        h.ran(&format!("install -m 0755 {new}/industry {bin}/industry")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert!(h.ran(&format!("cp -a {new}/skills {skills}")));
+}
+
+/// The pin of a law: the member names of the pin this program carries,
+/// each hashed to `body`, under a tag of the law. The real pin names the
+/// real release's bytes, so a law that stands a folder through the
+/// placing's checks builds its own, the way the front's laws do.
+/// One member of a pin stood under `dir` with its bytes, the folders it
+/// needs made: the state the installer folder of an installed release is
+/// in.
+fn write_member(dir: &Path, name: &str, body: &[u8]) {
+    let at = dir.join(name);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, body).unwrap();
+}
+
+fn law_pin(body: &[u8]) -> industry_host::adapter::Pin {
+    let mut text = "tag v9.9.9\n".to_owned();
+    for name in member_names() {
+        text.push_str(&format!("file {} libexec/{name}\n", sha(body)));
+    }
+    industry_host::adapter::parse_pin(&text).unwrap()
+}
+
+/// A release that carries no flat tar answers the placing from the
+/// installer folder of the running release's own tag: the pinned folder
+/// is read there, whole and against the pin, and stood through the
+/// placing's own checks. That is the road a new release's init rides to
+/// find the adapter files of its pin, so the law also shows the new
+/// pin's program folder standing on disk once that read has run. The
+/// pin compiled in names the real release's bytes, so the init itself
+/// cannot run over made bytes here: the road is driven at the placing's
+/// own seam and the full init is marked for the real-run list.
+#[test]
+fn the_placing_reads_the_installer_folder_of_the_running_release_when_no_tar_answers() {
+    let d = testing::TestDir::new("industry-upgrade-installer");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let own = "v8.8.8";
+    let installer = industry_host::adapter::program_dir(&l, own);
+    for name in pin.files.keys() {
+        write_member(&installer, name, b"the member");
+    }
+    assert!(!l.bin().join(industry_host::adapter::ADAPTER_FILES).exists());
+    let mut said = Vec::new();
+    let made = industry_host::adapter::place_program(&l, &pin, None, Some(own), &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    assert!(made, "the folder was not made anew");
+    assert!(
+        !said.iter().any(|s| s.contains("no adapter files here yet")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.contains("the pinned adapter program, hashed where it runs")),
+        "{said:?}"
+    );
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(dir.is_dir(), "the new pin's program folder does not stand");
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the standing folder does not answer the pin"
+    );
+}
+
+/// A folder that stands where the installer folder of the running tag is
+/// asked for, and does not answer the pin, is refused naming it: the
+/// person hears which folder to look at, and no pinned folder is left
+/// half-made.
+#[test]
+fn an_installer_folder_that_does_not_answer_the_pin_is_refused_naming_it() {
+    let d = testing::TestDir::new("industry-upgrade-installer-refused");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let own = "v8.8.8";
+    let installer = industry_host::adapter::program_dir(&l, own);
+    let mut first = true;
+    for name in pin.files.keys() {
+        let body: &[u8] = if first {
+            b"wrong for the pin"
+        } else {
+            b"the member"
+        };
+        write_member(&installer, name, body);
+        first = false;
+    }
+    let e =
+        industry_host::adapter::place_program(&l, &pin, None, Some(own), &mut |_| {}).unwrap_err();
+    assert!(e.contains(&installer.display().to_string()), "{e}");
+    assert!(e.contains("its hash is not the pin's"), "{e}");
+    assert!(
+        !industry_host::adapter::program_dir(&l, &pin.tag).exists(),
+        "a refusal left a pinned folder"
+    );
+}
+
+/// With no flat tar beside the programs and no installer folder of the
+/// running tag, the old words stay: the run is not refused, the host is
+/// told to install the release with its own script or with bootstrap,
+/// and nothing is claimed about a folder that is not there.
+#[test]
+fn no_installer_folder_and_no_tar_keeps_the_old_words() {
+    let d = testing::TestDir::new("industry-upgrade-installer-absent");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    for own in [Some("v8.8.8"), None] {
+        let mut said = Vec::new();
+        let made = industry_host::adapter::place_program(&l, &pin, None, own, &mut |s| {
+            said.push(s.to_owned())
+        })
+        .unwrap();
+        assert!(!made, "a folder was claimed from nothing");
+        assert!(
+            said.iter().any(|s| {
+                s.contains("no adapter files here yet")
+                    && s.contains(
+                        &l.bin()
+                            .join(industry_host::adapter::ADAPTER_FILES)
+                            .display()
+                            .to_string(),
+                    )
+            }),
+            "{said:?}"
+        );
+    }
+}
+
+/// The installer folder and the pinned folder are one folder when the
+/// running tag is the pin's: the placing reads it whole into memory
+/// before its put takes that same folder away, so the swap cannot empty
+/// the read out from under itself. A folder that already answers the pin
+/// is left; a folder that answers except for what it holds beside the
+/// members is put again, exactly the pinned files after.
+#[test]
+fn a_tag_of_the_same_word_reads_the_folder_whole_before_the_put() {
+    let d = testing::TestDir::new("industry-upgrade-installer-same");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    for name in pin.files.keys() {
+        write_member(&dir, name, b"the member");
+    }
+    // Runnable, as the write road of the placing leaves them: only such a
+    // folder may take the fast answer.
+    for name in pin.files.keys() {
+        std::fs::set_permissions(
+            dir.join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    // It answers the pin: the fast answer leaves it, nothing is made.
+    assert!(
+        !industry_host::adapter::place_program(&l, &pin, None, Some("v9.9.9"), &mut |_| {})
+            .unwrap(),
+        "a folder that answers the pin was made over"
+    );
+    // Something stands beside the members: the folder no longer answers,
+    // and the read still finishes whole before the put renames over it.
+    std::fs::write(dir.join("left-over"), b"a file beside the members").unwrap();
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v9.9.9"), &mut |_| {}).unwrap();
+    assert!(made, "the folder was not put again");
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the put left no folder answering the pin"
+    );
+    assert!(
+        !dir.join("left-over").exists(),
+        "what stood beside came through"
+    );
+}
+
+/// The swap of a new-shape release puts the package's adapter folder
+/// whole at the installer place of its tag: made through a folder beside
+/// that place and renamed in, after the programs and before the check
+/// runs the units. Nothing stood, so no folder was kept aside; and the
+/// new shape never invents a flat adapter tar beside the programs.
+#[test]
+fn the_new_shape_puts_its_adapter_folder_whole_beside_its_place_and_renames_it_in() {
+    let (_r, l, h) = host();
+    let mut said = Vec::new();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    let at = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .display()
+        .to_string();
+    let package = work(&l)
+        .join("new/tehas-industry-v9.0.0/adapter")
+        .display()
+        .to_string();
+    let calls = h.calls.borrow().clone();
+    let pos = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let clear = pos(&format!("rm -rf {at}.new"));
+    let make = pos(&format!("cp -a {package} {at}.new"));
+    let put = pos(&format!("mv -T {at}.new {at}"));
+    assert!(clear < make && make < put, "{calls:#?}");
+    let (bin, _, progs) = paths(&l);
+    assert!(
+        pos(&format!("install -m 0755 {progs}/industry {bin}/industry")) < clear,
+        "the adapter folder must land with the programs, before the check"
+    );
+    let units = format!("{bin}/industry init --units-only");
+    assert!(
+        put < calls.iter().position(|c| c == &units).unwrap(),
+        "the folder was not in place when the check ran"
+    );
+    assert!(
+        !calls.iter().any(|c| c == &format!("mv -T {at} {at}.prev")),
+        "a folder that never stood was kept aside"
+    );
+    assert!(
+        !calls.iter().any(|c| {
+            (c.starts_with("cp ") || c.starts_with("install "))
+                && c.contains(industry_host::adapter::ADAPTER_FILES)
+        }),
+        "the new shape invented a flat adapter tar: {calls:#?}"
+    );
+    assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:?}");
+}
+
+/// A check that fails takes the installer folder of the failed release
+/// away and puts back the folder that stood before the swap: the record
+/// of the run shows the keep, the taking and the putting back, in that
+/// order, after the units step that failed.
+#[test]
+fn a_failed_check_takes_the_failed_adapter_folder_away_and_puts_the_old_one_back() {
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let at = installed.display().to_string();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let mut said = Vec::new();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap_err();
+    assert!(e.contains("is back in place"), "{e}");
+    assert!(
+        said.iter()
+            .any(|s| s == "v9.0.0 failed its check; putting v1.2.3 back"),
+        "{said:?}"
+    );
+    let calls = h.calls.borrow().clone();
+    let keep = format!("mv -T {at} {at}.prev");
+    let take = format!("rm -rf {at}");
+    let back = format!("mv -T {at}.prev {at}");
+    let first = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let last = |line: &str| {
+        calls
+            .iter()
+            .rposition(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let (bin, _, _) = paths(&l);
+    let units = format!("{bin}/industry init --units-only");
+    assert!(first(&keep) < first(&units), "{calls:#?}");
+    assert!(first(&units) < last(&take), "{calls:#?}");
+    assert!(last(&take) < last(&back), "{calls:#?}");
+}
+
+/// After a good settle the upgrade takes away nothing but the copy the
+/// swap kept of a folder that stood before it. The installer folder of
+/// this release's tag stays: its files are read by the new release's own
+/// init, which alone may take it once the folder of its pin answers. A
+/// folder of the pin, and any pinned folder of the old release, is never
+/// the one this run wrote or takes.
+#[test]
+fn a_settled_upgrade_removes_only_the_prev_of_a_folder_that_stood() {
+    // Nothing stood: the good settle takes neither the installer folder
+    // nor the folder of the pin, and has no kept copy to remove.
+    let (_r, l, h) = host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let at = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .display()
+        .to_string();
+    // The removal that takes a folder is the one naming that folder
+    // itself. The swap also clears its own copies beside the place, whose
+    // names carry the folder's path with `.new` or `.prev` on it: those
+    // are this run's copies, not the folder, and the law of the whole
+    // place demands them even when nothing stood.
+    let takes = |c: &str, home: &str| {
+        c.starts_with("rm ")
+            && c.split(' ')
+                .next_back()
+                .is_some_and(|t| t == home || t == format!("{home}/"))
+    };
+    assert!(
+        !calls.iter().any(|c| takes(c, &at)),
+        "a good settle took the installer folder this run stood: {calls:#?}"
+    );
+    let carried = industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap();
+    let pin_dir = industry_host::adapter::program_dir(&l, &carried.tag)
+        .display()
+        .to_string();
+    assert!(
+        !calls.iter().any(|c| takes(c, &pin_dir)),
+        "a run took a pinned folder: {calls:#?}"
+    );
+    // A folder that stood before the swap: the check passed on it, so
+    // only the kept copy goes after the settle. The folder itself stays
+    // for the new release's init to read.
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let at = installed.display().to_string();
+    let calls = h.calls.borrow().clone();
+    assert!(
+        calls.iter().any(|c| c == &format!("rm -rf {at}.prev"))
+            && !calls.iter().any(|c| c == &format!("rm -rf {at}")),
+        "the kept copy or the folder that stood did not part right: {calls:#?}"
+    );
+}
+
+/// The keeping of the adapter folder that stood travels with the other
+/// keeps, before the swap begins: the first put line that fails finds the
+/// way back whole, the old folder safe in `.prev`, and the restore takes
+/// away both the failed folder and the copy made beside its place.
+#[test]
+fn the_keeping_of_the_adapter_folder_travels_with_the_other_keeps() {
+    let (_r, l, h) = host();
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let at = installed.display().to_string();
+    let package = work(&l)
+        .join("new/tehas-industry-v9.0.0/adapter")
+        .display()
+        .to_string();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |_| {}).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let pos = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {calls:#?}"))
+    };
+    let clear_prev = pos(&format!("rm -rf {at}.prev"));
+    let keep = pos(&format!("mv -T {at} {at}.prev"));
+    let clear = pos(&format!("rm -rf {at}.new"));
+    let make = pos(&format!("cp -a {package} {at}.new"));
+    assert!(
+        clear_prev < keep,
+        "a kept copy left by a run that died was not cleared before the keep: {calls:#?}"
+    );
+    assert!(
+        keep < clear && keep < make,
+        "the keeping came after the putting began: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == format!("rm -rf {at}.new"))
+            .count()
+            >= 2,
+        "the restore left the copy made beside the place: {calls:#?}"
+    );
+    assert!(
+        calls.iter().any(|c| c == &format!("mv -T {at}.prev {at}")),
+        "the folder that stood did not come back: {calls:#?}"
+    );
+}
+
+/// A folder of the pin's tag left by the swap of a package holds the
+/// pinned bytes at the mode of root's plain copy: it answers
+/// [`industry_host::adapter::folder_holds`] yet could not run, so the
+/// fast answer may not leave it. The read takes it whole and the put
+/// ends it runnable, the data files staying at the mode of the road.
+#[test]
+fn a_folder_of_pinned_bytes_that_cannot_run_is_made_runnable() {
+    let d = testing::TestDir::new("industry-upgrade-installer-unrunnable");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let dir = industry_host::adapter::program_dir(&l, &pin.tag);
+    for name in pin.files.keys() {
+        write_member(&dir, name, b"the member");
+    }
+    assert!(
+        industry_host::adapter::folder_holds(&dir, &pin),
+        "the unrunnable fixture does not answer the pin"
+    );
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some(&pin.tag), &mut |_| {}).unwrap();
+    assert!(made, "the folder that could not run was left unrunnable");
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+        if name.ends_with(".wasm") || name.ends_with(".json") {
+            assert_eq!(mode & 0o777, 0o644, "{name}");
+        } else {
+            assert_ne!(mode & 0o111, 0, "{name} cannot run");
+        }
+    }
+}
+
+/// The members `tag`'s package carries for the laws of the disk: what
+/// [`release_members`] packs, plus the adapter files of the law's own
+/// bytes, in the shape the tag's package has. Their hashes answer
+/// [`law_pin`]; the modes are the ones the placing and the folder that
+/// endures ask of them.
+pub(crate) fn pinned_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+    let mut members = release_members(tag);
+    let names = member_names();
+    if provision::layout::release_is_new(tag) {
+        let top = provision::layout::top_folder(tag);
+        for name in &names {
+            let mode = if name.ends_with(".wasm") || name.ends_with(".json") {
+                0o644
+            } else {
+                0o755
+            };
+            members.push((
+                format!("{top}/adapter/{name}"),
+                b"the member".to_vec(),
+                mode,
+            ));
+        }
+    } else {
+        let bodies: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|n| (n.as_str(), b"the member" as &[u8]))
+            .collect();
+        members.push((
+            industry_host::adapter::ADAPTER_FILES.to_owned(),
+            adapter_tar(&bodies),
+            0o644,
+        ));
+    }
+    members
+}
+
+/// `tag`'s release tarball as bytes, with the adapter files of
+/// [`pinned_members`] beside the programs and the skills.
+fn pinned_package(tag: &str) -> Vec<u8> {
+    let made = pinned_members(tag);
+    let members: Vec<(&str, &[u8], u32)> = made
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    common::release_tar(&members)
+}
+
+/// The host's own files stood before an upgrade: the programs in the
+/// programs folder and the skills beside them, the way an installed host
+/// has them and the keeps of the swap copy them.
+fn stand_host_files(l: &Layout) {
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in industry_host::host_programs().unwrap() {
+        std::fs::write(l.bin().join(p), "old").unwrap();
+    }
+    std::fs::create_dir_all(l.skills().join("millwright")).unwrap();
+    std::fs::write(l.skills().join("millwright/SKILL.md"), "old").unwrap();
+}
+
+/// The first law of the disk, seen on the disk and not from any list of
+/// steps: an upgrade from one release to another of the new shape ends
+/// with the installer folder of the new tag still standing, and the
+/// folder of the new pin made from its files whole by the placing the
+/// new release's init rides. The fixture program is bytes on a shelf, no
+/// binary to run, so the placing runs at its own seam over what the
+/// replayed swap left on the disk.
+#[test]
+fn the_new_pins_adapter_folder_stands_on_disk_after_the_init_ran() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
+    // The host of this law is one where the adapter's parent never stood:
+    // no new-shape install has ever run here, and the steps must make the
+    // parent themselves or the swap dies on the copy into it.
+    let parent = industry_host::adapter::program_dir(&l, "v9.0.0")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(
+        !parent.exists(),
+        "the adapter's parent stood before the law ran: it must have a host without it"
+    );
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    // Whole, past the units step and past the settle: the sweep of the
+    // old program, if it makes one, has had its turn before this looks.
+    replay(&l, &calls[keep..]);
+    // The old program took nothing after its good settle: the installer
+    // folder of the tag stands with the release's files for the new
+    // release's own init to read.
+    let pin = law_pin(b"the member");
+    let installer = industry_host::adapter::program_dir(&l, "v9.0.0");
+    assert!(
+        industry_host::adapter::folder_holds(&installer, &pin),
+        "the installer folder of the tag did not survive the settle"
+    );
+    // The road the new release's init rides: no flat tar answers from
+    // the programs folder, so the placing reads the installer folder of
+    // the running tag and stands the folder of the pin from it.
+    assert!(!l.bin().join(industry_host::adapter::ADAPTER_FILES).exists());
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v9.0.0"), &mut |_| {}).unwrap();
+    assert!(made, "the placing read nothing from the installer folder");
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    assert!(
+        industry_host::adapter::folder_holds(&home, &pin),
+        "the folder of the new pin does not answer the pin"
+    );
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(home.join(name))
+            .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
+        }
+    }
+    // Only now may the folder of the tag go, and by the new program
+    // alone, whose sync stood the folder of the pin: the two are
+    // different folders, and the pin's answers for the files.
+    assert!(
+        industry_host::adapter::take_installer_folder_away(&l, "v9.0.0", &pin),
+        "the new program left the installer folder standing beside the pin's"
+    );
+    assert!(
+        !installer.exists(),
+        "the installer folder outlived the folder of the pin"
+    );
+}
+
+/// The second law of the disk: a failed check puts the folder that stood
+/// back exactly where it stood, its own bytes whole, and leaves nothing of
+/// ours behind, the copy made beside the place and the kept folder alike.
+#[test]
+fn a_failed_check_leaves_the_old_folder_on_disk_and_nothing_of_ours() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    replay(&l, &calls[keep..]);
+    assert_eq!(
+        std::fs::read(installed.join("the-old-one")).unwrap(),
+        b"the folder that stood",
+        "the folder that stood did not come back whole"
+    );
+    let fresh = format!("{}.new", installed.display());
+    let aside = format!("{}.prev", installed.display());
+    assert!(
+        !std::path::Path::new(&fresh).exists(),
+        "our copy beside the place stayed: {fresh}"
+    );
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the kept folder stayed aside: {aside}"
+    );
+}
+
+/// The third law of the disk, by name: back to a flat release the adapter
+/// tar travels into the programs folder with the added programs and stands
+/// there when the init of that release runs its placing, and the placing
+/// reads it from there and ends the pinned folder runnable.
+#[test]
+fn back_to_a_flat_release_the_tar_stands_in_bin_when_the_init_runs() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v1.0.0", &pinned_package("v1.0.0"));
+    stand_host_files(&l);
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let first_units = calls.iter().position(|c| c == &units).unwrap();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    replay(&l, &calls[keep..first_units]);
+    let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    assert!(
+        tar.is_file(),
+        "the tar did not travel into the programs folder with the added ones"
+    );
+    let pin = law_pin(b"the member");
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    let made =
+        industry_host::adapter::place_program(&l, &pin, None, Some("v1.0.0"), &mut |_| {}).unwrap();
+    assert!(
+        made,
+        "the placing read nothing from the tar that stands in bin"
+    );
+    assert!(
+        industry_host::adapter::folder_holds(&home, &pin),
+        "the folder the tar made does not answer the pin"
+    );
+    for name in pin.files.keys() {
+        let meta = std::fs::symlink_metadata(home.join(name))
+            .unwrap_or_else(|e| panic!("{}: {e}", home.join(name).display()));
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
+        }
+    }
+}
+
+/// The grave case of the sweep, on the disk: the new release pins a
+/// factory of its own name, so the installer folder this run stood IS the
+/// folder of its pin, the folder the new units run on. A good settle
+/// leaves it standing, whole against the pin and runnable, and the
+/// upgrade removes nothing but the copy its swap kept of what stood.
+#[test]
+fn the_upgrade_to_a_release_that_pins_its_own_tag_leaves_the_folder_the_units_run_on() {
+    let (_r, l, h) = host();
+    let pin = law_pin(b"the member");
+    let tag = pin.tag.clone();
+    release_package_bytes(&h, &tag, &pinned_package(&tag));
+    stand_host_files(&l);
+    // A folder stood there before this run: the swap keeps a copy aside.
+    let installer = industry_host::adapter::program_dir(&l, &tag);
+    std::fs::create_dir_all(&installer).unwrap();
+    write_member(
+        &installer,
+        "the-old-one",
+        b"the bytes of the release before",
+    );
+    run(&h, &l, CURRENT, Some(&tag), false, signed, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().clone();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    replay(&l, &calls[keep..]);
+    assert!(
+        industry_host::adapter::folder_holds(&installer, &pin),
+        "the settle took the folder the new units run on"
+    );
+    for name in pin.files.keys() {
+        if !(name.ends_with(".wasm") || name.ends_with(".json")) {
+            let meta = std::fs::symlink_metadata(installer.join(name))
+                .unwrap_or_else(|e| panic!("{}: {e}", installer.join(name).display()));
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_ne!(mode & 0o111, 0, "{name} cannot run on the disk");
+        }
+    }
+    let aside = format!("{}.prev", installer.display());
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the upgrade kept what its swap copied aside: {aside}"
+    );
+}
+
+/// A `.prev` left by a run that died stands at the place of the kept copy
+/// before this one begins. The keeping clears that place first, as the
+/// skills keep clears its own, and the mv goes whole to it, never into
+/// it: when the check fails, the folder that stood comes back at its own
+/// place with its own bytes, and nothing of the failed release remains.
+#[test]
+fn a_prev_left_from_before_is_cleared_and_the_kept_folder_lands_whole() {
+    let (_r, l, h) = host();
+    release_package_bytes(&h, "v9.0.0", &pinned_package("v9.0.0"));
+    stand_host_files(&l);
+    let installed = industry_host::adapter::program_dir(&l, "v9.0.0");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("the-old-one"), b"the folder that stood").unwrap();
+    let aside = format!("{}.prev", installed.display());
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::write(
+        std::path::Path::new(&aside).join("stale"),
+        b"a run that died left me",
+    )
+    .unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let keep = calls.iter().position(|c| c.starts_with("cp -p ")).unwrap();
+    replay(&l, &calls[keep..]);
+    assert_eq!(
+        std::fs::read(installed.join("the-old-one")).unwrap(),
+        b"the folder that stood",
+        "the folder that stood did not come back whole to its own place"
+    );
+    assert!(
+        !installed.join("v9.0.0").exists(),
+        "the keep landed inside the copy left from before"
+    );
+    assert!(
+        !std::path::Path::new(&aside).exists(),
+        "the failed release left its folder or its kept copy standing: {aside}"
+    );
+}
+
+/// A host whose file commands run for real on its folders as the upgrade
+/// asks them, where `industry init --units-only` answers as the program
+/// that stands in the programs folder: the release it is, with the pin it
+/// carries, stands its adapter program up. Everything else the fake
+/// answers. So a placing that is refused fails the check of the upgrade
+/// that asked for it, and the upgrade goes the way it would on a host.
+struct Standing<'a> {
+    h: &'a Host,
+    l: &'a Layout,
+    releases: &'a [Release],
+}
+
+/// A release of the laws of the steps: its tag, the pin it carries, the
+/// bytes of its adapter files, and whether its init sweeps the flat tar.
+/// The releases that went out before that sweep leave it.
+struct Release {
+    tag: &'static str,
+    pin: industry_host::adapter::Pin,
+    body: &'static [u8],
+    sweeps: bool,
+}
+
+impl Release {
+    fn new(tag: &'static str, adapter: &str, body: &'static [u8], sweeps: bool) -> Release {
+        let mut pin = law_pin(body);
+        pin.tag = adapter.to_owned();
+        Release {
+            tag,
+            pin,
+            body,
+            sweeps,
+        }
+    }
+
+    /// Its package in the new shape: each program holds the tag, so the
+    /// host says which release stands, and the adapter folder its files.
+    fn package(&self) -> Vec<u8> {
+        let mut made = release_members(self.tag);
+        for (name, bytes, _) in &mut made {
+            if name.contains("/bin/") {
+                *bytes = self.tag.as_bytes().to_vec();
+            }
+        }
+        let top = provision::layout::top_folder(self.tag);
+        for name in member_names() {
+            made.push((format!("{top}/adapter/{name}"), self.body.to_vec(), 0o644));
+        }
+        let members: Vec<(&str, &[u8], u32)> = made
+            .iter()
+            .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+            .collect();
+        common::release_tar(&members)
+    }
+
+    /// Whether its program folder stands whole on the host.
+    fn stands(&self, l: &Layout) -> bool {
+        let dir = industry_host::adapter::program_dir(l, &self.pin.tag);
+        industry_host::adapter::folder_holds(&dir, &self.pin)
+    }
+}
+
+/// The tag of the release whose program stands on the host.
+fn in_place(l: &Layout) -> String {
+    std::fs::read_to_string(l.bin().join("industry")).unwrap()
+}
+
+impl Standing<'_> {
+    fn init(&self) -> Result<(), String> {
+        use industry_host::adapter::{place_program, sweep_sources};
+        let tag = in_place(self.l);
+        // 2.1's init knows no adapter files.
+        let Some(r) = self.releases.iter().find(|r| r.tag == tag) else {
+            return Ok(());
+        };
+        place_program(self.l, &r.pin, None, Some(&tag), &mut quiet())?;
+        if r.sweeps {
+            sweep_sources(self.l, &r.pin, Some(&tag));
+        }
+        if r.stands(self.l) {
+            Ok(())
+        } else {
+            Err(format!("{tag}: no adapter program stands"))
+        }
+    }
+
+    /// The upgrade from the release in place to `tag`, as `industry
+    /// upgrade --force` runs it.
+    fn upgrade(&self, tag: &str) -> Result<(), String> {
+        let from = in_place(self.l);
+        let from = from.trim_start_matches('v');
+        run(self, self.l, from, Some(tag), true, signed, &mut quiet())
+    }
+}
+
+impl provision::create::Runner for Standing<'_> {
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        let mut out = self.h.ask(program, args)?;
+        let (ok, stderr) = if ["cp", "install", "rm", "mv"].contains(&program) {
+            // Root's umask: the tests' own may let the group write.
+            let did = std::process::Command::new("sh")
+                .args(["-c", "umask 022; exec \"$@\"", "sh", program])
+                .args(args)
+                .output()?;
+            (
+                did.status.success(),
+                String::from_utf8_lossy(&did.stderr).into_owned(),
+            )
+        } else if args == ["init", "--units-only"] {
+            let did = self.init();
+            (did.is_ok(), did.err().unwrap_or_default())
+        } else {
+            return Ok(out);
+        };
+        out.status = Some(i32::from(!ok));
+        out.stderr = stderr;
+        Ok(out)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.ask(program, args)
+    }
+
+    fn downloads_root(&self) -> String {
+        self.h.downloads_root()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, t: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.h.fetch(url, limit, t)
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        self.h.machines()
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.h.machine_host()
+    }
+}
+
+impl industry_host::HostRunner for Standing<'_> {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        self.h.host()
+    }
+}
+
+/// The upgrade 2.1.3's program drives, in the lines of its `swap` and its
+/// end: the flat package `first` is unpacked in the work folder, every
+/// file named as a program goes into the programs folder, the adapter tar
+/// among them, and nothing of 2.1.3 takes that tar away again.
+fn upgraded_by_2_1_3(s: &Standing, first: &Release) {
+    use provision::create::Runner;
+    let (l, new) = (s.l, work(s.l).join("new"));
+    stand_host_files(l);
+    let names = member_names();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), first.body)).collect();
+    let mut programs = industry_host::host_programs().unwrap();
+    for p in &programs {
+        std::fs::write(new.join(p), first.tag).unwrap();
+    }
+    std::fs::create_dir_all(new.join("skills/millwright")).unwrap();
+    std::fs::write(new.join("skills/millwright/SKILL.md"), "new").unwrap();
+    let tar = industry_host::adapter::ADAPTER_FILES;
+    std::fs::write(new.join(tar), adapter_tar(&files)).unwrap();
+    let (bin, skills) = (l.bin().display().to_string(), l.skills());
+    let (skills, new) = (skills.display().to_string(), new.display().to_string());
+    let mut lines: Vec<String> = programs
+        .iter()
+        .map(|p| format!("cp -p {bin}/{p} {bin}/{p}.prev"))
+        .collect();
+    lines.push(format!("rm -rf {skills}.prev"));
+    lines.push(format!("cp -a {skills} {skills}.prev"));
+    programs.push(tar);
+    lines.extend(
+        programs
+            .iter()
+            .map(|p| format!("install -m 0755 {new}/{p} {bin}/{p}")),
+    );
+    lines.push(format!("rm -rf {skills}"));
+    lines.push(format!("cp -a {new}/skills {skills}"));
+    lines.push(format!("{bin}/industry init --units-only"));
+    lines.push(format!("rm -rf {}", work(l).display()));
+    for line in lines {
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        let out = s.ask(&words[0], &words[1..]).unwrap();
+        assert!(out.ok(), "{line}: {}", out.stderr);
+    }
+}
+
+/// The releases of the steps: the first 2.2 release a 2.1 host comes to,
+/// and the next, which carries other adapter files.
+fn two_releases(first_sweeps: bool) -> [Release; 2] {
+    [
+        Release::new(
+            "v2.2.0-alpha.11",
+            "v8.0.0",
+            b"the first files",
+            first_sweeps,
+        ),
+        Release::new("v2.2.0-alpha.12", "v8.1.0", b"the next files", true),
+    ]
+}
+
+/// A host of 2.1.3 upgraded to one 2.2 release, then to the next, which
+/// carries other adapter files: the flat tar 2.1.3 left is the first
+/// release's, and the next one stands from its own folder with nothing
+/// put back. Then the same two steps back. With a first release that
+/// leaves the tar, as those that are out do, and with one that sweeps it.
+#[test]
+fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
+    for first_sweeps in [false, true] {
+        let (_r, l, h) = host();
+        let releases = two_releases(first_sweeps);
+        let [first, next] = &releases;
+        for r in &releases {
+            release_package_bytes(&h, r.tag, &r.package());
+        }
+        let mut old = release_members("v2.1.3");
+        for (_, bytes, _) in old.iter_mut().filter(|(_, _, mode)| *mode == 0o755) {
+            *bytes = b"v2.1.3".to_vec();
+        }
+        let old: Vec<(&str, &[u8], u32)> = old
+            .iter()
+            .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+            .collect();
+        release_package_bytes(&h, "v2.1.3", &common::release_tar(&old));
+        let s = Standing {
+            h: &h,
+            l: &l,
+            releases: &releases,
+        };
+        let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+
+        upgraded_by_2_1_3(&s, first);
+        assert!(first.stands(&l));
+        assert_eq!(tar.exists(), !first_sweeps, "the tar after the first step");
+
+        s.upgrade(next.tag).unwrap();
+        assert_eq!(in_place(&l), next.tag);
+        assert!(next.stands(&l));
+        assert!(!tar.exists(), "the old tar outlived the upgrade past it");
+
+        s.upgrade(first.tag).unwrap();
+        assert_eq!(in_place(&l), first.tag);
+        assert!(first.stands(&l));
+
+        s.upgrade("v2.1.3").unwrap();
+        assert_eq!(in_place(&l), "v2.1.3");
+        assert!(!tar.exists(), "2.1.3 reads no tar and is left none");
+    }
+}
+
+/// An upgrade past the old tar whose check fails for another reason puts
+/// the first release back, and the tar, which answers that release's pin
+/// and not the next one's, is still there for it.
+#[test]
+fn a_failed_check_past_the_old_tar_leaves_the_tar_to_the_release_put_back() {
+    let (_r, l, h) = host();
+    let releases = two_releases(false);
+    let [first, next] = &releases;
+    release_package_bytes(&h, next.tag, &next.package());
+    let s = Standing {
+        h: &h,
+        l: &l,
+        releases: &releases,
+    };
+    upgraded_by_2_1_3(&s, first);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = s.upgrade(next.tag).unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    assert!(next.stands(&l), "the next release never stood: {e}");
+    let calls = h.calls.borrow().clone();
+    let units = format!("{}/industry init --units-only", l.bin().display());
+    let ran = calls.iter().filter(|c| **c == units).count();
+    assert_eq!(ran, 3, "2.1.3's step, the next release and the way back");
+    assert_eq!(in_place(&l), first.tag);
+    assert!(first.stands(&l));
+    assert!(
+        l.bin()
+            .join(industry_host::adapter::ADAPTER_FILES)
+            .is_file(),
+        "the tar of the release put back was taken away"
+    );
+}
+
+/// Where neither the folder of the running release nor the flat tar
+/// answers the pin, nothing is placed and the refusal names both, each
+/// with what is wrong in it.
+#[test]
+fn a_folder_and_a_tar_that_both_miss_the_pin_are_refused_naming_both() {
+    let d = testing::TestDir::new("industry-upgrade-both-refused");
+    let l = Layout::under(&d);
+    let pin = law_pin(b"the member");
+    let folder = industry_host::adapter::program_dir(&l, "v8.8.8");
+    let names = member_names();
+    for name in &names {
+        write_member(&folder, name, b"other bytes");
+    }
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"old"[..])).collect();
+    let tar = l.bin().join(industry_host::adapter::ADAPTER_FILES);
+    write_member(
+        &l.bin(),
+        industry_host::adapter::ADAPTER_FILES,
+        &adapter_tar(&files),
+    );
+    let e = industry_host::adapter::place_program(&l, &pin, None, Some("v8.8.8"), &mut quiet())
+        .unwrap_err();
+    for at in [&folder, &tar] {
+        assert!(e.contains(&format!("{}: ", at.display())), "{e}");
+    }
+    assert_eq!(e.matches("its hash is not the pin's").count(), 2, "{e}");
+    assert!(
+        !industry_host::adapter::program_dir(&l, &pin.tag).exists(),
+        "bytes that miss the pin were placed"
+    );
+    assert!(tar.is_file(), "a tar that misses the pin was taken away");
 }

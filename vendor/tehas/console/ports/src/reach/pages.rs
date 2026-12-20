@@ -10,7 +10,7 @@
 //! secret is in no page and no form (H21). A value put into a page is
 //! percent-escaped as it goes, so a name never leaves its string.
 
-use super::{is_client_value, is_link, Form, Pages, Reach};
+use super::{is_client_value, Form, Pages, Reach};
 
 /// The five variables a page may hold (H21).
 const OWNER: &str = "{owner}";
@@ -65,11 +65,33 @@ pub fn page_link(reach: &Reach, name: &str, vars: &PageVars<'_>) -> Result<Strin
     Ok(link)
 }
 
+/// The caller's own callback, as the sign-in carries it and the
+/// exchange sends it: an http or https address of visible characters,
+/// body only, with a host and no credentials and no query or fragment
+/// inside the authority. It stands on http where a link does not: it is
+/// the caller's own address, checked by the caller before it dials, and
+/// the person's browser brings the code back to it.
+pub(super) fn is_callback(s: &str) -> bool {
+    if s.is_empty() || !s.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return false;
+    }
+    let rest = match s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    !authority.is_empty() && !authority.contains(['@', '?', '#'])
+}
+
 /// The sign-in link, as the live one has always been worded: the
 /// authorize page, carrying the App's client id, the caller's own
 /// callback and core's state, with sign-up not offered: a person with
 /// no account has no standing to sign in for. `back` is the caller's
-/// own callback, not a value taken from a request (3.13).
+/// own callback, not a value taken from a request, and it may stand on
+/// http as well as https (3.13).
 pub fn sign_in(
     reach: &Reach,
     client_id: &str,
@@ -79,8 +101,8 @@ pub fn sign_in(
     if !is_client_value(client_id) {
         return Err("the client id is no client value");
     }
-    if !is_link(back) {
-        return Err("the callback is no https link");
+    if !is_callback(back) {
+        return Err("the callback is no http or https link of a host");
     }
     if state.is_empty() || !state.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("the state is no word of visible characters");

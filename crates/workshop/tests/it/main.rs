@@ -22,8 +22,8 @@ mod kit;
 mod liveness;
 mod markdown_shown;
 mod masked;
-// mod obeya_api; held out: 14 laws, back with tehas-app/tehas-industry#2921
-// mod obeya_routes; held out: 127 laws, back with tehas-app/tehas-industry#2921
+mod obeya_api;
+mod obeya_routes;
 mod openapi_answers;
 mod pages;
 #[allow(dead_code)]
@@ -34,16 +34,17 @@ mod ports_fake;
 mod ports_forward;
 mod program;
 mod prototype_kit;
+mod reads_as_app;
 mod record;
 mod route_snapshots;
 mod samples;
 mod secrets;
-// mod serve; held out: 29 laws, back with tehas-app/tehas-industry#2921
+mod serve;
 mod shell_command;
 #[allow(dead_code)]
 // the parts of this rig that only the modules the test binary keeps out read, until tehas-app/tehas-industry#2921 and tehas-app/tehas-industry#2934 fold them back
 mod support;
-// mod ticket_page; held out: 97 laws, back with tehas-app/tehas-industry#2934
+mod ticket_page;
 mod ticket_parts;
 mod usage;
 #[allow(dead_code)]

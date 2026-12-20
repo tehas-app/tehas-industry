@@ -12,16 +12,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
+use crate::seam;
 use millwright::{
     FileIssuePlaces, FileIssueSettings, Finding, MARKER, TOKEN, Verb, comment, file,
     file_issue_run, parse, search,
 };
+use port_site::testing::Hosts;
 use tehas_ports::fake::{CodeHostOp, Wrote};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CloseReason, CodeHost,
-    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Outcome, Passing,
-    Realm, Sent, Site, TicketKey, TicketWrites, Tickets, Write,
+    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Named, Outcome,
+    Passing, Realm, Sent, Site, SitePage, TicketKey, TicketWrites, Tickets, WebLink, Write,
 };
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
@@ -148,13 +150,29 @@ impl Rig {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("stub/gh.log")).unwrap_or_default()
     }
+}
 
-    /// A `gh` on the PATH whose `auth token` fails, as one logged out.
-    fn gh_logged_out(&self) {
-        testing::write_exe(
-            &self.dir.join("stub/gh"),
-            "#!/bin/sh\necho 'not logged in to any hosts' >&2\nexit 1\n",
-        );
+/// The verb of `r`, started on `hosts`: the script way finds the binary
+/// through the wrapper of its stub folder, the binary way takes the rows
+/// file as an argument of its own.
+fn run_on(r: &Rig, args: &[&str], hosts: &Hosts) -> Output {
+    match r.way {
+        Way::Script => {
+            seam::point(&r.dir.join("stub"), hosts);
+            r.run(args)
+        }
+        Way::Binary => Command::new(BIN)
+            .arg("file-issue")
+            .args(args)
+            .args(hosts.args())
+            .envs(r.settings.iter().map(|(k, v)| (k, v)))
+            .env("PATH", format!("{}:/usr/bin:/bin", r.path("stub")))
+            .env_remove("MW_FACTORY_FILE")
+            .env_remove("MW_CONFIG_DIR")
+            .env_remove("MW_SETTINGS_DIR")
+            .env("HOME", r.dir.join("home"))
+            .output()
+            .unwrap(),
     }
 }
 
@@ -389,6 +407,21 @@ fn parse_takes_the_scripts_shapes() {
 
 #[test]
 fn a_gh_that_is_logged_out_or_a_github_that_fails_exits_1() {
+    let w = World::new().named("o/backlog");
+    let fail = |fault| {
+        [
+            (Op::Tickets(TicketsOp::Search), fault),
+            (Op::Tickets(TicketsOp::Note), fault),
+        ]
+    };
+    let down = Hosts::of(&[(
+        "o/backlog",
+        seam::faulty(&w, &fail(Fault::Server { applied: false })) as Arc<dyn Site>,
+    )]);
+    let signed_out = Hosts::of(&[(
+        "o/backlog",
+        seam::faulty(&w, &fail(Fault::SignedOut)) as Arc<dyn Site>,
+    )]);
     for way in WAYS {
         let r = Rig::new(way);
         let body = r.path("body.md");
@@ -397,28 +430,26 @@ fn a_gh_that_is_logged_out_or_a_github_that_fails_exits_1() {
             vec!["new", "comp-a", "high", "t", body.as_str()],
             vec!["comment", "42", body.as_str()],
         ];
-        // GitHub fails each request: nothing is filed, and it says why.
+        // The site fails each read: nothing is filed, and it says why.
         for args in &verbs {
-            let out = r.run(args);
+            let out = run_on(&r, args, &down);
             assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
             assert!(
                 String::from_utf8_lossy(&out.stderr).contains("the site failed"),
                 "{way:?} {args:?}: {out:?}"
             );
         }
-        assert!(!r.log().is_empty(), "{way:?}: GitHub was not asked");
-        // No credential: nothing is asked of GitHub.
-        let _ = std::fs::remove_file(r.dir.join("stub/gh.log"));
-        r.gh_logged_out();
+        // The credential is no longer good: the port says so, and nothing
+        // is filed. Where the old rig's `gh` said "not logged in to any
+        // hosts", the port says "the credential is no longer good".
         for args in &verbs {
-            let out = r.run(args);
+            let out = run_on(&r, args, &signed_out);
             assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
             assert!(
-                String::from_utf8_lossy(&out.stderr).contains("not logged in"),
+                String::from_utf8_lossy(&out.stderr).contains("the credential is no longer good"),
                 "{way:?} {args:?}: {out:?}"
             );
         }
-        assert_eq!(r.log(), "", "{way:?}: GitHub was asked with no credential");
     }
 }
 
@@ -520,6 +551,12 @@ impl Site for LostPass {
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.0.until(until)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
     }
 }
 

@@ -9,9 +9,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use port_site::testing::Hosts;
+use tehas_ports::Site;
+use tehas_ports::fake::{BoardOp, Fault, Op, World};
 use testing::{TestDir, write_exe};
 
+use crate::seam;
 use crate::unreached::NOWHERE;
 
 const SSH: &str = r#"#!/usr/bin/env bash
@@ -933,11 +938,16 @@ fn over_mcp_stops_not_read_fail_the_sweep() {
     assert_eq!(f.read("mcp.log"), "status-sweep\n");
 }
 
-/// The chain is all GitHub's: not read, it prints nothing and exits 2,
-/// naming the read.
+/// The chain is all the code host's: its epic read refused by the port,
+/// it prints nothing and exits 2, naming the read.
 #[test]
 fn chain_says_which_read_github_refused() {
     let f = F::new();
+    let w = World::new().named("o/r");
+    let site: Arc<dyn Site> =
+        seam::faulty(&w, &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)]);
+    let _hosts = Hosts::of(&[("o/r", site)]);
+    seam::point(&f.dir.join("mw"), &_hosts);
     let o = f.run(&["chain", "10"]);
     assert_eq!((o.code, o.out.as_str()), (2, ""));
     assert!(
@@ -948,7 +958,7 @@ fn chain_says_which_read_github_refused() {
     );
     assert_eq!(f.run(&["chain", "x"]).code, 64);
     assert_eq!(f.run(&["chain"]).code, 64);
-    // Over MCP it reads GitHub the same way.
+    // Over MCP it reads the code host the same way.
     f.mcp(&[]);
     assert_eq!(f.run(&["chain", "10"]).code, 2);
 }

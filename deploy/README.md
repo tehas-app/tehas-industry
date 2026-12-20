@@ -1293,11 +1293,12 @@ One `[[skills]]` table per repository in `industry.toml` (see
 `example/industry.toml`) installs that repository's skills beside the
 release's, for the workshop's millwright. `ref` is a tag or a full
 40-character commit, never a branch. `sudo industry upgrade` fetches each
-repository at its ref as the industry's app, with a token of its installation
-on the repository's owner in `gh`'s environment, and checks them before
-anything on the host changes: a skill named as one of the release's or another
-repository's, a repository the token cannot read, or a path with no skill
-stops it and names the repository. The skills go into the same directory as
+repository at its ref through the child host of the asking: as a stranger
+where the repository is shown to one, else on the child that holds the one
+files token minted for that repository alone, and the checks still refuse
+before anything on the host changes: a skill named as one of the release's or
+another repository's, a repository the machine cannot read, or a path with no
+skill stops it and names the repository. The skills go into the same directory as
 the release's, with `REPOS` beside them, and are kept and put back with them.
 A change of `[[skills]]` takes effect on the next upgrade, which goes ahead to
 the release in place, without `--force`, when only the skills repositories
@@ -1305,6 +1306,11 @@ changed. `industry bootstrap` installs the release's skills alone, as the host
 has no settings yet: `init` says when the repositories still wait for an
 upgrade. `industry status` lists each repository with the commit in place. In
 the workshop's container these skills are root's and read only.
+A host on 2.1 that sets a hidden `[[skills]]` repository takes its entries
+out, upgrades, puts them back and upgrades again: the 2.1 program writes
+no row for a hidden `[[skills]]` repository, so no files token can be
+minted for it and the asking has no road to take. Once the host runs the
+2.2 program the row stands, and the skills are read over the road.
 
 ## When something goes wrong
 

@@ -1,8 +1,8 @@
-//! GitHub as industry asks it from the laptop and from the gateway road:
-//! the token `gh` is signed in with here, read by nothing else; and the
-//! two credential calls of the road, `app` and `mint`, on the vendored
-//! port whose answerer on a host is the adapter host of the release the
-//! pin names.
+//! GitHub as industry asks it from the gateway road: the credential
+//! calls, `app` and `mint`, on the vendored port whose answerer on a
+//! host is the adapter host of the release the pin names. The direct
+//! `gh` asks are gone: no program of provision reads a token signed in
+//! on this machine.
 //!
 //! A tehas release is read as a stranger through the child host
 //! (I-P17b): the pinned adapter program of the industry-host's own folder
@@ -23,8 +23,9 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     ALL_MAX, Actor, AppFacts, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, FileName, Got, Identity, Mark, MeterRow, Minted, Outcome, Realm, Release,
-    RepoName, Scope, Site, TagName, TicketWrites, Tickets, Unread,
+    CodeHostWrites, CommitId, FileName, Got, Identity, Mark, MeterRow, Minted, Named, Outcome,
+    Realm, Release, RepoName, Scope, Site, SitePage, TagName, TicketWrites, Tickets, Token, Unread,
+    WebLink,
 };
 
 use crate::create::Runner;
@@ -36,23 +37,6 @@ pub const AGENT: &str = "industry";
 /// How long one pass of a host command may take: a release's download,
 /// the longest, had fifteen minutes in 1.x.
 pub const PASS: Duration = Duration::from_secs(15 * 60);
-
-/// How long `gh auth token` may take to say this machine's token.
-const AMBIENT_BOUND: Duration = Duration::from_secs(20);
-
-/// The token `gh` is signed in with on this machine, for a program run as
-/// the operator: it travels in a request's header like any other, never on
-/// a command line. None when `gh` has no sign-in, so the reads go as a
-/// stranger's, which a public repository answers.
-pub fn ambient_token<R: Runner + ?Sized>(r: &R) -> Option<String> {
-    let args = ["auth".to_owned(), "token".to_owned()];
-    let out = r.ask_within("gh", &args, AMBIENT_BOUND).ok()?;
-    if !out.ok() {
-        return None;
-    }
-    let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!token.is_empty()).then_some(token)
-}
 
 /// The kit word that says the factory's tehas loads the fifth line of
 /// the adapter upstream's block beside its four; the login is the App's,
@@ -132,10 +116,35 @@ pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, Stri
         .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
 }
 
+/// The login of industry's App, the millwright a factory with an App of
+/// its own trusts: the App's own account, as the built-in client's direct
+/// ask answered it. The port of `repo` answers its App's facts and signs
+/// from its own holder; no program of provision opens the App key. A
+/// refusal names the kind of the answer, and nothing is touched.
+pub fn industry_login<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String> {
+    let mut port = r.credentials(repo).map_err(rowless_words)?;
+    port.app()
+        .map(|facts| facts.account.login.as_str().to_owned())
+        .map_err(|o| road_words(&format!("the App of {repo}"), &o))
+}
+
+/// The minting's words when no row speaks for the repository: the row and
+/// its units are what `init --units-only` writes, so the refusal names that
+/// command. Any other refusal of the credential port is said as it came.
+fn rowless_words(e: String) -> String {
+    match e.strip_prefix(port_site::sites::UNITS) {
+        Some(rest) => format!(
+            "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again"
+        ),
+        None => e,
+    }
+}
+
 /// A token of the App for `repo` alone, under `scope` alone. The answer
-/// carries the project's own id; provision records it nowhere.
+/// carries the project's own id; provision records it nowhere. A port with
+/// no row for the repository is refused by [`rowless_words`].
 pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
-    let mut port = r.credentials(repo)?;
+    let mut port = r.credentials(repo).map_err(rowless_words)?;
     port.mint(scope)
         .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
 }
@@ -178,7 +187,11 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     }
     // One token of the read scope, used for nothing and gone with this
     // answer: where it cannot be minted the App may not act here.
-    mint_of(r, repo, ROAD_SCOPE)?;
+    // The mint is asked here, not through `mint_of`: the create reads
+    // the port's `units: ` prefix, so this way out keeps it whole.
+    let mut port = r.credentials(repo)?;
+    port.mint(ROAD_SCOPE)
+        .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))?;
     Ok(login.to_owned())
 }
 
@@ -192,6 +205,9 @@ const PROGRAM: &str = "tehas-adapter";
 /// stand the industry account: the child only needs to not be root.
 const NOBODY: &str = "nobody";
 
+/// The host's own account file: both child accounts are read from it.
+const ACCOUNT_FILE: &str = "/etc/passwd";
+
 /// The most bytes a release file or a tarball may be. It is held in
 /// memory whole before it is written, so this is also what it may cost.
 const DOWNLOAD_MAX: u64 = 1 << 30;
@@ -204,16 +220,14 @@ const TABLE_TAIL: &str = "dist/routes.json";
 /// of their own without reaching into the module that reads the pin.
 pub use crate::adapter::Pin;
 
-/// The lender the stranger's open hands the child: it lends nothing,
-/// and it names the addresses of every origin host of the pinned
-/// adapter's own table. The host looks up no name of itself: the
-/// caller brings the addresses with each call, and every origin of the
-/// table goes with every call, since a hop may lead to a file host of
-/// the entry. The hosts are read from the pinned table, which stands
-/// in the folder whose members were just hashed, never from a list
-/// written by hand; a table that does not read is named here, before
-/// any child stands.
-pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
+/// The origin hosts of the pinned adapter's own table, read from the
+/// pinned route table, which stands in the folder whose members were
+/// just hashed, never from a list written by hand; a table that does
+/// not read is named here, before any child stands. The host looks up
+/// no name of itself: the caller brings the addresses with each call,
+/// and every origin of the table goes with every call, since a hop may
+/// lead to a file host of the entry.
+fn table_hosts(dir: &Path, pin: &crate::adapter::Pin) -> Result<Vec<String>, String> {
     let member = pin
         .files
         .keys()
@@ -240,17 +254,58 @@ pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn 
     if hosts.is_empty() {
         return Err("the pinned route table carries no origin host".to_owned());
     }
+    Ok(hosts)
+}
+
+/// The lender the stranger's open hands the child: it lends nothing,
+/// and it names the addresses of the pinned table.
+pub fn stranger_lender(dir: &Path, pin: &crate::adapter::Pin) -> Result<Arc<dyn Lender>, String> {
     // The lender of the direct path over no lender: nothing to lend, so
     // every answer the child gives stays a stranger's, and the hosts
-    // above are what each call dials by.
-    Ok(tehas_adapter_api::direct::direct(hosts, None))
+    // are what each call dials by.
+    Ok(tehas_adapter_api::direct::direct(
+        table_hosts(dir, pin)?,
+        None,
+    ))
+}
+
+/// The one App token the lender of the lent read lends, with nothing
+/// else: minted for the repository alone under the `files` scope alone,
+/// it goes with every call of the child as the proof the code host
+/// asks for. It prints as its kind says, never as itself.
+struct Lent {
+    token: Token,
+}
+
+impl Lender for Lent {
+    fn lend(&self) -> Option<Token> {
+        Some(self.token.clone())
+    }
+
+    fn scope(&self) -> Option<Scope> {
+        Some(Scope::Files)
+    }
+}
+
+/// The lender of the lent read: the same addresses of the pinned table,
+/// and one token beside them.
+fn lent_lender(
+    dir: &Path,
+    pin: &crate::adapter::Pin,
+    token: Token,
+) -> Result<Arc<dyn Lender>, String> {
+    Ok(tehas_adapter_api::direct::direct(
+        table_hosts(dir, pin)?,
+        Some(Arc::new(Lent { token })),
+    ))
 }
 
 /// The uid and gid of the account `name`, from the text of the host's
 /// own account file: the line whose first field is the whole name, its
 /// third and fourth fields, both numbers. No answer is no account: the
-/// name is never taken on faith, and a uid of 0 is no account to hand
-/// out. Both accounts asked of here, the industry account and `nobody`,
+/// name is never taken on faith, and a uid of 0 or a gid of 0 is no
+/// account to hand out: the child must not stand as root's group either.
+/// Both accounts asked of here, the industry account and `nobody`,
 /// are local ones, so the file holds the whole answer and no program
 /// runs for it. The caller reads the text; the choice is pure.
 fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
@@ -263,6 +318,9 @@ fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
         return None;
     }
     let gid = fields.get(3)?.parse().ok()?;
+    if gid == 0 {
+        return None;
+    }
     Some((uid, gid))
 }
 
@@ -289,7 +347,7 @@ pub(crate) fn child_account_from(
         return Ok(Some(who));
     }
     Err(format!(
-        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account to start the adapter child as: provision the `{}` account, or run the command as it",
+        "this process runs as root, and this host stands neither the `{}` account nor a `{NOBODY}` account in `{ACCOUNT_FILE}` to start the adapter child as: provision the `{}` account, or run the command as it",
         crate::layout::USER,
         crate::layout::USER
     ))
@@ -307,19 +365,103 @@ pub(crate) fn child_account_from(
 /// starts no child. The child refuses uid 0, so a caller that is root
 /// hands it an account of its own, per [`child_account_from`].
 pub fn stranger_site(l: &Layout, repo: &str) -> Result<Arc<dyn Site>, String> {
+    child_site(l, repo, stranger_lender)
+}
+
+/// [`stranger_site`] over the child host of the lent read: the one App
+/// token of `repo` under the `files` scope alone stands beside the
+/// table's addresses, so the child answers what a stranger is not shown.
+pub fn lent_site(l: &Layout, repo: &str, token: Token) -> Result<Arc<dyn Site>, String> {
+    child_site(l, repo, |dir, pin| lent_lender(dir, pin, token.clone()))
+}
+
+/// The site a file of `repo` is read through, as production makes it:
+/// the reader asks first, and the answer names which eye served. Where
+/// a stranger is shown the repository the stranger's child answers and
+/// no token is minted; where it is hidden, one token of the App of
+/// `files` is minted for that repository alone and the child of the
+/// lent read stands. The answer alone decides the actor of every later
+/// call made on the site, per [`files_actor`]: the lent child is asked
+/// only with the eye that holds the token, and a refusal of it is never
+/// followed by a try as a stranger.
+pub fn files_site_eyes<R: Runner + ?Sized>(
+    r: &R,
+    l: &Layout,
+    repo: &str,
+) -> Result<(Arc<dyn Site>, bool), String> {
+    files_site_with(
+        repo,
+        || stranger_site(l, repo),
+        |site| shown_to_stranger(site, repo),
+        || mint_of(r, repo, Scope::Files).map(|m| m.token),
+        |token| lent_site(l, repo, token),
+    )
+}
+
+/// The actor every call on the site of the asking must be made as: the
+/// eye that answered alone decides it. The stranger's child is asked
+/// as `Actor::Anonymous`, the lent child as `Actor::Ours(Scope::Files)`,
+/// the one handle of the token it holds; no site is ever asked as the
+/// other eye.
+pub fn files_actor(shown: bool) -> Actor {
+    if shown {
+        Actor::Anonymous
+    } else {
+        Actor::Ours(Scope::Files)
+    }
+}
+
+/// [`files_site_eyes`] over seams, so the laws drive the asking without a
+/// child: the stranger's open, the asking of it, the minting of the one
+/// token and the lent open. A shown repository mints nothing; a hidden
+/// one opens a child only after a token stands in hand; a refusal of the
+/// asking ends the open with the stranger's child and no minting. The
+/// answer names which eye served.
+fn files_site_with(
+    repo: &str,
+    stranger: impl Fn() -> Result<Arc<dyn Site>, String>,
+    shown: impl Fn(&Arc<dyn Site>) -> Result<bool, String>,
+    mint: impl FnOnce() -> Result<Token, String>,
+    lent: impl FnOnce(Token) -> Result<Arc<dyn Site>, String>,
+) -> Result<(Arc<dyn Site>, bool), String> {
+    let what = format!("the files of {repo}");
+    let site = stranger().map_err(|e| format!("{what}: {e}"))?;
+    match shown(&site) {
+        Ok(true) => return Ok((site, true)),
+        Ok(false) => {}
+        Err(e) => return Err(format!("{what}: {e}")),
+    }
+    // The stranger's child ends with this last view of it: a repository
+    // hidden from a stranger is read by a child that holds a proof,
+    // never by one that does not.
+    drop(site);
+    let token = mint().map_err(|e| format!("{what}: {e}"))?;
+    lent(token)
+        .map(|site| (site, false))
+        .map_err(|e| format!("{what}: {e}"))
+}
+
+/// The child host of the adapter release the pin names, started for
+/// `repo` alone with `lender` beside it: the one place the open lives,
+/// so the stranger's and the lent read share every step of it.
+fn child_site(
+    l: &Layout,
+    repo: &str,
+    lender: impl FnOnce(&Path, &Pin) -> Result<Arc<dyn Lender>, String>,
+) -> Result<Arc<dyn Site>, String> {
     let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)?;
     let dir = l.root.join("usr/local/lib/industry/adapter").join(&pin.tag);
     holds_pinned(&dir, &pin)?;
     // Read before the child stands: a table that does not read ends the
     // open, named, with no child started.
-    let lender = stranger_lender(&dir, &pin)?;
+    let lender = lender(&dir, &pin)?;
     let project = RepoName::new(repo).map_err(|_| format!("{repo:?} is not a repository"))?;
     let what = format!("the adapter child of {}", pin.tag);
     // The account is chosen before the child stands, not after it dies:
     // a root caller with no account to hand ends here, by one clear
     // line, with nothing made. The account file is read at this one
     // caller, and only where the answer can change the choice.
-    let passwd = || std::fs::read_to_string("/etc/passwd").ok();
+    let passwd = || std::fs::read_to_string(ACCOUNT_FILE).ok();
     let as_user = child_account_from(
         std::fs::read_to_string("/proc/self/status")
             .ok()
@@ -396,6 +538,14 @@ impl Site for HeldChild {
         self.site.mark_name(mark)
     }
 
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.site.read_names(text)
+    }
+
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.site.read_page(page)
+    }
+
     fn until(&self, until: At) -> Arc<dyn Site> {
         Arc::new(Bounded {
             keep: Arc::clone(&self.keep),
@@ -457,6 +607,14 @@ impl Site for Bounded {
 
     fn mark_name(&self, mark: &Mark) -> String {
         self.view.mark_name(mark)
+    }
+
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.view.read_names(text)
+    }
+
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.view.read_page(page)
     }
 
     fn until(&self, until: At) -> Arc<dyn Site> {
@@ -547,10 +705,21 @@ pub fn release_files_if_any(
     repo: &str,
     tag: &str,
 ) -> Result<Option<Vec<String>>, String> {
+    release_files_if_any_as(site, Actor::Anonymous, repo, tag)
+}
+
+/// [`release_files_if_any`] read as `by`: the eye the asking answered,
+/// and no other.
+pub fn release_files_if_any_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+) -> Result<Option<Vec<String>>, String> {
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
     pass(site, &what, move |h| {
-        match published(h.code_host(&Actor::Anonymous)?.as_mut(), &name) {
+        match published(h.code_host(&by)?.as_mut(), &name) {
             Ok(release) => Ok(Some(
                 release
                     .files
@@ -568,6 +737,18 @@ pub fn release_files_if_any(
 /// stranger.
 pub fn release_files(site: &Arc<dyn Site>, repo: &str, tag: &str) -> Result<Vec<String>, String> {
     release_files_if_any(site, repo, tag)?.ok_or_else(|| format!("{repo} has no release {tag}"))
+}
+
+/// [`release_files`] read as `by`: the eye the asking answered, and no
+/// other ([`files_actor`]).
+pub fn release_files_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+) -> Result<Vec<String>, String> {
+    release_files_if_any_as(site, by, repo, tag)?
+        .ok_or_else(|| format!("{repo} has no release {tag}"))
 }
 
 /// What went wrong on this machine's own disk during a pass, said in
@@ -679,6 +860,22 @@ pub fn download_release(
     names: &[String],
     dir: &Path,
 ) -> Result<(), String> {
+    download_release_as(site, Actor::Anonymous, repo, tag, names, dir)
+}
+
+/// [`download_release`] read as `by`: the files of `repo`'s release at
+/// `tag` into `dir` through the eye the asking answered, and no other
+/// ([`files_actor`]). A hidden repository is read by the lent child
+/// under `Actor::Ours(Scope::Files)`, the only handle of the token it
+/// holds; the token rides inside that child, in no argument of this call.
+pub fn download_release_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    tag: &str,
+    names: &[String],
+    dir: &Path,
+) -> Result<(), String> {
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
     let mut files = Vec::with_capacity(names.len());
@@ -692,7 +889,7 @@ pub fn download_release(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let missing = pass_to_disk(site, &what, move |h, disk| {
-        let mut code = h.code_host(&Actor::Anonymous)?;
+        let mut code = h.code_host(&by)?;
         let carried = published(code.as_mut(), &name)?.files;
         if let Some((file, _)) = files
             .iter()
@@ -711,6 +908,60 @@ pub fn download_release(
         Some(file) => Err(format!("the release {tag} has no {file}")),
         None => Ok(()),
     }
+}
+
+/// The commit `git_ref` names in `repo`, read through `site` as `by`,
+/// in one pass. The full commit rule stands first and asks nobody: a
+/// full commit is its own commit. Any other name is asked of
+/// `CodeHost::resolve_tag` alone, an annotated tag peeled to its commit
+/// by the port; a name that is neither a full commit nor a tag of the
+/// repository is refused by name. The answer is the handle every later
+/// read of this run takes: a tag that moves after the answer cannot
+/// change what is read.
+pub fn resolve_ref(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    git_ref: &str,
+) -> Result<String, String> {
+    if settings::is_commit(git_ref) {
+        return Ok(git_ref.to_owned());
+    }
+    let name = tag_of(git_ref)?;
+    let what = format!("the ref {git_ref:?} of {repo}");
+    let found = pass(site, &what, move |h| {
+        match h.code_host(&by)?.resolve_tag(&name) {
+            Ok(commit) => Ok(Some(commit.as_str().to_owned())),
+            Err(Outcome::NotFound) => Ok(None),
+            Err(o) => Err(o),
+        }
+    })?;
+    found.ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// The source of `repo` at the commit `commit`, fetched into `path` in
+/// one pass through `CodeHost::archive`, read as `by`: the resolved
+/// commit and never a tag is the handle, [`DOWNLOAD_MAX`] counts the
+/// bytes as they come, the bytes land in `<path>.part` and only the
+/// whole file is renamed, and every failure leaves no part standing.
+pub fn archive_source(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    repo: &str,
+    commit: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let what = format!("the source of {repo} at {commit}");
+    let at = CommitId::new(commit).map_err(|_| format!("{commit:?} is not a commit"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let path = path.to_path_buf();
+    pass_to_disk(site, &what, move |h, disk| {
+        let mut code = h.code_host(&by)?;
+        into_file(&path, disk, |f| code.archive(&at, DOWNLOAD_MAX, f))?;
+        Ok(())
+    })
 }
 
 /// Whether the folder at `dir` holds exactly the pinned members of
@@ -916,7 +1167,14 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{account_from, child_account_from};
+    use super::{
+        ACCOUNT_FILE, Lent, NOBODY, account_from, child_account_from, files_actor, files_site_with,
+        shown_to_stranger,
+    };
+    use std::sync::Arc;
+    use tehas_adapter_api::site::Lender;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{Actor, At, Scope, Secret, Site, Token};
 
     /// The line of the name is the one whose first field is the whole
     /// name: its third and fourth fields give the uid and the gid.
@@ -1028,5 +1286,492 @@ mod tests {
             0,
             "a non-root caller asks nothing of the accounts"
         );
+    }
+
+    /// The gid 0 of root's group is no account to hand out either: the
+    /// child must not stand as root's group, not only as root.
+    #[test]
+    fn an_account_at_gid_zero_is_no_account_either() {
+        assert_eq!(
+            account_from(
+                "groupless:x:100:0:an account with root as its group:/srv:/usr/sbin/nologin\n",
+                "groupless",
+            ),
+            None
+        );
+    }
+
+    /// A line whose account stands with the group of root is no account
+    /// to hand out either: a root caller whose host plants both accounts
+    /// in root's group is left with neither, and the one clear line that
+    /// answers it names the account file the two are read from, so the
+    /// person mends the file the refusal points at. The refusal must
+    /// come from both halves holding: were the group of root let
+    /// through, the caller would hand the child an account instead.
+    #[test]
+    fn the_refusal_of_root_group_accounts_names_the_account_file() {
+        let passwd = "industry:x:998:0:the industry account in root's group:/srv/industry:/usr/sbin/nologin\n\
+                      nobody:x:65534:0:nobody in root's group:/nonexistent:/usr/sbin/nologin\n";
+        let e = child_account_from(
+            Some(0),
+            || account_from(passwd, crate::layout::USER),
+            || account_from(passwd, NOBODY),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains(crate::layout::USER) && e.contains(NOBODY) && e.contains(ACCOUNT_FILE),
+            "{e}"
+        );
+    }
+
+    /// The one App token of the lent read, as the laws mint it: a
+    /// credential of its own shape, ending at a time of the law.
+    fn a_lent_token() -> Token {
+        Token::new(Secret::new("ghu_lent_for_files_only"), At::new(9_000))
+    }
+
+    /// The lender of the lent read lends its one token, under the
+    /// `files` scope alone, and the token never prints itself: the
+    /// answer of a call says the shape, never the credential.
+    #[test]
+    fn the_lent_read_lends_one_token_under_the_files_scope_alone() {
+        let l = Lent {
+            token: a_lent_token(),
+        };
+        let gave = l.lend().expect("the lent read lends its token");
+        assert_eq!(gave.until, At::new(9_000));
+        assert_eq!(l.scope(), Some(Scope::Files), "the files scope alone");
+        let said = format!("{gave:?}");
+        assert!(!said.contains("ghu_lent_for_files_only"), "{said}");
+        let again = l.lend().expect("the one token lends again as itself");
+        assert_eq!(again.secret.expose(), "ghu_lent_for_files_only");
+    }
+
+    /// The two sites the asking laws drive: a repository a stranger is
+    /// shown, and the same repository hidden from a stranger.
+    fn asked_sites() -> (Arc<dyn Site>, Arc<dyn Site>) {
+        (
+            Arc::new(FakeSite::new(&World::new().named("acme/w"))),
+            Arc::new(FakeSite::new(&World::new().named("acme/w").private())),
+        )
+    }
+
+    /// A repository shown to a stranger answers from the stranger's
+    /// child: the stranger opens, the asking is made once, and nothing
+    /// is minted and no second child stands.
+    #[test]
+    fn the_shown_repository_answers_from_the_stranger_and_mints_no_token() {
+        let (shown_site, _) = asked_sites();
+        let asked = std::cell::RefCell::new(Vec::new());
+        // A reference, never a clone: a cloned RefCell is a copy of the
+        // record, and then the law would read its own untouched copy.
+        let asked_in = &asked;
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || {
+                asked_in.borrow_mut().push("stranger");
+                Ok(shown_site.clone())
+            },
+            |_| {
+                asked_in.borrow_mut().push("shown");
+                Ok(true)
+            },
+            || {
+                asked_in.borrow_mut().push("mint");
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("a shown repository never asks for the lent child"),
+        )
+        .expect("the stranger's site answers");
+        assert!(shown, "the answer says the stranger's eye served");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Anonymous,
+            "the eye decides the actor of every later call"
+        );
+        assert!(
+            Arc::ptr_eq(&got, &shown_site),
+            "the stranger's child answers"
+        );
+        assert_eq!(
+            *asked.borrow(),
+            ["stranger", "shown"],
+            "the asking is first and the minting never comes"
+        );
+    }
+
+    /// A repository hidden from a stranger mints one token of the files
+    /// after the stranger's view, and only then stands the lent child,
+    /// with that very token in hand.
+    #[test]
+    fn the_hidden_repository_is_read_by_a_child_that_holds_the_minted_token() {
+        let (_, hidden_site) = asked_sites();
+        let asked = std::cell::RefCell::new(Vec::new());
+        // A reference, never a clone: a cloned RefCell is a copy of the
+        // record, and then the law would read its own untouched copy.
+        let asked_in = &asked;
+        let lent_saw = std::cell::RefCell::new(None);
+        let lent_saw_in = &lent_saw;
+        let lent_site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new().named("acme/w")));
+        let lent_site_in = lent_site.clone();
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || {
+                asked_in.borrow_mut().push("stranger");
+                Ok(hidden_site.clone())
+            },
+            |_| {
+                asked_in.borrow_mut().push("shown");
+                Ok(false)
+            },
+            || {
+                asked_in.borrow_mut().push("mint");
+                Ok(a_lent_token())
+            },
+            |token| {
+                asked_in.borrow_mut().push("lent");
+                *lent_saw_in.borrow_mut() = Some(token.secret.expose().to_owned());
+                Ok(lent_site_in.clone())
+            },
+        )
+        .expect("the lent child answers for a hidden repository");
+        assert!(!shown, "the answer says the lent eye served");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Ours(Scope::Files),
+            "the lent eye is asked only with the handle of the token"
+        );
+        assert!(Arc::ptr_eq(&got, &lent_site), "the lent child answers");
+        assert_eq!(
+            *asked.borrow(),
+            ["stranger", "shown", "mint", "lent"],
+            "stranger first, and the token stands in hand before the lent child"
+        );
+        assert_eq!(
+            lent_saw.borrow().as_deref(),
+            Some("ghu_lent_for_files_only"),
+            "the one minted token rides the lent open"
+        );
+    }
+
+    /// A refusal of the asking ends the open before any minting, under
+    /// the repository's name and with the stranger's own words.
+    #[test]
+    fn a_refusal_of_the_asking_ends_the_open_before_any_minting() {
+        let (shown_site, _) = asked_sites();
+        let minted = std::cell::Cell::new(false);
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Err("GitHub hides it".to_owned()),
+            || {
+                minted.set(true);
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("a refused asking stands no lent child"),
+        ) {
+            Ok(_) => panic!("a refusal of the asking is a refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("GitHub hides it"),
+            "{e}"
+        );
+        assert!(!minted.get(), "a refusal of the asking mints nothing");
+    }
+
+    /// A stranger's child that cannot be opened ends the asking before
+    /// it: the asking, the minting and the lending are never reached.
+    #[test]
+    fn a_stranger_that_cannot_be_opened_ends_the_asking_before_it() {
+        let reached = std::cell::Cell::new(0);
+        let reached_in = &reached;
+        let e = match files_site_with(
+            "acme/w",
+            || Err("the pinned folder does not stand".to_owned()),
+            |_| {
+                reached_in.set(reached_in.get() + 1);
+                Ok(true)
+            },
+            || {
+                reached_in.set(reached_in.get() + 1);
+                Ok(a_lent_token())
+            },
+            |_| unreachable!("nothing lends when no stranger opened"),
+        ) {
+            Ok(_) => panic!("no stranger, no read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("pinned folder"),
+            "{e}"
+        );
+        assert_eq!(reached.get(), 0, "the asking is never reached");
+    }
+
+    /// A minting that is refused ends the open with its own reason:
+    /// no lent child stands without a token in hand.
+    #[test]
+    fn a_refused_mint_leaves_no_child_to_stand() {
+        let (shown_site, _) = asked_sites();
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Ok(false),
+            || Err("the gateway answers nothing".to_owned()),
+            |_| unreachable!("a refused mint lends nothing"),
+        ) {
+            Ok(_) => panic!("no token, no lent read"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("gateway answers nothing"),
+            "{e}"
+        );
+    }
+
+    /// A lent open that is refused says its own reason under the
+    /// repository's name: the stranger's child already ended, and
+    /// nothing stands in its place.
+    #[test]
+    fn a_refused_lent_open_says_its_own_reason() {
+        let (shown_site, _) = asked_sites();
+        let e = match files_site_with(
+            "acme/w",
+            || Ok(shown_site.clone()),
+            |_| Ok(false),
+            || Ok(a_lent_token()),
+            |_| Err("the child died at the start".to_owned()),
+        ) {
+            Ok(_) => panic!("a dead lent child is a refusal"),
+            Err(e) => e,
+        };
+        assert!(
+            e.starts_with("the files of acme/w:") && e.contains("died at the start"),
+            "{e}"
+        );
+    }
+
+    /// A runner that answers the minting's credential call from one fake
+    /// world and runs nothing, recording every line it was asked.
+    struct Minting {
+        world: World,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl crate::create::Runner for Minting {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.asked
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            Err(std::io::Error::other("nothing runs here"))
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn credentials(&self, _repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+            Ok(Box::new(FakeSite::new(&self.world)))
+        }
+    }
+
+    /// The files token lives in memory only: no line, log, error or file
+    /// holds it. The law rides the asking itself: the stranger's view is
+    /// asked, the one token is minted through the credential port, the
+    /// lent open takes that very token, and the read rides the answered site.
+    #[test]
+    fn the_files_token_lives_in_memory_only_never_in_an_argument_a_log_an_error_or_a_file() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210")
+            .private()
+            .release("v1.0.0", &[("t.tgz", b"the tarball" as &[u8])]);
+        let minter = Minting {
+            world: world.clone(),
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        let lent_saw = std::cell::RefCell::new(None);
+        let lent_saw_in = &lent_saw;
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>),
+            |site| shown_to_stranger(site, "acme/w"),
+            || super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token),
+            |token| {
+                *lent_saw_in.borrow_mut() = Some(token.secret.expose().to_owned());
+                Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>)
+            },
+        )
+        .expect("the lent child answers for the hidden repository");
+        assert!(!shown, "the lent eye served the read");
+        let secret = lent_saw
+            .borrow()
+            .clone()
+            .expect("the lent open held the minted token");
+        assert!(!secret.is_empty(), "the world lent this read a token");
+        assert_eq!(world.minted().len(), 1, "the one token of this read");
+        assert_eq!(world.minted()[0].0, Scope::Files, "the files scope alone");
+        let dir = testing::TestDir::new("provision-token-in-memory");
+        let names = ["t.tgz".to_owned()];
+        super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &names, &dir)
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+        let gone = ["gone.tgz".to_owned()];
+        let e =
+            super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &gone, &dir)
+                .unwrap_err();
+        assert!(e.contains("has no gone.tgz"), "{e}");
+        assert!(!e.contains(&secret), "the refusal said the token: {e}");
+        let asked = minter.asked.borrow().clone();
+        assert!(asked.is_empty(), "no command line: {asked:?}");
+    }
+
+    /// A runner that runs nothing and answers every credential call as
+    /// the law said, each call taking the next of `calls` and the last
+    /// answering the ones after it; the worlds it names answer as fakes.
+    struct Refusing {
+        calls: Vec<Result<(), String>>,
+        at: std::cell::Cell<usize>,
+        world: World,
+    }
+
+    impl crate::create::Runner for Refusing {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+
+        fn ask(&self, program: &str, _args: &[String]) -> std::io::Result<crate::Output> {
+            Err(std::io::Error::other(format!(
+                "nothing runs here: {program}"
+            )))
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<crate::Output> {
+            self.ask(program, args)
+        }
+
+        fn credentials(&self, _repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+            let i = self.at.get().min(self.calls.len() - 1);
+            self.at.set(i + 1);
+            match &self.calls[i] {
+                Ok(()) => Ok(Box::new(FakeSite::new(&self.world))),
+                Err(e) => Err(e.clone()),
+            }
+        }
+    }
+
+    /// The port's own line for a repository no row speaks for, with the
+    /// prefix [`port_site::sites::UNITS`] standing first.
+    fn units_refusal() -> String {
+        format!(
+            "{}no row names acme/w: its adapter host answers no credential call",
+            port_site::sites::UNITS
+        )
+    }
+
+    fn refuser(calls: Vec<Result<(), String>>, world: World) -> Refusing {
+        Refusing {
+            calls,
+            at: std::cell::Cell::new(0),
+            world,
+        }
+    }
+
+    /// A credentials port that refuses with the port's own prefix says
+    /// the row's and the units' cure, and drops the prefix the cure
+    /// stands before.
+    #[test]
+    fn a_units_refusal_of_the_port_is_answered_with_the_cure() {
+        let r = refuser(vec![Err(units_refusal())], World::new().named("acme/w"));
+        let e = super::mint_of(&r, "acme/w", Scope::Files).unwrap_err();
+        assert_eq!(
+            e,
+            "no row names acme/w: its adapter host answers no credential call. \
+             Make the row and the units stand with sudo industry init --units-only, \
+             then run the command again"
+        );
+    }
+
+    /// Any other refusal of the credentials port comes back as it came:
+    /// the minting rewrites only the port's own never-stood line.
+    #[test]
+    fn any_other_refusal_of_the_port_comes_back_as_it_came() {
+        let said = "the sockets of row ab12cd34 answer no connect";
+        let r = refuser(vec![Err(said.to_owned())], World::new().named("acme/w"));
+        assert_eq!(
+            super::mint_of(&r, "acme/w", Scope::Files).unwrap_err(),
+            said
+        );
+    }
+
+    /// The road's own mint keeps the port's prefix whole on its way out,
+    /// so a refusal of a row that never stood reaches the create's
+    /// rewrite of it as the port said it.
+    #[test]
+    fn a_units_refusal_through_the_road_keeps_the_prefix_for_the_create() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210");
+        let r = refuser(vec![Ok(()), Err(units_refusal())], world);
+        let e = super::road_gate(&r, "acme/w").unwrap_err();
+        assert_eq!(e, units_refusal(), "the create reads the prefix whole");
+    }
+
+    /// A repository shown to a stranger is read with no minted token at
+    /// all: the stranger's view answers, the minting is never reached.
+    #[test]
+    fn a_repository_readable_by_a_stranger_is_never_minted_a_token() {
+        let world = World::new()
+            .named("acme/w")
+            .with_app("acme-industry[bot]", &super::ROAD_GRANTS)
+            .install("acme/w", "9876543210")
+            .release("v1.0.0", &[("t.tgz", b"the tarball" as &[u8])]);
+        let minter = Minting {
+            world: world.clone(),
+            asked: std::cell::RefCell::new(Vec::new()),
+        };
+        let minted = std::cell::Cell::new(false);
+        let minted_in = &minted;
+        let (got, shown) = files_site_with(
+            "acme/w",
+            || Ok(Arc::new(FakeSite::new(&world)) as Arc<dyn Site>),
+            |site| shown_to_stranger(site, "acme/w"),
+            || {
+                minted_in.set(true);
+                super::mint_of(&minter, "acme/w", Scope::Files).map(|m| m.token)
+            },
+            |_| unreachable!("a shown repository stands no lent child"),
+        )
+        .expect("the stranger's site answers");
+        assert!(shown, "a stranger sees it");
+        assert_eq!(
+            files_actor(shown),
+            Actor::Anonymous,
+            "the read rides the stranger's eye"
+        );
+        assert!(!minted.get(), "the minting was never reached");
+        assert!(world.minted().is_empty(), "no token minted for the read");
+        assert_eq!(world.sent_by(&Actor::Ours(Scope::Files)), 0);
+        let dir = testing::TestDir::new("provision-shown-not-minted");
+        let names = ["t.tgz".to_owned()];
+        super::download_release_as(&got, files_actor(shown), "acme/w", "v1.0.0", &names, &dir)
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("t.tgz")).unwrap(), b"the tarball");
+        assert!(minter.asked.borrow().is_empty(), "no command line");
     }
 }

@@ -607,13 +607,19 @@ fn only_app_links_are_ever_removed() {
 
 #[test]
 fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
-    let app = |body: &str| linked_by(Some(actor("bot")), body);
+    let app = |markers: Option<Value>| {
+        let mut i = linked_by(Some(actor("bot")), "");
+        if let Some(m) = markers {
+            i["markers"] = m;
+        }
+        i
+    };
     // A marker still names it.
-    assert!(retracted(app("tehas:blocked by=2")).is_empty());
+    assert!(retracted(app(Some(json!([{"blocked": [2]}])))).is_empty());
     // Its markers do not read.
-    assert!(retracted(app("<!-- tehas:blocked by=0 -->")).is_empty());
+    assert!(retracted(app(Some(json!([{"unreadable": "blocked"}])))).is_empty());
     // The read did not see all its comments: an older one may name it.
-    let mut full = app("");
+    let mut full = app(None);
     full["comments"] = json!({"nodes": (0..workshop_sync::github::COMMENTS_READ)
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect::<Vec<_>>()});
@@ -666,17 +672,18 @@ async fn keep_retracts_the_app_s_link_no_marker_names() {
 
 #[test]
 fn what_the_markers_name_is_read_from_each_ticket() {
-    let i =
-        |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
+    let i = |n: u64, markers: Value| {
+        one(&json!({"number": n, "body": "", "markers": markers, "comments": {"nodes": []}}))
+    };
     assert_eq!(
-        workshop_sync::named(&i(3, "tehas:blocked by=2")),
+        workshop_sync::named(&i(3, json!([{"blocked": [2]}]))),
         Some(vec![2])
     );
     assert_eq!(
-        workshop_sync::named(&i(4, "<!-- tehas:blocked by=0 -->")),
+        workshop_sync::named(&i(4, json!([{"unreadable": "blocked"}]))),
         None
     );
-    assert_eq!(workshop_sync::named(&i(5, "")), Some(vec![]));
+    assert_eq!(workshop_sync::named(&i(5, json!([]))), Some(vec![]));
 }
 
 #[test]

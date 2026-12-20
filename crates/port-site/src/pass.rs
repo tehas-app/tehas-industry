@@ -159,12 +159,14 @@ pub async fn off_runtime(pass: Box<dyn FnOnce() + Send>) -> bool {
     }
 }
 
-/// The numeric id of the App's bot account, `<slug>[bot]`, as
-/// `Identity::me` reads it on `site` as the factory's account (one pass of
-/// `blocking` under `caller`): what a program gives its sites as `bot`, so
-/// an account is `AccountKind::Ours` by its type and id, never its login.
-/// `Unread(Malformed)` when the answer names no bot account of the App's.
-pub async fn bot_id(site: &Arc<dyn Site>, caller: Caller) -> Got<u64> {
+/// The numeric id of the App's bot account, `<slug>[bot]`, and its login,
+/// as `Identity::me` reads it on `site` as the factory's account (one pass
+/// of `blocking` under `caller`): the id is what a program gives its sites
+/// as `bot`, so an account is `AccountKind::Ours` by its type and id, never
+/// its login; the login is what the workshop tells pi as its own, the word
+/// GitHub says for the App. `Unread(Malformed)` when the answer names no
+/// bot account of the App's.
+pub async fn bot_id(site: &Arc<dyn Site>, caller: Caller) -> Got<(u64, String)> {
     use tehas_ports::{AccountKind, Scope};
     let me = blocking(site, caller, |h| {
         h.identity(&Actor::Ours(Scope::Read))?.me()
@@ -176,7 +178,7 @@ pub async fn bot_id(site: &Arc<dyn Site>, caller: Caller) -> Got<u64> {
         .and_then(|i| i.as_str().parse::<u64>().ok())
         .filter(|id| *id != 0);
     match (me.kind, id) {
-        (AccountKind::Ours, Some(id)) => Ok(id),
+        (AccountKind::Ours, Some(id)) => Ok((id, me.login.as_str().to_owned())),
         _ => Err(MALFORMED),
     }
 }
@@ -311,7 +313,10 @@ mod tests {
             .as_ref()
             .and_then(|i| i.as_str().parse::<u64>().ok())
             .expect("the site's account names an id");
-        assert_eq!(bot_id(&site, C).await, Ok(asked));
+        assert_eq!(
+            bot_id(&site, C).await,
+            Ok((asked, me.login.as_str().to_owned()))
+        );
     }
 
     /// A `me` the site cannot answer comes back as the site answered it,

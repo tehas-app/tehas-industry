@@ -4,7 +4,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Host, Script, gateway};
+use common::{Asked, Host, Script, Tehas, gateway};
 use industry_host::Never;
 use industry_host::creds::{elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
@@ -89,7 +89,7 @@ fn quiet() -> impl FnMut(&str) {
 #[test]
 fn init_twice_changes_nothing() {
     let (_r, l, h) = ready();
-    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     let first = h.calls.borrow().len();
     assert!(
@@ -97,7 +97,7 @@ fn init_twice_changes_nothing() {
         "the first run wrote the units"
     );
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done, "the saved answers are used");
     let calls = h.calls.borrow();
     assert!(
@@ -144,11 +144,11 @@ const LOOP_RESTART: &str = "systemctl try-restart industry-loop.service";
 #[test]
 fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_factory(&l);
     h.calls.borrow_mut().clear();
 
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     assert_eq!(h.count(GATEWAY_RESTART), 1);
     assert_eq!(h.count(LOOP_RESTART), 1, "the loop reads the layer too");
@@ -163,9 +163,9 @@ fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
 #[test]
 fn no_new_key_no_restart() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0);
 }
 
@@ -175,7 +175,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     // The example names the adapter listener, and a gateway with one reads
     // the App's key; this law is about a gateway with none.
     common::without_adapter_listener(&l.settings());
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -184,7 +184,7 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     h.calls.borrow_mut().clear();
     let mut p = Script::default();
     p.hidden.push_back("a-token".to_owned());
-    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut p, &mut quiet()).unwrap();
     assert!(h.ran("systemd-creds encrypt"), "the app key was written");
     assert_eq!(h.count(GATEWAY_RESTART), 0);
     assert_eq!(
@@ -195,14 +195,14 @@ fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
     assert_eq!(h.count("systemctl try-restart"), 1);
 
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0, "once is enough");
 }
 
 #[test]
 fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_factory(&l);
     // A pool's token is missing: a restart now would stop a gateway that runs.
     h.answer(
@@ -211,7 +211,7 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
         &SECRETS.replace("INDUSTRY_MODEL_TOKEN_MAIN=b\n", ""),
     );
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
     assert!(h.ran("systemd-creds encrypt"));
     assert_eq!(h.count(GATEWAY_RESTART), 0);
@@ -221,13 +221,13 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
         format!("{SECRETS}INDUSTRY_GATEWAY_KEY_ACME_SITE=0123456789abcdef0123456789abcdef9999\n");
     h.answer("systemd-creds decrypt", 0, &keys);
     h.calls.borrow_mut().clear();
-    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     assert!(!h.ran("systemd-creds encrypt"));
     assert_eq!(h.count(GATEWAY_RESTART), 1);
 
     h.calls.borrow_mut().clear();
-    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count(GATEWAY_RESTART), 0, "once is enough");
 }
 
@@ -236,7 +236,7 @@ fn preflight_problem_stops_before_any_step() {
     let (_r, l, h) = ready();
     h.answer("uname -r", 0, "6.8.0-31-generic\n");
     h.answer("sh -c snap list lxd", 0, "lxd 5.21\n");
-    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+    match run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(
                 e.contains("6.12") && e.contains("LXD"),
@@ -255,7 +255,7 @@ fn waiting_does_not_start_units() {
     let (_r, l, h) = ready();
     h.answer("systemd-creds decrypt", 0, "");
     h.answer("systemctl is-enabled", 1, "");
-    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let out = run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     match out {
         Outcome::Waiting(needs) => assert_eq!(needs.secrets.len(), 3),
         other => panic!("{other:?}"),
@@ -272,7 +272,7 @@ fn units_start_once_the_secrets_are_there() {
     let (_r, l, h) = ready();
     h.answer("sh -c systemctl is-enabled", 1, "");
     let mut p = Script::default();
-    run(&h, &l, Some(answers()), &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut p, &mut quiet()).unwrap();
     for u in [
         "industry-gateway.service",
         "industry-loop.service",
@@ -288,7 +288,7 @@ fn done_prints_create_lines_for_missing_factories() {
     let next = "next: sudo industry factory create acme-web".to_owned();
     let said_of = |h: &Host, l: &Layout| {
         let mut said = Vec::new();
-        run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+        run(h, l, None, Some(answers()), &mut Never, &mut |s: &str| {
             said.push(s.to_owned())
         })
         .unwrap();
@@ -327,7 +327,7 @@ fn done_prints_create_lines_for_missing_factories() {
 fn the_storage_says_and_fails_in_init_s_words() {
     let said_of = |h: &Host, l: &Layout| {
         let mut said = Vec::new();
-        let done = run(h, l, Some(answers()), &mut Never, &mut |s: &str| {
+        let done = run(h, l, None, Some(answers()), &mut Never, &mut |s: &str| {
             said.push(s.to_owned())
         });
         (done, said)
@@ -365,7 +365,7 @@ fn the_storage_says_and_fails_in_init_s_words() {
 #[test]
 fn no_answers_and_no_one_to_ask_stops() {
     let (_r, l, h) = ready();
-    match run(&h, &l, None, &mut Never, &mut quiet()) {
+    match run(&h, &l, None, None, &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => assert!(e.contains("settings"), "{e}"),
         other => panic!("{other:?}"),
     }
@@ -377,7 +377,7 @@ fn asked_answers_are_kept() {
     let mut p = Script::default();
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
-    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    run(&h, &l, None, None, &mut p, &mut quiet()).unwrap();
     let kept = provision::layout::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
 }
@@ -582,9 +582,9 @@ fn doctor_asks_nothing_of_who_runs_the_workshop_unit() {
 fn units_only_reads_the_units_only_when_one_changed() {
     let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
-    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1);
-    assert!(!units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(!units_only(&h, &l, None, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1, "nothing changed");
 }
 
@@ -619,7 +619,7 @@ fn units_only_takes_away_the_program_left_out_with_its_prev() {
     std::fs::write(l.bin().join("industry-concierge"), "x").unwrap();
     std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     let listed = industry_host::host_programs().unwrap();
     assert!(
         !listed.contains(&"industry-concierge"),
@@ -648,7 +648,7 @@ fn units_only_takes_away_the_2_0_wizard_program() {
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("industry-wizard"), "x").unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     assert!(
         !industry_host::host_programs()
             .unwrap()
@@ -671,7 +671,7 @@ fn a_left_behind_program_that_cannot_be_taken_away_is_said() {
     // the run says it rather than pass it by.
     std::fs::create_dir(l.bin().join("industry-concierge")).unwrap();
     let mut said = Vec::new();
-    units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
+    units_only(&h, &l, None, &mut |m| said.push(m.to_owned())).unwrap();
     assert!(l.bin().join("industry-concierge").is_dir(), "still there");
     assert!(
         said.iter()
@@ -686,7 +686,7 @@ fn units_only_writes_nothing_from_settings_that_do_not_load() {
     save(&l, &answers()).unwrap();
     std::fs::write(l.settings().join("industry.toml"), "not = [toml").unwrap();
     assert!(matches!(
-        units_only(&h, &l, &mut quiet()),
+        units_only(&h, &l, None, &mut quiet()),
         Err(Stop::Settings(_))
     ));
     assert!(!l.units().join("industry-pull.service").exists());
@@ -887,7 +887,7 @@ fn a_stopped_unit_is_started_again() {
         3,
         "",
     );
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     assert!(h.ran("systemctl enable --now industry-loop.service"));
     assert!(
         !h.ran("systemctl enable --now industry-gateway.service"),
@@ -898,7 +898,7 @@ fn a_stopped_unit_is_started_again() {
 #[test]
 fn the_lxd_check_asks_the_packages_not_the_path() {
     let (_r, l, h) = ready();
-    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
     let calls = h.calls.borrow();
     let lxd = calls.iter().find(|c| c.contains("lxd")).unwrap();
     assert!(
@@ -940,7 +940,7 @@ fn units_only_refuses_a_link_in_the_checkout() {
     let (r, l, h) = ready();
     save(&l, &answers()).unwrap();
     linked_out(&r, &l);
-    match units_only(&h, &l, &mut quiet()) {
+    match units_only(&h, &l, None, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(e.contains("industry.toml is a symbolic link"), "{e}");
         }
@@ -952,7 +952,7 @@ fn units_only_refuses_a_link_in_the_checkout() {
     // The same checkout as it was, with the file in its place, loads.
     std::fs::remove_file(l.settings().join("industry.toml")).unwrap();
     std::fs::rename(r.join("elsewhere.toml"), l.settings().join("industry.toml")).unwrap();
-    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    assert!(units_only(&h, &l, None, &mut quiet()).unwrap());
     no_copy_left(&l);
 }
 
@@ -962,11 +962,322 @@ fn units_only_refuses_a_link_in_the_checkout() {
 fn init_refuses_a_link_in_the_checkout() {
     let (r, l, h) = ready();
     linked_out(&r, &l);
-    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+    match run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(e.contains("industry.toml is a symbolic link"), "{e}");
         }
         other => panic!("not refused as a setting: {other:?}"),
     }
     no_copy_left(&l);
+}
+
+/// The own tag of the release the laws below install, whose installer
+/// fills the folder of that name and no other.
+const OWN: &str = "v8.8.8";
+
+fn hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A release `tag` of tehas: each member of the adapter holds the tag, and
+/// so does the command in its tarball.
+fn tehas(tag: &str) -> Tehas {
+    let body = format!("the files of {tag}\n");
+    let adapter = common::carried_pin()
+        .files
+        .into_keys()
+        .map(|name| (name, hex(body.as_bytes())))
+        .collect();
+    let member = provision::layout::TEHAS_FRONT_MEMBER;
+    let front = industry_host::parse(&format!(
+        "tag {tag}\nfile {} {member}\n",
+        hex(body.as_bytes())
+    ))
+    .unwrap();
+    let tar = common::release_tar(&[(&format!("tehas-{tag}/{member}"), body.as_bytes(), 0o755)]);
+    let repo = settings::RELEASE_REPO_DEFAULT;
+    let world = tehas_ports::fake::World::new().named(repo).release(
+        tag,
+        &[(
+            provision::layout::tehas_tarball(tag).as_str(),
+            tar.as_slice(),
+        )],
+    );
+    Tehas {
+        adapter: industry_host::adapter::Pin {
+            tag: tag.to_owned(),
+            files: adapter,
+        },
+        front,
+        site: std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world)),
+    }
+}
+
+/// The installer's work for a release named `own` that pins `pin`: the
+/// files in the folder of the industry's own tag.
+fn installed(l: &Layout, own: &str, pin: &industry_host::adapter::Pin) {
+    let dir = industry_host::adapter::program_dir(l, own);
+    for name in pin.files.keys() {
+        let at = dir.join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, format!("the files of {}\n", pin.tag)).unwrap();
+    }
+}
+
+/// A new host with the installer's work done and nothing else: no account,
+/// no folder of the pin, no `tehas`.
+fn new_host(tag: &str) -> (testing::TestDir, Layout, Host) {
+    let (r, l, h) = ready();
+    h.until("useradd --system --create-home", "id industry", 1, "");
+    let t = tehas(tag);
+    installed(&l, OWN, &t.adapter);
+    h.of_tehas(t);
+    (r, l, h)
+}
+
+/// `tehas` stands as the command of release `tag`.
+fn has_command(l: &Layout, tag: &str) {
+    assert_eq!(
+        std::fs::read_to_string(l.bin().join("tehas")).unwrap_or_default(),
+        format!("the files of {tag}\n"),
+        "no tehas command of {tag} on this host"
+    );
+}
+
+/// Each line about the files or the command is said once.
+fn said_once(said: &[String], tag: &str) {
+    for line in [
+        "the pinned adapter program, hashed where it runs",
+        &format!("the front of tehas {tag}"),
+    ] {
+        let n = said.iter().filter(|s| s.contains(line)).count();
+        assert_eq!(n, 1, "{line:?} said {n} times: {said:#?}");
+    }
+}
+
+/// What every ask for the command must find: the files it is read through
+/// and the account they run as.
+const READY: Asked = Asked {
+    folder: true,
+    account: true,
+};
+
+#[test]
+fn one_init_puts_the_tehas_command_on_a_new_host() {
+    let (_r, l, h) = new_host("v9.9.9");
+    let mut said = Vec::new();
+    let out = run(
+        &h,
+        &l,
+        Some(OWN),
+        Some(answers()),
+        &mut Never,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(out, Outcome::Done);
+    assert_eq!(h.asked_tehas(), [READY]);
+    has_command(&l, "v9.9.9");
+    said_once(&said, "v9.9.9");
+    // The installer's folder goes once the pin's stands, and a second run
+    // finds all of it done.
+    assert!(!industry_host::adapter::program_dir(&l, OWN).exists());
+    h.calls.borrow_mut().clear();
+    run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+    assert!(!h.ran("systemctl daemon-reload"));
+    has_command(&l, "v9.9.9");
+}
+
+#[test]
+fn an_init_that_waits_for_a_secret_puts_the_tehas_command_there_too() {
+    let (_r, l, h) = new_host("v9.9.9");
+    h.answer("systemd-creds decrypt", 0, "");
+    let mut said = Vec::new();
+    let out = run(
+        &h,
+        &l,
+        Some(OWN),
+        Some(answers()),
+        &mut Never,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    assert!(
+        matches!(&out, Outcome::Waiting(n) if n.deploy_key.is_none()),
+        "{out:?}"
+    );
+    assert_eq!(h.asked_tehas(), [READY]);
+    has_command(&l, "v9.9.9");
+    said_once(&said, "v9.9.9");
+}
+
+#[test]
+fn an_init_that_waits_for_the_deploy_key_puts_the_tehas_command_there_too() {
+    let (_r, l, h) = new_host("v9.9.9");
+    h.answer(&format!("test -d {}/.git", l.settings().display()), 1, "");
+    h.answer_containing("ls-remote", 1, "");
+    let out = run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    assert!(
+        matches!(&out, Outcome::Waiting(n) if n.deploy_key.is_some()),
+        "{out:?}"
+    );
+    assert_eq!(h.asked_tehas(), [READY]);
+    has_command(&l, "v9.9.9");
+}
+
+/// An upgrade to a release that pins another tehas: its installer fills
+/// the folder of its own tag, and the one `init --units-only` it runs ends
+/// with the new command.
+#[test]
+fn units_only_puts_the_command_of_a_moved_pin_there() {
+    let (_r, l, h) = new_host("v9.9.9");
+    run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    assert_eq!(h.asked_tehas(), [READY]);
+    let moved = tehas("v9.9.10");
+    installed(&l, "v8.8.9", &moved.adapter);
+    h.of_tehas(moved);
+    let mut said = Vec::new();
+    units_only(&h, &l, Some("v8.8.9"), &mut |s| said.push(s.to_owned())).unwrap();
+    assert_eq!(h.asked_tehas(), [READY]);
+    has_command(&l, "v9.9.10");
+    said_once(&said, "v9.9.10");
+}
+
+/// The adapter hosts that run are told of files put in place under them,
+/// also when the run that put them there ended waiting and told nobody.
+#[test]
+fn files_placed_while_waiting_restart_the_adapter_hosts_when_init_finishes() {
+    let (_r, l, h) = new_host("v9.9.9");
+    run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let restart = "systemctl try-restart industry-adapter@";
+    let dir = industry_host::adapter::program_dir(&l, "v9.9.9");
+    std::fs::write(dir.join("tehas-adapter"), "broken").unwrap();
+    installed(&l, OWN, &tehas("v9.9.9").adapter);
+    h.answer("systemd-creds decrypt", 0, "");
+    h.calls.borrow_mut().clear();
+    let out = run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+    assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+    assert_eq!(h.count(restart), 0);
+
+    h.answer("systemd-creds decrypt", 0, SECRETS);
+    run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+    assert!(h.count(restart) > 0, "{:#?}", h.calls.borrow());
+
+    h.calls.borrow_mut().clear();
+    run(&h, &l, Some(OWN), None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(h.count(restart), 0, "once is enough");
+}
+
+/// A command that cannot be had is said once and stops nothing; files that
+/// are not the pin's stop the run before the command is asked for.
+#[test]
+fn a_missing_command_is_said_and_files_of_another_hash_stop_the_run() {
+    let (_r, l, h) = new_host("v9.9.9");
+    let t = tehas("v9.9.9");
+    h.of_tehas(Tehas {
+        site: tehas("v9.9.8").site,
+        ..t
+    });
+    let mut said = Vec::new();
+    let out = run(
+        &h,
+        &l,
+        Some(OWN),
+        Some(answers()),
+        &mut Never,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(out, Outcome::Done);
+    let refusals = said
+        .iter()
+        .filter(|s| s.contains("read the front of tehas v9.9.9"))
+        .count();
+    assert_eq!(refusals, 1, "{said:#?}");
+    assert!(!l.bin().join("tehas").exists());
+
+    let (_r, l, h) = new_host("v9.9.9");
+    h.of_tehas(tehas("v9.9.10"));
+    let e = run(&h, &l, Some(OWN), Some(answers()), &mut Never, &mut quiet()).unwrap_err();
+    assert!(
+        matches!(&e, Stop::Failed(e) if e.contains("its hash is not the pin's")),
+        "{e:?}"
+    );
+    assert_eq!(h.asked_tehas(), []);
+    assert!(!l.bin().join("tehas").exists());
+}
+
+/// The same on the real release, over the network and through the real
+/// child host: a root that holds only the installer's folder, one `init`,
+/// and one `--units-only` on a host left by a release of another pin. A
+/// person runs it with `TEHAS_SERVED_PROOF` naming a root that holds the
+/// pinned adapter release under its own paths; the root is read, never
+/// written.
+#[test]
+#[ignore]
+fn the_served_init_puts_the_real_command_on_a_new_host() {
+    let Some(from) = std::env::var_os("TEHAS_SERVED_PROOF") else {
+        panic!("the proof stands only with TEHAS_SERVED_PROOF naming its own root");
+    };
+    let pin = common::carried_pin();
+    let front = industry_host::pinned().unwrap();
+    let release = industry_host::adapter::program_dir(&Layout::under(Path::new(&from)), &pin.tag);
+    let (_r, l, h) = ready();
+    let home = industry_host::adapter::program_dir(&l, &pin.tag);
+    let proof = |what: &str, said: &[String]| {
+        for s in said {
+            eprintln!("proof: {what}: {s}");
+        }
+        let at = std::fs::read_link(l.bin().join("tehas")).expect("a tehas command");
+        let bytes = std::fs::read(l.bin().join("tehas")).expect("a command that reads");
+        assert_eq!(hex(&bytes), front.sha256, "{what}");
+        assert!(industry_host::adapter::folder_holds(&home, &pin), "{what}");
+        eprintln!(
+            "proof: {what}: tehas is {} at {}",
+            at.display(),
+            hex(&bytes)
+        );
+    };
+
+    copy(&release, &industry_host::adapter::program_dir(&l, OWN));
+    assert!(!home.exists() && !l.bin().join("tehas").exists());
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        Some(OWN),
+        Some(answers()),
+        &mut Never,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    proof("one init", &said);
+
+    // The host as a release of another pin leaves it: its folder and its
+    // command carry that tag, and the new installer fills its own folder.
+    let old = "v0.0.1";
+    std::fs::rename(&home, industry_host::adapter::program_dir(&l, old)).unwrap();
+    let lib = industry_host::dir(&l);
+    let old_front = lib.join(provision::layout::tehas_front(old));
+    std::fs::rename(
+        lib.join(provision::layout::tehas_front(&front.tag)),
+        &old_front,
+    )
+    .unwrap();
+    std::fs::write(&old_front, "the command of another pin\n").unwrap();
+    std::fs::remove_file(l.bin().join("tehas")).unwrap();
+    std::os::unix::fs::symlink(
+        Path::new("../lib/industry").join(provision::layout::tehas_front(old)),
+        l.bin().join("tehas"),
+    )
+    .unwrap();
+    copy(&release, &industry_host::adapter::program_dir(&l, "v8.8.9"));
+    let mut said = Vec::new();
+    units_only(&h, &l, Some("v8.8.9"), &mut |s| said.push(s.to_owned())).unwrap();
+    proof("one units-only after a moved pin", &said);
+    assert!(!old_front.exists(), "the command of the old pin goes");
 }

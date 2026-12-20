@@ -4357,6 +4357,31 @@ fn install_text() -> String {
         .unwrap()
 }
 
+/// The hidden rows-file argument is a test host's to give and no host's
+/// to hold: no file under `deploy/` names it, so no shipped unit carries
+/// it and no installer can give it.
+#[test]
+fn no_shipped_unit_names_the_rows_argument() {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let deploy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+    let mut files = Vec::new();
+    walk(&deploy, &mut files);
+    assert!(!files.is_empty(), "deploy/ holds no file to read");
+    for f in files {
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+        assert!(!text.contains("--adapter-rows"), "{} names it", f.display());
+    }
+}
+
 /// The block of `install` between two whole-line comment markers. The
 /// laws of this section run what the installer itself runs, never a
 /// copy kept beside it: the markers stand alone on their lines, so the
@@ -4816,5 +4841,183 @@ fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
     assert_eq!(
         rc, 0,
         "an aarch64 package was refused although it holds no adapter files: {err}"
+    );
+}
+
+/// The judge of an unpacked work folder knows the shape by the folder
+/// alone, never by the tag: the flat top is legal under a new tag, for
+/// that is what the hand of a 2.1 host leaves.
+#[test]
+fn the_judge_takes_the_flat_top_under_a_new_tag() {
+    let r = testing::TestDir::new("industry-judge-flat");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("industry"), "the program").unwrap();
+    assert!(matches!(
+        provision::layout::judge_unpacked(&new, "v9.9.9"),
+        Ok(provision::layout::Unpacked::Flat),
+    ));
+}
+
+/// Both shapes standing in one work folder are refused, and the refusal
+/// names the two places it weighed: the top `industry` and the top folder.
+#[test]
+fn the_judge_refuses_both_shapes_naming_both() {
+    let r = testing::TestDir::new("industry-judge-both");
+    let new = r.join("new");
+    let top = provision::layout::top_folder("v9.9.9");
+    std::fs::create_dir_all(new.join(&top).join("bin")).unwrap();
+    std::fs::write(new.join("industry"), "x").unwrap();
+    std::fs::write(new.join(&top).join("bin").join("industry"), "x").unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("both"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&top), "{e}");
+}
+
+/// A work folder that answers neither shape is refused too, by name.
+#[test]
+fn the_judge_refuses_neither_shape_naming_both() {
+    let r = testing::TestDir::new("industry-judge-neither");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&provision::layout::top_folder("v9.9.9")), "{e}");
+}
+
+/// The shared walk over both tops: a link, an entry outside the top, a
+/// path that is not plain, a name the 100-byte field cannot hold, a
+/// duplicate, and a PAX or GNU block are each refused, over the top
+/// folder and over the flat shape alike; the three caps each refuse with
+/// their own words, the member cap naming the member; and the flat walk
+/// hands plain names over to the caller as they are read.
+#[test]
+fn the_walk_refuses_what_a_release_may_not_carry_over_both_tops() {
+    let top = provision::layout::top_folder("v9.9.9");
+    let tops: [Option<&str>; 2] = [Some(top.as_str()), None];
+    let at = |top: Option<&str>, p: &str| match top {
+        Some(t) => format!("{t}/{p}"),
+        None => p.to_owned(),
+    };
+    let header = |path: &str, kind: u8, size: u64| -> Vec<u8> {
+        let mut block = vec![0u8; 512];
+        block[..path.len()].copy_from_slice(path.as_bytes());
+        block[100..107].copy_from_slice(b"000644\0");
+        block[108..116].copy_from_slice(b"0000000\0");
+        block[116..124].copy_from_slice(b"0000000\0");
+        block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        block[136..147].copy_from_slice(b"00000000000");
+        block[156] = kind;
+        block[257..262].copy_from_slice(b"ustar");
+        block[263..265].copy_from_slice(b"00");
+        block[148..156].fill(b' ');
+        let sum: u32 = block.iter().map(|b| *b as u32).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    };
+    let file = |path: &str, data: &[u8]| -> Vec<u8> {
+        let mut out = header(path, b'0', data.len() as u64);
+        out.extend_from_slice(data);
+        out.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+        out
+    };
+    let gz = |blocks: Vec<u8>| -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&blocks).unwrap();
+        enc.write_all(&[0u8; 1024]).unwrap();
+        enc.finish().unwrap()
+    };
+    let walked = |gz: &[u8], top: Option<&str>| -> Result<Vec<String>, String> {
+        let mut paths = Vec::new();
+        provision::layout::walk_release(gz, "the release", top, |e| {
+            let mut sink = Vec::new();
+            e.bytes
+                .read_to_end(&mut sink)
+                .map_err(provision::layout::EntryRefusal::Unreadable)?;
+            paths.push(e.path.to_owned());
+            Ok(())
+        })
+        .map(|()| paths)
+    };
+    for top in tops {
+        // A link, of either kind, is refused at its header by name.
+        let e = walked(&gz(header(&at(top, "bin/link"), b'2', 0)), top).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        // A path that is not plain: no empty, `.` or `..` part, no leading `/`.
+        for bad in ["../x", "", "a//b", "./x", "/x"] {
+            let e = walked(&gz(header(bad, b'0', 0)), top).unwrap_err();
+            assert!(e.contains("not a plain path"), "{bad}: {e}");
+        }
+        // A name the 100-byte field cannot hold: the writer's only
+        // spellings are the prefix field and the GNU long name, and
+        // both are refused at the header.
+        let mut with_prefix = header(&at(top, "bin/x"), b'0', 0);
+        with_prefix[345..350].copy_from_slice(b"deep/");
+        with_prefix[148..156].fill(b' ');
+        let sum: u32 = with_prefix.iter().map(|b| *b as u32).sum();
+        with_prefix[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let e = walked(&gz(with_prefix), top).unwrap_err();
+        assert!(e.contains("prefix field"), "{e}");
+        let e = walked(&gz(header("././@LongLink", b'L', 0)), top).unwrap_err();
+        assert!(e.contains("GNU long name"), "{e}");
+        // A duplicate path, whether a file or a directory.
+        let mut b = file(&at(top, "bin/x"), b"abc");
+        b.extend_from_slice(&file(&at(top, "bin/x"), b"def"));
+        let e = walked(&gz(b), top).unwrap_err();
+        assert!(e.contains("twice"), "{e}");
+        // A PAX extension block, refused at its header.
+        let e = walked(&gz(header(&at(top, "PaxHeader"), b'x', 0)), top).unwrap_err();
+        assert!(e.contains("PAX extended header"), "{e}");
+        // The caps, each in its own words.
+        let mut b = Vec::new();
+        for i in 0..=provision::layout::INDUSTRY_RELEASE_ENTRIES_MAX {
+            b.extend_from_slice(&file(&at(top, &format!("f{i}")), b"x"));
+        }
+        let e = walked(&gz(b), top).unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "holds more than the {} entries",
+                provision::layout::INDUSTRY_RELEASE_ENTRIES_MAX
+            )),
+            "{e}"
+        );
+        // The member cap refuses naming the member.
+        let e = walked(
+            &gz(header(
+                &at(top, "bin/over"),
+                b'0',
+                provision::layout::INDUSTRY_MEMBER_MAX + 1,
+            )),
+            top,
+        )
+        .unwrap_err();
+        assert!(e.contains("bin/over"), "{e}");
+        assert!(
+            e.contains(&format!(
+                "more than the {} bytes",
+                provision::layout::INDUSTRY_MEMBER_MAX
+            )),
+            "{e}"
+        );
+    }
+    // With a top, an entry outside it is refused; without one, plain
+    // names ride on and are handed to the caller as they are read.
+    let e = walked(&gz(header("elsewhere", b'0', 0)), Some(top.as_str())).unwrap_err();
+    assert!(e.contains("not a plain path under"), "{e}");
+    let mut b = header(&top, b'5', 0);
+    b.extend_from_slice(&file(&format!("{top}/bin/industry"), b"x"));
+    assert_eq!(
+        walked(&gz(b), Some(top.as_str())).unwrap(),
+        vec![top.clone(), format!("{top}/bin/industry")],
+    );
+    let mut b = Vec::new();
+    b.extend_from_slice(&file("bin/industry", b"x"));
+    b.extend_from_slice(&header("skills", b'5', 0));
+    assert_eq!(
+        walked(&gz(b), None).unwrap(),
+        vec!["bin/industry".to_owned(), "skills".to_owned()],
     );
 }

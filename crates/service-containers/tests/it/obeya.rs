@@ -1060,6 +1060,90 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     assert!(!kept.join("bin").exists());
 }
 
+/// A repository the stranger is shown is read on the stranger's eye:
+/// every read goes out as a stranger, no token is minted, and the tarball
+/// and the declaration land checked. No child stands here.
+#[test]
+fn a_shown_repository_is_read_on_the_strangers_eye_and_nothing_is_minted() {
+    let w = world();
+    let f = Fake::new(Some((SPEC.repo, CodeWorld::new().named(SPEC.repo))));
+    fresh(&f);
+    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        f.eyes(),
+        [(SPEC.repo.to_owned(), true)],
+        "asked of the runner"
+    );
+    // The asking, the carried list, the release once per download, five files.
+    assert_eq!(f.code().sent_by(&Actor::Anonymous), 9, "each read once");
+    assert_eq!(
+        f.code().sent(),
+        f.code().sent_by(&Actor::Anonymous),
+        "every read went out as a stranger"
+    );
+    assert_eq!(
+        f.code().sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "no read carried a token"
+    );
+    assert!(
+        f.code().minted().is_empty(),
+        "a shown repository mints nothing"
+    );
+    let [tarball, sum, sig] = files(TAG, "x86_64");
+    let [requires, requires_sig] = requires_files(TAG);
+    for name in [&tarball, &sum, &sig, &requires, &requires_sig] {
+        assert!(w.kept().join(name).is_file(), "{name} did not land");
+    }
+    assert_eq!(
+        std::fs::read(w.kept().join(&tarball)).unwrap(),
+        obeya_fixture(&tarball)
+    );
+    assert_eq!(
+        std::fs::read(w.kept().join(&requires)).unwrap(),
+        obeya_fixture(&requires)
+    );
+    assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
+    let declared = format!("{requires}: signed with Obeya's key");
+    assert!(said.contains(&declared), "{said:#?}");
+}
+
+/// A repository the stranger is not shown is read on the lent eye, and a
+/// refusal of that eye ends the run: the run names its refusal, nothing is
+/// downloaded, and no read goes out on the stranger's eye after the mint.
+#[test]
+fn a_refused_lent_eye_ends_the_run_with_no_try_as_a_stranger() {
+    let w = world();
+    let f = fake();
+    f.refuse_lent_eye();
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(&format!("Obeya {TAG}")), "{e}");
+            assert!(e.contains("no longer good"), "{e}");
+        }
+        other => panic!("the refused eye did not end the run: {other:?}"),
+    }
+    assert_eq!(
+        f.eyes(),
+        [(SPEC.repo.to_owned(), false)],
+        "the asking answered on the lent eye"
+    );
+    let at_mint = f.stranger_reads_at_mint().expect("the mint stood");
+    assert_eq!(
+        f.code().sent_by(&Actor::Anonymous),
+        at_mint,
+        "no read went out on the stranger's eye after the mint"
+    );
+    assert_eq!(
+        f.code().sent_by(&Actor::Ours(Scope::Files)),
+        0,
+        "the refused lent eye answered no read"
+    );
+    assert_eq!(downloads(&f), 0, "nothing was downloaded");
+    assert!(!w.kept().exists(), "the refused run left no release folder");
+}
+
 #[test]
 fn an_architecture_with_no_release_is_refused() {
     let w = world();
@@ -2746,6 +2830,62 @@ fn a_plugin_naming_another_annex_refuses_the_package() {
 #[test]
 fn a_plugin_naming_another_release_version_refuses_the_package() {
     refused_made(room_files(ANNEX, "9.9.9"), "at 9.9.9: the release is");
+}
+
+/// A host with [`TAG`]'s release kept on disk here: `data` signed by a
+/// fresh key as Obeya's of the tag, `.sha256` and declaration beside it.
+/// The kept files answer every check, so the run never asks the code host
+/// and must refuse with `want`, keeping neither bin nor vouched.
+fn refused_kept(data: &[u8], want: &str) {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let kept = w.kept();
+    std::fs::create_dir_all(&kept).unwrap();
+    let [tarball, sum_name, sig_name] = files(TAG, "x86_64");
+    let [requires_name, requires_sig] = requires_files(TAG);
+    std::fs::write(kept.join(&tarball), data).unwrap();
+    std::fs::write(kept.join(&sum_name), sum_line(&tarball, data)).unwrap();
+    let sig = key.sign(data, &format!("tehas-obeya {TAG} {tarball}"));
+    std::fs::write(kept.join(&sig_name), sig).unwrap();
+    let requires = obeya_fixture(&requires_name);
+    std::fs::write(kept.join(&requires_name), &requires).unwrap();
+    let sig = key.sign(&requires, &format!("tehas-obeya {TAG} {requires_name}"));
+    std::fs::write(kept.join(&requires_sig), sig).unwrap();
+    let f = fake();
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(want), "{want}: {e}");
+            assert!(!kept.join("vouched.json").exists(), "{e}");
+            assert!(!kept.join("bin").exists(), "{e}");
+        }
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+}
+
+/// The release tarball of the one plugin room holding a manifest, `files`,
+/// and an index naming them all.
+fn capped_tarball(files: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let manifest = named_manifest("room", ANNEX, VERSION);
+    let mut all = vec![("tehas-plugin.json".to_owned(), manifest)];
+    all.extend(files);
+    let index = room_index(&all);
+    all.push(("tehas-package.sha256".to_owned(), index));
+    plugins_tarball(&[("room", all)])
+}
+
+/// The caps of size are answered with a plain refusal: a plugin folder of
+/// more than a thousand entries, or of more than sixty four MiB under
+/// `plugin/`, ends the run named by what it broke, and nothing is kept.
+#[test]
+fn the_caps_of_size_are_answered_with_a_plain_refusal() {
+    let many = (0..1023)
+        .map(|i| (format!("dist/f{i}"), b"x".to_vec()))
+        .collect();
+    refused_kept(&capped_tarball(many), "1024 entries under plugin/");
+    let fat = vec![("dist/fat".to_owned(), vec![0u8; 64 * 1024 * 1024 + 1])];
+    refused_kept(&capped_tarball(fat), "67108864 bytes under plugin/");
 }
 
 /// A declaration that fits this industry's served table, made here for a

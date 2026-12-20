@@ -233,12 +233,54 @@ const BUSY_RAW: Failure = Failure::of(
     "busy",
     "a raw mint of that scope was made less than a minute ago",
 );
+/// GitHub refused the App question beyond the kinds the factory knows:
+/// its own record, the bot account, or the installation's answer, read
+/// wrong.
+const APP: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "app",
+    "GitHub refused or failed the App's own look up",
+);
+/// GitHub sent the App's own token away: the question cannot be told.
+/// A `401` on one of the two signed asks alone says this. The bot's ask
+/// sends no credential, so it is never the sign-in kind.
+const SIGNIN: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "signin",
+    "GitHub sent the App's own token away",
+);
+/// GitHub spent the App's requests for a while: a `429` always, a `403`
+/// when the remaining is zero or a `Retry-After` names a number. The
+/// refusal keeps the moment to come back, from the answer's
+/// `x-ratelimit-reset` or `Retry-After`, an hour when neither names one.
+const SPENT: Failure = Failure::of(
+    StatusCode::TOO_MANY_REQUESTS,
+    "spent",
+    "GitHub spent the App's requests for a while",
+);
+/// The bound row holds no `owner/name`: the question is refused before
+/// the App key signs anything and before any request leaves.
+const ROW: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "row",
+    "the bound row names no repository the App can be looked up by",
+);
+/// The word GitHub gives a suspended installation, the one cause the App
+/// answer records beside a not-installed state.
+pub(crate) const SUSPENDED: &str = "suspended";
+/// The seconds the spent refusal holds out when GitHub's answer named no
+/// time at all: the hour.
+const SPENT_LEFT: u64 = 3600;
 
-/// A mint that failed or was refused, with GitHub's request id of the last
-/// answer it had, when it had one, for the request's record.
+/// A mint or an App look up that failed or was refused, with GitHub's
+/// request id of the last answer it had, when it had one, for the
+/// request's record, and, for a spent refusal, the moment to come back.
 pub(crate) struct Refused {
     pub(crate) failure: Failure,
     pub(crate) supplier_request_id: Option<String>,
+    /// The moment to come back, RFC 3339 to the second, when the failure
+    /// is a spent one: the refusal's one body then holds this alone.
+    pub(crate) spent: Option<String>,
 }
 
 impl From<Failure> for Refused {
@@ -246,6 +288,7 @@ impl From<Failure> for Refused {
         Refused {
             failure,
             supplier_request_id: None,
+            spent: None,
         }
     }
 }
@@ -255,7 +298,73 @@ fn refused(failure: Failure, id: Option<String>) -> Refused {
     Refused {
         failure,
         supplier_request_id: id,
+        spent: None,
     }
+}
+
+/// Whether this answer of the App question says GitHub's budget is
+/// spent. GitHub limits two ways. A `429` is spent whatever it names: it
+/// is the rate's own refusal. A `403` is spent when the budget reads
+/// spent, or when a `Retry-After` names a number: the second kind comes
+/// that way while `x-ratelimit-remaining` is not zero. A `403` that
+/// names neither is no spent budget: it says something else, a blocked
+/// address, a policy.
+fn spent_said(found: &forward::Own) -> bool {
+    if found.status == StatusCode::TOO_MANY_REQUESTS {
+        return true;
+    }
+    found.status == StatusCode::FORBIDDEN && (found.budget_spent || found.retry_after.is_some())
+}
+
+/// The spent refusal, with the moment to come back. Where the budget
+/// reads spent: the epoch second of GitHub's `x-ratelimit-reset` when it
+/// named one, the seconds of its `Retry-After` beside that. Where it
+/// does not: the `Retry-After` alone, the reset then belonging to
+/// another budget. An hour when nothing names a time.
+fn refused_spent(id: Option<String>, found: &forward::Own) -> Refused {
+    let now = epoch() as i64;
+    let after = || {
+        found
+            .retry_after
+            .map(|after| i64::try_from(after).unwrap_or(SPENT_LEFT as i64))
+    };
+    let seconds = if found.budget_spent {
+        found
+            .rate_reset
+            .map(|reset| reset.saturating_sub(now))
+            .or_else(after)
+            .unwrap_or(SPENT_LEFT as i64)
+    } else {
+        after().unwrap_or(SPENT_LEFT as i64)
+    };
+    let until = DateTime::from_timestamp(now.saturating_add(seconds), 0)
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    Refused {
+        failure: SPENT,
+        supplier_request_id: id,
+        spent: Some(until),
+    }
+}
+
+/// What the App question answers with, read from GitHub's own two
+/// answers: the App's account of itself, the row's grants at the levels
+/// GitHub named, and whether the row stands installed and unsuspended.
+/// No `Debug`: no byte of GitHub's answers rides a fault line.
+pub(crate) struct Facts {
+    pub(crate) account_id: String,
+    pub(crate) account_login: String,
+    /// Every permission the installation holds at a level GitHub names,
+    /// as GitHub wrote it; a permission whose level GitHub wrote unknown
+    /// is gone, alone. Empty when nothing stands installed.
+    pub(crate) grants: JsonObject,
+    /// Whether the row holds an installed, unsuspended installation.
+    pub(crate) installed: bool,
+    /// Whether the refusal of that state is GitHub's suspension of the
+    /// installation: the cause the record line carries beside a
+    /// not-installed answer.
+    pub(crate) suspended: bool,
+    pub(crate) supplier_request_id: Option<String>,
 }
 
 /// Whether each name of `permissions` is a repository's
@@ -339,14 +448,15 @@ struct Answered {
 }
 
 /// What mints: the holder, when it holds an App, and the host of GitHub's
-/// API; and the `adapter` tokens kept, the mints under way, and the time
-/// each scope was last asked raw.
+/// API; and the `adapter` tokens kept, the mints under way, the time
+/// each scope was last asked raw, and the bot ids held by slug.
 pub(crate) struct Minter {
     holder: Arc<Holder>,
     api: String,
     kept: Mutex<HashMap<Key, Kept>>,
     under_way: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     raw: Mutex<HashMap<String, Instant>>,
+    bots: Mutex<HashMap<String, u64>>,
 }
 
 /// Seconds since the epoch, now.
@@ -368,6 +478,7 @@ impl Minter {
             kept: Mutex::new(HashMap::new()),
             under_way: Mutex::new(HashMap::new()),
             raw: Mutex::new(HashMap::new()),
+            bots: Mutex::new(HashMap::new()),
         }
     }
 
@@ -606,8 +717,13 @@ impl Minter {
         let jwt = self.holder.app_jwt(epoch()).map_err(|_| MINT)?;
         let jwt = bearer(&jwt).ok_or(MINT)?;
         let path = app::installation_path(repo).map_err(|_| MINT)?;
-        let found = forward::own(supplier, &self.api, ask(Method::GET, &path, &jwt, None)?).await?;
-        let id = found.supplier_request_id;
+        let found = forward::own(
+            supplier,
+            &self.api,
+            ask(Method::GET, &path, Some(&jwt), None, MINT)?,
+        )
+        .await?;
+        let id = found.supplier_request_id.clone();
         if !found.identity || !found.status.is_success() {
             return Err(refused(MINT, id));
         }
@@ -632,7 +748,7 @@ impl Minter {
         let answer = forward::own(
             supplier,
             &self.api,
-            ask(Method::POST, &path, &jwt, Some(body))?,
+            ask(Method::POST, &path, Some(&jwt), Some(body), MINT)?,
         )
         .await?;
         let id = answer.supplier_request_id;
@@ -659,6 +775,207 @@ impl Minter {
             repository,
         })
     }
+
+    /// The facts of the App question: GitHub's own record of the App, the
+    /// bot account of its slug, and its installation of the row's
+    /// repository, the record and the installation signed for as the mint
+    /// signs, the bot account asked with no credential. The row's project settles before the App key signs
+    /// anything: a row that holds no `owner/name` is refused with nothing
+    /// asked, and no repository but the row's own is ever named or dialed.
+    pub(crate) async fn app_facts(
+        &self,
+        supplier: &Supplier,
+        factory: &str,
+        repo: &str,
+        deadline: DateTime<Utc>,
+    ) -> Result<Facts, Refused> {
+        if self.holder.app().is_none() {
+            return Err(APP.into());
+        }
+        app::split_repo(repo).map_err(|_| Refused::from(ROW))?;
+        let jwt = self
+            .holder
+            .app_jwt(epoch())
+            .map_err(|_| Refused::from(APP))?;
+        let jwt = bearer(&jwt).ok_or_else(|| Refused::from(APP))?;
+        self.one_under_way(factory, deadline, self.app_ask(supplier, &jwt, repo))
+            .await
+    }
+
+    /// The three look ups of the App question: the App's own record, for
+    /// its slug, the bot account of that slug, for the App's id, then the
+    /// installation of the row's repository, for its presence, its
+    /// suspension and its grants. The two the App signs go as the mint
+    /// signs, the token signed by the holder once for the call; the bot
+    /// account is asked without any credential, as the site's own route
+    /// answers it. The refusals stand apart as kinds: a `401` on either
+    /// signed ask is the token sent away, `signin`; the rate spent is
+    /// `spent` with its `until`, a `429` always and a `403` when it
+    /// names a spent budget or a `Retry-After`; and what cannot be told
+    /// fails closed as `app`, a `403` that names neither among it and
+    /// every refusal of the unsigned bot ask with it, that ask carrying
+    /// no credential to be sent away.
+    async fn app_ask(
+        &self,
+        supplier: &Supplier,
+        jwt: &HeaderValue,
+        repo: &str,
+    ) -> Result<Facts, Refused> {
+        let found = forward::own(
+            supplier,
+            &self.api,
+            ask(Method::GET, &app::app_path(), Some(jwt), None, APP)?,
+        )
+        .await?;
+        let id = found.supplier_request_id.clone();
+        if spent_said(&found) {
+            return Err(refused_spent(id, &found));
+        }
+        if found.status == StatusCode::UNAUTHORIZED {
+            return Err(refused(SIGNIN, id));
+        }
+        if !found.identity || !found.status.is_success() {
+            return Err(refused(APP, id));
+        }
+        let Some(record) = strict_object(&found.body) else {
+            return Err(refused(APP, id));
+        };
+        // The account is the App's own, named by its slug: the published
+        // description makes the slug no required field, so an answer
+        // without it is no account, refused here with the bot never asked.
+        let Some(slug) = record
+            .get("slug")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(refused(APP, id));
+        };
+        let bot = match self.held_bot(slug) {
+            Some(bot) => bot,
+            None => self.ask_bot(supplier, slug).await?,
+        };
+        let account_id = bot.to_string();
+        let account_login = format!("{slug}[bot]");
+        let path = app::installation_path(repo).map_err(|_| Refused::from(APP))?;
+        let found = forward::own(
+            supplier,
+            &self.api,
+            ask(Method::GET, &path, Some(jwt), None, APP)?,
+        )
+        .await?;
+        let id = found.supplier_request_id.clone();
+        if spent_said(&found) {
+            return Err(refused_spent(id, &found));
+        }
+        if found.status == StatusCode::UNAUTHORIZED {
+            return Err(refused(SIGNIN, id));
+        }
+        if found.status == StatusCode::NOT_FOUND {
+            // The App stands, the repository holds no installation of it:
+            // a state word, never a refusal, and nothing granted.
+            return Ok(Facts {
+                account_id,
+                account_login,
+                grants: JsonObject::new(),
+                installed: false,
+                suspended: false,
+                supplier_request_id: id,
+            });
+        }
+        if !found.identity || !found.status.is_success() {
+            return Err(refused(APP, id));
+        }
+        if app::installation_answer(&found.body).is_err() {
+            return Err(refused(APP, id));
+        }
+        let Some(body) = strict_object(&found.body) else {
+            return Err(refused(APP, id));
+        };
+        // GitHub's field is `suspended_at`, null or a date-time. Null is
+        // standing, a date-time is suspended, and a field that is missing
+        // or of another shape tells neither state: it fails closed.
+        let standing = match body.get("suspended_at") {
+            Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(at)) if app::epoch_of(at).is_some() => {
+                return Ok(Facts {
+                    account_id,
+                    account_login,
+                    grants: JsonObject::new(),
+                    installed: false,
+                    suspended: true,
+                    supplier_request_id: id,
+                });
+            }
+            _ => false,
+        };
+        if !standing {
+            return Err(refused(APP, id));
+        }
+        let Some(serde_json::Value::Object(permissions)) = body.get("permissions") else {
+            return Err(refused(APP, id));
+        };
+        // Every permission the installation holds at a level GitHub names
+        // is handed on, not a fixed few: the setup call names what the
+        // answer leaves out. An unknown level drops its permission alone.
+        let mut grants = JsonObject::new();
+        for (name, level) in permissions {
+            if let Some(word) = level.as_str().filter(|w| rank(w).is_some()) {
+                grants.insert(name.clone(), serde_json::json!(word));
+            }
+        }
+        Ok(Facts {
+            account_id,
+            account_login,
+            grants,
+            installed: true,
+            suspended: false,
+            supplier_request_id: id,
+        })
+    }
+
+    /// The bot account of the App whose slug is `slug`, asked without any
+    /// credential as the site's own route answers it: the login is the
+    /// slug with `[bot]`, and only an account whose type is `Bot` names
+    /// the App's own id. That id never changes, so it is held for the
+    /// life of the process, keyed by slug: the ask goes once, and the
+    /// site's small budget for asks without a credential is not spent by
+    /// each setup.
+    async fn ask_bot(&self, supplier: &Supplier, slug: &str) -> Result<u64, Refused> {
+        let found = forward::own(
+            supplier,
+            &self.api,
+            ask(Method::GET, &app::bot_path(slug), None, None, APP)?,
+        )
+        .await?;
+        let id = found.supplier_request_id.clone();
+        if spent_said(&found) {
+            return Err(refused_spent(id, &found));
+        }
+        if !found.identity || !found.status.is_success() {
+            return Err(refused(APP, id));
+        }
+        let Some(user) = strict_object(&found.body) else {
+            return Err(refused(APP, id));
+        };
+        // An answer of another account type names no bot: the refusal
+        // ends there, with the row never asked.
+        if user.get("type").and_then(serde_json::Value::as_str) != Some("Bot") {
+            return Err(refused(APP, id));
+        }
+        let Some(bot) = user.get("id").and_then(serde_json::Value::as_u64) else {
+            return Err(refused(APP, id));
+        };
+        if let Ok(mut bots) = self.bots.lock() {
+            bots.insert(slug.to_owned(), bot);
+        }
+        Ok(bot)
+    }
+
+    /// The bot id held for `slug`, when one stands: the ask then leaves
+    /// nowhere.
+    fn held_bot(&self, slug: &str) -> Option<u64> {
+        self.bots.lock().ok()?.get(slug).copied()
+    }
 }
 
 /// `work`, by `deadline` from now, as [`forward::bounded`] bounds it.
@@ -667,19 +984,25 @@ async fn bounded<T>(
     work: impl Future<Output = Result<T, Refused>>,
 ) -> Result<T, Refused> {
     let mut id = None;
+    let mut spent = None;
     let held = async {
         let answer = work.await;
         match answer {
             Ok(v) => Ok(v),
             Err(r) => {
                 id = r.supplier_request_id;
+                spent = r.spent;
                 Err(r.failure)
             }
         }
     };
     forward::bounded(deadline, Utc::now(), held)
         .await
-        .map_err(|failure| refused(failure, id))
+        .map_err(|failure| Refused {
+            failure,
+            supplier_request_id: id,
+            spent,
+        })
 }
 
 /// `Bearer <token>` as a header value marked sensitive, or None for a
@@ -690,21 +1013,28 @@ fn bearer(token: &str) -> Option<HeaderValue> {
     Some(v)
 }
 
-/// One of the gateway's own requests to GitHub's API, as the App.
+/// One of the gateway's own requests to GitHub's API, as the App, or
+/// with no credential at all when `jwt` is None: as the site's own route
+/// answers for the bot account. A request that no header can hold is
+/// refused as the caller's own kind fails, `mint` for the mints and
+/// `app` for the App question.
 fn ask(
     method: Method,
     path: &str,
-    jwt: &HeaderValue,
+    jwt: Option<&HeaderValue>,
     body: Option<String>,
+    failure: Failure,
 ) -> Result<Request<Full<Bytes>>, Failure> {
     let json = body.is_some();
     let mut request = Request::builder()
         .method(method)
         .uri(path)
         .body(Full::new(Bytes::from(body.unwrap_or_default())))
-        .map_err(|_| MINT)?;
+        .map_err(|_| failure)?;
     let headers = request.headers_mut();
-    headers.insert(AUTHORIZATION, jwt.clone());
+    if let Some(jwt) = jwt {
+        headers.insert(AUTHORIZATION, jwt.clone());
+    }
     headers.insert(
         ACCEPT,
         HeaderValue::from_static("application/vnd.github+json"),

@@ -1370,6 +1370,29 @@ fn tickets_a_count_it_cannot_express_is_refused() {
     }
 }
 
+/// The faulty fake answers the readings it was told to fail with the
+/// fault's own end, and forwards the rest to the good site.
+#[test]
+fn the_faulty_fake_fails_the_reads_it_is_told_to_fail() {
+    let w = World::new();
+    let site = Faulty::new(FakeSite::new(&w)).on_reads(Fault::Timeout);
+    let cut = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::No,
+    };
+    assert_eq!(site.read_names("read ticket 7 here"), Err(cut.clone()));
+    assert_eq!(site.read_page(&SitePage::Project), Err(cut));
+    // Untold, the readings pass to the site.
+    let site = Faulty::new(FakeSite::new(&w));
+    assert!(site.read_names("read ticket 7 here").is_ok());
+    assert_eq!(
+        site.read_page(&SitePage::Project)
+            .unwrap()
+            .map(|l| l.as_str().to_string()),
+        Some("https://fake.test/fake/project".to_string())
+    );
+}
+
 #[test]
 fn tickets_a_ticket_names_its_target_as_targets_does() {
     for w in both() {
@@ -2860,7 +2883,7 @@ fn blueprints_attachments_in_a_text_are_the_blueprints() {
         let held = h.attachments(bp(no)).unwrap().into_items();
         let sent = w.sent();
         let quoted = format!("> approved with ({})", held[0].link.as_str());
-        let found = h.attachments_in(&quoted);
+        let found = h.attachments_in(&quoted).unwrap();
         assert_eq!(found, held[..1]);
         assert_eq!(w.sent(), sent);
     }
@@ -4721,7 +4744,7 @@ fn a_fault_answers_its_calls_then_lets_them_through() {
         Err(Outcome::Unread(Unread::Malformed))
     );
     assert!(t.ticket(&w.key(1), Depth::All, None).is_ok());
-    let reports = t.take_reports();
+    let reports = t.take_reports().unwrap();
     assert_eq!(
         reports,
         vec![{
@@ -4768,7 +4791,7 @@ fn an_outage_is_reported_once_and_its_end_once_across_processes_and_projects() {
             .watch(wired.watch_of(project, None));
         let mut board = faulty.board(&full(), C).unwrap();
         assert!(board.open_work(&board_ask(), b(5)).is_err());
-        let reports = board.take_reports();
+        let reports = board.take_reports().unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].calls, 1);
         wired.world.advance(1);
@@ -4931,7 +4954,7 @@ fn odd_answers_and_refusals_raise_no_notice() {
         .is_err());
     assert!(t.mark(&wired.world.key(1), &Mark::Epic).is_err());
     assert!(wired.sink.all().is_empty());
-    let mut reports = t.take_reports();
+    let mut reports = t.take_reports().unwrap();
     reports.sort_by_key(|r| format!("{:?}", r.outcome));
     assert_eq!(reports.len(), 3);
 }
@@ -5712,7 +5735,7 @@ fn a_pinned_handle_asks_the_id_once_and_a_refused_one_asks_again() {
     assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
     assert_eq!(ticket_calls(&other, Pool::Calls), 2, "asked each time");
     assert_eq!(ticket_calls(&other, Pool::Writes), 0, "nothing sent");
-    let reports = h.take_reports();
+    let reports = h.take_reports().unwrap();
     assert!(
         reports
             .iter()
@@ -5967,6 +5990,12 @@ impl Site for NoSite {
     }
     fn mark_name(&self, _: &Mark) -> String {
         String::new()
+    }
+    fn read_names(&self, _: &str) -> Got<Vec<Named>> {
+        Ok(Vec::new())
+    }
+    fn read_page(&self, _: &SitePage) -> Got<Option<WebLink>> {
+        Ok(None)
     }
     fn tickets(&self, _: &Actor, _: Caller) -> Got<Box<dyn Tickets + Send>> {
         Err(Outcome::Refused(Refusal::Unsupported))

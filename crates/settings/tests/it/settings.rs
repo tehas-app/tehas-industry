@@ -3067,15 +3067,17 @@ fn a_factorys_adapter_origins_load_with_their_credential_flags() {
         s.factories["acme-web"]
             .adapter_origins
             .iter()
+            .flatten()
             .map(|(h, c)| (h.as_str(), *c))
             .collect::<Vec<_>>(),
         [("files.supplier.test", false), ("supplier.test", true)]
     );
-    assert!(
-        s.factories["acme-api"].adapter_origins.is_empty(),
+    assert_eq!(
+        s.factories["acme-api"].adapter_origins,
+        Some(std::collections::BTreeMap::new()),
         "an empty list, which refuses everything"
     );
-    assert!(s.factories["acme-ops"].adapter_origins.is_empty(), "absent");
+    assert_eq!(s.factories["acme-ops"].adapter_origins, None, "absent");
 }
 
 #[test]

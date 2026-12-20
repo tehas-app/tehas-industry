@@ -43,7 +43,7 @@ pub mod web;
 
 pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
-use provision::layout::{tehas_front, tehas_tarball};
+use provision::layout::{TEHAS_FRONT_MEMBER, tehas_tarball};
 use sha2::{Digest, Sha256};
 
 // Where the factory's releases and source are: the settings' default, so
@@ -312,36 +312,61 @@ fn verify_signed(
 /// release whose other files industry does not take yet.
 pub const FRONT_PIN: &str = "vendor/tehas-front.pin";
 
-/// `data` is the front of `tag`, signed with `key`.
-pub fn verify_front(key: &str, data: &[u8], signature: &str, tag: &str) -> Result<(), String> {
-    verify_signed(key, data, signature, tag, &tehas_front(tag))
-}
-
-/// The pin's text: the tag, and the front's hash and name, which the host
-/// checks its download against.
+/// The pin's text: the tag, and the hash and path of the member the front
+/// stands in inside the release's signed tarball, which the host reads out
+/// of that tarball and checks against (tehas-app/tehas-industry#3101).
 pub fn front_pin(tag: &str, data: &[u8]) -> String {
     format!(
         "# The tehas front industry installs as /usr/local/bin/tehas on a host\n\
          # that has no tehas, written by `cargo xtask tehas front <tag>`, which\n\
-         # checked its signature with the vendored release key. Never edit this\n\
-         # file by hand: run the step with the new tag.\n\
+         # took it out of the member {} of the signed release tarball named by\n\
+         # the tag line, after that tarball's signature was checked with the\n\
+         # vendored release key. The file line names that member. Never edit\n\
+         # this file by hand: run the step with the new tag.\n\
          tag {tag}\n\
-         file {} {}\n",
+         file {} {TEHAS_FRONT_MEMBER}\n",
+        TEHAS_FRONT_MEMBER,
         sha256_hex(data),
-        tehas_front(tag)
     )
 }
 
-/// Take the front of `tag`, trusting `key` alone, and give its pin.
+/// Take the front of `tag`, trusting `key` alone: the release's tarball
+/// must be signed with it and match its published hash, as the adapter's
+/// pull checks, and the front comes out of that tarball as the member
+/// [`TEHAS_FRONT_MEMBER`] by the same untar the adapter's pin step uses
+/// (tehas-app/tehas-industry#3101). The pin holds the member's hash, so
+/// the host checks the bytes it reads out of the signed package against
+/// the line the step wrote from those same bytes.
 pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
     queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
-    let file = tehas_front(tag);
+    let file = tehas_tarball(tag);
     let base = release_url(tag, &file);
     let data = fetch(&base)?;
     let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
         .map_err(|e| format!("{file}.minisig: {e}"))?;
-    verify_front(key, &data, &sig, tag)?;
-    Ok(front_pin(tag, &data))
+    let sum = String::from_utf8(fetch(&format!("{base}.sha256"))?)
+        .map_err(|e| format!("{file}.sha256: {e}"))?;
+    front_pin_from(key, &data, &sig, &sum, tag)
+}
+
+/// The pin of the front of `tag` from the bytes of its release: the tarball
+/// is verified against `key`, its published hash and its signature first,
+/// so a refused signature stops the front before a byte of it is read out
+/// of the tarball as [`TEHAS_FRONT_MEMBER`].
+pub fn front_pin_from(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    sha256_line: &str,
+    tag: &str,
+) -> Result<String, String> {
+    verify_release(key, data, signature, sha256_line, tag)?;
+    let file = tehas_tarball(tag);
+    let mut members = untar(data, |p| p == TEHAS_FRONT_MEMBER)?;
+    let front = members
+        .remove(TEHAS_FRONT_MEMBER)
+        .ok_or_else(|| format!("{file} has no {TEHAS_FRONT_MEMBER}"))?;
+    Ok(front_pin(tag, &front))
 }
 
 /// The pin of the adapter host industry runs on a machine, from the

@@ -16,7 +16,7 @@
        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
        "subIssues": {"nodes": []},
        "comments": {"nodes": [
-         {"author": {"login": "acme-millwright"}, "editor": null, "body": "Blocked by #2.\n\n<!-- tehas:blocked by=2 -->"}
+         {"author": {"login": "acme-millwright"}, "editor": null, "body": "Blocked by #2.\n\n<!-- tehas:blocked by=2 -->", "markers": [{"blocked": [2]}]}
        ]},
        "closedByPullRequestsReferences": {"nodes": []}},
       {"__typename": "Issue", "number": 4, "title": "Search", "state": "OPEN", "body": "Parts:\n- #6 index\n- #7 page\n\nSee #20.",

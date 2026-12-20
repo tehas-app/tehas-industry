@@ -974,7 +974,7 @@ fn a_file_read_outside_a_write_call_given_it_is_refused() {
         assert!(h.facts().is_ok(), "after the proposal");
         assert!(h.comment_change(cn(no), "a note", &[]).is_ok());
         assert!(h.tag(&tag("v7.0.0"), &made.head).is_ok());
-        assert_eq!(h.take_reports(), Vec::new(), "nothing trapped");
+        assert_eq!(h.take_reports().unwrap(), Vec::new(), "nothing trapped");
     }
 }
 
@@ -1030,8 +1030,9 @@ fn the_code_host_reports_of_the_reads_come_first_then_the_writes() {
         // A cycle closes no change, but the request is sent.
         let wrote = h.close_change(cn(no)).unwrap_err();
         assert_ne!(read, wrote, "the two reports tell apart");
-        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        let want = vec![report(read, 1), report(wrote, 1)];
+        assert_eq!(h.take_reports().unwrap(), want);
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
     }
 }
 
@@ -1083,10 +1084,10 @@ fn a_trap_through_the_code_host_writes_is_the_ports_failure() {
         assert!(into.is_empty());
         assert_eq!(h.remote(Access::Fetch).map(drop), t);
         assert_eq!(
-            h.take_reports(),
+            h.take_reports().unwrap(),
             vec![report(trapped.clone(), 3), report(trapped.clone(), 9)]
         );
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
     }
 }
@@ -1373,7 +1374,7 @@ fn pin_a_pinned_handle_asks_the_id_once_and_a_refused_one_asks_again() {
     assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
     assert_eq!(code_host_calls(&other, Pool::Calls), 2, "asked each time");
     assert_eq!(code_host_calls(&other, Pool::Writes), 0, "nothing sent");
-    let reports = h.take_reports();
+    let reports = h.take_reports().unwrap();
     assert!(
         reports
             .iter()

@@ -15,11 +15,14 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
 use millwright::{Io, Memory, TagFacts, TagState, Tracker, release_run, tag_reading};
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use port_site::testing::Hosts;
+use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+
+use crate::seam;
 use tehas_ports::{
     Act, Actor, At, BlueprintWrites, Blueprints, Board, Caller, ChangeState, CloseReason, CodeHost,
-    CodeHostWrites, Got, Identity, Mark, MeterRow, Realm, Site, State, TicketKey, TicketWrites,
-    Tickets,
+    CodeHostWrites, Got, Identity, Mark, MeterRow, Named, Realm, Site, SitePage, State, TicketKey,
+    TicketWrites, Tickets, WebLink,
 };
 use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
@@ -502,6 +505,12 @@ macro_rules! forward {
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)
+        }
+        fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+            self.inner.read_page(page)
         }
     };
 }
@@ -996,6 +1005,20 @@ fn bad_usage_and_missing_settings_stop_before_github() {
 #[test]
 fn a_github_that_fails_exits_1_and_a_tag_2() {
     let s = Skill::new("down");
+    // The tracker issue is the first read of `show`, the named tag and its
+    // release those of `tag`: the port's fake answers each unreachable.
+    let w = World::new().named("o/r");
+    let seen = seam::faulty(
+        &w,
+        &[
+            (Op::Blueprints(BlueprintsOp::Blueprint), Fault::Unreachable),
+            (Op::CodeHost(CodeHostOp::ResolveTag), Fault::Unreachable),
+            (Op::CodeHost(CodeHostOp::Release), Fault::Unreachable),
+        ],
+    );
+    let site = seen.clone() as Arc<dyn Site>;
+    let hosts = Hosts::of(&[("o/r", site)]);
+    seam::point(&s.dir.join("bin"), &hosts);
     let o = s.run_as("f1", &["show", "100"]);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(
@@ -1005,7 +1028,7 @@ fn a_github_that_fails_exits_1_and_a_tag_2() {
     );
     let o = s.run_as("f1", &["tag", "v0.9.0"]);
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-    assert!(!s.log().is_empty(), "it reached GitHub");
+    assert!(!seen.asked().is_empty(), "the code host was not asked");
 }
 
 #[test]

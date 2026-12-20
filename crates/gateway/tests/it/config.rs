@@ -242,7 +242,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             adapter_spki: Vec::new(),
             adapter_client_cert: None,
             adapter_client_key: None,
-            adapter_origins: std::collections::BTreeMap::new(),
+            adapter_origins: None,
             app: None,
         }
     };

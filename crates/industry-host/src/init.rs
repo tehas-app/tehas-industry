@@ -78,17 +78,43 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
         .map(|m| m.factories.keys().cloned().collect())
 }
 
-/// The adapter hosts, as `init` stands them up: the pinned program, the
-/// users, the certificates, the rows file and the units, then systemd's
-/// word on each row after it has read the units. A row that fails is said
-/// and does not stop the others; the run then stops with the failures, so
-/// it exits 1 with the other rows left standing. True when anything
-/// changed.
+/// The pinned adapter files in the folder of their own tag, and then the
+/// `tehas` command, which is read through the child host that folder holds:
+/// on a new host, and where the pin moved, nothing stands there before
+/// this. Files that are not the pin's stop the run; a command that cannot
+/// be had is said and stops nothing. The pin it stood, for the hosts.
+fn stand_tehas<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<crate::adapter::Pin, Stop> {
+    let pin = r.adapter_pin().map_err(Stop::Failed)?;
+    if crate::adapter::place_program(l, &pin, None, own_tag, say).map_err(Stop::Failed)? {
+        let stale = crate::adapter::hosts_stale(l);
+        std::fs::write(&stale, "")
+            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    }
+    match r.tehas_command(l) {
+        Ok(Some(m)) => say(&m),
+        Ok(None) => {}
+        Err(e) => say(&e),
+    }
+    Ok(pin)
+}
+
+/// The adapter hosts, as `init` stands them up: the users, the
+/// certificates, the rows file and the units, then systemd's word on each
+/// row after it has read the units. A row that fails is said and does not
+/// stop the others; the run then stops with the failures, so it exits 1
+/// with the other rows left standing. True when anything changed.
 fn adapter_plan<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
     settings_url: &str,
+    pin: &crate::adapter::Pin,
+    own_tag: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<crate::adapter::Sync, Stop> {
     let repo = crate::adapter::settings_repo(settings_url).map_err(Stop::Settings)?;
@@ -100,7 +126,7 @@ fn adapter_plan<R: Runner>(
     // Rows that do not read are the settings' own fault, answered with 78
     // like every other settings error; a row that fails to stand is 1.
     settings::view::rows(s, settings::view::Place::Host, &named).map_err(Stop::Settings)?;
-    crate::adapter::sync(r, l, s, &named, None, say).map_err(Stop::Failed)
+    crate::adapter::sync(r, l, s, &named, pin, own_tag, say).map_err(Stop::Failed)
 }
 
 /// systemd's word on each row, after it has read the units. A row that
@@ -108,10 +134,16 @@ fn adapter_plan<R: Runner>(
 /// failures, so it exits 1 with the other rows left standing.
 fn adapter_speak<R: Runner>(
     r: &R,
+    l: &Layout,
     out: &mut crate::adapter::Sync,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     crate::adapter::sync_start(r, out, say);
+    let stale = crate::adapter::hosts_stale(l);
+    if stale.exists() {
+        std::fs::remove_file(&stale)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    }
     for f in &out.failures {
         say(f);
     }
@@ -143,7 +175,12 @@ fn reload(r: &impl Runner, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
 /// written from them could drop millwright's lines it still needs. So does
 /// a release whose program list cannot be read, the list the removal of a
 /// left-behind program is decided from. True when a unit changed.
-pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
+pub fn units_only<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
     let a = provision::layout::load(l)
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
@@ -154,14 +191,15 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
     take_away_left_behind(l, &listed, say);
+    let pin = stand_tehas(r, l, own_tag, say)?;
     // The adapter's units stand with the rest: the plan first, systemd's
     // word only after it has read the units, once for both parts.
-    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, say)?;
+    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, &pin, own_tag, say)?;
     changed |= hosts.changed;
     if changed {
         reload(r, say)?;
     }
-    adapter_speak(r, &mut hosts, say)?;
+    adapter_speak(r, l, &mut hosts, say)?;
     Ok(changed)
 }
 
@@ -208,6 +246,7 @@ fn part_link(l: &Layout, say: &mut impl FnMut(&str)) {
 pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
+    own_tag: Option<&str>,
     preseed: Option<Answers>,
     p: &mut P,
     say: &mut impl FnMut(&str),
@@ -229,6 +268,10 @@ pub fn run<R: HostRunner, P: Prompt>(
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
     part_link(l, say);
     machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
+    // Once the accounts are made, since the child host runs as industry's
+    // own, and before the settings, since the run may end there waiting for
+    // a person: the command is on the host then too.
+    let pin = stand_tehas(r, l, own_tag, say)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
     if needs.deploy_key.is_some() {
@@ -267,11 +310,11 @@ pub fn run<R: HostRunner, P: Prompt>(
     }
 
     // The adapter hosts stand before the check opens their sockets.
-    let mut hosts = adapter_plan(r, l, s, &a.settings_url, say)?;
+    let mut hosts = adapter_plan(r, l, s, &a.settings_url, &pin, own_tag, say)?;
     if hosts.changed {
         reload(r, say)?;
     }
-    adapter_speak(r, &mut hosts, say)?;
+    adapter_speak(r, l, &mut hosts, say)?;
 
     let stale = l.gateway_stale();
     let new_keys = stale.exists();

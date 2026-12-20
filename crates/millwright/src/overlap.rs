@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 pub use queue::{meets, paths, shared};
 use tehas_ports::{
-    Act, BlueprintNo, BoardAsk, Bound, ChangeAsk, ChangeFilter, Depth, Filter, Mark, Ref, Site,
-    State,
+    Act, BlueprintNo, BoardAsk, Bound, ChangeAsk, ChangeFilter, Depth, Filter, Mark, PortName, Ref,
+    Site, State,
 };
 
 use crate::pulls::open_on_cut;
@@ -187,7 +187,7 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
         let got = (|| {
             let mut b = h.blueprints(&OPERATOR)?;
             let body = b.blueprint(no, Depth::Cut { notes: 0 }).map(|b| b.body);
-            reports.extend(b.take_reports());
+            reports.extend(site::taken(PortName::Blueprints, &mut *b));
             let body = body?;
             let mut board = h.board(&OPERATOR)?;
             let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
@@ -204,7 +204,7 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
                 ("the open pull requests", "called free of overlap"),
             );
             reports.extend(code_reports);
-            reports.extend(board.take_reports());
+            reports.extend(site::taken(PortName::Board, &mut *board));
             let work = work?;
             Ok((body, work, changes))
         })();

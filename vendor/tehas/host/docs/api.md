@@ -134,7 +134,7 @@ tehas api [--json]
       "at": 1761400000,
       "wallMs": 24000,
       "cpuMs": 3100,
-      "gh": 12,
+      "calls": 12,
       "writes": 0,
       "starts": 0,
       "kinds": {"label": 0, "comment": 0, "edit": 0, "other": 0},
@@ -142,7 +142,8 @@ tehas api [--json]
     },
     "hour": {"polls": 14, "cpuMs": 41000, "writes": 2}
   },
-  "store": "8f14e45fceea167a5a36dedd4bea2543"
+  "store": "8f14e45fceea167a5a36dedd4bea2543",
+  "project": {"recorded": true}
 }
 ```
 
@@ -157,6 +158,7 @@ tehas api [--json]
 | `millwright` | The app's login, or `null` before it is known |
 | `poll` | What the polls of this factory cost, or `null` when no poll is on record or the state store cannot answer. `last` is the poll that most recently held the dispatcher's lock and `hour` is the sums of the polls that ended in the last hour; both are in the fields below, so a program that keeps a copy of them can add the cost of many hosts up. See [What a poll costs](/operating#what-a-poll-costs) for what each figure counts |
 | `store` | The id of this factory's state store, 32 lower-case hex digits, made once when the store was first laid and kept by `tehas state pack`, `unpack` and `load`. A cycle id is unique within one `store`: a program that keeps the cycle ids it has seen keeps them per factory and `store`, and forgets them when `store` changes. `null` when the state store cannot answer. With the feature `cycle-ids` |
+| `project` | Whether the project's id is on record in the state store, asked the way the poll and the store id are. `recorded` is `true` when the store answers an id and `false` when it answers none; the whole `project` is null when the store answers nothing at all. The id itself is never printed (#5226) |
 
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.
@@ -167,8 +169,9 @@ this release, and a factory that has to work names no upstream.
 | --- | --- |
 | `last.at` | The second the poll ended, Unix seconds. Its age is `ageMin`, so a program never subtracts two times |
 | `last.wallMs`, `last.cpuMs` | The wall time of the poll, and its CPU time with that of the commands it waited for, both in milliseconds |
-| `last.gh` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. The name stays through 2.x |
-| `last.adapter` | The calls the poll made through the adapter. Its `gh` figure counts those calls too, as before |
+| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
+| `last.gh` | The old name of `calls`: the same figure under the word the record carried before 2.2, printed beside it. The name stays through 2.x |
+| `last.adapter` | The calls the poll made through the adapter. Its `calls` figure counts those calls too, as before |
 | `last.writes` | The writes the host's `gh` shim logged while the poll ran, or `null` on a host with no write log, which is a host with no GitHub App. `null` is not 0 |
 | `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no write log, as `writes` is |
 | `last.starts` | The cycles that poll started, 0 when it started none; `null` when the row keeps no answer, which is a poll of an older tehas and is not 0 |
@@ -291,12 +294,12 @@ tehas status --json
 | `completed.url` | Where the issue is on GitHub |
 | `completed.updatedAt` | When it last moved there |
 | `completed.closedAt` | When GitHub closed it |
-| `links` | Where the queries behind the four lists and all issues of the repository live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
-| `links.queued` | The queued issues on GitHub |
-| `links.awaiting` | The issues waiting for their merge on GitHub |
-| `links.stopped` | The stopped issues on GitHub |
-| `links.completed` | The closed issues on GitHub |
-| `links.all` | All issues of the repository on GitHub |
+| `links` | Where the queries behind the four lists and all issues of the repository live on the site, beside them: the site's own answers for its pages; the object carries the pages the site answered; one it did not answer stands null in the file and is left out of this answer alone, hiding none of the others, and the object is left out when the queue's own file gives the links incompletely |
+| `links.queued` | The site's page for the queued issues |
+| `links.awaiting` | The site's page for the issues waiting for their merge |
+| `links.stopped` | The site's page for the stopped issues |
+| `links.completed` | The site's page for the closed issues |
+| `links.all` | The site's page for all issues of the repository |
 | `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when the queue's file is not there, cannot be read, or is not valid JSON |
 | `queueTime` | When the queue's own file, `live/status.json`, was last written: the time the four lists, their `links`, `noResources`, `starts` and the cycles' `title` are as of, which the dashboard shows as when the queue was read. Not the health file's `time`: the two files are written apart. Left out when the queue's file is not there, cannot be read, or is not valid JSON, or gives no time that reads as one |
 | `room.cycles` | Free slots under `TEHAS_MAX_CYCLES`. Below 0 when more cycles run than it allows, as after it was lowered |

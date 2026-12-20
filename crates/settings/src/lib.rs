@@ -2140,8 +2140,10 @@ pub struct Factory {
     /// listener forwards its requests to (issue #1773, building), by host:
     /// each `https://<host>` and its `credential` flag. `person` reaches
     /// only a host whose flag is true, `none` only one whose flag is
-    /// false. Empty, or left out: every request is refused.
-    pub adapter_origins: BTreeMap<String, bool>,
+    /// false. `None`, left out: the origins of the vetted entry. A list
+    /// that is written is held to as it stands: an empty one refuses every
+    /// request.
+    pub adapter_origins: Option<BTreeMap<String, bool>>,
 }
 
 /// A factory's own `[adapter]`: its app's ID and slug. The slug is written
@@ -5609,16 +5611,17 @@ fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>)
 /// A factory's `adapter_origins` as written, checked, by host: each
 /// origin `https://<host>` alone, with no path, query, user info or port,
 /// its host a lower-case DNS name, none twice, each with its `credential`
-/// flag written. Left out, or empty: none, and the listener refuses every
-/// request.
+/// flag written. Left out: `None`, and the listener takes the origins of
+/// the vetted entry. Written and empty: the empty list, which closes the
+/// factory.
 fn adapter_origins(
     at: &str,
     origins: Option<Vec<AdapterOriginFile>>,
     problems: &mut Vec<String>,
-) -> BTreeMap<String, bool> {
+) -> Option<BTreeMap<String, bool>> {
     let file = format!("{at}/factory.toml");
     let mut out = BTreeMap::new();
-    for o in origins.unwrap_or_default() {
+    for o in origins? {
         let origin = &o.origin;
         let Some(host) = origin.strip_prefix("https://") else {
             problems.push(format!("{file}: adapter_origins {origin:?} is not https"));
@@ -5646,7 +5649,7 @@ fn adapter_origins(
             problems.push(format!("{file}: adapter_origins {origin:?} twice"));
         }
     }
-    out
+    Some(out)
 }
 
 /// A host the adapter listener takes in a request: a DNS name in lower

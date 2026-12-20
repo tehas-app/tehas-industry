@@ -102,6 +102,9 @@ struct Fake {
     cred_err: RefCell<Option<String>>,
     /// The scripted answers of the labels pass, and its ask log.
     labels: common::Labels,
+    /// The credential calls the road was asked, in their order: the
+    /// laws that demand the App's facts pin the ask here.
+    cred_asks: Arc<Mutex<Vec<String>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -251,6 +254,7 @@ impl Default for Fake {
             cred_refusal: RefCell::default(),
             cred_err: RefCell::default(),
             labels: common::Labels::default(),
+            cred_asks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -272,6 +276,16 @@ fn whole_road() -> World {
         .install(ROAD_REPO, "9876543210")
 }
 
+/// The world of a road whose App holds every permission but stands
+/// installed on no project: the App arm answers that state as a state,
+/// and the facts still carry the account.
+fn uninstalled_road() -> World {
+    use provision::github::ROAD_GRANTS;
+    World::new()
+        .named(ROAD_REPO)
+        .with_app(ROAD_LOGIN, &ROAD_GRANTS)
+}
+
 /// The credential port of a law that says the site is down or its budget
 /// spent: every call answers one outcome. The fake world holds neither.
 pub(crate) struct CredRefused {
@@ -279,8 +293,8 @@ pub(crate) struct CredRefused {
 }
 
 impl Reports for CredRefused {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        Err(self.o.clone())
     }
 }
 
@@ -303,6 +317,46 @@ impl Credentials for CredRefused {
 
     fn app_made(&mut self, _code: &SetupCode) -> Got<AppMade> {
         Err(self.o.clone())
+    }
+}
+
+/// The fake world's credential port, logging the road calls it answers,
+/// in their order, into the law's shared log.
+struct CredLogged {
+    inner: FakeSite,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reports for CredLogged {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        self.inner.take_reports()
+    }
+}
+
+impl Credentials for CredLogged {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.log.lock().unwrap().push("app".to_owned());
+        self.inner.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.log.lock().unwrap().push("is_group".to_owned());
+        self.inner.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.log.lock().unwrap().push("mint".to_owned());
+        self.inner.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.log.lock().unwrap().push("signed_in".to_owned());
+        self.inner.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.log.lock().unwrap().push("app_made".to_owned());
+        self.inner.app_made(code)
     }
 }
 
@@ -668,6 +722,11 @@ impl Fake {
         }))
     }
 
+    /// The credential calls the road was asked, in their order.
+    fn cred_asks(&self) -> Vec<String> {
+        self.cred_asks.lock().unwrap().clone()
+    }
+
     /// Every command line on the host and every call of the port, in the
     /// order asked.
     fn calls(&self) -> Vec<String> {
@@ -705,13 +764,18 @@ impl Runner for Fake {
     /// The seam the release read opens in production by starting the
     /// pinned adapter child: a law stands in for the child here, handing
     /// the fake world's site instead, its release answers or its refusal.
-    /// Nothing of the fetch can tell the two apart.
-    fn release_site(&self, _repo: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+    /// These laws' worlds are shown to a stranger, so the site stands
+    /// for the stranger's eye. Nothing of the fetch can tell the two
+    /// apart.
+    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
         let site = FakeSite::new(&self.code.world);
-        Ok(match *self.code.fault.borrow() {
-            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
-            None => Arc::new(site),
-        })
+        Ok((
+            match *self.code.fault.borrow() {
+                Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+                None => Arc::new(site),
+            },
+            true,
+        ))
     }
 
     /// The credential port of the road: the fake world's rows, or the
@@ -728,7 +792,10 @@ impl Runner for Fake {
             .borrow()
             .clone()
             .ok_or_else(|| "this law gives no credential world".to_owned())?;
-        Ok(Box::new(FakeSite::new(&world)))
+        Ok(Box::new(CredLogged {
+            inner: FakeSite::new(&world),
+            log: self.cred_asks.clone(),
+        }))
     }
 
     /// The site of the labels pass: the factory's own repository, which
@@ -964,7 +1031,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         adapter_spki: Vec::new(),
         adapter_client_cert: None,
         adapter_client_key: None,
-        adapter_origins: std::collections::BTreeMap::new(),
+        adapter_origins: None,
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
@@ -1083,7 +1150,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         adapter_spki: Vec::new(),
         adapter_client_cert: None,
         adapter_client_key: None,
-        adapter_origins: std::collections::BTreeMap::new(),
+        adapter_origins: None,
         app: None,
     };
     // The one line industry appends is allowed, and is the whole of what it
@@ -1615,7 +1682,7 @@ impl Dirs {
                 adapter_spki: Vec::new(),
                 adapter_client_cert: None,
                 adapter_client_key: None,
-                adapter_origins: std::collections::BTreeMap::new(),
+                adapter_origins: None,
                 app: None,
             },
         )]);
@@ -2381,9 +2448,9 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     assert_eq!(
         read_as_stranger(&fake),
-        release_files("v2.0.0").len() as u64 + 3,
-        "every file once, and its release and repository each once, read as a \
-         stranger with no credential"
+        release_files("v2.0.0").len() as u64 + 2,
+        "every file once, and the release twice: once for the names it carries, once \
+         inside the download that takes them, all read as a stranger with no credential"
     );
     assert_eq!(
         fake.code.world.sent_by(&Actor::Ours(Scope::Files)),
@@ -2400,7 +2467,11 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
         "the installer runs it"
     );
-    let check = calls.iter().rev().nth(1).unwrap();
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps, and its line
+    // the last two of what the run said.
+    let check = calls.iter().rev().nth(2).unwrap();
     assert!(check.ends_with("as tehas: ./install.sh --check"), "{check}");
     assert_eq!(said[said.len() - 2], "install.sh --check");
 }
@@ -2599,11 +2670,14 @@ fn the_create_runs_the_installer_whatever_the_current_link_claims() {
         calls.iter().any(|c| c.contains("/bin/tehas setup ")),
         "and setup, which changes nothing that is right"
     );
+    // Past the check go the MCP server's restart and the one record
+    // question of the create (tehas-app/tehas-factory#5226): the check
+    // holds the last place among the install's own steps.
     assert!(
         calls
             .iter()
             .rev()
-            .nth(1)
+            .nth(2)
             .unwrap()
             .ends_with("./install.sh --check")
     );
@@ -3479,13 +3553,47 @@ fn a_factory_without_a_good_key_touches_nothing() {
     d.layer("acme-web.env", "TEHAS_MODEL_KEY_MAIN=m\n");
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
+    assert!(e.contains("INDUSTRY_ADAPTER_APP_KEY"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 
     d.with_key(&b64("not a key"));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+/// A create that dies after the key was staged leaves no key behind on
+/// this host: neither the staging file nor a half written one, and a
+/// second create goes through. The scratch the key is staged in is the
+/// run's own and dies with it, Ok or Err: the create dies here at the
+/// installer's own check, its last step, with the key long staged.
+#[test]
+fn a_create_that_dies_after_the_key_is_staged_leaves_no_key_behind() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.exits("./install.sh --check", 1, "");
+    run_create(&fake, &d, &d.release()).expect_err("the staged create dies at its last step");
+    let staged = fake
+        .pushed()
+        .keys()
+        .find(|k| k.ends_with("github-app.pem.setup"))
+        .expect("the key stood staged and pushed before the death")
+        .clone();
+    // The scratch of this run alone, read out of the recorded push: the
+    // factory's name and the run's own counter stand in it, and no other
+    // create beside this one, in this process or any other, can trip it.
+    let scratch = staged
+        .strip_prefix("acme-web")
+        .and_then(|s| s.strip_suffix("/github-app.pem.setup"))
+        .expect("the staged push rides the scratch of its own run");
+    assert!(
+        !std::path::Path::new(scratch)
+            .join("github-app.pem")
+            .exists(),
+        "{scratch}: a staged key outlived the create"
+    );
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the second create goes through");
 }
 
 #[test]
@@ -3779,7 +3887,11 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
         .unwrap();
     let check = at("./install.sh --check");
     assert!(tokens < check && check < at(ENABLE) && at(ENABLE) < at(RESTART));
-    assert_eq!(at(RESTART), calls.len() - 1);
+    // The one record question of the create (tehas-app/tehas-factory#5226)
+    // goes after the switch: the restart holds the last place among the
+    // run's own steps, and the question the last place of all.
+    assert_eq!(at(RESTART), calls.len() - 2);
+    assert!(calls[calls.len() - 1].contains(SCRIPT_API), "{calls:#?}");
 }
 
 #[test]
@@ -5876,9 +5988,11 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
 
 // --- A factory's own app ------------------------------------------------------
 
-/// The ID of a factory's own app in these tests. Its key is the test key too:
-/// only the ID tells the two apps apart here.
+/// The ID of a factory's own app in these tests, and the key of another
+/// app: the two offline checks of the own-App arm tell a factory's own
+/// pair from industry's by key and ID alike.
 const FACTORY_APP_ID: u64 = 77;
+const OWN_APP_KEY: &str = include_str!("../../fixtures/test-app-key-pkcs8.pem");
 
 /// Settings whose factory acts as an app of its own at `tag`, its key in
 /// its own layer beside industry's.
@@ -5891,7 +6005,11 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
     });
     f.tag = tag.to_owned();
     let own = if key {
-        format!("{}INDUSTRY_FACTORY_APP_KEY={}\n", own_layer(), b64(APP_KEY))
+        format!(
+            "{}INDUSTRY_FACTORY_APP_KEY={}\n",
+            own_layer(),
+            b64(OWN_APP_KEY)
+        )
     } else {
         own_layer()
     };
@@ -6768,27 +6886,32 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
     }
 }
 
-/// The vendored kit's own words open the upstream, so a create held to
-/// no list of its own writes the four lines beside [`named_listener`],
-/// after the app's line and before the size's, pushes the factory's
-/// client certificate and key as root's to root's place for them, and
-/// setup is given no key and no app. The login's line is written by no
-/// path while the login is read by no caller.
+/// The vendored kit's own words open the upstream and the login, so a
+/// create held to no list of its own writes all five lines beside
+/// [`named_listener`], after the app's line and before the size's, asks
+/// the login of industry's App, pushes the factory's client certificate
+/// and key as root's to root's place for them, and setup is given no key
+/// and no app.
 #[test]
-fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_five_lines_and_pushes_the_client_files() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     assert!(factory_api::kit_words().contains(&ADAPTER_UPSTREAM_LOGIN));
     let d = Dirs::new();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
     assert_eq!(
         env.lines()
             .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
             .count(),
         4,
         "{env}"
+    );
+    assert!(
+        fake.cred_asks().contains(&"app".to_owned()),
+        "the login of industry's App was asked: {:?}",
+        fake.cred_asks()
     );
     let calls = fake.calls();
     assert_eq!(
@@ -7249,6 +7372,83 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
         ]
     );
     assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// The upgrade's twin of
+/// [`with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back`]:
+/// an on the road upgrade whose setup refuses the new files gets its
+/// previous client files back, as root's, with the rest. The App key the
+/// run took away goes with them, and the words say the previous files
+/// are back.
+#[test]
+fn an_upgrade_whose_apply_fails_gives_the_client_files_and_the_key_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    fake.exits(SETUP, 78, REFUSED);
+    // The release of the factory's tag as the upgrade would have fetched
+    // and checked it before its bump, in a folder of this test's own.
+    let (files, _key) = common::signed_release(PAST_THE_KIT);
+    let checked = testing::TestDir::new("industry-upgrade-apply-refused");
+    for (name, bytes) in &files {
+        std::fs::write(checked.join(name), bytes).unwrap();
+    }
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        // This run saw its own `tehas update` of the tag exit 0: the
+        // install works from the checked release, and setup refuses.
+        true,
+        INDUSTRY_VERSION,
+        // The upgrade asked the road's calls itself before its bump, and
+        // the gate found no push owed the fifth line.
+        Some(None),
+        Some(&checked),
+        None,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(
+        fake.files_under(CLIENT_DIR),
+        before,
+        "the client's files are as they were"
+    );
+    assert!(
+        fake.files_under(CONFIG)
+            .iter()
+            .any(|(p, t)| p.ends_with("github-app.pem") && t == APP_KEY),
+        "the App key the run removed is back with the rest: {:#?}",
+        fake.files_under(CONFIG)
+    );
+    assert!(
+        fake.files_under("/etc/tehas/upstream-kept").is_empty(),
+        "the root's copies go after"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    assert!(
+        kept < at(&format!(" acme-web{CLIENT_KEY} as 0:0")),
+        "{calls:#?}"
+    );
+    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    assert!(
+        at(SETUP) < back,
+        "the previous files go back after the refusal: {calls:#?}"
+    );
 }
 
 /// From a release, the client's files are in place before the release's
@@ -9044,23 +9244,22 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   fi
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
-  # The adapter host stands where an upstream is named, and its callers reach
+  # The adapter host stands wherever its unit stands, and its callers reach
   # it through the socket directory: the drop ins and the person's file come
-  # with the upstream, and a run that names none takes out what an earlier
+  # with the unit, upstream or none, since 2.2 left the factory no other
+  # road to GitHub. A run that leaves the unit out takes out what an earlier
   # run wrote, as it does for a member who left the group.
-  if [ -n "$plug_up" ]; then
-    plugin_dropins_write "$user"
-  else
+  if [ "$plug_no_ad" = 1 ]; then
     plugin_dropins_clear "$user" "$plug_home" "$id"
+  else
+    plugin_dropins_write "$user"
   fi
   if [ "$plug_no_ad" = 1 ]; then
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-    if [ -n "$plug_up" ]; then
-      echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
-    fi
+    echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
   fi
 }"##;
 
@@ -9183,7 +9382,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "11504e4503af99057315f4e0e1b3ec724cc3c4994fe8b335292cca16a4ce64b6",
+        "524984e736d5f7a0b1a8246a944874104f9dc569342c539b9ded338d0f07121e",
     ),
     (
         "host/versions.env",
@@ -10108,8 +10307,8 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
     // With the upstream's word closed the factory is not on the road at
     // all, whatever the login's word says: nothing of the road is asked,
-    // and the factory keeps the key path, which returns with the key
-    // reader (I-P17b).
+    // and the factory keeps the key path, the reader back (I-P17b). The
+    // block stays the four lines, the key's path asks nothing of the road.
     let mut closed = closed_words();
     closed.push(ADAPTER_UPSTREAM_LOGIN);
     let fake = fresh_machine();
@@ -10119,13 +10318,13 @@ fn a_create_without_the_login_word_writes_no_fifth_line() {
     f.tag = PAST_THE_KIT.to_owned();
     d.client().give(f);
     *fake.words.borrow_mut() = Some(closed);
-    let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("the App's key is not read in the alpha"), "{e}");
+    run_create(&fake, &d, &s).expect("off the road the key path runs the create whole");
     assert!(
         fake.cred.borrow().as_ref().unwrap().minted().is_empty(),
         "off the road nothing is minted"
     );
-    assert!(fake.pushed().is_empty(), "and nothing is pushed");
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
 }
 
 /// The repository's own file holds no login line: the fifth line is
@@ -10656,6 +10855,93 @@ fn a_refused_road_call_stops_the_create_and_the_next_run_goes_through() {
         let again = checkout_create(&d, Some(login_open()));
         assert!(!again.calls().is_empty(), "the next run went through");
     }
+}
+
+/// A factory with an app of its own is given industry's app as its
+/// millwright: the own-App arm asks industry's App's facts through the
+/// credential port, after the two offline checks, and the pushed
+/// instance.env names the answered login on the millwright's line beside
+/// the factory's own ID. The ask is the run's only credential call.
+#[test]
+fn the_own_app_arm_asks_industrys_app_through_the_port_and_writes_the_millwright_line() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains(&format!("TEHAS_GITHUB_APP_ID={FACTORY_APP_ID}\n")),
+        "the factory's own app: {env}"
+    );
+    assert!(
+        env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+        "industry's app, answered by the port: {env}"
+    );
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned()],
+        "the millwright's ask, once, and nothing else"
+    );
+}
+
+/// The facts carry the account also in the not-installed state, and the
+/// millwright's read takes the account and no state word: a factory with
+/// an App of its own whose repository holds no installation of industry's
+/// App still creates, and the pushed instance.env names the answered
+/// login on the millwright's line. The run's credential asks stay the
+/// single app.
+#[test]
+fn a_factory_with_its_own_app_creates_though_industrys_app_is_not_installed() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.cred.borrow_mut() = Some(uninstalled_road());
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains("# Set by industry: its millwright, industry's app.\nTEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"),
+        "the account is answered though no installation stands: {env}"
+    );
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned()],
+        "the millwright's ask, once, and nothing else"
+    );
+}
+
+/// A create on the road asks the road alone: its two calls, the facts and
+/// the proof, in their order, and nothing beyond them. A factory paired to
+/// the upstream names no app of its own, so no millwright ask joins the
+/// road's two.
+#[test]
+fn a_road_install_asks_nothing_beyond_the_roads_two_calls() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(login_open()));
+    assert_eq!(
+        fake.cred_asks(),
+        ["app".to_owned(), "mint".to_owned()],
+        "the road's two calls, in their order"
+    );
+}
+
+/// The millwright's ask refused stops the run where the old direct ask
+/// stopped it: the error names the kind of the answer, no machine is
+/// asked, and no byte is pushed.
+#[test]
+fn a_refused_millwright_ask_stops_the_create_before_the_machine() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v2.0.0", true);
+    let fake = fresh_release_machine();
+    *fake.cred_refusal.borrow_mut() = Some(Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the refusal stops the create");
+    assert!(e.contains("may not"), "{e}");
+    assert!(e.contains("nothing was touched"), "{e}");
+    assert!(
+        fake.calls().is_empty(),
+        "no machine is asked: {:?}",
+        fake.calls()
+    );
+    assert!(fake.pushed().is_empty(), "no byte is pushed");
 }
 
 // --- The factory's record of the project's id (tehas-app/tehas-factory#5226) ---

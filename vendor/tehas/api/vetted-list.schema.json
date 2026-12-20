@@ -378,8 +378,8 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 32,
-                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login|tag)(\\(\\d{1,5}\\))?(\\?)?$",
-                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid, login and tag."
+                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login|tag|filename|sha|ref|label|datetime|bool|cursor)(\\(\\d{1,5}\\))?(\\?)?$",
+                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid, login, tag, filename, sha, ref, label, datetime, bool and cursor. An exact row names any of these for its own variables, save the four credential words code, link, client and word, which stand only on a variable whose source the host or the credential ports fill, and the scope word, which stands only on the rows the credential ports answer."
                               },
                               "source": {
                                 "enum": [
@@ -1302,6 +1302,9 @@
                       "type": "integer",
                       "minimum": 10,
                       "maximum": 64
+                    },
+                    "person": {
+                      "type": "boolean"
                     }
                   }
                 }

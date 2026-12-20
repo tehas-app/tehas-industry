@@ -241,7 +241,7 @@ impl Reports for FakeSite {
     /// The credential outcomes the site answered since the last take.
     /// The handles report for themselves; the site holds only what the
     /// credential port answered.
-    fn take_reports(&mut self) -> Vec<Report> {
-        std::mem::take(&mut lock(&self.world().credential).reports)
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Ok(std::mem::take(&mut lock(&self.world().credential).reports))
     }
 }

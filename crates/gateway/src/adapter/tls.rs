@@ -35,10 +35,10 @@ pub(crate) struct Bound {
     pub(crate) factory: String,
     pub(crate) repo: String,
     /// The factory's `adapter_origins`: each host it may reach, with its
-    /// `credential` flag. A row's binding has none: the vetted entry list
-    /// brings its origins with a later unit, and until then its requests
-    /// reach nothing.
-    pub(crate) origins: std::collections::BTreeMap<String, bool>,
+    /// `credential` flag. `None` for a row and for a factory whose settings
+    /// write no list: those reach the origins of the vetted entry. A
+    /// written list is held to as it stands, an empty one reaches nothing.
+    pub(crate) origins: Option<std::collections::BTreeMap<String, bool>>,
     /// The factory acts as its own App (`[adapter]` in its factory.toml),
     /// whose key the gateway does not hold.
     pub(crate) own_app: bool,
@@ -536,7 +536,7 @@ fn read_rows(path: &Path, by_factory: &BTreeMap<String, Bound>) -> RowsRead {
         let bound = Bound {
             factory: format!("industry:{}", row.id),
             repo: row.repository.clone(),
-            origins: BTreeMap::new(),
+            origins: None,
             own_app: false,
             row: true,
         };

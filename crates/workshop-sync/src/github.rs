@@ -14,26 +14,31 @@ use std::fs;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
-use port_site::{callers::WORKSHOP_SYNC, pass::blocking, targets::milestone_of};
+use port_site::callers::WORKSHOP_SYNC;
+use port_site::entry::{SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter};
+use port_site::pass::blocking;
+use port_site::targets::milestone_of;
 use queue::Mark as PullMark;
 use queue::epoch_of;
 pub use queue::split_repo;
 use queue::ticket::{self, Hold, Said};
-use queue::{BlockedLink, Held, Linked, Note, Says, held_by, last_marker, links};
+use queue::{BlockedLink, Held, Linked, Note, Notice, Says, held_by, last_marker, links};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
+use redact::Known;
 use tehas_ports::{
-    Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
-    Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Site, TicketKey,
-    TicketState, Unread, Window, WorkItem,
+    Account, Actor, At, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
+    ChangeStates, Credentials, Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork,
+    Outcome, Ref, Scope, Site, TicketKey, TicketState, Unread, Window, WorkItem,
 };
 
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
+use crate::watch::{SiteOf, Want};
 
 use queue::ticket::{EPIC, READY, RUNNING};
 
@@ -1589,6 +1594,10 @@ pub async fn sync(
     })
 }
 
+/// The two `gh` files, named once for the pair that comes in and the pair
+/// that goes out.
+const GH_FILES: [&str; 2] = ["config.yml", "hosts.yml"];
+
 /// `gh`'s two files for `token`, written here since the client went: an
 /// empty token, or one with a space or a control character, is refused.
 fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
@@ -1596,9 +1605,9 @@ fn gh_files(token: &str) -> Result<[(&'static str, String); 2], String> {
         return Err("the token is empty or not one word".to_owned());
     }
     Ok([
-        ("config.yml", "version: \"1\"\n".to_owned()),
+        (GH_FILES[0], "version: \"1\"\n".to_owned()),
         (
-            "hosts.yml",
+            GH_FILES[1],
             format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
         ),
     ])
@@ -1616,4 +1625,189 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
         settings::write_atomic(&dir.join(name), text.as_bytes(), 0o600)?;
     }
     Ok(())
+}
+
+/// Whether `dir` holds the pair a keeper wrote: the standing before the
+/// first write holds nothing, so a keeper can tell a start that never
+/// wrote from a pair taken over from an earlier one.
+pub fn holds_pair(dir: &Path) -> bool {
+    GH_FILES.iter().any(|name| dir.join(name).exists())
+}
+
+/// The pair goes: a keeper that can hold no token leaves no old one lying
+/// about. Files that were never written are the settled state.
+pub fn clear_gh_config(dir: &Path) -> io::Result<()> {
+    for name in GH_FILES {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            r => r?,
+        }
+    }
+    Ok(())
+}
+
+/// The opening of a repository's credential port, as the pull keeper asks
+/// it: production hands [`pull_port`]; a law hands a port that answers
+/// from its own script and records what it was asked.
+pub type PortOf = Arc<dyn Fn(&str) -> Result<Box<dyn Credentials>, String> + Send + Sync>;
+
+/// The credential port of `repo` as the road opens it: the vetted entry
+/// gates the ride, and the host of `repo`'s row signs the App's assertion
+/// from the holder it stands with. Err names why, with no token in it.
+pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
+    let entry =
+        adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).map_err(|e| format!("{repo}: {e}"))?;
+    port_site::sites::Sites::open_credentials(repo, &entry)
+}
+
+/// The credential port of a keeper's loop: when the boot named its rows
+/// file, the port opens at the rows and state folder of the run, the ones
+/// its sites opened at too (the row's sockets stand beside its rows file),
+/// so a keeper asks the same host as every other site of the boot; with no
+/// rows named the port is the shipped road, [`pull_port`]. The same vetted
+/// entry gates the ride either way. Err names why, with no token in it.
+pub fn keeper_port(rows: Option<PathBuf>) -> PortOf {
+    match rows {
+        None => Arc::new(pull_port),
+        Some(rows) => Arc::new(move |repo: &str| {
+            let entry = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
+                .map_err(|e| format!("{repo}: {e}"))?;
+            port_site::sites::Sites::open_credentials_at(
+                &rows,
+                rows.parent().unwrap_or(Path::new(".")),
+                repo,
+                &entry,
+            )
+        }),
+    }
+}
+
+/// What one check of the pull's `dir` decided. No `Debug`: nothing of a
+/// token prints.
+pub enum PullPass {
+    /// The pair stands on `token` until `until`, the mint's answered end,
+    /// asked at `asked`: the second the credential port was last asked for
+    /// it. A pass that kept without asking hands the old `asked` back; a
+    /// pass that minted answers with its own `now`.
+    Holds(String, At, i64),
+    /// A failure that passes while the held token lives: pair and token
+    /// stay, the line is said once, the next check asks again.
+    Passes(String),
+    /// The pull stands without a token, in these words. The written pair
+    /// went with this pass, so no old token lies about.
+    Stands(String),
+}
+
+/// What the pull keeper last said of its `dir`, as the refused keeper's
+/// `Said` remembers for pi: a standing refusal is the shape of the world
+/// while the port refuses, not a fault to act on, so the queue's `Notice`
+/// says it once while it stands and the working again once after.
+#[derive(Default)]
+pub struct Stood {
+    notice: Notice,
+    stood: Option<String>,
+}
+
+impl Stood {
+    /// The line to log: `why` when the pull stands (none while the same
+    /// reason stands already said), None when it holds its token.
+    pub fn pass(&mut self, why: Option<&str>) -> Option<String> {
+        match why {
+            Some(why) if self.stood.as_deref() == Some(why) => None,
+            Some(why) => {
+                self.stood = Some(why.to_owned());
+                self.notice.failed(why)
+            }
+            None => {
+                self.stood = None;
+                self.notice.worked().map(str::to_owned)
+            }
+        }
+    }
+}
+
+/// One check of the pull's `dir`, at `now` (seconds since the epoch): the
+/// row of the settings repository must stand through `sites`, and its
+/// credential port must answer a files token over that repository alone.
+/// A held token with at least half of its answered life left is kept and
+/// asks nothing; when it renews, the new answer's end decides the next
+/// time, never a time made up here. While the held token's true end has
+/// not come, a failure that passes (a failed open, [`Outcome::Unavailable`],
+/// [`Outcome::Spent`], [`Outcome::Unread`]) keeps pair and token and asks
+/// again next check; what is not named passing, and every failure past the
+/// true end, takes the pair away. The token goes to `scrub` before a write.
+pub fn pull_pass(
+    sites: &SiteOf,
+    open: &PortOf,
+    dir: &Path,
+    scrub: &Known,
+    want: &Want,
+    held: Option<(&str, At, i64)>,
+    now: i64,
+) -> PullPass {
+    let Want::Pull { repo } = want else {
+        return PullPass::Stands(crate::watch::refused(want));
+    };
+    let stood = |why: String| {
+        let _ = clear_gh_config(dir);
+        PullPass::Stands(format!("{repo}: the settings pull stands: {why}"))
+    };
+    let passed = |why: String| {
+        if held.is_some_and(|(_, until, _)| now < until.secs()) {
+            PullPass::Passes(format!("{repo}: the pull stands on its held token: {why}"))
+        } else {
+            stood(why)
+        }
+    };
+    if let Err(e) = sites(repo) {
+        return stood(format!("the settings repository is gone: {e}"));
+    }
+    if let Some((token, until, asked)) = held
+        && now < until.secs()
+        && 2 * (until.secs() - now) >= until.secs() - asked
+    {
+        return PullPass::Holds(token.to_owned(), until, asked);
+    }
+    let mut port = match open(repo) {
+        Ok(port) => port,
+        Err(e) => return passed(format!("the credential port: {e}")),
+    };
+    let minted = match port.mint(Scope::Files) {
+        Ok(minted) => minted,
+        Err(o) => {
+            let why = format!("the mint: {o:?}");
+            if matches!(
+                o,
+                Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::Unread(..)
+            ) {
+                return passed(why);
+            }
+            return stood(why);
+        }
+    };
+    if minted.scope != Scope::Files {
+        return stood(format!(
+            "the mint answered a wider scope: {:?}",
+            minted.scope
+        ));
+    }
+    if !minted.project.as_str().eq_ignore_ascii_case(repo) {
+        return stood(format!(
+            "the mint answered another repository: {}",
+            minted.project.as_str()
+        ));
+    }
+    if minted.token.until.secs() <= now {
+        return stood("the answered token is past its end".to_owned());
+    }
+    let token = minted.token.secret.expose();
+    if held.is_some_and(|(old, _, _)| old == token) {
+        return PullPass::Holds(token.to_owned(), minted.token.until, now);
+    }
+    scrub.rotate(token);
+    if let Err(e) = write_gh_config(dir, token) {
+        let _ = clear_gh_config(dir);
+        return stood(format!("{e}"));
+    }
+    PullPass::Holds(token.to_owned(), minted.token.until, now)
 }

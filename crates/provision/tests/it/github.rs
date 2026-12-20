@@ -1,9 +1,9 @@
-//! What industry asks of GitHub from the laptop and from the served
-//! release reader: the token `gh` is signed in with here, the two
-//! credential calls of the gateway road, `app` and `mint`, on the vendored
-//! port over the fake world's recorded answers, and the stranger's reads
-//! of a release over the child host's site (I-P17b). The laws hand the
-//! fake site at the reader's seam; no law of them starts a child.
+//! What industry asks of GitHub from the gateway road and from the served
+//! release reader: the two credential calls, `app` and `mint`, on the
+//! vendored port over the fake world's recorded answers, and the
+//! stranger's reads of a release over the child host's site (I-P17b).
+//! The laws hand the fake site at the reader's seam; no law of them
+//! starts a child, and none asks `gh` for a token.
 
 use std::io;
 use std::sync::Arc;
@@ -11,13 +11,15 @@ use std::sync::Arc;
 use provision::Output;
 use provision::create::Runner;
 use provision::github::{
-    ROAD_GRANTS, ROAD_SCOPE, ambient_token, app_facts, download_release, label_rows, label_rows_at,
-    mint_of, release_files_if_any, shown_to_stranger, stranger_site,
+    ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, download_release, download_release_as,
+    files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
+    resolve_ref, shown_to_stranger, stranger_site,
 };
 use provision::layout::Layout;
+use std::path::Path;
 use tehas_ports::Credentials;
-use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{Actor, Site};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 use testing::TestDir;
 
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it
@@ -111,25 +113,6 @@ fn the_two_calls_answer_from_the_world_and_never_from_gh() {
         Vec::<String>::new(),
         "gh was never asked"
     );
-}
-
-const GH_TOKEN: &str = "gho_laptop_token_0123456789";
-
-#[test]
-fn the_ambient_token_is_gh_s_sign_in_or_none() {
-    let l = Laptop::new(Some((0, "gho_laptop_token_0123456789\n")));
-    assert_eq!(ambient_token(&l).as_deref(), Some(GH_TOKEN));
-    assert_eq!(*l.asked.borrow(), ["gh auth token"]);
-    for gh in [
-        Some((1, "")),
-        Some((4, "")),
-        Some((0, "")),
-        Some((0, " \n")),
-        None,
-    ] {
-        let l = Laptop::new(gh);
-        assert_eq!(ambient_token(&l), None, "{gh:?}");
-    }
 }
 
 // --- The release read as a stranger, over the injected site (I-P17b) --------
@@ -369,4 +352,144 @@ fn a_row_that_cannot_be_read_ends_the_pass_with_its_name() {
             whole
         );
     }
+}
+
+// --- The reads of the asking: resolve, archive, download, eye, token ----------
+const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+/// The world the reads are made against: a named repository, one release file.
+fn release_world(private: bool) -> World {
+    let mut w = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("t.tgz", b"the tarball")]);
+    if private {
+        w = w.private();
+    }
+    w
+}
+
+/// The four reads of a release refuse calls of `wrong`'s eye, the eye the
+/// one read did not get, so a call riding it stops that read.
+fn eyes(site: FakeSite, wrong: Actor) -> Faulty<FakeSite> {
+    let mut f = Faulty::new(site);
+    for op in [
+        CodeHostOp::Release,
+        CodeHostOp::ResolveTag,
+        CodeHostOp::Download,
+        CodeHostOp::Archive,
+    ] {
+        f = f.on(Op::CodeHost(op), Fault::Forbidden).by(wrong.clone());
+    }
+    f
+}
+
+/// A site whose one read of `op` faults `fault`, everything else answering.
+fn faulty(op: CodeHostOp, fault: Fault, world: &World) -> Arc<dyn Site> {
+    Arc::new(Faulty::new(FakeSite::new(world)).on(Op::CodeHost(op), fault))
+}
+
+/// The source of `acme/w` at `what`, asked anonymously, landed at `to`.
+fn pull(site: &Arc<dyn Site>, what: &str, to: &Path) -> Result<(), String> {
+    archive_source(site, Actor::Anonymous, "acme/w", what, to)
+}
+
+/// The release file `t.tgz` of `acme/w`, asked anonymously, landed in `dir`.
+fn pull_file(site: &Arc<dyn Site>, dir: &Path) -> Result<(), String> {
+    let names = ["t.tgz".to_owned()];
+    download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)
+}
+
+/// One read, one eye: the eye that answered the asking rides every later call.
+#[test]
+fn the_eye_that_answered_decides_the_actor_of_every_later_call_of_that_one_read() {
+    assert_eq!(files_actor(true), Actor::Anonymous);
+    assert_eq!(files_actor(false), Actor::Ours(Scope::Files));
+    let one_read = |private: bool| {
+        let world = release_world(private);
+        let commit = world.push("main", "skills", "someone");
+        let _ = world.clone().tag("v1.0.0", &commit);
+        let wrong = if private {
+            Actor::Anonymous
+        } else {
+            Actor::Ours(Scope::Files)
+        };
+        let site: Arc<dyn Site> = Arc::new(eyes(FakeSite::new(&world), wrong.clone()));
+        let shown = shown_to_stranger(&site, "acme/w").unwrap();
+        assert_eq!(shown, !private, "the asking answered the eye");
+        let eye = files_actor(shown);
+        let asked = world.sent_by(&wrong);
+        let dir = TestDir::new("provision-eye-of-the-read");
+        release_files_as(&site, eye.clone(), "acme/w", "v1.0.0").unwrap();
+        let found = resolve_ref(&site, eye.clone(), "acme/w", "v1.0.0").unwrap();
+        let names = ["t.tgz".to_owned()];
+        download_release_as(&site, eye.clone(), "acme/w", "v1.0.0", &names, &dir).unwrap();
+        archive_source(&site, eye.clone(), "acme/w", &found, &dir.join("src.tgz")).unwrap();
+        assert_eq!(found, commit.as_str());
+        assert!(world.sent_by(&eye) > 0, "the read rode the answering eye");
+        assert_eq!(world.sent_by(&wrong), asked, "no wrong-eye call");
+    };
+    one_read(false);
+    one_read(true);
+}
+
+/// A full commit is its own commit: the site is asked nothing at all.
+#[test]
+fn a_full_commit_is_its_own_commit_and_asks_the_site_nothing() {
+    let world = World::new().named("acme/w");
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let got = resolve_ref(&site, Actor::Anonymous, "acme/w", COMMIT).unwrap();
+    assert_eq!(got, COMMIT);
+    assert_eq!(world.sent(), 0, "the site was asked nothing");
+}
+
+/// A tag is resolved once and every fetch follows the resolved commit.
+#[test]
+fn a_tag_is_resolved_once_and_the_archive_follows_the_resolved_commit_never_the_tag() {
+    let world = World::new().named("acme/w");
+    let first = world.put_file("main", "SKILL.md", b"first");
+    let _ = world.clone().tag("v1.0.0", &first);
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let found = resolve_ref(&site, Actor::Anonymous, "acme/w", "v1.0.0").unwrap();
+    assert_eq!(found, first.as_str());
+    let _second = world.put_file("main", "SKILL.md", b"second");
+    let dir = TestDir::new("provision-archive-follows");
+    pull(&site, &found, &dir.join("src.tgz")).unwrap();
+    let landed = std::fs::read(dir.join("src.tgz")).unwrap();
+    assert_eq!(landed, b"SKILL.md\nfirst", "the first commit's bytes");
+    let e = pull(&site, "v1.0.0", &dir.join("nope.tgz")).unwrap_err();
+    assert!(e.contains("is not a commit"), "{e}");
+    assert!(!dir.join("nope.tgz").exists() && !dir.join("nope.tgz.part").exists());
+    assert_eq!(world.sent(), 2, "the tag once, the source once");
+}
+
+/// A body over the byte cap is stopped by name, on both legs, keeping nothing.
+#[test]
+fn a_body_over_the_byte_cap_is_stopped_by_name() {
+    let world = release_world(false);
+    let commit = world.push("main", "skills", "someone");
+    let dir = TestDir::new("provision-over-cap");
+    let site = faulty(CodeHostOp::Download, Fault::TooLarge, &world);
+    let e = pull_file(&site, &dir).unwrap_err();
+    assert!(e.contains("the release v1.0.0 of acme/w"), "{e}");
+    assert!(!dir.join("t.tgz").exists() && !dir.join("t.tgz.part").exists());
+    let site = faulty(CodeHostOp::Archive, Fault::TooLarge, &world);
+    let want = format!("the source of acme/w at {}", commit.as_str());
+    let e = pull(&site, commit.as_str(), &dir.join("s.tgz")).unwrap_err();
+    assert!(e.contains(&want), "{e}");
+    assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
+}
+
+/// A leg that dies leaves no part file behind, on either leg.
+#[test]
+fn a_leg_that_dies_leaves_no_part_file_behind() {
+    let world = release_world(false);
+    let commit = world.push("main", "skills", "someone");
+    let dir = TestDir::new("provision-dead-leg");
+    let site = faulty(CodeHostOp::Download, Fault::Timeout, &world);
+    let e = pull_file(&site, &dir).unwrap_err();
+    assert!(e.contains("the release v1.0.0 of acme/w"), "{e}");
+    assert!(!dir.join("t.tgz").exists() && !dir.join("t.tgz.part").exists());
+    let site = faulty(CodeHostOp::Archive, Fault::Unreachable, &world);
+    pull(&site, commit.as_str(), &dir.join("s.tgz")).unwrap_err();
+    assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
 }

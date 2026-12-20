@@ -8,10 +8,16 @@ use crate::github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 
+use port_site::testing::Hosts;
 use rusqlite::Connection;
+use tehas_ports::fake::{BoardOp, FakeSite, Fault, Op, World};
+use tehas_ports::{AccountKind, Site, Standing};
 use testing::fake_http::{Answer, Fake};
 use testing::{TestDir, write_exe};
+
+use crate::seam;
 
 fn scripts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts")
@@ -103,22 +109,6 @@ fn ask_on(dir: &Path, n: i64) -> String {
     )
     .unwrap();
     db.last_insert_rowid().to_string()
-}
-
-/// Alice holds issue `n` on GitHub.
-fn hold(dir: &Path, n: u64) {
-    let c = github_reach::comment(
-        900 + n,
-        n,
-        "alice",
-        "2026-11-05T10:00:00Z",
-        &hold_comment("alice", "wait for the design", &[]),
-    );
-    std::fs::write(
-        dir.join(format!("held-{n}.json")),
-        github_reach::work_item(n, &[c]).to_string(),
-    )
-    .unwrap();
 }
 
 fn sweep_file(dir: &Path, fac: &str, text: &str) {
@@ -404,25 +394,46 @@ fn a_stop_that_is_not_a_pass_work_is_not_a_park() {
         "health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n",
     );
     setting(&dir, "f1", "MW_RESERVED=\"12\"");
+    let plain = World::new()
+        .named("o/r")
+        .ticket(12, |t| t.title("t"))
+        .ticket(14, |t| t.title("t"));
+    let (text, marker) = queue::ticket::hold("alice", "wait for the design", &[]);
+    let held = World::new()
+        .named("o/r")
+        .with_account("alice", AccountKind::Person, Standing::Read)
+        .ticket(12, |t| t.title("t"))
+        .ticket(14, |t| {
+            t.title("t").comment_marked("alice", &text, vec![marker])
+        });
+    let bin = dir.join("bin");
+    let up: Arc<dyn Site> = Arc::new(FakeSite::new(&plain));
+    let _up = Hosts::of(&[("o/r", up)]);
+    seam::point(&bin, &_up);
     assert_eq!(
         f1(&dir),
         "f1 park | free 0, queued 1; stopped #14",
         "a stop on a reserved issue is not a park"
     );
-    std::fs::write(dir.join("gh-fail"), "").unwrap();
+    let down: Arc<dyn Site> = seam::faulty(
+        &plain,
+        &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)],
+    );
+    let _down = Hosts::of(&[("o/r", down)]);
+    seam::point(&bin, &_down);
     assert_eq!(
         f1(&dir),
         "f1 park | free 0, queued 1; stopped #14",
         "a stop whose hold was not read is a park"
     );
-    std::fs::remove_file(dir.join("gh-fail")).unwrap();
-    hold(&dir, 14);
+    let hheld: Arc<dyn Site> = Arc::new(FakeSite::new(&held));
+    let _hheld = Hosts::of(&[("o/r", hheld)]);
+    seam::point(&bin, &_hheld);
     assert_eq!(
         f1(&dir),
         "f1 ok | free 0, queued 1",
         "nor one a person holds on GitHub"
     );
-    std::fs::remove_file(dir.join("held-14.json")).unwrap();
     ask_on(&dir, 14);
     assert_eq!(
         f1(&dir),
@@ -532,6 +543,11 @@ fn abandoned_work_is_stale() {
 #[test]
 fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     let dir = industry();
+    // The sweep asks the board for the factory's stops: an empty world
+    // answers none, so a factory that reads answers with its own lines.
+    let w = World::new().named("o/r");
+    let _hosts = Hosts::of(&[("o/r", Arc::new(FakeSite::new(&w)))]);
+    seam::point(&dir.join("bin"), &_hosts);
     let conf = dir.join("mcp");
     std::fs::create_dir_all(dir.join("secrets")).unwrap();
     std::fs::write(dir.join("secrets/INDUSTRY_MCP_KEY_OTHER_F"), "key-other\n").unwrap();
@@ -589,12 +605,4 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     assert_eq!(code, 0, "{read}");
     assert_eq!(read.split(';').next().unwrap(), "w1 ok | free 1, queued 2");
     assert_eq!(swept(&dir, "w1"), "1");
-}
-
-/// A hold comment as the workshop posts it: queue's words. Its marker is
-/// the object `queue::ticket::hold` answers beside them; the rig gives it
-/// to the child as a typed marker when unit I-P4 brings this suite onto
-/// the seam's test host.
-fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
-    queue::ticket::hold(by, reason, waited_on).0
 }

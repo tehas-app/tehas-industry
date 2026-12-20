@@ -11,8 +11,10 @@
 //! `tests/imports`. `site` holds the site's own answers (the meter, the
 //! marks' names, the markers' text) and the deadline of a view.
 
+// The module stands public as the served laws have it, so the helpers
+// that one program takes alone are not told dead by the other.
 #[path = "../probe/mod.rs"]
-mod probe;
+pub mod probe;
 
 mod blueprints;
 mod board;

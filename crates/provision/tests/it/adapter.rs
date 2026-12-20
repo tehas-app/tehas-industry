@@ -5,8 +5,8 @@
 
 use crate::common;
 use provision::{
-    ADAPTER_PIN, Listener, RowEntry, RowsDoc, ensure_cert, is_hex64, parse_pin, parse_rows, pin_of,
-    render_rows, shift_pins,
+    ADAPTER_PIN, CertSpec, Listener, RowEntry, RowsDoc, ensure_cert, is_hex64, parse_pin,
+    parse_rows, pin_of, render_rows, shift_pins,
 };
 
 /// A certificate stands until its days run low: made once, asked about
@@ -19,7 +19,7 @@ fn a_certificate_is_made_once_and_renewed_only_when_its_days_run_low() {
     let mut said = Vec::new();
     // Nothing stands yet: the probe says no, and openssl makes the pair.
     h.answer("sh -c test -f", 1, "");
-    ensure_cert(&h, &dir, "client", "acme", "0600", None, &mut |s| {
+    ensure_cert(&h, &dir, &CertSpec::client("acme"), &mut |s| {
         said.push(s.to_owned())
     })
     .unwrap();
@@ -34,13 +34,13 @@ fn a_certificate_is_made_once_and_renewed_only_when_its_days_run_low() {
     );
     // It stands with its days: the probe says yes, and nothing is made.
     h.answer("sh -c test -f", 0, "");
-    let renewed = ensure_cert(&h, &dir, "client", "acme", "0600", None, &mut |_| {}).unwrap();
+    let renewed = ensure_cert(&h, &dir, &CertSpec::client("acme"), &mut |_| {}).unwrap();
     assert!(!renewed, "a certificate with its days was made again");
     assert_eq!(h.count("sh -c openssl req -x509"), 1);
     // Fewer than four hundred days left: the probe says no again, and
     // the pair is made anew.
     h.answer("sh -c test -f", 1, "");
-    let renewed = ensure_cert(&h, &dir, "client", "acme", "0600", None, &mut |_| {}).unwrap();
+    let renewed = ensure_cert(&h, &dir, &CertSpec::client("acme"), &mut |_| {}).unwrap();
     assert!(renewed, "a certificate past its days was left to run out");
     assert_eq!(h.count("sh -c openssl req -x509"), 2);
     // The documented one-liner, a key of the caller's mode, and the
@@ -86,8 +86,6 @@ fn the_rows_file_refuses_a_key_it_does_not_know() {
             addresses: vec!["127.0.0.1".to_owned()],
             spki: vec!["a".repeat(64)],
         },
-        credential: "e265b6f5".to_owned(),
-        client: "e265b6f5".to_owned(),
         also: Vec::new(),
         rows: vec![RowEntry {
             id: "e304cbd5".to_owned(),
@@ -123,7 +121,7 @@ fn the_rows_file_refuses_a_key_it_does_not_know() {
 #[test]
 fn the_adapter_pin_reads_and_names_every_member() {
     let pin = parse_pin(ADAPTER_PIN).unwrap();
-    assert_eq!(pin.tag, "v2.2.0-alpha.14");
+    assert_eq!(pin.tag, "v2.2.0-alpha.16");
     let members: Vec<&str> = pin.files.keys().map(String::as_str).collect();
     assert_eq!(
         members,

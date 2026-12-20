@@ -598,7 +598,10 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             through.new_ticket_link("A b", "c&d"),
             direct.new_ticket_link("A b", "c&d")
         );
-        assert_eq!(through.take_reports(), direct.take_reports());
+        assert_eq!(
+            through.take_reports().unwrap(),
+            direct.take_reports().unwrap()
+        );
     }
 }
 
@@ -669,7 +672,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.link(&Cite::Ticket(Ref::Here(w.key(1)))), None);
     let mut want = Report::new(PortName::Tickets, trapped);
     want.calls = 5;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]

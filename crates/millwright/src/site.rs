@@ -18,7 +18,7 @@ use port_site::pass::{Handles, blocking};
 use port_site::sites::Sites;
 use tehas_ports::{
     ALL_MAX, Account, AccountKind, Actor, BoardAsk, Caller, Depth, Got, Login, Outcome, PortName,
-    Report, Scope, Site, Window,
+    Report, Reports, Scope, Site, Window,
 };
 
 /// Who the batch run reads and writes as: the App's agent, narrowed as its
@@ -132,7 +132,7 @@ pub fn factory_account(h: &Handles, login: &str) -> (Got<Account>, Vec<Report>) 
             Err(Outcome::NotFound)
         }
     });
-    (got, who.take_reports())
+    (got, taken(PortName::Identity, &mut *who))
 }
 
 /// Whether `a` is `account`: the same kind of account with the same id.
@@ -143,6 +143,18 @@ pub fn same_account(a: Option<&Account>, account: &Account) -> bool {
         other => other,
     };
     a.is_some_and(|a| a.id.is_some() && a.id == account.id && kind(a.kind) == kind(account.kind))
+}
+
+/// What `handle` met since the last take, for a pass to hand on. A take
+/// that fails is itself said, as one report of `port`, the way the port's
+/// own joined reads say it: the pass's answer stands beside it as it came,
+/// so a write that landed is never told as one that did not.
+pub fn taken<R: Reports + ?Sized>(port: PortName, handle: &mut R) -> Vec<Report> {
+    handle.take_reports().unwrap_or_else(|o| {
+        let mut said = Report::new(port, o);
+        said.calls = 1;
+        vec![said]
+    })
 }
 
 /// What a pass's handles met, each kind of outcome once with its calls.
@@ -230,7 +242,7 @@ pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, 
                 Err(o) => return (Err(o), Vec::new()),
             };
             let got = board.work_item(&key, &whole());
-            (got, board.take_reports())
+            (got, taken(PortName::Board, &mut *board))
         })
         .await;
         say(repo, &said);

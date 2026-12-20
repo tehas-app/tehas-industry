@@ -5,6 +5,7 @@
 //! every mint. An answer made with no request logs nothing.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use super::faulty::{IdentityOp, Op};
@@ -290,8 +291,9 @@ impl Site for FakeSite {
         marker_text(marker)
     }
 
-    fn names_in(&self, text: &str) -> Vec<Named> {
-        names_in(&self.world.project(), text)
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.world.names_asks.fetch_add(1, Ordering::Relaxed);
+        Ok(names_in(&self.world.project(), text))
     }
 
     fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
@@ -300,9 +302,10 @@ impl Site for FakeSite {
             .then_some(project)
     }
 
-    fn page(&self, page: &SitePage) -> Option<WebLink> {
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.world.page_asks.fetch_add(1, Ordering::Relaxed);
         let project = self.world.project();
-        match page {
+        Ok(match page {
             SitePage::Project => Some(web(project.as_str())),
             SitePage::Tickets(filter) => Some(web(&format!(
                 "{}/t?{}",
@@ -310,7 +313,7 @@ impl Site for FakeSite {
                 filter_words(filter)
             ))),
             SitePage::Unknown => None,
-        }
+        })
     }
 
     fn holds_marker(&self, text: &str) -> bool {
@@ -504,7 +507,7 @@ impl Board for FakeBoard {
 }
 
 impl Reports for FakeBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.join.take_reports()
     }
 }
@@ -814,8 +817,8 @@ fn same_login(a: &AccountRec, spelling: &str) -> bool {
 }
 
 impl Reports for Handle {
-    fn take_reports(&mut self) -> Vec<Report> {
-        std::mem::take(&mut self.reports)
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Ok(std::mem::take(&mut self.reports))
     }
 }
 

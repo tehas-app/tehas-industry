@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tehas_ports::{
     Act, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
     CloseReason, Depth, Filter, Got, Happened, HappenedKind, Mark, MarkerEdit, Marks, NewBlueprint,
-    Outcome, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
+    Outcome, PortName, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
 };
 
 use crate::file_issue::BAD_USAGE;
@@ -409,7 +409,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = host.change(no, bound(CHANGE_MAX));
-                reports.extend(host.take_reports());
+                reports.extend(site::taken(PortName::CodeHost, &mut *host));
                 (got, reports)
             })
             .await;
@@ -423,7 +423,7 @@ async fn run_on(
                             Err(o) => return (Err(o), reports),
                         };
                         let got = host.checks(&head, None);
-                        reports.extend(host.take_reports());
+                        reports.extend(site::taken(PortName::CodeHost, &mut *host));
                         (got, reports)
                     })
                     .await
@@ -486,7 +486,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = host.changes(&filter, bound(LIST_MAX));
-                reports.extend(host.take_reports());
+                reports.extend(site::taken(PortName::CodeHost, &mut *host));
                 (got, reports)
             })
             .await
@@ -534,7 +534,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = bps.blueprint(which, Depth::Cut { notes: 0 });
-                reports.extend(bps.take_reports());
+                reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await;
@@ -576,7 +576,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = host.branch(&branch);
-                reports.extend(host.take_reports());
+                reports.extend(site::taken(PortName::CodeHost, &mut *host));
                 (got, reports)
             })
             .await;
@@ -612,7 +612,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = ts.list(&filter, bound(LIST_MAX));
-                reports.extend(ts.take_reports());
+                reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
             .await
@@ -641,7 +641,7 @@ async fn run_on(
                         Window::Whole(bound(EVENTS_MAX)),
                         Some(&[HappenedKind::Marked, HappenedKind::Unmarked]),
                     );
-                    reports.extend(ts.take_reports());
+                    reports.extend(site::taken(PortName::Tickets, &mut *ts));
                     (got, reports)
                 })
                 .await
@@ -700,7 +700,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = ts.list(&filter, bound(LIST_MAX));
-                reports.extend(ts.take_reports());
+                reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
             .await
@@ -755,7 +755,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = ts.search(&asked, Within::Everything, None, first);
-                reports.extend(ts.take_reports());
+                reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
             .await;
@@ -809,7 +809,7 @@ async fn run_on(
                 let got = bps
                     .blueprint(which, Depth::Cut { notes: 0 })
                     .map(|b| b.revision);
-                reports.extend(bps.take_reports());
+                reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await;
@@ -837,7 +837,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = bps.edit(which, None, Some(&text), &MarkerEdit::default(), &since);
-                reports.extend(bps.take_reports());
+                reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await;
@@ -862,7 +862,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = bps.comment(which, &text, &[]);
-                reports.extend(bps.take_reports());
+                reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await
@@ -889,7 +889,7 @@ async fn run_on(
                 } else {
                     ts.unmark(&key, &mark)
                 };
-                reports.extend(ts.take_reports());
+                reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
             .await;
@@ -920,7 +920,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = bps.open(&new);
-                reports.extend(bps.take_reports());
+                reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await;
@@ -955,7 +955,7 @@ async fn run_on(
                     Err(o) => return (Err(o), reports),
                 };
                 let got = ts.close(&key, &reason);
-                reports.extend(ts.take_reports());
+                reports.extend(site::taken(PortName::Tickets, &mut *ts));
                 (got, reports)
             })
             .await;

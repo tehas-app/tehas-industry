@@ -13,9 +13,9 @@ use xtask::{
     ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
     INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, RELEASE_FILES,
     TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_pin, is_world_file, kit_pin_refused, on_branch, pin_refused,
-    pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
-    verify_front, verify_release, with_kit, without_kit,
+    from_release, from_source, front_pin, front_pin_from, is_world_file, kit_pin_refused,
+    on_branch, pin_refused, pull_kit, read_folder, root, sha256_hex, shapes_hash, tag_commit,
+    take_commit, untar, verify_release, with_kit, without_kit,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -637,9 +637,12 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
 
 #[test]
 fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
+    // The front is no asset of its own: the signed release tarball carries
+    // it as a member, and the pin names that member, which is what the
+    // host looks for when it reads the front out of the package.
     assert_eq!(
-        provision::layout::tehas_front("v1.2.0"),
-        "tehas-front-v1.2.0-linux-x86_64"
+        provision::layout::TEHAS_FRONT_MEMBER,
+        "libexec/front/tehas-front"
     );
     let pin = front_pin("v1.2.0", b"front");
     let lines: Vec<&str> = pin.lines().filter(|l| !l.starts_with('#')).collect();
@@ -647,24 +650,53 @@ fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
         lines,
         [
             "tag v1.2.0".to_owned(),
-            format!(
-                "file {} tehas-front-v1.2.0-linux-x86_64",
-                sha256_hex(b"front")
-            ),
+            format!("file {} libexec/front/tehas-front", sha256_hex(b"front")),
         ]
     );
     let committed = std::fs::read_to_string(root().join(FRONT_PIN)).unwrap();
     assert!(committed.starts_with("# The tehas front"), "{committed}");
+    assert!(
+        committed.contains("file ") && committed.contains("libexec/front/tehas-front"),
+        "{committed}"
+    );
 }
 
 #[test]
 fn a_front_with_no_good_signature_is_refused() {
     let key = std::fs::read_to_string(root().join(VENDOR).join(KEY)).unwrap();
-    let err = verify_front(&key, b"front", "not a signature", "v1.2.0").unwrap_err();
-    assert!(
-        err.contains("tehas-front-v1.2.0-linux-x86_64's signature"),
-        "{err}"
+    let file = provision::layout::tehas_tarball("v1.2.0");
+    // Bytes that are no tarball at all: a tar read would have said
+    // something else, so the signature is what stopped this.
+    let err = front_pin_from(
+        &key,
+        b"front",
+        "not a signature",
+        &format!("{}  x", sha256_hex(b"front")),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
+    // A real tar holding the front both under the asset name and under
+    // the member name the pin step reads it by, with its own correct hash
+    // line: the same refusal stops it, and no pin comes back. The member
+    // stands there under the name of its own, so this refusal can only
+    // come from the signature, not from a front the tar does not carry.
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert(provision::layout::tehas_front("v1.2.0"), b"front".to_vec());
+    files.insert(
+        provision::layout::TEHAS_FRONT_MEMBER.to_owned(),
+        b"front".to_vec(),
     );
+    let tar = source_of("tehas-v1.2.0", &files);
+    let err = front_pin_from(
+        &key,
+        &tar,
+        "not a signature",
+        &format!("{}  x", sha256_hex(&tar)),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
 }
 
 #[test]

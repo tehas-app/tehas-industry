@@ -3,10 +3,11 @@
 //! comments the blueprint's. A comment's markers are the ports' typed ones:
 //! the fixture names them beside the comment with [`marked`], and the read
 //! gives them as a site's read gives them. The adapter's reader of marker
-//! text is gone with unit I-P5t; no port reads marker words yet, so the
-//! laws that pinned that reader stand red in `.tehas/riphub-red.list`
-//! until the marker text read of DS5 brings it back (I-P4b). The hold
-//! fixtures take their markers as typed objects since unit I-P6.
+//! text is gone with unit I-P5t and no port reads marker words: the laws
+//! that pinned the shapes of that read left the file and stand named beside
+//! the plugin law of tehas-app/tehas-plugin-github#299. Every law here
+//! names its markers as values beside the words. The hold fixtures take
+//! their markers as typed objects since unit I-P6.
 //!
 //! Who an account is goes by the factory of the test: millwright's login
 //! is `Ours`, the factory's own App's and any `[bot]` a Bot, anyone else a
@@ -18,7 +19,7 @@ use std::num::NonZeroU64;
 use std::sync::OnceLock;
 
 use millwright::facts::Factory;
-use millwright::marker::{self, Action, Park};
+use millwright::marker::{self, Action};
 use queue::login::{login_fold, same_login};
 use tehas_ports::{
     Account, AccountKind, At, Blueprint, BlueprintNo, Comment as PortComment, CommentId, Happened,
@@ -124,9 +125,8 @@ thread_local! {
     /// The typed markers a comment's body stands for, as a site's read
     /// gives them for it. The fixture names them with [`marked`] beside
     /// the body it will give the comment; a body given none reads as one
-    /// with no markers. A fixture that still quotes 1.x marker text
-    /// registers none, and its marker laws stand red until the marker
-    /// text read comes back with DS5's port read.
+    /// with no markers. The laws whose whole question was how marker
+    /// text reads left the file, so no law here waits on a reader.
     static MARKED: RefCell<BTreeMap<String, Vec<Marker>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -140,15 +140,6 @@ pub fn given(body: &str) -> Vec<Marker> {
     MARKED.with(|m| m.borrow().get(body).cloned().unwrap_or_default())
 }
 
-/// The markers 1.0 or the adapter's writer put in `text` of issue `n`.
-/// The adapter's reader of marker words was cut with unit I-P5t and no
-/// port reads one yet: the laws that pinned the reader stand red beside
-/// this stub until the marker text read of DS5 comes back (I-P4b). Only
-/// those laws call this.
-pub fn markers(_text: &str, _n: u64) -> Vec<Marker> {
-    Vec::new()
-}
-
 /// The text 1.0 wrote, and the adapter's writer writes, for millwright's
 /// decision on `issue`.
 pub fn line(issue: u64, action: Action) -> String {
@@ -158,22 +149,17 @@ pub fn line(issue: u64, action: Action) -> String {
     )
 }
 
-/// The decision a text carries for issue `n`: see [`markers`].
+/// The decision the comment of `text` carries for issue `n`, from the
+/// markers the fixture gave it beside the words.
 pub fn decision_of(text: &str, n: u64) -> Option<Action> {
-    marker::decision(&markers(text, n), n)
+    marker::decision(&given(text), n)
 }
 
-/// The park a text carries for issue `n`: see [`markers`].
-pub fn park_of(text: &str, n: u64) -> Option<Park> {
-    markers(text, n).iter().find_map(|m| match m {
-        Marker::Park(p) if p.blueprint.get() == n => Some(Park::of(p)),
-        _ => None,
-    })
-}
-
-/// Whether a text carries one of millwright's markers: see [`markers`].
-pub fn is_millwrights(text: &str, n: u64) -> bool {
-    markers(text, n).iter().any(marker::is_millwrights)
+/// Whether the comment of `text` carries one of millwright's markers, from
+/// the markers the fixture gave it beside the words. `n` names the issue
+/// the law reads the comment on.
+pub fn is_millwrights(text: &str, _n: u64) -> bool {
+    given(text).iter().any(marker::is_millwrights)
 }
 
 /// `issue` as tehas's ports give it, for factory `f`.

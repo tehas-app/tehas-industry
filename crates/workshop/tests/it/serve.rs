@@ -1,5 +1,8 @@
 //! `industry-workshop serve` as a whole: the example settings with `[workshop]`,
-//! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
+//! fake-pi, a fake MCP server, the tehas fake site behind the seam's test
+//! host, and a fake `ssh` for the gate. The boot reads its GitHub through
+//! the seam's sockets: the hidden `--adapter-rows` names the rows file the
+//! test host wrote, as the millwright's child runs do.
 
 use mcp::FactoryTool;
 use std::ffi::OsStr;
@@ -7,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -14,20 +18,38 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
+use port_site::testing::Hosts;
 use serde_json::{Value, json};
+use tehas_ports::Site;
+use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
 use testing::{TestDir, free_port, write_exe};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
-use github_client::fake;
 use testing::fake_mcp;
 
+use crate::ports_fake;
 use crate::support::app_key_pem;
 
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
+/// The repository every law's factory stands for, on the test host's rows.
+const REPO: &str = "acme/acme-web";
+/// GitHub's sign-in root as the boot is told it: the sign-in words alone,
+/// since the exchange is the credential host's to serve (I-P15a).
+const GITHUB_WEB: &str = "http://github.test";
+/// The App's token and the signed-in person, as the scripted fake named
+/// them. The port hands each sign its own credential, so what matters to
+/// these laws is only that a name is said and scrubbed, never its shape.
+const TOKEN: &str = "ghs_faketoken";
+const LOGIN: &str = "signed-in-person";
+/// The session token the row's credential host answers for the good
+/// code. It rides once, on the press call to the adapter host, and is in
+/// no file, page, log, URL or error.
+const PERSON_TOKEN: &str = "gho_signed_in_person_session";
+const USER_TOKEN: &str = ports_fake::USER_TOKEN;
 
 fn dir() -> TestDir {
     TestDir::new("chat-serve")
@@ -72,6 +94,15 @@ struct Setup {
     port: AtomicU16,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
+    /// The facts the boot reads of the code host, written in by the law.
+    world: World,
+    /// The seam's test host: its rows file and each repository's sockets,
+    /// which the boot opens on the hidden `--adapter-rows`. A law that
+    /// must fail one read replaces the served site with `serve_site`.
+    hosts: std::sync::Mutex<Option<Hosts>>,
+    /// The row's adapter host answering the credential port: it records
+    /// the sign-in trades and answers the person these laws sign in as.
+    cred: Arc<CredHost>,
 }
 
 /// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
@@ -110,25 +141,52 @@ fn setup(mcp_url: &str) -> Setup {
     let text = std::fs::read_to_string(&env).unwrap();
     let text = text.replace(
         "TEHAS_ALLOWED_LABELERS=\"alice\"",
-        &format!("TEHAS_ALLOWED_LABELERS=\"alice {}\"", fake::LOGIN),
+        &format!("TEHAS_ALLOWED_LABELERS=\"alice {LOGIN}\""),
     );
-    assert!(text.contains(fake::LOGIN), "{text}");
+    assert!(text.contains(LOGIN), "{text}");
     std::fs::write(&env, text).unwrap();
-    append(&factory.join("instance.env"), "TEHAS_REPO=acme/acme-web\n");
+    append(
+        &factory.join("instance.env"),
+        &format!("TEHAS_REPO={REPO}\n"),
+    );
     std::fs::write(
         factory.join("millwright.env"),
-        format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
+        format!("MW_REPO={REPO}\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
     )
     .unwrap();
     std::fs::create_dir_all(d.path().join("state")).unwrap();
     std::fs::create_dir_all(d.path().join("log")).unwrap();
     std::fs::create_dir_all(d.path().join("bin")).unwrap();
     std::fs::create_dir_all(d.path().join("home")).unwrap();
+    // The code host of the boot: one World for the factory's repository,
+    // served on the test host's sockets, and an empty one for the Obeya
+    // repository the debug report is filed in. The boot asks for both
+    // rows, fail closed. Each row's sockets answer the credential port
+    // too, so a finished sign-in's code can be traded there.
+    let world = World::new().named(REPO);
+    let report = World::new().named(workshop::report::REPO);
+    let cred = Arc::new(CredHost::default());
+    let hosts = Hosts::with_credential(
+        &[
+            (
+                REPO,
+                ports_fake::person_keep(&world, LOGIN, Arc::new(FakeSite::new(&world))),
+            ),
+            (
+                workshop::report::REPO,
+                ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+            ),
+        ],
+        cred.clone(),
+    );
     Setup {
         d,
         repo,
         port: AtomicU16::new(port),
         cookie: std::sync::Mutex::new(None),
+        world,
+        hosts: std::sync::Mutex::new(Some(hosts)),
+        cred,
     }
 }
 
@@ -207,9 +265,28 @@ impl Setup {
         );
     }
 
-    fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
+    /// Serves `site` for the factory's repository on the test host's
+    /// sockets in place of the plain fake, so a law can fail or slow one
+    /// read of the boot.
+    fn serve_site(&self, site: Arc<dyn Site>) {
+        let report = World::new().named(workshop::report::REPO);
+        *self.hosts.lock().unwrap() = Some(Hosts::with_credential(
+            &[
+                (REPO, site),
+                (
+                    workshop::report::REPO,
+                    ports_fake::person_keep(&report, LOGIN, Arc::new(FakeSite::new(&report))),
+                ),
+            ],
+            self.cred.clone(),
+        ));
+    }
+
+    fn command(&self, secrets: &Path) -> tokio::process::Command {
         let mut c = tokio::process::Command::from(crate::program::workshop(&self.home()));
         let bin = self.d.path().join("bin");
+        let rows = self.hosts.lock().unwrap();
+        let rows = rows.as_ref().expect("the test host stands").args();
         c.arg("serve")
             .arg("--repo")
             .arg(&self.repo)
@@ -219,10 +296,9 @@ impl Setup {
             .arg(secrets)
             .arg("--pi")
             .arg(bin.join("pi"))
-            .arg("--github-api")
-            .arg(github)
             .arg("--github-web")
-            .arg(github)
+            .arg(GITHUB_WEB)
+            .args(rows)
             .env(
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -345,7 +421,7 @@ impl Setup {
         let to = headers["location"].to_str().unwrap().to_owned();
         assert!(
             to.contains(&format!(
-                "redirect_uri=http%3A%2F%2F{host}%2Fauth%2Fcallback"
+                "redirect_uri=https%3A%2F%2F{host}%2Fauth%2Fcallback"
             )),
             "{to}"
         );
@@ -407,16 +483,16 @@ impl Setup {
     /// another test's server. `free_port` gives a port that was free a moment
     /// ago, and another test can bind it first, so when serve cannot listen
     /// there it starts again on another one, as `free_port` asks.
-    async fn serve(&self, secrets: &Path, github: &str) -> Served {
-        self.serve_with(secrets, github, &[]).await
+    async fn serve(&self, secrets: &Path) -> Served {
+        self.serve_with(secrets, &[]).await
     }
 
     /// `serve` with `env` set too, in the child alone.
-    async fn serve_with(&self, secrets: &Path, github: &str, env: &[(&str, &OsStr)]) -> Served {
+    async fn serve_with(&self, secrets: &Path, env: &[(&str, &OsStr)]) -> Served {
         let toml = self.repo.join("industry.toml");
         for _ in 0..10 {
             let mut child = self
-                .command(secrets, github)
+                .command(secrets)
                 .envs(env.iter().copied())
                 .spawn()
                 .unwrap();
@@ -495,11 +571,7 @@ async fn without_chat_is_78() {
     )
     .unwrap();
     s.fakes();
-    let out = s
-        .command(&s.secrets(), "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&s.secrets()).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[workshop]"));
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
@@ -516,7 +588,7 @@ async fn a_relay_that_is_not_loopback_http_is_64_before_pi_starts() {
         "127.0.0.1:47810",
     ] {
         let out = s
-            .command(&s.secrets(), "http://127.0.0.1:9")
+            .command(&s.secrets())
             .arg("--relay")
             .arg(relay)
             .output()
@@ -531,6 +603,72 @@ async fn a_relay_that_is_not_loopback_http_is_64_before_pi_starts() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
+/// The hidden rows file argument is the test host's to give, no person's:
+/// the usage the program prints when its arguments do not parse never
+/// names it.
+#[tokio::test]
+async fn the_help_never_names_the_rows_argument() {
+    let d = dir();
+    let home = d.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = tokio::process::Command::from(crate::program::workshop(&home))
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("usage: industry-workshop serve"), "{err}");
+    assert!(!err.contains("--adapter-rows"), "{err}");
+}
+
+/// What a start that ends before anything runs opened: no chat port
+/// standing, and no pi started.
+fn assert_opened_nothing(s: &Setup) {
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", s.port())).is_err(),
+        "the chat's port stands, so serve opened it"
+    );
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The hidden rows file argument given twice is an argument given twice:
+/// its reason on stderr, 64, and nothing opened.
+#[tokio::test]
+async fn the_rows_argument_given_twice_is_64_and_opens_nothing() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let out = s
+        .command(&s.secrets())
+        .arg("--adapter-rows")
+        .arg(s.d.path().join("other-rows.json"))
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--adapter-rows"), "{err}");
+    assert_opened_nothing(&s);
+}
+
+/// The hidden rows file argument without a value names a file nowhere:
+/// the same 64 and the same nothing opened.
+#[tokio::test]
+async fn the_rows_argument_without_a_value_is_64_and_opens_nothing() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let out = s
+        .command(&s.secrets())
+        .arg("--adapter-rows")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--adapter-rows"), "{err}");
+    assert_opened_nothing(&s);
+}
+
 #[tokio::test]
 async fn missing_or_open_secrets_are_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
@@ -542,11 +680,7 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
@@ -565,11 +699,7 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
         GATEWAY_KEY,
         0o600,
     );
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"), "{err}");
@@ -590,23 +720,19 @@ async fn serves_a_factory_end_to_end() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    // Issue 9, open and ready, as the board's question of the open work
-    // reads it. GitHub answers no GraphQL question anonymously, so the fake
-    // writes the node in the question's shape (tickets::digest_fields,
-    // beside_fields and board::item_fields), not from a recording.
-    let mut nine = fake::OpenIssue::new(9, "Fix <b>map</b>");
-    nine.labels = vec!["tehas:ready".to_owned()];
-    let gh = fake::start(fake::Script {
-        open_work: Some(vec![nine]),
-        ..Default::default()
-    });
-    // The read gate of tehas-app/tehas-industry#2943 reads the repository's
-    // facts for the page: the fake's repository view names itself.
-    gh.tracker(|t| t.repo["full_name"] = json!("acme/acme-web"));
     let s = setup(&mcp.url);
+    // Issue 9, open and ready, as the board's question of the open work
+    // reads it: the World holds it with its label, and the World names its
+    // repository, as the read gate of tehas-app/tehas-industry#2943 asks
+    // the facts to.
+    ports_fake::put(
+        &s.world,
+        &json!({"number": 9, "title": "Fix <b>map</b>", "state": "OPEN",
+                "labels": {"nodes": [{"name": "tehas:ready"}]}}),
+    );
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
 
     let (status, body) = s.ask("GET", "/api/factories", None).await;
@@ -683,14 +809,15 @@ async fn serves_a_factory_end_to_end() {
     // pi was told where the server is, and its gh has the App's token.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
-    // Its own login is the App's, as GitHub says who the App is.
+    // Its own login is the App's, as the site says who the App is: the
+    // word the App's own account answers `Identity::me` with (I-P15b).
     let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
-    assert_eq!(login.trim(), "acme-industry[bot]");
+    assert_eq!(login.trim(), tehas_ports::fake::FACTORY);
     // The factory's bot is the same app.
     let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
-    assert_eq!(factory.trim(), "acme-industry[bot]");
+    assert_eq!(factory.trim(), tehas_ports::fake::FACTORY);
     let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
-    assert!(hosts.contains(fake::TOKEN));
+    assert!(hosts.contains(TOKEN));
 }
 
 /// pi's settings are written under the HOME serve is given, and so never
@@ -698,11 +825,10 @@ async fn serves_a_factory_end_to_end() {
 #[tokio::test]
 async fn pi_s_settings_are_written_under_serve_s_home() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     let settings = s.home().join(".pi/agent/settings.json");
     let mut doc = Value::Null;
     for _ in 0..600 {
@@ -726,7 +852,6 @@ async fn pi_s_settings_are_written_under_serve_s_home() {
 /// not. One of the four is left out, and the others still reach pi.
 #[tokio::test]
 async fn serve_starts_pi_when_a_variable_is_not_unicode() {
-    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let bad = OsStr::from_bytes(b"bad-\xff");
@@ -735,7 +860,7 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
         ("INDUSTRY_TEST_UNRELATED", bad),
         ("USER", OsStr::new("ann")),
     ];
-    let _served = s.serve_with(&s.secrets(), &gh.url, &env).await;
+    let _served = s.serve_with(&s.secrets(), &env).await;
 
     let pid = s.d.path().join("log/pid-1");
     let mut environ = Vec::new();
@@ -762,29 +887,24 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
 /// reads and what it mints reach the session's `Known`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
-    let gh = fake::start(fake::Script::default());
-    // The read gate of tehas-app/tehas-industry#2943 reads the repository's
-    // facts for the lines the chat reads back: the fake's repository view
-    // names itself.
-    gh.tracker(|t| t.repo["full_name"] = json!("acme/acme-web"));
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes_with_own_turn();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_MCP_KEY_ACME_WEB"), MCP_KEY, 0o600);
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
 
     // pi cannot read a token before it is written, so neither does this.
     let hosts = s.d.path().join("state/gh/hosts.yml");
     for _ in 0..200 {
-        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake::TOKEN)) {
+        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(TOKEN)) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let pem = std::fs::read_to_string(secrets.join("INDUSTRY_GITHUB_APP_KEY")).unwrap();
     let gate = std::fs::read_to_string(secrets.join("INDUSTRY_WORKSHOP_GATE_KEY")).unwrap();
-    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake::TOKEN);
+    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", TOKEN);
     let content = json!([{"type": "text", "text": printed}]);
     s.set_turn(&[
         json!({"type": "response", "command": "prompt", "success": true,
@@ -818,7 +938,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     assert!(transcript.contains("printed:"), "{transcript}");
 
     // A shorter line of a key is not looked for alone: see `scrub`.
-    let mut held = vec![MCP_KEY, fake::TOKEN, gate.as_str()];
+    let mut held = vec![MCP_KEY, TOKEN, gate.as_str()];
     held.extend(pem.lines().filter(|l| l.len() >= 16));
     assert!(held.len() > 3, "the key has no line to look for");
     for secret in held {
@@ -832,11 +952,15 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
 #[tokio::test]
 async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
+    // The read gate (#2943) opens a known factory's page to anyone once
+    // GitHub's word says its repository is public. This law is about the
+    // sign-in's own answers, so the repository carries GitHub's word of a
+    // private one: the gate's answer stands as it did before the rule.
+    s.world.clone().private();
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     for (host, path) in [
         ("industry.tehas", "/"),
@@ -878,11 +1002,10 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
 #[tokio::test]
 async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     let (status, headers, _) = s
         .request(
@@ -903,11 +1026,10 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
 #[tokio::test]
 async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     let host = "chat.tehas";
     // Someone else's callback, handed to a person: no nonce, no session.
@@ -931,11 +1053,10 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
 #[tokio::test]
 async fn signout_forgets_the_session_from_the_site_only() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     let cookie = s.cookie.lock().unwrap().clone().unwrap();
     let host = "chat.tehas";
@@ -957,14 +1078,12 @@ async fn signout_forgets_the_session_from_the_site_only() {
 #[tokio::test]
 async fn a_token_is_never_in_the_state_or_the_output() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let served = s.serve(&secrets, &gh.url).await;
+    let served = s.serve(&secrets).await;
     s.up().await;
     let _ = s.ask("GET", "/api/factories", None).await;
-    drop(served);
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -975,14 +1094,101 @@ async fn a_token_is_never_in_the_state_or_the_output() {
             }
         }
     }
+    // The person's token is held in memory alone (I-P15b): neither it nor
+    // the App's words reach a file under the state folder, or serve's own
+    // output.
+    let said = served.stop().await;
+    assert!(!said.contains(PERSON_TOKEN), "{said}");
     let mut files = Vec::new();
     walk(&s.d.path().join("state"), &mut files);
     for f in files {
         let bytes = std::fs::read(&f).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains(fake::USER_TOKEN), "{}", f.display());
+        assert!(!text.contains(USER_TOKEN), "{}", f.display());
+        assert!(!text.contains(PERSON_TOKEN), "{}", f.display());
         assert!(!text.contains("client-secret"), "{}", f.display());
     }
+    // The row's credential host took the code and the https back, and
+    // nothing else that could name the person's credential: the token is
+    // its answer, never a question.
+    let asked = s
+        .cred
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(code, back)| format!("{code} {back}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(asked.contains("good"), "the trade: {asked}");
+    assert!(!asked.contains(PERSON_TOKEN), "{asked}");
+}
+
+#[tokio::test]
+async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
+    // The environment the agent's shell (pi) inherits is the boot's own,
+    // scrubbed and never carrying the session token; and its open files
+    // are only the ones the boot opened for it: the person's token rides
+    // once, on the pass call to the adapter host, whose sockets belong to
+    // the workshop alone and are never handed down (I-P15b).
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    // A read as the person, so the lender has lent the token to the
+    // adapter host and the pass has opened its socket once.
+    let cookie = s.cookie.lock().unwrap().clone().unwrap();
+    let _ = s
+        .request(
+            "GET",
+            "industry.tehas",
+            "/f/acme-web/t/9",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    let pid = s.d.path().join("log/pid-1");
+    let mut child_pid = String::new();
+    for _ in 0..200 {
+        if let Ok(p) = std::fs::read_to_string(&pid) {
+            child_pid = p.trim().to_owned();
+            if !child_pid.is_empty() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!child_pid.is_empty(), "pi did not start");
+    let environ = std::fs::read(format!("/proc/{child_pid}/environ")).unwrap();
+    assert!(
+        !environ
+            .windows(PERSON_TOKEN.len())
+            .any(|w| w == PERSON_TOKEN.as_bytes()),
+        "the person's token reached pi's environment"
+    );
+    // The sockets open in pi are none of the workshop's: the pass's
+    // adapter socket, the workshop's listener, and the test host's
+    // sockets all belong to the workshop's own file table.
+    fn sockets(pid: &str) -> std::collections::HashSet<String> {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let target = std::fs::read_link(e.path()).ok()?;
+                let target = target.to_string_lossy().into_owned();
+                target.starts_with("socket:").then_some(target)
+            })
+            .collect()
+    }
+    let mine = sockets(&served.child.id().expect("the workshop's pid").to_string());
+    let theirs = sockets(&child_pid);
+    let shared: Vec<_> = mine.intersection(&theirs).collect();
+    assert!(
+        shared.is_empty(),
+        "pi holds the workshop's sockets: {shared:?}"
+    );
 }
 
 #[tokio::test]
@@ -990,39 +1196,35 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_SECRET")).unwrap();
+    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_ID")).unwrap();
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
         toml.replace("url = \"http://industry.tehas\"\n", ""),
     )
     .unwrap();
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_GITHUB_CLIENT_SECRET"), "{err}");
+    // The refusal names the spelling 2.3 keeps reading.
+    assert!(err.contains("INDUSTRY_ADAPTER_CLIENT_ID"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// The location the sign-in button sends a person to, on a workshop whose
-/// sign-in secrets are the files `names` name.
-async fn signin_location(names: [&str; 2]) -> (String, String) {
-    let gh = fake::start(fake::Script::default());
+/// The location the sign-in button sends a person to, on a workshop with
+/// the sign-in's client secret files gone.
+async fn signin_location() -> (String, String) {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    for (new, old) in [
-        ("INDUSTRY_GITHUB_CLIENT_ID", names[0]),
-        ("INDUSTRY_GITHUB_CLIENT_SECRET", names[1]),
+    for name in [
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
     ] {
-        std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
+        let _ = std::fs::remove_file(secrets.join(name));
     }
-    let served = s.serve(&secrets, &gh.url).await;
+    let served = s.serve(&secrets).await;
     s.up().await;
     let (status, headers, _) = s
         .request("GET", "industry.tehas", "/auth/signin?back=%2F", None, None)
@@ -1033,12 +1235,246 @@ async fn signin_location(names: [&str; 2]) -> (String, String) {
 }
 
 #[tokio::test]
-async fn sign_in_uses_client_secrets() {
-    // The sign-in's secrets are the industry's, under their own names.
-    let (to, err) =
-        signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
+async fn sign_in_needs_the_client_id_and_no_secret() {
+    // The workshop needs the client id for the link, and holds no secret
+    // of its own for the sign-in: the code is traded on the row's
+    // credential host, which asks none of the workshop (I-P15b, #2926).
+    // The client secret files are gone, and the sign-in still goes
+    // through.
+    let (to, err) = signin_location().await;
     assert!(to.contains("client_id=client-id"), "{to}");
-    assert!(!err.contains("CLIENT"), "{err}");
+    assert!(!err.contains("CLIENT_SECRET"), "{err}");
+}
+
+/// The project id the row's site answers of `REPO`, as its own facts give
+/// it. The mint answer carries the same one, and `the_rig_mints...` pins it
+/// to what the row's site says, so the rig answers the truth about the
+/// project it stands for.
+const PROJECT_ID: &str = "project-1";
+
+/// The row's adapter host answering the credential port: it records the
+/// code and the back it was asked with, answers the good code with the
+/// person these laws sign in as and their token with its end, mints the
+/// App's token over the home under the scope it was asked for, and refuses
+/// any other code and a mint for no scope, as the host refuses a code it
+/// never took and a mint for nothing. No web exchange stands anywhere on
+/// this road (I-P15b).
+#[derive(Default)]
+struct CredHost {
+    /// Each `signed_in` ask: the code and the back, in the clear words of
+    /// the question only. The answer's token is never a question.
+    asked: std::sync::Mutex<Vec<(String, String)>>,
+    /// Each `mint` ask: the scope word of the question alone, empty when
+    /// the args carried no scope. The answered token is never a question.
+    mints: std::sync::Mutex<Vec<String>>,
+}
+
+impl tehas_adapter_api::credential::CredentialHost for CredHost {
+    fn credential(
+        &self,
+        _socket: tehas_adapter_api::sockets::Socket,
+        method: tehas_adapter_api::credential::Method,
+        args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<tehas_ports::At>,
+        _desk: &tehas_adapter_api::lend::Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, tehas_ports::Outcome> {
+        use tehas_adapter_api::credential::{Method, end_mint, end_signed_in};
+        match method {
+            Method::Mint => {
+                // The ask goes down first, its scope word alone, as the
+                // sign-in arm records its asks: the answered token is
+                // never a question.
+                self.mints.lock().unwrap().push(
+                    args.scope
+                        .and_then(tehas_adapter_api::words::scope_word)
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                let Some(scope) = args.scope else {
+                    // A mint for nothing: refused, as the real host
+                    // refuses a mint whose args name no scope.
+                    return Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid));
+                };
+                // The honest stand-in of a host that holds the App and its
+                // upstream: the App token these laws wait for, under the
+                // scope it was asked for, over the home repository, with
+                // the id the row's own facts give it.
+                end_mint(&tehas_ports::Minted::new(
+                    tehas_ports::Token::new(
+                        tehas_ports::Secret::new(TOKEN),
+                        tehas_ports::At::new(4_000_000_000),
+                    ),
+                    scope,
+                    tehas_ports::ProjectName::new(REPO),
+                    tehas_ports::ProjectId::new(PROJECT_ID),
+                ))
+                .ok_or(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed))
+            }
+            Method::SignedIn => {
+                let code = args.code.as_ref().map_or("", |c| c.expose()).to_owned();
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((code.clone(), args.back.clone().unwrap_or_default()));
+                if code != "good" {
+                    // A code this host never took: refused, as the real
+                    // host refuses it before anything is answered.
+                    return Err(tehas_ports::Outcome::Forbidden);
+                }
+                let mut account = tehas_ports::Account::new(
+                    tehas_ports::Realm::CodeHost,
+                    tehas_ports::Login::new(LOGIN),
+                    tehas_ports::AccountKind::Person,
+                );
+                account.id = Some(tehas_ports::AccountId::new("7"));
+                Ok(end_signed_in(&tehas_ports::SignedIn::new(
+                    account,
+                    tehas_ports::Token::new(
+                        tehas_ports::Secret::new(PERSON_TOKEN),
+                        tehas_ports::At::new(4_000_000_000),
+                    ),
+                )))
+            }
+            _ => Err(tehas_ports::Outcome::Refused(
+                tehas_ports::Refusal::Unsupported,
+            )),
+        }
+    }
+}
+
+/// The rig's mint arm, asked directly: it answers the App token these
+/// laws wait for, under the scope it was asked for, over the home the row
+/// stands for, with the id the row's own site gives it, and records the
+/// ask as the sign-in arm records its asks. A mint whose args name no
+/// scope is refused, as the host refuses a mint for nothing.
+#[test]
+fn the_rig_mints_the_app_token_and_refuses_a_mint_for_nothing() {
+    use tehas_adapter_api::credential::{Args, CredentialHost, Method, of_mint};
+    let cred = CredHost::default();
+    let ask = |scope: Option<tehas_ports::Scope>| Args {
+        scope,
+        name: None,
+        code: None,
+        back: None,
+    };
+    let desk = tehas_adapter_api::lend::Desk::new(tehas_adapter_api::lend::RENEW);
+    let console = tehas_adapter_api::sockets::Socket::Console;
+    let answered = cred
+        .credential(
+            console,
+            Method::Mint,
+            &ask(Some(tehas_ports::Scope::Agent)),
+            None,
+            None,
+            &desk,
+        )
+        .expect("the rig answers a mint over the home");
+    let minted = of_mint(&answered).expect("the end reads back as the port's reader reads it");
+    assert_eq!(
+        minted.token.secret.expose(),
+        TOKEN,
+        "the App token the laws wait for"
+    );
+    assert_eq!(
+        minted.scope,
+        tehas_ports::Scope::Agent,
+        "the scope it was asked under"
+    );
+    assert_eq!(minted.project.as_str(), REPO, "the home the row stands for");
+    // The rig tells the truth about the row it stands for: the id is the
+    // one the row's own site answers of the same project.
+    assert_eq!(minted.id, World::new().named(REPO).project_id());
+    assert_eq!(
+        *cred.mints.lock().unwrap(),
+        vec!["agent".to_string()],
+        "the ask, its scope word alone"
+    );
+    // A mint for nothing: refused, as the real host refuses it, and the
+    // ask still stands recorded.
+    let refused = cred
+        .credential(console, Method::Mint, &ask(None), None, None, &desk)
+        .expect_err("a mint for no scope is refused");
+    assert_eq!(
+        refused,
+        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid),
+        "the rig refuses a mint that names no scope"
+    );
+    assert_eq!(
+        *cred.mints.lock().unwrap(),
+        vec!["agent".to_string(), String::new()],
+        "a refused ask is recorded too, as a refused code is"
+    );
+}
+
+#[tokio::test]
+async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
+    // `signin/exchange` stands on the adapter listener alone: the workshop
+    // opens the credential port of the home's row and trades the code
+    // there, once, with the https back; the session opens with the
+    // account and the token the row's host answered (I-P15b, #2926). No
+    // web exchange stands anywhere on this road.
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.world.clone().ticket(9, |t| t.title("nine").author(LOGIN));
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    // `up` signed in once already; clear what the host saw, so what it
+    // sees now is this trade alone.
+    s.cred.asked.lock().unwrap().clear();
+    let (status, cookie) = s.sign_in("good").await;
+    assert_eq!(
+        status, 303,
+        "the sign-in must finish on the credential port"
+    );
+    let cookie = cookie.expect("the session cookie");
+    // The row's host saw the trade, once: the code and the https back.
+    // Nothing of the answer rode the question.
+    let asked = s.cred.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "good", "the code, once, in the clear");
+    assert_eq!(asked[0].1, "https://chat.tehas/auth/callback", "the back");
+    assert!(!asked[0].1.contains(PERSON_TOKEN), "{asked:?}");
+    // The session is the person the row's host answered, and it stands:
+    // a press reads through the seam as them.
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "industry.tehas",
+            "/f/acme-web/t/9",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "the signed-in ticket page");
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_trade_names_its_kind_on_the_workshop_line_and_nothing_else() {
+    // The rig's host refuses a code it never took, as the real host does.
+    // The person keeps the one plain sentence; the operator's line names
+    // the refusal's kind, and nothing of the trade rides it (I-P15b, #2926).
+    const REFUSED: &str = "The sign-in did not finish. Try again.";
+    const LINE: &str = "industry-workshop: the sign-in's row: this actor may not do this";
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    let (state, nonce) = s.start_sign_in("chat.tehas").await;
+    let path = format!("/auth/callback?code=no-such-code&state={state}");
+    let got = s.request("GET", "chat.tehas", &path, Some(&nonce), None);
+    let (status, _, page) = got.await;
+    assert_eq!(status, 400, "{page}");
+    assert!(page.contains(REFUSED), "{page}");
+    assert!(!page.contains("this actor may not do this"), "{page}");
+    let said = served.stop().await;
+    assert!(said.contains(LINE), "{said}");
+    assert!(!said.contains("no-such-code"), "{said}");
+    assert!(!said.contains(PERSON_TOKEN), "{said}");
+    assert!(!said.contains("https://chat.tehas/auth/callback"), "{said}");
 }
 
 #[tokio::test]
@@ -1051,11 +1487,7 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
         "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
          \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     // #2263 part 2: the demand names the annex's variable alone; 2.0's
@@ -1073,7 +1505,6 @@ async fn obeya_boot_door(
     old: Option<&str>,
     asks: &[&str],
 ) -> Vec<(u16, String)> {
-    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -1093,7 +1524,7 @@ async fn obeya_boot_door(
             write_mode(&secrets.join(name), v, 0o600);
         }
     }
-    let served = s.serve(&secrets, &gh.url).await;
+    let served = s.serve(&secrets).await;
     s.up().await;
     let mut out = Vec::new();
     for key in asks {
@@ -1106,7 +1537,6 @@ async fn obeya_boot_door(
 /// Serves a workshop whose `[annex.obeya]` entry holds `grants` (a TOML
 /// line, empty for none), and asks the door `GET path` with the key.
 async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
-    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -1123,7 +1553,7 @@ async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
         "annex-key",
         0o600,
     );
-    let served = s.serve(&secrets, &gh.url).await;
+    let served = s.serve(&secrets).await;
     s.up().await;
     let answer = s.door_ask_at("annex-key", path).await;
     served.stop().await;
@@ -1192,11 +1622,7 @@ async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
          \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
@@ -1212,12 +1638,11 @@ async fn obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut() {
     // it until its last step. The workshop boots, the annex door refuses
     // that key in the annex key header, and nothing it says names the old
     // file.
-    let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
-    let served = s.serve(&secrets, &gh.url).await;
+    let served = s.serve(&secrets).await;
     s.up().await;
     let (status, body) = s.door_ask("legacy-old-key").await;
     let err = served.stop().await;
@@ -1271,11 +1696,10 @@ fn path_of(url: &str) -> String {
 #[tokio::test]
 async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     let (_, landing) = s.sign_in_on("industry.tehas", "good").await;
     let landing = landing.unwrap();
@@ -1349,11 +1773,10 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
 #[tokio::test]
 async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _served = s.serve(&secrets, &gh.url).await;
+    let _served = s.serve(&secrets).await;
     s.up().await;
     let (_, headers, _) = s.request("GET", "chat.tehas", "/", None, None).await;
     let (to, _) = sent(&headers);
@@ -1412,11 +1835,10 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
                 json!({"events": [], "next": "c1"}),
             ),
     );
-    let gh = fake::start(fake::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let mut served = s.serve(&secrets, &gh.url).await;
+    let mut served = s.serve(&secrets).await;
     s.up().await;
     let log = s.d.path().join("log");
     let beat_file = s.d.path().join("state/liveness/acme-web.json");
@@ -1469,11 +1891,7 @@ async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
-    let out = s
-        .command(&secrets, "http://127.0.0.1:9")
-        .output()
-        .await
-        .unwrap();
+    let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("has no [adapter]"), "{err}");
@@ -1502,7 +1920,7 @@ async fn serve_with_keys_refuses_a_start_that_is_not_root() {
         0o600,
     );
     let out = s
-        .command(&s.secrets(), "http://127.0.0.1:9")
+        .command(&s.secrets())
         .arg("--keys")
         .arg(&keys)
         .arg("--user")
@@ -1525,7 +1943,7 @@ async fn keys_without_user_is_78() {
     let keys = s.d.path().join("keys");
     std::fs::create_dir_all(&keys).unwrap();
     let out = s
-        .command(&s.secrets(), "http://127.0.0.1:9")
+        .command(&s.secrets())
         .arg("--keys")
         .arg(&keys)
         .output()
@@ -1542,13 +1960,12 @@ async fn keys_without_user_is_78() {
 /// its closed-issue read once both reads of the pass are done, and then its
 /// history read when that failed.
 async fn first_achievements_pass(s: &Setup, until: &str) -> String {
-    let gh = fake::start(fake::Script::default());
     s.fakes();
     let Served {
         child: _child,
         mut said,
         mut lines,
-    } = s.serve(&s.secrets(), &gh.url).await;
+    } = s.serve(&s.secrets()).await;
     if said.contains(until) {
         return said;
     }
@@ -1572,11 +1989,25 @@ fn gate_asked(s: &Setup) -> String {
     std::fs::read_to_string(s.d.path().join("log/gate")).unwrap_or_default()
 }
 
+/// Closed issue `n`, as the achievements' closed read takes it through the
+/// seam: the World closes it at its clock, inside the pass's window.
+fn closed_issue(n: u64) -> Value {
+    json!({"number": n, "title": format!("Closed {n}"), "state": "CLOSED",
+           "body": "What it asked for.", "author": {"login": "jules"}})
+}
+
 #[tokio::test]
 async fn without_an_archive_the_history_is_never_asked_for_and_said_once() {
     let s = setup("http://127.0.0.1:9/mcp");
-    // The fake GitHub has no closed issues to give, so that read fails and
-    // says so, after the gate was asked whatever the pass asks it.
+    // The World holds closed issues for the read; the seam fails its first
+    // one, so the pass says it, after the gate was asked whatever the pass
+    // asks it.
+    ports_fake::put(&s.world, &closed_issue(41));
+    s.serve_site(Arc::new(
+        Faulty::new(FakeSite::new(&s.world))
+            .on(Op::Board(BoardOp::ClosedWork), Fault::Unreachable)
+            .times(1),
+    ));
     let said = first_achievements_pass(&s, "acme-web: closed issues").await;
     let off = "achievements history is off: industry.toml has no [archive]";
     assert_eq!(said.matches(off).count(), 1, "{said}");
@@ -1599,7 +2030,9 @@ async fn with_an_archive_the_history_is_asked_for() {
         &s.repo.join("industry.toml"),
         &format!("\n[archive]\ndir = \"{}\"\n", archive.display()),
     );
-    // The fake gate answers with something that is not a history.
+    // The closed tickets read through the seam, and the fake gate answers
+    // with something that is not a history.
+    ports_fake::put(&s.world, &closed_issue(42));
     let said = first_achievements_pass(&s, "acme-web: history:").await;
     assert!(!said.contains("achievements history is off"), "{said}");
     let asked = gate_asked(&s);

@@ -948,6 +948,15 @@ impl Site for Standings {
             seen: Arc::clone(&self.seen),
         })
     }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.site.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.site.read_page(page)
+    }
 }
 
 /// An identity handle that keeps whose standing it read.
@@ -957,7 +966,7 @@ struct StandingSeen {
 }
 
 impl tehas_ports::Reports for StandingSeen {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }

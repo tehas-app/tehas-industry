@@ -20,8 +20,8 @@ use port_site::pass::Handles;
 use queue::Mark;
 use tehas_ports::{
     Account, Board, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, CodeHost,
-    Conclusion, Depth, Got, Happened, HappenedKind, MarkerEdit, Outcome, Overall, Report, Site,
-    State, TicketDigest, TicketKey, Unread, Window,
+    Conclusion, Depth, Got, Happened, HappenedKind, MarkerEdit, Outcome, Overall, PortName, Report,
+    Site, State, TicketDigest, TicketKey, Unread, Window,
 };
 
 use crate::site::{self, OPERATOR, Said};
@@ -135,7 +135,10 @@ pub(crate) fn open_on_cut(
         Err(o) => return (Err(site::failed(what, &o)), Vec::new()),
     };
     let walked = read_back(board, code.as_mut(), &mut items, &ask, list, what, doing);
-    (walked.map(|()| items), code.take_reports())
+    (
+        walked.map(|()| items),
+        site::taken(PortName::CodeHost, &mut *code),
+    )
 }
 
 /// Each change of the smaller ask gets back what the first ask held of it:
@@ -245,7 +248,7 @@ pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<
             Bound::from(NonZeroU32::new(PULLS_MAX).unwrap_or(NonZeroU32::MIN)),
             ("the open pull requests", "written"),
         );
-        reports.extend(board.take_reports());
+        reports.extend(site::taken(PortName::Board, &mut *board));
         (Ok(got), reports)
     })
     .await
@@ -338,7 +341,7 @@ pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String
                 ));
             }
         }
-        (Ok(out), w.take_reports())
+        (Ok(out), site::taken(PortName::CodeHost, &mut *w))
     })
     .await;
     match wrote {
@@ -529,12 +532,12 @@ pub async fn stuck(site: &Arc<dyn Site>, said: &Said, f: &Factorys, now: i64) ->
             let mut reports = Vec::new();
             let item = h.board(&OPERATOR).and_then(|mut b| {
                 let got = b.work_item(&key, &stop_ask());
-                reports.extend(b.take_reports());
+                reports.extend(site::taken(PortName::Board, &mut *b));
                 got
             });
             let checks = h.code_host(&OPERATOR).and_then(|mut c| {
                 let got = c.checks(&head, None);
-                reports.extend(c.take_reports());
+                reports.extend(site::taken(PortName::CodeHost, &mut *c));
                 got
             });
             (Ok((item, checks)), reports)

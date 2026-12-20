@@ -12,7 +12,7 @@ use std::time::Duration;
 use model_client::{Gateway, Prompt};
 use serde_json::{Value, json};
 use tehas_ports::{
-    Bound, Cursor, Filter, Got, Login, Mark, Outcome, Site, Standing, TicketKey, WorkItem,
+    Bound, Cursor, Filter, Got, Login, Mark, Outcome, PortName, Site, Standing, TicketKey, WorkItem,
 };
 
 use crate::check::{self, Decision, Plan};
@@ -89,7 +89,7 @@ pub async fn sync(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = t.delta(from.as_ref(), Bound::from(max));
-        (got, t.take_reports())
+        (got, site::taken(PortName::Tickets, &mut *t))
     })
     .await
     .map_err(|o| site::failed("the tickets' changes", &o))?;
@@ -113,7 +113,7 @@ pub async fn sync(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = b.delta(from.as_ref(), Bound::from(max));
-        (got, b.take_reports())
+        (got, site::taken(PortName::Blueprints, &mut *b))
     })
     .await
     .map_err(|o| site::failed("the blueprints' changes", &o))?;
@@ -134,7 +134,7 @@ pub async fn sync(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = c.delta(from.as_ref(), Bound::from(max));
-        (got, c.take_reports())
+        (got, site::taken(PortName::CodeHost, &mut *c))
     })
     .await
     .map_err(|o| site::failed("the changes' changes", &o))?;
@@ -182,7 +182,7 @@ async fn read_issue(
         let got = (|| {
             let mut board = h.board(&BATCH)?;
             let item = board.work_item(&key, &site::whole());
-            reports.extend(board.take_reports());
+            reports.extend(site::taken(PortName::Board, &mut *board));
             let item = item?;
             let mut who = h.identity(&BATCH)?;
             let mut writers = BTreeSet::new();
@@ -202,7 +202,7 @@ async fn read_issue(
                 Ok(())
             };
             let done = each();
-            reports.extend(who.take_reports());
+            reports.extend(site::taken(PortName::Identity, &mut *who));
             done?;
             Ok((item, writers))
         })();
@@ -361,7 +361,7 @@ pub async fn run(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = who.me().map(|_| ());
-        (got, who.take_reports())
+        (got, site::taken(PortName::Identity, &mut *who))
     })
     .await
     .map_err(|o| site::failed("who millwright is", &o))?;
@@ -380,7 +380,7 @@ pub async fn run(
                 Err(o) => return (Err(o), Vec::new()),
             };
             let got = who.account_by_login(&login);
-            (got, who.take_reports())
+            (got, site::taken(PortName::Identity, &mut *who))
         })
         .await
         .map_err(|o| site::failed(&format!("the factory's bot {}", f.bot), &o))?;
@@ -404,7 +404,7 @@ pub async fn run(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = t.list(&parked_filter(), Bound::from(PARKED_MAX));
-        (got, t.take_reports())
+        (got, site::taken(PortName::Tickets, &mut *t))
     })
     .await
     .map_err(|o| site::failed("the parked issues", &o))?;
@@ -511,7 +511,7 @@ pub async fn run(
                 Err(o) => return (Err(o), Vec::new()),
             };
             let got = w.note(&on, &body, &markers).map(|_| ());
-            (got, w.take_reports())
+            (got, site::taken(PortName::Tickets, &mut *w))
         })
         .await
         .map_err(|o| site::failed(&format!("{what}: the decision"), &o))?;
@@ -531,7 +531,7 @@ pub async fn run(
                     };
                     let prepared = w.prepare_one(&facts::LEFT_TO_PERSON);
                     let got = w.mark(&on, &facts::LEFT_TO_PERSON).map(|()| prepared);
-                    (got, w.take_reports())
+                    (got, site::taken(PortName::Tickets, &mut *w))
                 })
                 .await
                 .map_err(|o| site::failed(&format!("{what}: {ESCALATED}"), &o))?;
@@ -554,7 +554,7 @@ pub async fn run(
                     Err(o) => return (Err(o), Vec::new()),
                 };
                 let got = w.unmark(&key, &facts::LEFT_TO_PERSON);
-                (got, w.take_reports())
+                (got, site::taken(PortName::Tickets, &mut *w))
             })
             .await
             .map_err(|o| {

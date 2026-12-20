@@ -359,6 +359,14 @@ mod tests {
                 .map(|(_, w)| w.clone())
                 .unwrap_or_default()
         }
+        /// It holds no names and no pages: the readings of an empty
+        /// site answer `Ok`.
+        fn read_names(&self, _: &str) -> Got<Vec<crate::Named>> {
+            Ok(Vec::new())
+        }
+        fn read_page(&self, _: &crate::SitePage) -> Got<Option<crate::WebLink>> {
+            Ok(None)
+        }
         fn until(&self, _: At) -> Arc<dyn Site> {
             Arc::new(self.clone())
         }

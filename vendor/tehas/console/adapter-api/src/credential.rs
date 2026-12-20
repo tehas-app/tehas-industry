@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     self as p, Account, AccountId, AccountKind, AppFacts, AppMade, At, Client, CredentialHolder,
@@ -86,9 +87,10 @@ pub(crate) fn of(item: &Item) -> Option<Token> {
 /// upstream fault rode to the caller with the desk, as with any
 /// request through the gate. This one function is the owner of the
 /// mint's ends, the direct path's named refusal among them: the host's
-/// minter and the served port both map their fault here, so the two
-/// cannot answer the same frame with two different ends.
-pub(crate) fn outcome(fault: Fault) -> Outcome {
+/// minter, the served port and the credential desk's mint all map
+/// their fault here, so no two of them answer the same frame with two
+/// different ends.
+pub fn outcome(fault: Fault) -> Outcome {
     match fault {
         Fault::Timeout(s) => Outcome::Unavailable {
             why: p::Passing::Timeout,
@@ -694,6 +696,21 @@ impl AdapterCredentials {
         if let Some(project) = &self.project {
             entries.push(("for".to_string(), Item::Text(project.clone())));
         }
+        // The call's stamp, sent as every port caller sends it: a call
+        // that came without it asks of the upstream unformed, and
+        // nothing is sent (tehas-app/tehas-industry#3100).
+        let within = self.until.map(|at| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            Duration::from_secs((at.secs().max(0) as u64).saturating_sub(now))
+        });
+        entries.extend(crate::site::stamp_args(self.keys.resolved(within)));
+        // A port call carries the calling socket's scope too (10.4):
+        // the gate holds a row of the factory's class unsent without it.
+        if let Some(word) = self.keys.scope().and_then(crate::words::scope_word) {
+            entries.push(("scope".to_string(), Item::Text(word.to_string())));
+        }
         let holder = self.holder.clone();
         let renewer = &mut |_| None;
         let end = conn.call_credential(method.word(), entries, self.until, renewer, &mut |why| {
@@ -799,7 +816,7 @@ impl p::Credentials for AdapterCredentials {
 impl Reports for AdapterCredentials {
     /// The ends the calls met since the last take, as the identity
     /// port's: the port has no word of its own in the ledger yet.
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> p::Got<Vec<Report>> {
         let mut reports: Vec<Report> = Vec::new();
         for why in std::mem::take(&mut self.seen) {
             match reports.iter_mut().find(|r| r.outcome == why) {
@@ -811,7 +828,7 @@ impl Reports for AdapterCredentials {
                 }
             }
         }
-        reports
+        Ok(reports)
     }
 }
 

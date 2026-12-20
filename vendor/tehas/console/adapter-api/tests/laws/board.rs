@@ -413,8 +413,8 @@ fn a_trap_through_the_board_is_the_ports_failure() {
     );
     let mut own = Report::new(PortName::Board, trapped);
     own.calls = 6;
-    assert_eq!(h.take_reports(), vec![own]);
-    assert_eq!(h.take_reports(), vec![], "a report is taken once");
+    assert_eq!(h.take_reports().unwrap(), vec![own]);
+    assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
 }
 
 /// The served board's reports are the site's board's, each kind once with
@@ -427,13 +427,13 @@ fn the_boards_reports_are_the_sites() {
     direct
         .work_item(&TicketKey::Number(n(999)), &every_ask())
         .ok();
-    let want = direct.take_reports();
+    let want = direct.take_reports().unwrap();
     assert!(!want.is_empty(), "the fake reports the read it refused");
     for (shape, lie) in shapes() {
         let (_a, mut h) = board(&w, &full(), lie);
         h.work_item(&TicketKey::Number(n(999)), &every_ask()).ok();
-        assert_eq!(h.take_reports(), want, "{shape}");
-        assert_eq!(h.take_reports(), vec![], "{shape}: a report is taken once");
+        assert_eq!(h.take_reports().unwrap(), want, "{shape}");
+        assert_eq!(h.take_reports().unwrap(), vec![], "{shape}: taken once");
     }
 }
 

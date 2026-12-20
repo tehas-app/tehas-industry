@@ -503,6 +503,18 @@ fn remove_old_token_dirs(home: &Path) {
             }
         }
     }
+    // The folders the old `--access` and `--release` asks kept their
+    // tokens in: the gate's reads ask stands in a folder of its own
+    // since the words went out, and the release ask left the table, so
+    // these are no one's again and the tokens they kept would answer no
+    // ask anyway (tehas-app/tehas-factory#5226).
+    for gone in [state.join("adapter-access"), state.join("adapter-release")] {
+        if let Err(e) = fs::remove_dir_all(&gone) {
+            if e.kind() != ErrorKind::NotFound {
+                tell(&format!("update carry: {} stayed: {e}", gone.display()));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -575,6 +587,17 @@ mod tests {
                 std::fs::write(dir.join("token"), "ghs_a_token").unwrap();
             }
         }
+        // The folder of the old --access ask stands too: its Metadata-read
+        // token must never answer the reads ask of the new one, and the
+        // reads keep a folder of their own (#5226).
+        let old_access = state.join("adapter-access");
+        std::fs::create_dir_all(&old_access).unwrap();
+        std::fs::write(old_access.join("token"), "ghs_a_token").unwrap();
+        // The folder of the old --release ask stands too: the ask left the
+        // table, and its kept token is no one's again (#5226).
+        let old_release = state.join("adapter-release");
+        std::fs::create_dir_all(&old_release).unwrap();
+        std::fs::write(old_release.join("token"), "ghs_a_token").unwrap();
         // The failures file answers old; a write goes only to the new file.
         assert_eq!(github_fails::recent(home, at + 1).count, 1);
         github_fails::note_label(home, at + 2, "fail");
@@ -624,6 +647,14 @@ mod tests {
                 assert!(!state.join(row.old).exists(), "{} stays behind", row.old);
             }
         }
+        assert!(
+            !old_access.exists(),
+            "the folder of the old --access ask stays behind with its token"
+        );
+        assert!(
+            !old_release.exists(),
+            "the folder of the old --release ask stays behind with its token"
+        );
     }
 
     struct Instance {

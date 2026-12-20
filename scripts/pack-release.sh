@@ -11,14 +11,17 @@
 # and LICENSE into the new one alone. Both tarballs are read back, as the
 # signing will see them, and refused together unless they hold the same
 # members with the same kinds, modes and bytes, unless every member of
-# the new package lives under the one top folder and nowhere else, and
-# unless each adapter member answers to the pin: the byte check of the
-# release job (design record DS10, sections 3.3 and 6). The readers of a
+# the new package lives under the one top folder and nowhere else, unless
+# each adapter member answers to the pin, and unless every file under
+# libexec of either package is one the pins name: the front member of the
+# front's pin and the files of the adapter pin, and no other
+# (tehas-app/tehas-industry#3106): the byte check of the release job
+# (design record DS10, sections 3.3 and 6). The readers of a
 # release never mix the shapes; the pack writes both, for every tag, and
 # says nothing about which one a tag has.
 #
-#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS
-#   scripts/pack-release.sh --check TOP OLD NEW [PIN]
+#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]
+#   scripts/pack-release.sh --check TOP OLD NEW [PIN [FRONT-PIN]]
 #
 # TAG is vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT and FLEET the
@@ -32,6 +35,12 @@
 # adapter tar to the old package and the same members as the new package's
 # adapter folder. "-" leaves both out, which is how a build without a
 # factory tarball says so.
+# FRONT is the factory's release tarball the front's pin names: the member
+# libexec/front/tehas-front of it is compared with vendor/tehas-front.pin
+# here, and stands in the new package under libexec/front, so the release
+# carries the front its pin names (tehas-app/tehas-industry#3101). The
+# host compares the member with the pin again before the link stands. "-"
+# leaves it out, as TEHAS does the adapter files.
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
@@ -61,14 +70,37 @@ refuse() { # why
 # paths are weighed as the strict walk of the readers weighs them: plain
 # parts only, and no name of more than the 100 bytes its 100-byte name
 # field reads, the top folder and all.
-checked_pair() { # <top> <old> <new> [pin]
-  local top=$1 old=$2 new=$3 pin=${4:-}
-  local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np
+checked_pair() { # <top> <old> <new> [pin] [front-pin]
+  local top=$1 old=$2 new=$3 pin=${4:-} fpin=${5:-}
+  local od nd drop od_keep nd_keep tv_o tv_n new_list old_list gone n p np f
+  local lib_known lib_keep lib_words
   od=$(mktemp -d) nd=$(mktemp -d)
   drop=$(mktemp) od_keep=$(mktemp) nd_keep=$(mktemp)
   tv_o=$(mktemp) tv_n=$(mktemp)
   new_list=$(mktemp) old_list=$(mktemp)
-  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n" "$new_list" "$old_list")
+  lib_known=$(mktemp) lib_keep=$(mktemp)
+  cleanup+=("$od" "$nd" "$drop" "$od_keep" "$nd_keep" "$tv_o" "$tv_n" "$new_list" "$old_list" \
+    "$lib_known" "$lib_keep")
+
+  # What may stand under libexec in either package: the files the pins
+  # name, the front's member beside the adapter pin's files, with the
+  # folders that hold them. No other file stands under libexec unseen
+  # (tehas-app/tehas-industry#3106). The listing forms carry a folder
+  # with its trailing slash, and the words are the same names without it,
+  # for the walks of the kinds and modes.
+  {
+    printf 'libexec/front/tehas-front\n'
+    [ -z "$pin" ] || sed -n 's#^file [0-9a-f]* \(libexec/.*\)$#\1#p' "$pin"
+  } >"$lib_known"
+  while IFS= read -r f; do
+    printf '%s\n%s/\n' "$f" "$f"
+    p=$f
+    while [ "${p%/*}" != "$p" ]; do
+      p=${p%/*}
+      printf '%s\n%s/\n' "$p" "$p"
+    done
+  done <"$lib_known" >"$lib_keep"
+  lib_words=$(sed 's#/$##' "$lib_keep" | LC_ALL=C sort -u | tr '\n' ' ')
 
   # The strict walk of the pack: every member of the new package lives
   # under the one top folder and nowhere else, with no empty, dot or
@@ -95,6 +127,14 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$new: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
+    if [ "$n" != "$top" ]; then
+      p=${n#"$top"/}
+      case $p in
+        libexec | libexec/*) grep -qxF "$p" "$lib_keep" ||
+          { refuse "$new: $p stands under libexec, which no pin names"
+            return 1; } ;;
+      esac
+    fi
   done <"$new_list"
   if ! LC_ALL=C tar -tzf "$old" >"$old_list"; then
     refuse "$old: the archive lister failed on it"
@@ -109,22 +149,48 @@ checked_pair() { # <top> <old> <new> [pin]
       refuse "$old: $n is longer than the 100 bytes the strict walk reads"
       return 1
     fi
+    case $n in
+      libexec | libexec/*) grep -qxF "$n" "$lib_keep" ||
+        { refuse "$old: $n stands under libexec, which no pin names"
+          return 1; } ;;
+    esac
   done <"$old_list"
+
+  # The front's member, when the front pin is given (tehas-app/
+  # tehas-industry#3106): it stands in the new package alone. Its absence
+  # there is refused by its name, as is any front carried under libexec
+  # of the flat shape, which never carries one.
+  if [ -n "$fpin" ] && grep -q '^file [0-9a-f]* libexec/front/tehas-front$' "$fpin"; then
+    grep -qxF "$top/libexec/front/tehas-front" "$new_list" || {
+      refuse "$new: it carries no libexec/front/tehas-front, which the front pin names"
+      return 1
+    }
+    while IFS= read -r n; do
+      case $n in
+        libexec/front/tehas-front | libexec/front | libexec/front/)
+          refuse "$old: the flat package carries $n, which stands in the new package alone"
+          return 1 ;;
+      esac
+    done <"$old_list"
+  fi
 
   # The members each package may hold beside the other: the old keeps the
   # rows of the kind gone and the one tar in place of the adapter folder,
   # the new keeps VERSION, COMMIT and LICENSE at its top, the bin folder
-  # itself, and the adapter folder the old holds as a tar.
+  # itself, and the adapter folder the old holds as a tar. Under libexec
+  # the walks have left only the files the pins name, and those the keep
+  # lists drop by name, never the whole tree.
   gone=$(sed -n 's/^\([^ ]*\) gone$/\1/p' "$root/crates/industry/src/release-programs")
   {
     printf 'industry-adapter-files\n'
     [ -z "$gone" ] || printf '%s\n' $gone
   } >"$drop"
 
-  tar -tzf "$old" | grep -vxFf "$drop" | LC_ALL=C sort >"$od_keep" || true
+  tar -tzf "$old" | grep -vxFf "$drop" | grep -vxFf "$lib_keep" | LC_ALL=C sort >"$od_keep" || true
   tar -tzf "$new" |
     sed -e "\#^$top/*\$#d" -e "s#^$top/##" -e '\#^bin/*$#d' -e 's#^bin/##' |
-    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^$' | LC_ALL=C sort >"$nd_keep" || true
+    grep -vxE 'VERSION|COMMIT|LICENSE|^adapter(/.*)?$|^$' |
+    grep -vxFf "$lib_keep" | LC_ALL=C sort >"$nd_keep" || true
   if ! cmp -s "$od_keep" "$nd_keep"; then
     refuse "$old and $new do not hold the same members: $(diff "$od_keep" "$nd_keep" | tr '\n' ' ')"
     return 1
@@ -132,16 +198,22 @@ checked_pair() { # <top> <old> <new> [pin]
 
   # Path, kind, mode and size, entry by entry, so a double entry shows.
   LC_ALL=C tar -tvzf "$old" --numeric-owner |
-    gone="$gone" awk '
+    gone="$gone" known="$lib_words" awk '
       BEGIN { split(ENVIRON["gone"], g, " "); drop["industry-adapter-files"] = 1; drop[""] = 1
-              for (i in g) drop[g[i]] = 1 }
-      { p = $6; if (!(p in drop)) print $1, $3, p }' |
+              for (i in g) drop[g[i]] = 1
+              split(ENVIRON["known"], k, " "); for (i in k) known[k[i]] = 1 }
+      { p = $6; q = p; sub(/\/$/, "", q)
+        if (q in known) next
+        if (!(p in drop)) print $1, $3, p }' |
     LC_ALL=C sort >"$tv_o"
   LC_ALL=C tar -tvzf "$new" --numeric-owner |
-    top="$top" awk '
+    top="$top" known="$lib_words" awk '
+      BEGIN { split(ENVIRON["known"], k, " "); for (i in k) known[k[i]] = 1 }
       { p = $6; sub("^" ENVIRON["top"] "/?", "", p); sub("^bin/", "", p)
+        q = p; sub(/\/$/, "", q)
         if (p == "" || p == "bin" || p == "VERSION" || p == "COMMIT" ||
-            p == "LICENSE" || p == "adapter" || p ~ /^adapter\//) next
+            p == "LICENSE" || p == "adapter" || p ~ /^adapter\// ||
+            q in known) next
         print $1, $3, p }' |
     LC_ALL=C sort >"$tv_n"
   if ! cmp -s "$tv_o" "$tv_n"; then
@@ -236,20 +308,16 @@ checked_pair() { # <top> <old> <new> [pin]
 # to run on a pair the pack itself would never write.
 if [ "${1:-}" = "--check" ]; then
   LC_ALL=C
-  if [ $# -eq 4 ]; then
-    checked_pair "$2" "$3" "$4" ""
+  if [ $# -eq 4 ] || [ $# -eq 5 ] || [ $# -eq 6 ]; then
+    checked_pair "$2" "$3" "$4" "${5:-}" "${6:-}"
     exit 0
   fi
-  if [ $# -eq 5 ]; then
-    checked_pair "$2" "$3" "$4" "$5"
-    exit 0
-  fi
-  echo "usage: scripts/pack-release.sh --check TOP OLD NEW [PIN]" >&2
+  echo "usage: scripts/pack-release.sh --check TOP OLD NEW [PIN [FRONT-PIN]]" >&2
   exit 64
 fi
 
-[ $# -eq 10 ] || {
-  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS" >&2
+[ $# -eq 10 ] || [ $# -eq 11 ] || {
+  echo "usage: scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT FLEET TEHAS [FRONT]" >&2
   exit 64
 }
 tag=$1 dist=$2 arch=$3
@@ -356,6 +424,38 @@ if [ "${10}" != "-" ]; then
     -cf "$stage/industry-adapter-files" -C "$tarroot" $order
   pin=$root/vendor/tehas-adapter.pin
 fi
+# The front of the pinned tehas release (tehas-app/tehas-industry#3101):
+# the member of the factory's tarball the front's pin names, compared with
+# the pin here, and carried in the new package so the release holds the
+# front its pin names. The host compares the member with the pin again
+# before the link stands.
+if [ "${11:-}" != "" ] && [ "${11}" != "-" ]; then
+  fpin=$root/vendor/tehas-front.pin
+  ftag=$(sed -n 's/^tag //p' "$fpin")
+  [ -n "$ftag" ] || { echo "$fpin names no tag" >&2; exit 1; }
+  fhash=$(sed -n "s#^file \([0-9a-f]*\) libexec/front/tehas-front\$#\1#p" "$fpin")
+  [ -n "$fhash" ] || { echo "$fpin names no file line for libexec/front/tehas-front" >&2; exit 1; }
+  ftar=tehas-$ftag-linux-x86_64.tar.gz
+  [ "$(basename "${11}")" = "$ftar" ] || {
+    echo "$(basename "${11}") is not the pinned front tarball $ftar" >&2; exit 1;
+  }
+  funpack=$(mktemp -d)
+  cleanup+=("$funpack")
+  tar -xzf "${11}" -C "$funpack"
+  ftop=$(ls -A "$funpack")
+  [ -n "$ftop" ] && [ "$(printf '%s\n' "$ftop" | wc -l)" -eq 1 ] &&
+    [ -d "$funpack/$ftop" ] ||
+    { echo "$ftar: its package holds no one top folder" >&2; exit 1; }
+  [ -f "$funpack/$ftop/libexec/front/tehas-front" ] || {
+    echo "$ftar: no libexec/front/tehas-front inside it" >&2; exit 1;
+  }
+  got=$(sha256sum "$funpack/$ftop/libexec/front/tehas-front" | cut -d' ' -f1)
+  [ "$got" = "$fhash" ] || {
+    echo "$ftar: libexec/front/tehas-front is $got, the pin says $fhash" >&2; exit 1;
+  }
+  mkdir -p "$stage/libexec/front"
+  install -m 0755 "$funpack/$ftop/libexec/front/tehas-front" "$stage/libexec/front/tehas-front"
+fi
 # Which skills these are, so a shift can say so.
 git -C "$root" rev-parse HEAD >"$stage/skills/COMMIT"
 mkdir -p "$dist"
@@ -388,6 +488,7 @@ for p in $programs; do
 done
 cp -R "$stage/skills" "$newstage/$top/skills"
 [ -d "$stage/adapter" ] && cp -R "$stage/adapter" "$newstage/$top/adapter"
+[ -d "$stage/libexec" ] && cp -R "$stage/libexec" "$newstage/$top/libexec"
 tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
   -czf "$dist/$new_name" -C "$newstage" "$top"
 
@@ -405,7 +506,7 @@ trap 'rm -rf "${cleanup[@]}"
         rm -f "$dist/$old_name" "$dist/$new_name"
         exit 1
       fi' EXIT
-checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin"
+checked_pair "$top" "$dist/$old_name" "$dist/$new_name" "$pin" "${fpin:-}"
 pair_open=0
 trap 'rm -rf "${cleanup[@]}"' EXIT
 (cd "$dist" && sha256sum "$old_name" >"$old_name.sha256" && sha256sum "$new_name" >"$new_name.sha256")

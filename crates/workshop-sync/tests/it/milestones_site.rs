@@ -15,10 +15,10 @@ use tehas_ports::{
     ChangeNo, Check, CheckStatus, Cite, Cites, CloseReason, CodeHost, CodeHostWrites, Comment,
     CommentId, Conclusion, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Identity,
     Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow,
-    NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
-    Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
-    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
-    WithCloser, Within, Write,
+    Named, NewTicket, Part, PersonKey, Posted, Realm, Report, Reports, Rev, Revision, Scope, Site,
+    SitePage, Standing, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
+    Window, WithCloser, Within, Write,
 };
 use workshop_sync::github::QueueSite;
 use workshop_sync::milestones::Sites;
@@ -204,6 +204,12 @@ impl Site for Numbered {
             hooks: Arc::clone(&self.hooks),
         })
     }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.inner.read_page(page)
+    }
 }
 
 /// A board handle that keeps the time each read of the closed tickets
@@ -214,7 +220,7 @@ struct Since {
 }
 
 impl Reports for Since {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -277,7 +283,7 @@ struct Writes {
 }
 
 impl Reports for Writes {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
