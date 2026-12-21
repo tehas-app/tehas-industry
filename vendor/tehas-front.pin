@@ -4,5 +4,5 @@
 # the tag line, after that tarball's signature was checked with the
 # vendored release key. The file line names that member. Never edit
 # this file by hand: run the step with the new tag.
-tag v2.2.0-beta.3
-file 08f72f209cb16504a21e34b13c1ef323fbec3abc69615939435901f811e3091f libexec/front/tehas-front
+tag v2.2.0-beta.5
+file e9e76b0694d1aa034d61c0baa1ae63e3dd2a87401ffef8a0665834d49c704242 libexec/front/tehas-front

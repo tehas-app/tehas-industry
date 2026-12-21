@@ -81,7 +81,7 @@ fn a_fresh_host_install_takes_the_version_the_pin_names() {
     let l = Layout::under(d.path());
     let carried = pinned().unwrap();
     assert_eq!(
-        carried.tag, "v2.2.0-beta.3",
+        carried.tag, "v2.2.0-beta.5",
         "the front industry puts on a host"
     );
     // The tag and the member name come from the carried pin. Its hash is
