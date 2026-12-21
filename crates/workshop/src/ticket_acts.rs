@@ -28,7 +28,7 @@ use workshop_sync::ticket_chat;
 
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
-use workshop_sync::github::{Speaker, outcome_clause, split_repo};
+use workshop_sync::open_work::{Speaker, outcome_clause, split_repo};
 use workshop_sync::{Filed, Store};
 
 /// The line a filed issue's body starts with. Obeya's filings carry the
@@ -535,7 +535,7 @@ async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
 /// [`Seen`] of a ticket as the board read it.
 fn seen_of(item: &WorkItem) -> Seen {
     let d = &item.ticket.digest;
-    let hold = workshop_sync::github::hold_of(item).map(|(h, _)| h);
+    let hold = workshop_sync::open_work::hold_of(item).map(|(h, _)| h);
     let now = ticket::read(&d.marks, &[], false, hold.as_ref());
     Seen {
         open: ticket_chat::is_open(item),
@@ -832,7 +832,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
             return refused(&o, "open the issue");
         }
     };
-    let Some(number) = workshop_sync::github::number_of(&posted.id) else {
+    let Some(number) = workshop_sync::open_work::number_of(&posted.id) else {
         return fail(
             502,
             &format!(
@@ -893,7 +893,7 @@ async fn found(
         .filter(|f| f.title == title && f.first_line == first)
         .filter_map(|f| {
             Some((
-                workshop_sync::github::number_of(&f.key)?,
+                workshop_sync::open_work::number_of(&f.key)?,
                 f.link.as_str().to_owned(),
             ))
         })

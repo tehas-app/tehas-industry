@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
-use workshop_sync::github;
+use workshop_sync::open_work;
 
 use crate::support::{self, item, items};
 use testing::fake_mcp;
@@ -1396,7 +1396,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         }
         let q = github::QueueSite {
             site: Arc::new(faulty),
-            me: workshop_sync::github::Me::known(),
+            me: workshop_sync::open_work::Me::known(),
         };
         let mcp_fake = fake_mcp::start(
             fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
@@ -1453,7 +1453,7 @@ async fn ask_me_knows_the_site_though_it_cannot_tell_the_kind_of_its_own_account
     let sites = Arc::clone(&given);
     let q = github::QueueSite {
         site: Arc::new(FakeSite::new(&world)),
-        me: workshop_sync::github::Me::unread(move |id, login| {
+        me: workshop_sync::open_work::Me::unread(move |id, login| {
             sites.lock().unwrap().push((id, login.to_owned()));
         }),
     };
@@ -1482,7 +1482,7 @@ async fn ask_me_stays_unknown_on_a_site_that_answers_its_own_account_a_person() 
     let world = World::new().with_account(FACTORY, AccountKind::Person, Standing::Write);
     let q = github::QueueSite {
         site: Arc::new(FakeSite::new(&world)),
-        me: workshop_sync::github::Me::unread(|id, _| panic!("{id} is a person's")),
+        me: workshop_sync::open_work::Me::unread(|id, _| panic!("{id} is a person's")),
     };
     assert_eq!(github::ask_me(&q).await, None, "a person is not the App");
     assert!(!q.me.is_known(), "the site stays unknown");

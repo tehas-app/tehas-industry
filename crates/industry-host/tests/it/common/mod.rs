@@ -170,8 +170,8 @@ pub fn gateway() -> Reaches {
 /// The hosts of the code host's plugin, as a container on the bridge reaches
 /// them: those no factory works without, then those that serve files alone.
 pub fn code_hosts() -> (Vec<Reaches>, Vec<Reaches>) {
-    let entry = provision::github::vetted_entry().unwrap();
-    let hosts = provision::github::code_hosts(&entry).unwrap();
+    let entry = provision::releases::vetted_entry().unwrap();
+    let hosts = provision::releases::code_hosts(&entry).unwrap();
     let reach = |needed: bool| {
         let of = hosts.iter().filter(|h| h.needed == needed);
         of.map(|h| Reaches::CodeHost(h.name.clone())).collect()
@@ -357,7 +357,7 @@ impl Runner for Host {
             faulty = faulty.on(*op, *fault);
         }
         let site: Arc<dyn Site> = Arc::new(faulty);
-        let shown = provision::github::shown_to_stranger(&site, repo)?;
+        let shown = provision::releases::shown_to_stranger(&site, repo)?;
         self.1
             .reaches
             .lock()

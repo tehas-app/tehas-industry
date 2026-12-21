@@ -6,7 +6,7 @@ mod common;
 
 mod adapter_handshake;
 mod bootstrap_download;
-mod github_setup;
+mod adapter_app_setup;
 mod host_annexes;
 mod host_check;
 mod host_creds;

@@ -272,7 +272,7 @@ const ROAD_LOGIN: &str = "acme-industry[bot]";
 /// [`ROAD_GRANTS`] needs, and it is installed on the project, so its
 /// proof token can be minted.
 fn whole_road() -> World {
-    use provision::github::ROAD_GRANTS;
+    use provision::releases::ROAD_GRANTS;
     World::new()
         .named(ROAD_REPO)
         .with_app(ROAD_LOGIN, &ROAD_GRANTS)
@@ -283,7 +283,7 @@ fn whole_road() -> World {
 /// installed on no project: the App arm answers that state as a state,
 /// and the facts still carry the account.
 fn uninstalled_road() -> World {
-    use provision::github::ROAD_GRANTS;
+    use provision::releases::ROAD_GRANTS;
     World::new()
         .named(ROAD_REPO)
         .with_app(ROAD_LOGIN, &ROAD_GRANTS)
@@ -815,7 +815,7 @@ impl Runner for Fake {
         &self,
         _l: &provision::layout::Layout,
         repo: &str,
-        proof: &provision::github::Proof,
+        proof: &provision::releases::Proof,
     ) -> Result<Box<dyn Credentials>, String> {
         self.own_app.port(repo, proof)
     }
@@ -1704,7 +1704,7 @@ impl Dirs {
         s.millwright = None;
         s.workshop = None;
         s.notes = Vec::new();
-        s.github = Some(settings::Github { app_id: APP_ID });
+        s.github = Some(settings::AdapterApp { app_id: APP_ID });
         s.archive = None;
         s.warehouse = None;
         s.disk = Default::default();
@@ -6178,7 +6178,7 @@ const OWN_APP_LOGIN: &str = "acme-web-app[bot]";
 fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
     let mut s = d.release();
     let f = s.factories.get_mut("acme-web").unwrap();
-    f.app = Some(settings::FactoryGithub {
+    f.app = Some(settings::FactoryAdapter {
         app_id: FACTORY_APP_ID,
         slug: "acme-web-app".to_owned(),
     });
@@ -10802,7 +10802,7 @@ fn with_the_login_word_open_a_create_writes_the_fifth_line_and_asks_the_login() 
             .iter()
             .map(|(s, p)| (*s, p.as_str().to_owned()))
             .collect::<Vec<_>>(),
-        [(provision::github::ROAD_SCOPE, ROAD_REPO.to_owned())],
+        [(provision::releases::ROAD_SCOPE, ROAD_REPO.to_owned())],
         "the one proof token of the read scope, for this project alone"
     );
 }
@@ -10906,7 +10906,7 @@ type RoadCase = (
 
 #[test]
 fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
-    let grants = provision::github::ROAD_GRANTS;
+    let grants = provision::releases::ROAD_GRANTS;
     let uninstalled = World::new().named(ROAD_REPO).with_app(ROAD_LOGIN, &grants);
     let lacking = World::new()
         .named(ROAD_REPO)
@@ -10916,7 +10916,7 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
         .named(ROAD_REPO)
         .with_app(ROAD_LOGIN, &grants)
         .install(ROAD_REPO, "9876543210");
-    lost.lose_grant(provision::github::ROAD_SCOPE);
+    lost.lose_grant(provision::releases::ROAD_SCOPE);
     let down = Outcome::Unavailable {
         why: tehas_ports::Passing::Unreachable,
         sent: tehas_ports::Sent::No,

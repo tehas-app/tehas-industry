@@ -33,7 +33,7 @@ def cats(line):
 
 class Classify(unittest.TestCase):
     def test_the_word_in_any_case(self):
-        for line in ("see GitHub", "GITHUB_APP_ID=1", "mod github;", "FactoryGithub"):
+        for line in ("see GitHub", "GITHUB_APP_ID=1", "mod github;", "FactoryAdapter"):
             self.assertIn("name", cats(line), line)
 
     def test_hosts(self):

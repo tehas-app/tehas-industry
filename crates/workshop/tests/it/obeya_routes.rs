@@ -81,7 +81,7 @@ struct Tracker {
     /// The site as GitHub answers a person's reads of the repository and
     /// Obeya's filings and edits.
     person: crate::ports_fake::PersonSite,
-    shaped: crate::github_shaped::Shaped,
+    shaped: crate::site_shaped::Shaped,
 }
 
 /// One press as the World took it: its note, the labels it took off and
@@ -157,7 +157,7 @@ impl Tracker {
             crate::ports_fake::Counted::new(&world).site(),
             hooks,
         ));
-        let shaped = crate::github_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
+        let shaped = crate::site_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
         let person = crate::ports_fake::PersonSite::new(shaped.site());
         Tracker {
             world,
@@ -1120,13 +1120,13 @@ impl workshop::Consoles for Runs {
 struct Report {
     world: World,
     person: crate::ports_fake::PersonSite,
-    shaped: crate::github_shaped::Shaped,
+    shaped: crate::site_shaped::Shaped,
 }
 
 impl Report {
     fn new() -> Report {
         let world = World::new().named(workshop::report::REPO);
-        let shaped = crate::github_shaped::Shaped::new(
+        let shaped = crate::site_shaped::Shaped::new(
             Arc::new(FakeSite::new(&world)),
             &world,
             workshop::report::REPO,
@@ -1302,7 +1302,7 @@ async fn rig_reporting(
     let bumps = Arc::new(Bumps::default());
     let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
     let milestone_sites = workshop_sync::milestones::Sites {
-        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site)),
+        queue: workshop_sync::open_work::QueueSite::new(Arc::clone(&site)),
         person: Some(site),
     };
     let milestone_setup = MilestoneSetup {
@@ -2159,7 +2159,7 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
 async fn rig_left_out() -> Rig {
     let r = rig().await;
     let says = |o: tehas_ports::Outcome| {
-        workshop_sync::github::outcome_clause(&o, workshop_sync::github::Speaker::Plain)
+        workshop_sync::open_work::outcome_clause(&o, workshop_sync::open_work::Speaker::Plain)
     };
     r.app.board().open_read(
         FACTORY,
@@ -3260,7 +3260,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
     let r = rig().await;
     let session = r.session().await;
     // The first press: GitHub posted the note and its answer was lost.
-    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::github_shaped::Loss::Posted);
+    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::site_shaped::Loss::Posted);
     let (status, body) = r
         .obeya(
             &session,

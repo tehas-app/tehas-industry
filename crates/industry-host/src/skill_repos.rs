@@ -45,7 +45,7 @@ pub fn pending(wanted: &[SkillRepo], have: &[InstalledSkillRepo]) -> bool {
 }
 
 /// The commit `repo`'s ref names, read as `by` by the reader's rule
-/// (`provision::github::commit_of`): through `site`, and as a stranger by
+/// (`provision::releases::commit_of`): through `site`, and as a stranger by
 /// git. A full commit is itself and asks nobody; any other ref must be a
 /// tag of the repository, an annotated one followed to its commit, so a
 /// branch never installs.
@@ -58,7 +58,7 @@ pub fn resolve<R: Runner>(
     if repo.pinned_by_commit() {
         return Ok(repo.git_ref.clone());
     }
-    let found = provision::github::commit_of(r, site, by, &repo.repo, &repo.git_ref)
+    let found = provision::releases::commit_of(r, site, by, &repo.repo, &repo.git_ref)
         .map_err(|e| format!("skills {}: {e}", repo.repo))?;
     if settings::is_commit(&found) {
         return Ok(found);
@@ -87,12 +87,12 @@ pub fn fetch<R: Runner>(
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     for (i, repo) in repos.iter().enumerate() {
         let (site, shown) = read(&repo.repo)?;
-        let by = provision::github::files_actor(shown);
+        let by = provision::releases::files_actor(shown);
         let commit = resolve(r, &site, by.clone(), repo)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
         let tarball = work.join(format!("{i}.tar.gz"));
         let unpacked = work.join(i.to_string());
-        provision::github::archive_source(&site, by, &repo.repo, &commit, &tarball)
+        provision::releases::archive_source(&site, by, &repo.repo, &commit, &tarball)
             .map_err(|e| format!("skills {}: {e}", repo.repo))?;
         run_steps(
             r,

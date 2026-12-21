@@ -464,7 +464,7 @@ async fn bot_id(
     let site = sites(home)?;
     port_site::pass::bot_id(&site, port_site::callers::WORKSHOP_TOKENS)
         .await
-        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
+        .map_err(|o| workshop_sync::open_work::outcome_says("its read", &o))
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -504,11 +504,11 @@ struct Ready {
 
 /// The settings pull's folder under the state, as
 /// `industry-workshop-pull.service` names it.
-const PULL_GH: &str = "pull-adapter";
+const PULL_ADAPTER: &str = "pull-adapter";
 
 /// The remote the settings clone at `repo` was cloned from, as `git remote
 /// get-url origin` prints it. The project it names is the sites' to read
-/// (`workshop_sync::github::project_of_origin_kept`).
+/// (`workshop_sync::open_work::project_of_origin_kept`).
 fn settings_origin(repo: &Path) -> Result<String, String> {
     let dir = repo.to_string_lossy();
     let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
@@ -741,7 +741,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
             project,
             tickets: settings.tickets(name),
             milestones: settings.milestones(name),
-            own_login: f.app.as_ref().map(settings::FactoryGithub::login),
+            own_login: f.app.as_ref().map(settings::FactoryAdapter::login),
         });
     }
     if !problems.is_empty() {
@@ -855,13 +855,13 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     let me = match bot_id(&sites_of, home).await {
         Ok((id, read)) => {
             hand(id, &read);
-            workshop_sync::github::Me::known()
+            workshop_sync::open_work::Me::known()
         }
         Err(e) => {
             eprintln!(
                 "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
             );
-            workshop_sync::github::Me::unread(hand)
+            workshop_sync::open_work::Me::unread(hand)
         }
     };
     // Each queue reads and writes through the seam's site of its
@@ -872,7 +872,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             Ok(site) => {
                 queues.insert(
                     f.c.repo.clone(),
-                    workshop_sync::github::QueueSite {
+                    workshop_sync::open_work::QueueSite {
                         site,
                         // Not read at the start: each sync asks again
                         // until one reads it, quietly, and says it once read.
@@ -898,7 +898,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
             let rows = sites.repositories();
             let rows = rows.iter().filter_map(|row| sites.site(row).ok()).collect();
             let (clone, sites_of) = (s.repo.clone(), Arc::clone(&sites_of));
-            let (held, dir, scrub) = (s.rows.clone(), s.state.join(PULL_GH), r.scrub.clone());
+            let (held, dir, scrub) = (s.rows.clone(), s.state.join(PULL_ADAPTER), r.scrub.clone());
             tokio::spawn(async move {
                 let waits = |why: &str| {
                     eprintln!(
@@ -907,7 +907,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
                     );
                 };
                 let every = workshop_sync::TOKEN_EVERY;
-                match workshop_sync::github::project_of_origin_kept(rows, &origin, every, waits)
+                match workshop_sync::open_work::project_of_origin_kept(rows, &origin, every, waits)
                     .await
                 {
                     Ok(repo) => {

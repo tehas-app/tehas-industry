@@ -127,7 +127,7 @@ fn sign_in_names() -> Vec<(&'static str, &'static str)> {
 /// ([`git_files`]). `industry-workshop-pull.service` names the folder.
 /// [`settings_steps`] writes the two when it needs them, and serve keeps
 /// them fresh.
-pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-adapter";
+pub const PULL_ADAPTER: &str = "/var/lib/industry-workshop/pull-adapter";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
@@ -573,7 +573,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         ),
         dir_of(USER, STATE, "0750")?,
         dir(SECRETS, "0700")?,
-        dir(PULL_GH, "0700")?,
+        dir(PULL_ADAPTER, "0700")?,
         dir(SCRATCH, "0700")?,
         dir_of("root", KEYS, "0700")?,
         unless(
@@ -807,7 +807,7 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
     let mut steps = vec![put(&git_helper())?];
     for (name, text) in git_files(token)? {
         steps.push(put(&Put {
-            path: format!("{PULL_GH}/{name}"),
+            path: format!("{PULL_ADAPTER}/{name}"),
             owner: USER,
             mode: "0600",
             text,
@@ -825,7 +825,7 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
         what,
         HOME,
         &[
-            ("TEHAS_CREDENTIAL_DIR", PULL_GH),
+            ("TEHAS_CREDENTIAL_DIR", PULL_ADAPTER),
             ("GIT_TERMINAL_PROMPT", "0"),
         ],
         &git_argv(&words),
@@ -851,7 +851,7 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
 /// repository either way, since the workshop acts there. So there is one road,
 /// as in 2.1.
 fn settings_token<R: Runner>(r: &R, name: &str) -> Result<String, String> {
-    let minted = provision::github::mint_of(r, name, Scope::Files)?;
+    let minted = provision::releases::mint_of(r, name, Scope::Files)?;
     if minted.scope != Scope::Files || !minted.project.as_str().eq_ignore_ascii_case(name) {
         return Err(format!(
             "the token asked to read the files of {name} came for {} with the scope {:?}, and is not used",
@@ -2567,7 +2567,7 @@ fn adapter_tag() -> Option<String> {
 /// The host git may reach and its origin, as the release's vetted entry names
 /// them.
 fn git_origin() -> Result<(String, String), Stop> {
-    let entry = provision::github::vetted_entry().map_err(Stop::Failed)?;
+    let entry = provision::releases::vetted_entry().map_err(Stop::Failed)?;
     let (host, origin) = entry
         .git_origin()
         .ok_or_else(|| Stop::Failed(format!("{}: the entry names no git root", entry.name)))?;

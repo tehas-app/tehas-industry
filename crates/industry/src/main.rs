@@ -828,7 +828,7 @@ fn edit_args(
     let app = match (app_id, app_slug, no_app) {
         (None, None, false) => None,
         (None, None, true) => Some(None),
-        (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
+        (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryAdapter { app_id, slug })),
         _ => return None,
     };
     let change = settings::FactoryChange {

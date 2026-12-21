@@ -25,7 +25,7 @@ use tehas_ports::{
 };
 use testing::fake_mcp;
 use workshop_sync::Store;
-use workshop_sync::github::{self, QueueSite, Speaker};
+use workshop_sync::open_work::{self, QueueSite, Speaker};
 
 use crate::support::{REPO, queue_item};
 

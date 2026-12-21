@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use workshop_sessions::{Input, Kind, Sink};
 
 use workshop_sync::Store;
-use workshop_sync::github::{self, QueueSite};
+use workshop_sync::open_work::{self, QueueSite};
 use workshop_sync::{Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, write_mark};
 
 use crate::support::{self, Hubbed};
@@ -821,7 +821,7 @@ fn setup_queue_faulty(
                     .on(Op::Board(BoardOp::OpenWork), f)
                     .times(times),
             ),
-            me: workshop_sync::github::Me::known(),
+            me: workshop_sync::open_work::Me::known(),
         },
     };
     let (ordering, asked) = ordering(features);

@@ -691,14 +691,14 @@ fn program<R: Runner>(
         // repository alone; every read below is made as the eye that
         // answered, and a refusal of either ends the run here.
         let (site, shown) = r.release_site(spec.repo).map_err(failed)?;
-        let by = provision::github::files_actor(shown);
+        let by = provision::releases::files_actor(shown);
         // What the release carries, asked as a value before anything of it
         // is downloaded or written: a release that carries no declaration is
         // refused there, not by the sentence a failed download would answer
         // with (#2499). With no published release at the tag there is no
         // list, and the download's own refusal of that is kept.
         let carried =
-            provision::github::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
+            provision::releases::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
                 .map_err(failed)?;
         if let Some(carried) = &carried {
             for file in provision::layout::annex_requires(spec.program, &rel.tag) {
@@ -715,7 +715,7 @@ fn program<R: Runner>(
         // The declaration first: a release whose declaration does not fit is
         // a setting, refused with 78, and its tarball costs this host
         // nothing (#2500).
-        provision::github::download_release_as(
+        provision::releases::download_release_as(
             &site,
             by.clone(),
             spec.repo,
@@ -729,7 +729,7 @@ fn program<R: Runner>(
         fits_or_refuse(spec, &rel.tag, &declared, served)?;
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
         // Only now the tarball, which a refused release never cost.
-        provision::github::download_release_as(
+        provision::releases::download_release_as(
             &site,
             by,
             spec.repo,

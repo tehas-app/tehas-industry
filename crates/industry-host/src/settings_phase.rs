@@ -10,7 +10,7 @@ use settings::{Settings, envfile};
 
 use super::HostRunner;
 use super::creds;
-use super::github_setup::{self, On, Options, RealClock};
+use super::adapter_app_setup::{self, On, Options, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use argv_owners::git_argv;
@@ -291,10 +291,10 @@ fn secrets<R: Runner, P: Prompt>(
             dir,
             settings_url,
         };
-        match github_setup::setup(&on, &Options::default(), p, &mut RealClock, say) {
+        match adapter_app_setup::setup(&on, &Options::default(), p, &mut RealClock, say) {
             Ok(_) => {}
-            Err(github_setup::Stop::NoOne(e)) => say(&e),
-            Err(github_setup::Stop::Failed(e)) => return Err(e),
+            Err(adapter_app_setup::Stop::NoOne(e)) => say(&e),
+            Err(adapter_app_setup::Stop::Failed(e)) => return Err(e),
         }
     }
     // The wizard writes the layer itself, so it is read after it.

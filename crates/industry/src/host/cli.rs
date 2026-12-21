@@ -637,7 +637,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
     if sub == "check" {
         return code(github_check(&on, &secrets, o.factory.as_ref()));
     }
-    match industry_host::github_setup(&on, &o, &mut Terminal, &mut RealClock, &mut say) {
+    match industry_host::adapter_app_setup(&on, &o, &mut Terminal, &mut RealClock, &mut say) {
         Ok(_) => code(0),
         Err(GithubStop::NoOne(e)) => stop(&e, EX_CONFIG),
         Err(GithubStop::Failed(e)) => stop(&e, EX_FAILED),

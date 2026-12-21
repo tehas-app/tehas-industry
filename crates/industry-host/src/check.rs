@@ -12,7 +12,7 @@ use std::path::Path;
 use settings::Settings;
 
 use provision::create::{self, Runner};
-use provision::github::EntryHost;
+use provision::releases::EntryHost;
 use provision::layout::Layout;
 use provision::layout::{ENABLE, units};
 use provision::{
@@ -81,8 +81,8 @@ fn unreached(host: &str) -> String {
 /// The upgrade names them when it puts the host back, so that a firewall
 /// is not read as a fault of the release.
 pub fn unreached_code_hosts(failed: &str) -> Vec<String> {
-    let hosts = provision::github::vetted_entry()
-        .and_then(|e| provision::github::code_hosts(&e))
+    let hosts = provision::releases::vetted_entry()
+        .and_then(|e| provision::releases::code_hosts(&e))
         .unwrap_or_default();
     hosts
         .into_iter()
@@ -652,7 +652,7 @@ fn check<R: HostRunner>(
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    let hosts = provision::github::vetted_entry().and_then(|e| provision::github::code_hosts(&e));
+    let hosts = provision::releases::vetted_entry().and_then(|e| provision::releases::code_hosts(&e));
     let gateway = s.gateway.as_ref().map(|g| g.listen);
     reach(&r.host(), gateway, hosts, &mut failed, say);
     let status = format!(

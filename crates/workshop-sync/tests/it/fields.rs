@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Item as PortItem, Kind, Refusal, Site, TicketKey, WorkItem, Write};
 use workshop_sync::Org;
-use workshop_sync::github::{self, QueueSite};
+use workshop_sync::open_work::{self, QueueSite};
 
 use crate::support;
 
@@ -287,7 +287,7 @@ impl Pass {
     async fn keep(&self, refused: &mut Refused, now: i64) -> Result<workshop_sync::Report, String> {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
-            me: workshop_sync::github::Me::known(),
+            me: workshop_sync::open_work::Me::known(),
         };
         let (work, _) = github::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
@@ -620,7 +620,7 @@ fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
     assert!(retracted(app(Some(json!([{"unreadable": "blocked"}])))).is_empty());
     // The read did not see all its comments: an older one may name it.
     let mut full = app(None);
-    full["comments"] = json!({"nodes": (0..workshop_sync::github::COMMENTS_READ)
+    full["comments"] = json!({"nodes": (0..workshop_sync::open_work::COMMENTS_READ)
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect::<Vec<_>>()});
     assert!(retracted(full).is_empty());
@@ -688,7 +688,7 @@ fn what_the_markers_name_is_read_from_each_ticket() {
 
 #[test]
 fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
-    let comments: Vec<Value> = (0..workshop_sync::github::COMMENTS_READ)
+    let comments: Vec<Value> = (0..workshop_sync::open_work::COMMENTS_READ)
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect();
     let i = one(&json!({"number": 3, "body": "", "comments": {"nodes": comments}}));

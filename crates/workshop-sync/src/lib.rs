@@ -55,7 +55,7 @@ pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};
 pub use ports::{AnswerFault, Answering, Floor, Orders, Reads};
 pub use progress::{
-    Change as ProgressChange, Facts, Place, doing, line, ordinal, place_of, pr_of_url,
+    Change as ProgressChange, Facts, Place, doing, line, ordinal, place_of, change_of_link,
 };
 pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
 pub use tickets::{LabelEvent, Read, history, record, unsure};

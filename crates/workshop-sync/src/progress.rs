@@ -817,7 +817,7 @@ pub fn place_of(order: &queue::Order, view: &queue::View, n: u64) -> Option<Plac
 /// A pull request from the address of its page, as `tehas history` names it:
 /// the plain page, with no anchor, and a number of at most nine digits. None
 /// for any other address.
-pub fn pr_of_url(url: &str) -> Option<Change<'_>> {
+pub fn change_of_link(url: &str) -> Option<Change<'_>> {
     let (_, Item::Change(no)) = item_of_page(url)? else {
         return None;
     };

@@ -20,7 +20,7 @@ use port_site::{callers, pass};
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
-use workshop_sync::github::Speaker;
+use workshop_sync::open_work::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
@@ -357,7 +357,7 @@ impl App {
             }
         })
         .await
-        .map_err(|o| workshop_sync::github::outcome_clause(&o, Speaker::Operator))
+        .map_err(|o| workshop_sync::open_work::outcome_clause(&o, Speaker::Operator))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -1311,7 +1311,7 @@ impl App {
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(workshop_sync::pr_of_url)
+                    .and_then(workshop_sync::change_of_link)
                     .map(|p| p.number())
             }));
         }
@@ -1938,7 +1938,7 @@ impl App {
         }
         eprintln!(
             "industry-workshop: {lost} {}",
-            workshop_sync::github::outcome_clause(o, Speaker::Operator)
+            workshop_sync::open_work::outcome_clause(o, Speaker::Operator)
         );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }
@@ -2024,12 +2024,12 @@ impl App {
         };
         let mark = tehas_ports::Mark::Project(bug);
         let did = pass::blocking(&site, callers::WORKSHOP_SYNC, move |h| {
-            let mut w = h.ticket_writes(&workshop_sync::github::QUEUE_ACTOR)?;
+            let mut w = h.ticket_writes(&workshop_sync::open_work::QUEUE_ACTOR)?;
             w.mark(&key, &mark)
         })
         .await;
         if let Err(o) = did {
-            return lost(&workshop_sync::github::outcome_clause(
+            return lost(&workshop_sync::open_work::outcome_clause(
                 &o,
                 Speaker::Operator,
             ));

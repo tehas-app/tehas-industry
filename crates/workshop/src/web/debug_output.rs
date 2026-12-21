@@ -47,7 +47,7 @@ use super::*;
 use crate::report;
 use mcp::FactoryTool;
 use workshop_sync::Event;
-use workshop_sync::github::Speaker;
+use workshop_sync::open_work::Speaker;
 use workshop_sync::obeya as rules;
 
 /// How many of the newest comments, and of the newest marks put on and of
@@ -116,7 +116,7 @@ impl App {
             Err(o) => {
                 eprintln!(
                     "industry-workshop: {f} #{n}: the timeline: {}",
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
                 return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
             }
@@ -211,7 +211,7 @@ impl App {
                 eprintln!(
                     "industry-workshop: {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
                 return Err(refuse(StatusCode::BAD_GATEWAY, &unasked()));
             }
@@ -293,7 +293,7 @@ impl App {
         })
         .await;
         match filed {
-            Ok(posted) => match workshop_sync::github::number_of(&posted.id) {
+            Ok(posted) => match workshop_sync::open_work::number_of(&posted.id) {
                 Some(number) => json_answer(
                     StatusCode::OK,
                     &json!({"url": posted.link.as_str(), "number": number,
@@ -313,7 +313,7 @@ impl App {
                 eprintln!(
                     "industry-workshop: filing in {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
                 error(StatusCode::BAD_GATEWAY, NOT_FILED)
             }

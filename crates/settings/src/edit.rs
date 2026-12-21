@@ -41,7 +41,7 @@ pub struct FactoryChange {
     /// The factory's own app, written as `[adapter]` with its `app_id` and
     /// `slug`. `Some(None)` takes it out: the factory acts as industry's app
     /// again.
-    pub app: Option<Option<crate::FactoryGithub>>,
+    pub app: Option<Option<crate::FactoryAdapter>>,
 }
 
 impl FactoryChange {
@@ -671,7 +671,7 @@ concurrency = 1
     #[test]
     fn a_factory_app_is_set_and_taken_out_as_github_app_id_and_slug() {
         let with = |app: Option<(u64, &str)>| FactoryChange {
-            app: Some(app.map(|(app_id, slug)| crate::FactoryGithub {
+            app: Some(app.map(|(app_id, slug)| crate::FactoryAdapter {
                 app_id,
                 slug: slug.to_owned(),
             })),

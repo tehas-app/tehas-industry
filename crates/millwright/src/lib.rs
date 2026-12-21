@@ -73,7 +73,7 @@ pub use factory::{
     park_evidence, queued, run as factory_run, stops, sweep,
 };
 pub use file_issue::{
-    BAD_USAGE, Finding, GH_FAILED, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
+    BAD_USAGE, Finding, ADAPTER_FAILED, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
     Settings as FileIssueSettings, TOKEN, USAGE, Verb, comment, file, parse, refused_in_audit,
     run as file_issue_run, search,
 };

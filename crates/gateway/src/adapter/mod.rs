@@ -405,7 +405,7 @@ impl Setup {
 /// (read under both spellings by [`settings::AppSecret::Key`]): None without
 /// either, an error for a key that is not an App's, said by its name alone.
 fn app_of(
-    github: Option<settings::Github>,
+    github: Option<settings::AdapterApp>,
     secret: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<app::App>, String> {
     let key = settings::app_secret_of(settings::AppSecret::Key, &secret);
@@ -424,7 +424,7 @@ fn app_of(
 /// None without `[adapter]` or without either; an error, said by the
 /// missing secret's new name and never a value, with one and not the other.
 fn client_of(
-    github: Option<settings::Github>,
+    github: Option<settings::AdapterApp>,
     secret: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<signin::Client>, String> {
     let read = |which| settings::app_secret_of(which, &secret);

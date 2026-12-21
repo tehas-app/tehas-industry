@@ -414,7 +414,7 @@ fn check_asks_each_host_of_the_code_host_and_the_gateway_from_a_container() {
     let [targets] = asked.as_slice() else {
         panic!("one probe: {calls:?}");
     };
-    let entry = provision::github::vetted_entry().unwrap();
+    let entry = provision::releases::vetted_entry().unwrap();
     let mut want: Vec<Reach> = entry
         .origins
         .iter()
