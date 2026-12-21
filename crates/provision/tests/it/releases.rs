@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use provision::Output;
 use provision::create::Runner;
+use provision::layout::Layout;
 use provision::releases::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
     child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
     files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
     resolve_ref, shown_to_stranger, stranger_site,
 };
-use provision::layout::Layout;
 use sha2::Digest;
 use std::path::Path;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};

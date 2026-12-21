@@ -36,9 +36,9 @@
 
 pub mod create;
 pub mod disk;
-pub mod releases;
 pub mod layout;
 pub mod lifecycle;
+pub mod releases;
 
 mod adapter;
 mod adopt;

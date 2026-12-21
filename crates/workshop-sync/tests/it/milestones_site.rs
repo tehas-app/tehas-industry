@@ -20,8 +20,8 @@ use tehas_ports::{
     TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
     Window, WithCloser, Within, Write,
 };
-use workshop_sync::open_work::QueueSite;
 use workshop_sync::milestones::Sites;
+use workshop_sync::open_work::QueueSite;
 
 /// The account a pass writes as, in [`Wrote`].
 pub const APP: &str = "app";

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use settings::{Settings, envfile};
 
 use super::HostRunner;
-use super::creds;
 use super::adapter_app_setup::{self, On, Options, RealClock};
+use super::creds;
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use argv_owners::git_argv;

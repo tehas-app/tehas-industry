@@ -14,7 +14,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Backend, AdapterApp, Settings};
+use crate::{AdapterApp, Backend, Settings};
 
 // Obeya's name, `obeya.<domain>`, and its container's. No project may take
 // it. The name is the annex module's (#2259), and its readers name it

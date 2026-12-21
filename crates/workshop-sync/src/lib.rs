@@ -15,9 +15,9 @@
 //! declared name in its own module.
 
 pub mod assistant;
-pub mod open_work;
 pub mod milestones;
 pub mod obeya;
+pub mod open_work;
 pub mod ticket_chat;
 
 mod achievements;
@@ -55,7 +55,7 @@ pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};
 pub use ports::{AnswerFault, Answering, Floor, Orders, Reads};
 pub use progress::{
-    Change as ProgressChange, Facts, Place, doing, line, ordinal, place_of, change_of_link,
+    Change as ProgressChange, Facts, Place, change_of_link, doing, line, ordinal, place_of,
 };
 pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
 pub use tickets::{LabelEvent, Read, history, record, unsure};

@@ -777,7 +777,8 @@ fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkI
             Ok(item) => out.push(item),
             Err(Outcome::NotFound) => {}
             Err(o) => {
-                let n = open_work::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
+                let n =
+                    open_work::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
                 return Err(Failed::of(&format!("{what}{n}"), o));
             }
         }

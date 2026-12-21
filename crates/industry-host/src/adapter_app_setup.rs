@@ -35,8 +35,8 @@ use super::creds;
 use super::prompt::Prompt;
 use super::settings_phase;
 use provision::create::Runner;
-use provision::releases::Proof;
 use provision::layout::Layout;
+use provision::releases::Proof;
 
 /// How often the wizard asks for the installation, and for how long. One of
 /// the questions of each ask goes out with no credential, and the site takes

@@ -47,8 +47,8 @@ use super::*;
 use crate::report;
 use mcp::FactoryTool;
 use workshop_sync::Event;
-use workshop_sync::open_work::Speaker;
 use workshop_sync::obeya as rules;
+use workshop_sync::open_work::Speaker;
 
 /// How many of the newest comments, and of the newest marks put on and of
 /// those taken off, are read. Past them the oldest are left out, and the

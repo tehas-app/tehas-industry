@@ -20,10 +20,10 @@ use port_site::{callers, pass};
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
-use workshop_sync::open_work::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::open_work::Speaker;
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.

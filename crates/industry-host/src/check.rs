@@ -12,9 +12,9 @@ use std::path::Path;
 use settings::Settings;
 
 use provision::create::{self, Runner};
-use provision::releases::EntryHost;
 use provision::layout::Layout;
 use provision::layout::{ENABLE, units};
+use provision::releases::EntryHost;
 use provision::{
     BridgeProbe, GuestPath, HostName, MachineName, MachineState, Machines, Reach, Service, Status,
     Target,
@@ -652,7 +652,8 @@ fn check<R: HostRunner>(
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    let hosts = provision::releases::vetted_entry().and_then(|e| provision::releases::code_hosts(&e));
+    let hosts =
+        provision::releases::vetted_entry().and_then(|e| provision::releases::code_hosts(&e));
     let gateway = s.gateway.as_ref().map(|g| g.listen);
     reach(&r.host(), gateway, hosts, &mut failed, say);
     let status = format!(

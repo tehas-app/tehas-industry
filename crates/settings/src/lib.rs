@@ -1473,7 +1473,9 @@ pub fn app_id(s: &Settings) -> Result<u64, String> {
 /// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
 fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
-    github.map(|g| g.app_id).ok_or_else(|| NO_ADAPTER.to_owned())
+    github
+        .map(|g| g.app_id)
+        .ok_or_else(|| NO_ADAPTER.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):

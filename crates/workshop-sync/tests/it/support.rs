@@ -551,7 +551,10 @@ pub fn issues_of_pages(pages: &[serde_json::Value]) -> Vec<serde_json::Value> {
 /// sync reads a factory: tehas's fake site, which keeps nothing.
 pub fn queue_of(
     issues: &[serde_json::Value],
-) -> (workshop_sync::open_work::QueueSite, tehas_ports::fake::World) {
+) -> (
+    workshop_sync::open_work::QueueSite,
+    tehas_ports::fake::World,
+) {
     let world = tehas_ports::fake::World::new();
     for v in issues {
         put(&world, v);

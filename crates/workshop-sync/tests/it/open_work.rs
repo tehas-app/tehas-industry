@@ -1940,7 +1940,9 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         milestones: settings::Milestones::Industry,
         stalls: &Default::default(),
     };
-    let report = open_work::sync(&q, &mcp, REPO, &order, &rules).await.unwrap();
+    let report = open_work::sync(&q, &mcp, REPO, &order, &rules)
+        .await
+        .unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
     assert_eq!(asked, vec!["set  --only".to_owned()]);
@@ -2395,7 +2397,9 @@ async fn the_origin_is_the_project_a_site_reads_back() {
         " https://fake.test/acme/industry-settings.git ",
     ] {
         assert_eq!(
-            open_work::project_of_origin(rows(), remote).await.as_deref(),
+            open_work::project_of_origin(rows(), remote)
+                .await
+                .as_deref(),
             Ok("acme/industry-settings"),
             "{remote:?}"
         );

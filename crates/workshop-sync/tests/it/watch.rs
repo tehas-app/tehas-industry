@@ -1341,11 +1341,11 @@ fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
         let d = dir();
         let gh = d.path().join("pull-adapter");
         let (sites, open, _) = pull_rig(vec![answered(bad, Scope::Files, SETTINGS, 4e9 as i64)]);
-        let why = match open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000)
-        {
-            open_work::PullPass::Stands(why) => why,
-            _ => panic!("a token that is not one word is refused"),
-        };
+        let why =
+            match open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000) {
+                open_work::PullPass::Stands(why) => why,
+                _ => panic!("a token that is not one word is refused"),
+            };
         assert!(why.contains("not one word"), "{why}");
         assert!(!gh.join("token").exists() && !gh.join("user").exists());
     }
@@ -1639,7 +1639,8 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
     let got = workshop_sync::milestones::keep(&sites, &setup, &s.store, 1000)
         .await
         .unwrap();
-    let (items, _) = open_work::split_work(&open_work::open_work(&s.watched.queue, 0).await.unwrap().0);
+    let (items, _) =
+        open_work::split_work(&open_work::open_work(&s.watched.queue, 0).await.unwrap().0);
     let expected: Vec<u64> = items
         .iter()
         .filter(|i| open_work::is_epic(i))
