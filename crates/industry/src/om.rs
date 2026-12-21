@@ -128,7 +128,9 @@ pub fn home<'a>(repo: &'a str, page: &'a WebLink) -> Result<Home<'a>, String> {
 
 /// The title and body as filed at `home`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
-/// marker is not in it: it goes beside the text ([`marker`]). A body over
+/// marker is not in it: it goes beside the text ([`marker`]), so the body
+/// ends in no white space and starts with no blank line: the adapter
+/// refuses a text beside a marker that its reader would trim. A body over
 /// [`BODY_CHARS`] after the pass is refused. Whether a marker still stands
 /// in what this gives, the site says ([`Tracker::marked`]).
 /// A title or body that holds what looks like a secret is refused too,
@@ -152,7 +154,10 @@ pub fn text(d: &Draft, home: &Home) -> Result<(String, String), String> {
     if body.chars().count() > BODY_CHARS {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }
-    let body = format!("{HEAD}\n\n{}\n", body.trim_end());
+    let body = match body.trim_end() {
+        "" => HEAD.to_owned(),
+        body => format!("{HEAD}\n\n{body}"),
+    };
     Ok((title.trim().to_owned(), body))
 }
 
@@ -957,6 +962,29 @@ mod tests {
             format!("fingerprint={FP}").as_str()
         );
         assert!(matches!(&m, Marker::Project { name, .. } if name.as_str() == "industry:om"));
+    }
+
+    /// The adapter refuses a text beside a marker that its reader would
+    /// trim, so the body filed and noted beside om's marker neither ends
+    /// in white space nor starts with a blank line, whatever the draft's
+    /// body ends or starts with.
+    #[test]
+    fn the_composed_body_reads_back_as_sent() {
+        let page = WebLink::new("https://code.test/o/shop").unwrap();
+        let home = home("o/shop", &page).unwrap();
+        for body in [
+            "## Seen\n\n- a line\n",
+            "a line  \n\n \n",
+            "\n\nlate start\n",
+            "",
+            " \n",
+        ] {
+            let mut d = parse(&draft("file", FP, "p3")).unwrap();
+            d.body = body.into();
+            let (_, text) = text(&d, &home).unwrap();
+            assert_eq!(text.trim_end(), text, "{body:?}");
+            assert!(text.starts_with(HEAD), "{body:?}: {text:?}");
+        }
     }
 
     #[test]

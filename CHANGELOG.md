@@ -4,6 +4,24 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-beta.7 (2026-12-21)
+
+The seventh beta of the 2.2 line: v2.2.0-beta.6 with one fix, so that tehas-om's field reports reach the code host. A host on v2.2.0-beta.6, v2.2.0-beta.5 or v2.1.9 takes it with `sudo industry upgrade --version v2.2.0-beta.7`: the latest release is still of 2.1, so a plain `sudo industry upgrade` takes v2.1.9, and a host on an older 2.1 goes to v2.1.9 that way first. A host on 2.1 or on an earlier beta does the adopter action of each beta it skips, in their sections below. These versions belong together: industry v2.2.0-beta.7 and tehas v2.2.0-beta.5. For test hosts only.
+
+### Changes
+
+- Field reports from tehas-om are filed on the code host again: `industry om intake` sent each report with a line break at its end, which GitHub's adapter refused beside the report's marker (`open the issue: refused: an input is not valid`), so no report was filed or raised (tehas-app/tehas-industry#3168)
+
+### Known issues
+
+- A factory behind the gateway cannot read a file or a picture of an issue in a private project: GitHub gives such a file only to a request with a token, and the gateway sends none there. With `TEHAS_WORK_IMAGES=on` such an issue starts no cycle, and a comment on it says so. Set `TEHAS_WORK_IMAGES=off` in the `instance.env` of the factory to work from the text alone. This is planned for 2.3 (tehas-app/tehas-industry#3092)
+- `industry factory create` on a factory that is at work and not drained may end a cycle. Where the create has to restart the systemd manager of the factory's user, it stops when a cycle runs, but a cycle that starts right after it looked is ended by the restart. So drain the factory first with `sudo industry factory drain <project>`, which waits for its cycles, then create it and undrain it (tehas-app/tehas-industry#3147)
+- A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 went through `gh`, which does. Keep such a host on 2.1. The cure comes in 3.1 (tehas-app/tehas-industry#3148, tehas-app/tehas-factory#5659)
+- After `sudo industry secrets unset` of the app's key or client ID, the workshop's container keeps its copy of that secret in `/var/lib/industry-workshop-keys`, and a running workshop keeps signing in with it. To take it out, stop the workshop (`sudo incus exec workshop -- systemctl stop industry-workshop.service`), delete the file there, and run `sudo industry workshop create` (tehas-app/tehas-industry#3162)
+- An agent session of the workshop holds no gate to industry's host, since the gate acts above the session's scope. The millwright in the chat no longer drains or undrains a factory, frees or reads its disk (`factory disk` and `factory clean`), reads whether a person drained or stopped it, takes over a pull request that waits on a refresh (`factory stale`), or writes the titles of pull requests from the factory's features (`factory titles`). The `factory disk`, `clean`, `stale` and `titles` verbs and the status read say so when they run. The session is told that draining, undraining and freeing a factory's disk are a person's, on the host, and gives the administrator the command, `sudo industry factory drain <project>` or `sudo industry factory undrain <project>` (tehas-app/tehas-industry#3165)
+- In an agent session of the workshop, `mw-mem stats --by-skills` leaves out the chat's shifts per skills commit, and does not say so: the chat's store is the workshop's own, and the session's user cannot read it (tehas-app/tehas-industry#3165)
+- On a row of the workshop the agent's `open-change`, `edit-change` and `close-change` are refused: these writes of tehas go by the pull requests' routes, which the scope `agent` no longer writes. So the agent does not open, retitle or close a pull request by these three verbs. In an agent session `factory titles` and `factory stale` stop before that, at the gate, as the line on the gate says. So `industry-millwright titles` and `stale` cannot retitle a pull request (tehas-app/tehas-factory#5661)
+
 ## v2.2.0-beta.6 (2026-12-21)
 
 The sixth beta of the 2.2 line. It holds the code of the coming v2.2.0-rc.1 with the adapter host, the front door and the vendored kit of the factory's published v2.2.0-beta.5, so that the rc.1 runs can serve and record every adapter call against a published, signed factory release. A host on v2.2.0-beta.5, or on v2.1.9, takes it with `sudo industry upgrade --version v2.2.0-beta.6`: the latest release is still of 2.1, so a plain `sudo industry upgrade` takes v2.1.9, and a host on an older 2.1 goes to v2.1.9 that way first. A host on 2.1 or on an earlier beta does the adopter action of each beta it skips, in their sections below. These versions belong together: industry v2.2.0-beta.6 and tehas v2.2.0-beta.5. For test hosts only.

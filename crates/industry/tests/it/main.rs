@@ -13,6 +13,7 @@ mod lifecycle_command;
 mod millwright;
 mod obeya_guide;
 mod om;
+mod om_kept;
 mod refused_command;
 mod remanufacture;
 mod root_loads;
