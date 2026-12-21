@@ -1123,7 +1123,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 None => {
                     let at = settings::factory_file(name);
                     return Err(Stop::Settings(format!(
-                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert and adapter_client_key out of {at} and the upgrade will keep it on its own App key; nothing was changed: no bump, no drain, no archive, no push"
+                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert and adapter_client_key out of {at} and the upgrade will keep it on the key of the adapter's app; nothing was changed: no bump, no drain, no archive, no push"
                     )));
                 }
             }
@@ -1276,7 +1276,7 @@ fn no_drain_keeps_path(
     let name = &f.name;
     match from {
         Some(from) if pair(from) && !pair(to) => Err(format!(
-            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no App key, to {to}, which does not take the upstream, and pushes nothing to set it up again: upgrade it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
+            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no key of the adapter's app, to {to}, which does not take the upstream, and pushes nothing to set it up again: upgrade it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
         )),
         _ => Ok(()),
     }
@@ -1408,7 +1408,9 @@ async fn move_at<R: Runner, B: Backend>(
                 && f.adapter_client_key.is_none()
                 && from.as_deref().is_some_and(create::takes_upstream) =>
         {
-            let p = pre.ok_or_else(|| format!("{name}: the upgrade carried no Apps of its own"))?;
+            let p = pre.ok_or_else(|| {
+                format!("{name}: the upgrade carried no key of the adapter's app")
+            })?;
             Some(p.apps.app.pem.clone())
         }
         _ => None,
@@ -1551,9 +1553,9 @@ async fn move_at<R: Runner, B: Backend>(
             // `tehas update` on the pushed file. The Apps came from
             // before the bump, read with the tokens: this push asks
             // GitHub nothing.
-            let apps = pre
-                .map(|p| &p.apps)
-                .ok_or_else(|| format!("{name}: the upgrade carried no Apps: {stays}"))?;
+            let apps = pre.map(|p| &p.apps).ok_or_else(|| {
+                format!("{name}: the upgrade carried no key of the adapter's app: {stays}")
+            })?;
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // The record's store read joins the edge with the page (#1759).
@@ -1606,7 +1608,7 @@ async fn move_at<R: Runner, B: Backend>(
                     (None, None) => None,
                     (Some(_), Some(_)) => {
                         return Err(format!(
-                            "{name}: the upgrade owed both the four lines and the App key: {stays}"
+                            "{name}: the upgrade owed both the four lines and the key of the adapter's app: {stays}"
                         ));
                     }
                 },

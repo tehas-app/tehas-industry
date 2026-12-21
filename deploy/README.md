@@ -1052,7 +1052,7 @@ acme-web`. Industry's app stays installed on the factory's repositories:
 the millwright and the sign-in still need it there.
 
 `industry github check` checks industry's app as before, then each factory
-with an app of its own on that factory's repositories alone;
+with an adapter's app of its own on that factory's repositories alone;
 `industry github check --factory acme-web` checks one.
 
 #### Names that are no longer used
@@ -1668,9 +1668,9 @@ settings yet: `init` says when the repositories still wait for an upgrade.
 `industry status` lists each repository with the commit in place. In the
 workshop's container these skills are root's and read only.
 
-A repository that is not public is read as industry's app, so the app must be
-installed on it. That holds for a `[[skills]]` repository, for the repository
-that `[backend] release_repo` names, and for an annex's. The host has an
+A repository that is not public is read as the adapter's app of industry, so
+the app must be installed on it. That holds for a `[[skills]]` repository, for
+the repository that `[backend] release_repo` names, and for an annex's. The host has an
 adapter host for each of them, and over it the gateway gives a token that reads
 the files of that one repository. It is held in memory alone and goes with the
 run. `init` makes the adapter host, and so does the pull of the settings within
@@ -2515,7 +2515,8 @@ Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
 
 `industry wizard create` answers `wizard create: the ticket wizard was
 removed in industry 2.1, and there is nothing to create; file tickets
-on GitHub (deploy/README.md, "The ticket wizard from 2.0")` and exits 1, so
+as issues of the product repository (deploy/README.md, "The ticket wizard
+from 2.0")` and exits 1, so
 a script of a 2.0 host that still runs it stops. Deprecated: from v3.0 it
 is no command.
 

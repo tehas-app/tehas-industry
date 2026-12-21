@@ -346,7 +346,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     let new = settings::RELEASE_REPO_DEFAULT;
     let note = |at: &str, value: &str| {
         format!(
-            "{at} {value:?} names tehas's old repository; it is {new:?} now, and GitHub \
+            "{at} {value:?} names tehas's old repository; it is {new:?} now, and github.com \
              redirects the old name only until it is used again"
         )
     };
@@ -4950,7 +4950,7 @@ fn a_skills_repo_that_is_not_owner_and_name_is_refused() {
         &repo,
         "repo = \"https://github.com/acme/skills\"\nref = \"v1.0.0\"\n",
     );
-    refused(&repo, "repo is not owner/name on GitHub");
+    refused(&repo, "repo is not owner/name");
 }
 
 #[test]
@@ -7286,7 +7286,7 @@ fn github_section_reads_app_id() {
     assert!(s.notes.is_empty(), "{:?}", s.notes);
 
     rewrite_industry(&repo, "app_id = 1", "app_id = 0");
-    refused(&repo, "github app_id 0 is not an ID");
+    refused(&repo, "[adapter] app_id 0 is not an ID");
     rewrite_industry(&repo, "app_id = 0", "app_id = 1\nextra = 2");
     refused(&repo, "unknown field");
 }
@@ -8241,11 +8241,14 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
         );
     };
     github("app_id = 0\nslug = \"acme-web\"\n");
-    refused(&repo, "acme-web/factory.toml: github app_id 0 is not an ID");
+    refused(
+        &repo,
+        "acme-web/factory.toml: [adapter] app_id 0 is not an ID",
+    );
     github("app_id = 1\nslug = \"acme-web\"\n");
-    refused(&repo, "github app_id 1 is industry's own app");
+    refused(&repo, "[adapter] app_id 1 is industry's own app");
     github("app_id = 77\nslug = \"acme web\"\n");
-    refused(&repo, "github slug \"acme web\" is not an app's slug");
+    refused(&repo, "[adapter] slug \"acme web\" is not an app's slug");
     github("app_id = 77\n");
     refused(&repo, "slug");
     github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");

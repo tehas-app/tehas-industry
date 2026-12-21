@@ -3712,7 +3712,7 @@ mod checkout {
         let broken = standing(&w, "bbbb", "aaaa");
         broken.fail("pull --ff-only");
         for (f, why) in [
-            (refused, "a token of the App for acme/settings"),
+            (refused, "a token of the adapter's app for acme/settings"),
             (broken, "bring the settings checkout forward"),
         ] {
             let said = run(&f, &w).unwrap();
@@ -3736,7 +3736,7 @@ mod checkout {
         let broken = first(&w);
         broken.fail("clone --quiet --config");
         for (f, why) in [
-            (refused, "a token of the App for acme/settings"),
+            (refused, "a token of the adapter's app for acme/settings"),
             (broken, "clone the settings"),
         ] {
             let Err(Stop::Failed(e)) = run(&f, &w) else {
