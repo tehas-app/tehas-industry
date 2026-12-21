@@ -711,7 +711,7 @@ fn setting_a_factory_app_takes_the_carried_github_table_out() {
         &r.repo(),
         "acme-web",
         &FactoryChange {
-            app: Some(Some(settings::FactoryGithub {
+            app: Some(Some(settings::FactoryAdapter {
                 app_id: 78,
                 slug: "acme-web".to_owned(),
             })),

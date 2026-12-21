@@ -107,7 +107,7 @@ fn is_ours(text: &Path) -> bool {
 /// error is said by the caller and stops nothing: `industry` still runs.
 pub fn install(l: &Layout, pin: &Pin, arch: &str) -> Result<Option<String>, String> {
     install_from(l, pin, arch, || {
-        provision::github::stranger_site(l, settings::RELEASE_REPO_DEFAULT)
+        provision::releases::stranger_site(l, settings::RELEASE_REPO_DEFAULT)
     })
 }
 
@@ -239,7 +239,7 @@ fn fetch(
         std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         let tar = layout::tehas_tarball(&pin.tag);
         let site = site()?;
-        provision::github::download_release(
+        provision::releases::download_release(
             &site,
             settings::RELEASE_REPO_DEFAULT,
             &pin.tag,

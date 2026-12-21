@@ -46,7 +46,7 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
 Severity: critical, high, medium or low.";
 
 /// GitHub failed.
-pub const GH_FAILED: u8 = 1;
+pub const ADAPTER_FAILED: u8 = 1;
 /// An open backlog issue has this title.
 pub const ALREADY_OPEN: u8 = 3;
 pub const BAD_USAGE: u8 = 64;
@@ -223,7 +223,7 @@ pub struct Stop {
 impl Stop {
     fn gh(why: String) -> Stop {
         Stop {
-            code: GH_FAILED,
+            code: ADAPTER_FAILED,
             why,
         }
     }

@@ -422,7 +422,7 @@ pub trait Runner {
         &self,
         repo: &str,
     ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), String> {
-        crate::github::files_site_eyes(self, &crate::layout::Layout::system(), repo)
+        crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
 
     /// The App's own calls for `repo` where no row of the host answers
@@ -435,9 +435,9 @@ pub trait Runner {
         &self,
         l: &crate::layout::Layout,
         repo: &str,
-        proof: &crate::github::Proof,
+        proof: &crate::releases::Proof,
     ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
-        crate::github::child_credentials(l, repo, proof)
+        crate::releases::child_credentials(l, repo, proof)
     }
 
     /// The code host site the labels pass opens for `repo`
@@ -628,7 +628,7 @@ impl Runner for System {
     /// from port-site, so the create names the command that makes them
     /// stand instead of claiming they stand.
     fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
-        let adapter = crate::github::vetted_entry().map_err(|e| format!("{repo}: {e}"))?;
+        let adapter = crate::releases::vetted_entry().map_err(|e| format!("{repo}: {e}"))?;
         port_site::sites::Sites::open_credentials(repo, &adapter)
     }
 
@@ -1937,11 +1937,11 @@ impl FactoryApp {
     /// and [`settings::factory_app_key`], decoded and checked as
     /// [`pem_of_base64`] checks them: a key of the wrong shape stops the
     /// run here, before anything is touched, as it did in 2.1. The road's
-    /// App facts are asked by [`crate::github::road_gate`] at the create
+    /// App facts are asked by [`crate::releases::road_gate`] at the create
     /// and the upgrade, not here, and on the direct path the factory's
     /// own setup asks them itself. The own-App arm asks two things, after
     /// the offline checks below: the site, as the factory's own App,
-    /// whether the key is that App's ([`crate::github::key_is_of_its_app`]),
+    /// whether the key is that App's ([`crate::releases::key_is_of_its_app`]),
     /// and then industry's App's facts through the credential port, the
     /// millwright's login. A refusal of either stops the run where the old
     /// direct ask stopped it. The key travels to the factory by the same
@@ -2018,12 +2018,12 @@ impl FactoryApp {
         }
         // Any other key is told apart by the site alone: it is asked as the
         // app the settings name, with the key the secrets hold.
-        crate::github::key_is_of_its_app(r, f, &key)?;
+        crate::releases::key_is_of_its_app(r, f, &key)?;
         // The millwright's login: industry's App's own account, asked of
         // the credential port of the factory's repository, as the built-in
         // client's direct ask answered it. The answer is due exactly when
         // the factory has an app of its own ([`settings::view::Pushed::millwright`]).
-        let millwright = crate::github::industry_login(r, &f.repo)?;
+        let millwright = crate::releases::industry_login(r, &f.repo)?;
         Ok(FactoryApp {
             app,
             industry,
@@ -5218,7 +5218,7 @@ pub fn install<R: Runner>(
         // create says the thing to do instead: this command writes
         // nothing of the three, sudo industry init --units-only does.
         None if upstream.is_some() => Some(
-            crate::github::road_gate(runner, &f.repo).map_err(|e| {
+            crate::releases::road_gate(runner, &f.repo).map_err(|e| {
                 match e.strip_prefix(port_site::sites::UNITS) {
                     Some(rest) => format!(
                         "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again."
@@ -5241,7 +5241,7 @@ pub fn install<R: Runner>(
     // the word that loads it and the factory's release reads it; and the upgrade's gate and this install's
     // may not disagree, for nothing here can say which side is wrong.
     let writes_line =
-        upstream.is_some() && words.contains(&crate::github::LOGIN_WORD) && takes_login(&f.tag);
+        upstream.is_some() && words.contains(&crate::releases::LOGIN_WORD) && takes_login(&f.tag);
     let bot_login = match (&asked, writes_line) {
         (None, true) => {
             return Err(format!(
@@ -5396,7 +5396,7 @@ pub fn install<R: Runner>(
                 // `bootstrap.sh root`. From a release they are made
                 // after its installer and before `tehas setup`; both
                 // orders are before any cycle can run.
-                crate::github::prepare_labels(runner, &labels_repo)?;
+                crate::releases::prepare_labels(runner, &labels_repo)?;
             }
             let src = Sources {
                 from: From::Checkout {
@@ -5639,7 +5639,7 @@ pub fn install<R: Runner>(
                 // cycle can run. The client's files are on the machine
                 // since before the installer, so a failure here puts them
                 // back, as every later failure does.
-                match crate::github::prepare_labels(runner, &labels_repo) {
+                match crate::releases::prepare_labels(runner, &labels_repo) {
                     Ok(()) => {}
                     Err(e) if first => {
                         return Err(after_root(client_put_back(runner, &m, client, e, say)));
@@ -5955,7 +5955,7 @@ pub(crate) fn fetch_release<R: Runner>(
 /// of the release, the downloads with their byte bounds and staging, the
 /// checksum against the named sum, the signature with the compiled-in
 /// key, and the installer out of the checked tarball. Every read goes out
-/// as `by`, the one eye the asking answered ([`crate::github::files_actor`]),
+/// as `by`, the one eye the asking answered ([`crate::releases::files_actor`]),
 /// and never as the other: the stranger's child is asked as a stranger,
 /// the lent child only with the handle of the files token it holds.
 /// [`fetch_release`] holds the site across the
@@ -5973,8 +5973,8 @@ fn read_release(
     // here: the stranger's child as Anonymous, the lent child only as
     // the files scope of the one token it holds. A refusal of the lent
     // eye is never followed by a try as a stranger.
-    let by = crate::github::files_actor(shown);
-    let carried = crate::github::release_files_as(site, by.clone(), repo, tag)
+    let by = crate::releases::files_actor(shown);
+    let carried = crate::releases::release_files_as(site, by.clone(), repo, tag)
         .map_err(|e| format!("{what}: {e}"))?;
     let wanted = release_files(tag);
     let missing: Vec<&str> = wanted
@@ -5988,7 +5988,7 @@ fn read_release(
             missing.join(", ")
         ));
     }
-    crate::github::download_release_as(site, by, repo, tag, &wanted, dir)
+    crate::releases::download_release_as(site, by, repo, tag, &wanted, dir)
         .map_err(|e| format!("{what}: {e}"))?;
     // The key is industry's own: the vendored text the binary carries,
     // given to the check directly. It is never read back from a file and
@@ -6531,7 +6531,7 @@ mod tests {
     // fetch can tell the injected site from a started child.
 
     use super::{MachineHost, Machines, Output, Runner, fetch_release};
-    use crate::github::PASS;
+    use crate::releases::PASS;
     use std::io;
     use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
     use tehas_ports::{Actor, At, Site};
@@ -6745,7 +6745,7 @@ mod tests {
         }
 
         fn release_site(&self, repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), String> {
-            crate::github::files_site_eyes(self, &crate::layout::Layout::under(&self.root), repo)
+            crate::releases::files_site_eyes(self, &crate::layout::Layout::under(&self.root), repo)
         }
     }
 

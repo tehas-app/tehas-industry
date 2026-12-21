@@ -21,8 +21,8 @@ use crate::achievements;
 use crate::activity;
 use crate::board::{Board, read_live};
 use crate::fields;
-use crate::github;
 use crate::news::News;
+use crate::open_work;
 use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
@@ -75,7 +75,7 @@ pub struct Watched {
     pub login: AppLogin,
     pub mcp: Arc<mcp::Client>,
     /// The site its tickets are read and written through (tehas's ports).
-    pub queue: github::QueueSite,
+    pub queue: open_work::QueueSite,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
     /// Where this factory sits in the workshop's list, and how many are read: the
@@ -443,13 +443,13 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let refreshes = refreshes_asked(app.board().status().as_ref(), &f.name, net::now());
     let stalls = app.board().stalls(&f.name);
     // Asked first, so this sync reads the App's login as it stands now.
-    if let Some(said) = github::ask_me(&f.queue).await {
+    if let Some(said) = open_work::ask_me(&f.queue).await {
         eprintln!("industry-workshop: {}: {said}", f.name);
     }
     let mut markers = f.markers.clone();
     markers.extend((!f.login.is_empty()).then(|| f.login.to_string()));
     let managed = (f.tickets == settings::Tickets::Managed).then_some(&*f.login);
-    let rules = github::Rules {
+    let rules = open_work::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
         markers: &markers,
@@ -459,7 +459,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         milestones: f.milestones,
         stalls: &stalls,
     };
-    let r = github::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
+    let r = open_work::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
@@ -479,7 +479,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let left_out = r
         .unread
         .iter()
-        .map(|(n, o)| (*n, github::outcome_clause(o, github::Speaker::Plain)))
+        .map(|(n, o)| (*n, open_work::outcome_clause(o, open_work::Speaker::Plain)))
         .collect();
     let changed = app.board().open_read(&f.name, r.open, left_out);
     app.tickets_changed(&f.name, &changed);
@@ -518,9 +518,9 @@ pub fn held_says(
 ) -> BTreeMap<u64, String> {
     let mut out: BTreeMap<u64, String> = skipped
         .iter()
-        .map(|(&n, why)| (n, github::stalled_says(why)))
+        .map(|(&n, why)| (n, open_work::stalled_says(why)))
         .collect();
-    out.extend(held.iter().map(|(&n, o)| (n, github::overlap_says(o))));
+    out.extend(held.iter().map(|(&n, o)| (n, open_work::overlap_says(o))));
     out
 }
 
@@ -578,18 +578,18 @@ pub fn unsure_lines(
 /// The site of a repository (`owner/name`) on tehas's ports, as the program
 /// builds it on its one `Program` (I4 slice 20a). Each keeper reads the row
 /// of the repository it keeps through it and asks the credential port
-/// beside it ([`github::pull_pass`]).
+/// beside it ([`open_work::pull_pass`]).
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
 
 /// Keeps the settings pull's own folder `dir` on a fresh files token over
 /// `settings_repo` alone: each check reads that repository's row through
 /// `sites` and asks the credential port for it, opened at the rows of the
-/// run, `rows` ([`github::keeper_port`], None being the shipped road). A
+/// run, `rows` ([`open_work::keeper_port`], None being the shipped road). A
 /// held token is renewed by its TRUE end, from the mint's answer, while a good part of its life is left; the renewed answer reaches
 /// git's credential helper, which reads the folder at each question, on this
 /// pass or the next. A check that holds no token takes the written pair away
 /// and says why the pull stands, one line through the queue's `Notice` said
-/// once while it stands ([`github::Stood`]); `scrub` is told each token
+/// once while it stands ([`open_work::Stood`]); `scrub` is told each token
 /// before the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
@@ -607,7 +607,7 @@ pub async fn keep_pull_token(
         }
     };
     let keeper = PullKeeper {
-        open: github::keeper_port(rows),
+        open: open_work::keeper_port(rows),
         sites,
         dir,
         scrub,
@@ -620,7 +620,7 @@ pub async fn keep_pull_token(
 /// from check to check, and the second read at the check itself, so the step stays the only writer of an ask time. A line the step
 /// hands back is said once through the keeper's `Stood`.
 async fn keep(keeper: PullKeeper, every: Duration) {
-    let mut stood = github::Stood::default();
+    let mut stood = open_work::Stood::default();
     let mut held: Option<(String, At, i64)> = None;
     loop {
         let now = net::now();
@@ -640,7 +640,7 @@ async fn keep(keeper: PullKeeper, every: Duration) {
 /// second it runs at.
 #[derive(Clone)]
 pub struct PullKeeper {
-    pub open: github::PortOf,
+    pub open: open_work::PortOf,
     pub sites: SiteOf,
     pub dir: PathBuf,
     pub scrub: Known,
@@ -652,12 +652,12 @@ pub struct PullKeeper {
 /// held state and the line to say out. It is the only writer of an ask time:
 /// the pass carries it, so the loop stores what the step hands back and can
 /// never write a `now` it did not witness. The check itself is
-/// [`github::pull_pass`].
+/// [`open_work::pull_pass`].
 pub async fn pull_keeper_step(
     keeper: &PullKeeper,
     held: Option<(String, At, i64)>,
     now: i64,
-    stood: &mut github::Stood,
+    stood: &mut open_work::Stood,
 ) -> (Option<(String, At, i64)>, Option<String>) {
     let (open, sites, dir, scrub, repo, last) = (
         keeper.open.clone(),
@@ -669,16 +669,16 @@ pub async fn pull_keeper_step(
     );
     let pass = tokio::task::spawn_blocking(move || {
         let last = last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a));
-        github::pull_pass(&sites, &open, &dir, &scrub, &repo, last, now)
+        open_work::pull_pass(&sites, &open, &dir, &scrub, &repo, last, now)
     })
     .await
-    .unwrap_or_else(|e| github::PullPass::Stands(format!("the keeper died: {e}")));
+    .unwrap_or_else(|e| open_work::PullPass::Stands(format!("the keeper died: {e}")));
     match pass {
-        github::PullPass::Holds(token, until, asked) => {
+        open_work::PullPass::Holds(token, until, asked) => {
             (Some((token, until, asked)), stood.pass(None))
         }
-        github::PullPass::Passes(why) => (held, stood.pass(Some(&why))),
-        github::PullPass::Stands(why) => (None, stood.pass(Some(&why))),
+        open_work::PullPass::Passes(why) => (held, stood.pass(Some(&why))),
+        open_work::PullPass::Stands(why) => (None, stood.pass(Some(&why))),
     }
 }
 

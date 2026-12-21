@@ -666,7 +666,7 @@ pub struct Settings {
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
     /// The GitHub App industry acts as, when `[adapter]` is there.
-    pub github: Option<Github>,
+    pub github: Option<AdapterApp>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -687,7 +687,7 @@ impl Settings {
         self.factories
             .get(name)
             .and_then(|f| f.app.as_ref())
-            .map_or_else(|| industry.to_owned(), FactoryGithub::login)
+            .map_or_else(|| industry.to_owned(), FactoryAdapter::login)
     }
 
     /// How `factory`'s tickets are kept: its own `[workshop] tickets`, else
@@ -1224,13 +1224,13 @@ pub const MILLWRIGHT: &str = "millwright";
 /// `[adapter]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Github {
+pub struct AdapterApp {
     pub app_id: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GithubFile {
+struct AdapterFile {
     app_id: u64,
 }
 
@@ -1438,10 +1438,10 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 }
 
 /// What load says of settings that need the app and have no `[adapter]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
+const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [adapter]: industry acts as one GitHub App, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
+pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as one GitHub App, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
 /// The settings file's table kept by the carry: read until 2.3 with the
 /// notice the carry table owns. The load takes the new name; when a file
@@ -1465,15 +1465,17 @@ fn carried_adapter<T>(file: &str, now: Option<T>, old: Option<T>) -> (Option<T>,
 }
 
 /// The ID of the app industry acts as: `[adapter] app_id`, else
-/// [`NO_GITHUB`]. The one place every command and part gets the ID.
+/// [`NO_ADAPTER`]. The one place every command and part gets the ID.
 pub fn app_id(s: &Settings) -> Result<u64, String> {
-    github_app_id(s.github)
+    adapter_app_id(s.github)
 }
 
 /// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
-fn github_app_id(github: Option<Github>) -> Result<u64, String> {
-    github.map(|g| g.app_id).ok_or_else(|| NO_GITHUB.to_owned())
+fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
+    github
+        .map(|g| g.app_id)
+        .ok_or_else(|| NO_ADAPTER.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
@@ -2109,7 +2111,7 @@ pub struct Factory {
     /// industry's, with its own installation and rate budget. Its key is
     /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
     /// industry's app.
-    pub app: Option<FactoryGithub>,
+    pub app: Option<FactoryAdapter>,
     /// Its `[om] outbox`: the absolute path of the tehas-om outbox whose
     /// drafts `industry om intake` files on its repository. None: it takes
     /// no field reports.
@@ -2151,12 +2153,12 @@ pub struct Factory {
 /// (the workshop's chat) hold no key of the factory's; `factory create`
 /// checks it against GitHub's answer for the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FactoryGithub {
+pub struct FactoryAdapter {
     pub app_id: u64,
     pub slug: String,
 }
 
-impl FactoryGithub {
+impl FactoryAdapter {
     /// The app's login as REST gives it, `<slug>[bot]`.
     pub fn login(&self) -> String {
         queue::login::bot_login(&self.slug)
@@ -2430,12 +2432,12 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    adapter: Option<GithubFile>,
+    adapter: Option<AdapterFile>,
     /// The old table name, carried: read until 2.3 with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]
-    github_carried: Option<GithubFile>,
+    github_carried: Option<AdapterFile>,
     /// The concierge's table, with its limits and factories.
     #[serde(rename = "concierge")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2763,12 +2765,12 @@ struct FactoryFile {
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
-    adapter: Option<FactoryGithubFile>,
+    adapter: Option<FactoryAdapterFile>,
     /// The old table name, carried: read until 2.3 with a deprecation
     /// notice, whose words the carry table owns. `[adapter]` wins when a
     /// file holds both.
     #[serde(rename = "github", default)]
-    github_carried: Option<FactoryGithubFile>,
+    github_carried: Option<FactoryAdapterFile>,
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
     adapter_spki: Option<Vec<String>>,
@@ -2807,7 +2809,7 @@ struct FactorySandboxFile {
 /// A factory's `[adapter]` as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FactoryGithubFile {
+struct FactoryAdapterFile {
     app_id: u64,
     slug: String,
 }
@@ -4436,7 +4438,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if g.app_id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: g.app_id }
+        AdapterApp { app_id: g.app_id }
     });
     let alerts = alerts_of(
         "industry.toml",
@@ -4525,7 +4527,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         // without an app waits for the pull request that
         // adds `[adapter]`, and each command that acts as the app asks for
         // it by [`app_id`].
-        notes.push(NO_GITHUB_NOTE.to_owned());
+        notes.push(NO_ADAPTER_NOTE.to_owned());
     }
     let millwright = file
         .millwright
@@ -5147,7 +5149,7 @@ struct Given<'a> {
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
     /// Industry's `[adapter]`.
-    github: Option<Github>,
+    github: Option<AdapterApp>,
     /// How many plugins `[[plugin]]` offers: the factory's
     /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
     plugins: usize,
@@ -5499,7 +5501,7 @@ fn factory(
         file.github_carried,
     );
     ignored.extend(carried);
-    let app = app_file.map(|g| FactoryGithub {
+    let app = app_file.map(|g| FactoryAdapter {
         app_id: g.app_id,
         slug: g.slug,
     });

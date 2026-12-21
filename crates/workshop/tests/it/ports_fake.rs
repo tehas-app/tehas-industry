@@ -503,7 +503,7 @@ pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
     let site = FakeSite::new(&world);
     let mut board = site
         .board(
-            &workshop_sync::github::QUEUE_ACTOR,
+            &workshop_sync::open_work::QUEUE_ACTOR,
             port_site::callers::WORKSHOP_SYNC,
         )
         .unwrap();
@@ -512,7 +512,7 @@ pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
         .map(|v| {
             let n = v["number"].as_u64().unwrap();
             let mut item = board
-                .work_item(&world.key(n), &workshop_sync::github::queue_ask())
+                .work_item(&world.key(n), &workshop_sync::open_work::queue_ask())
                 .unwrap_or_else(|o| panic!("#{n}: {o:?}"));
             numbered(&mut item, &BTreeMap::new());
             // The World files a ticket at its clock; the 1.x read named when.
@@ -561,7 +561,7 @@ pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
     let site = FakeSite::new(&world);
     let mut board = site
         .board(
-            &workshop_sync::github::QUEUE_ACTOR,
+            &workshop_sync::open_work::QUEUE_ACTOR,
             port_site::callers::WORKSHOP_ACHIEVEMENTS,
         )
         .unwrap();

@@ -27,7 +27,7 @@ use std::process::ExitCode;
 
 use millwright::mem;
 use millwright::{
-    BAD_USAGE, Env, FileIssueSettings, GH_FAILED, IN_AUDIT, Io, ItemSettings, Line, Memory,
+    ADAPTER_FAILED, BAD_USAGE, Env, FileIssueSettings, IN_AUDIT, Io, ItemSettings, Line, Memory,
     NOT_READ, Next, PseudonymPlaces, SETTINGS, Stop, Tracker, WRITE_FAILED, Waiting, api_of,
     approvals_read, asks, exit, factory_run, factorys, file_issue_run, hold_line, hours, is_login,
     item_parse, item_refused_in_audit, item_run, keep, overlap, overlap_line, pseudonym_run,
@@ -572,7 +572,7 @@ fn file_issue_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> Ex
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("millwright: {e}");
-            return ExitCode::from(GH_FAILED);
+            return ExitCode::from(ADAPTER_FAILED);
         }
     };
     let code = rt.block_on(file_issue_run(

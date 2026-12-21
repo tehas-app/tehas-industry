@@ -2543,7 +2543,7 @@ impl App {
                     .as_ref()?
                     .iter()
                     .rev()
-                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::pr_of_url))
+                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::change_of_link))
             });
         let closed_by = ticket_chat::closed_by(issue);
         let milestone = ticket_chat::milestone(issue);

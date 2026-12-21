@@ -139,7 +139,7 @@ const ROAD_REPO: &str = "acme/a";
 /// The world of a whole road for the factory `a` of these laws: the App
 /// with every permission the road needs, installed on the project.
 fn whole_road() -> World {
-    use provision::github::ROAD_GRANTS;
+    use provision::releases::ROAD_GRANTS;
     World::new()
         .named(ROAD_REPO)
         .with_app(ROAD_LOGIN, &ROAD_GRANTS)
@@ -306,7 +306,7 @@ impl Runner for Fake {
         &self,
         _l: &provision::layout::Layout,
         repo: &str,
-        proof: &provision::github::Proof,
+        proof: &provision::releases::Proof,
     ) -> Result<Box<dyn Credentials>, String> {
         self.own_app.port(repo, proof)
     }
@@ -1825,7 +1825,7 @@ impl Dirs {
         settings.millwright = None;
         settings.workshop = None;
         settings.notes = Vec::new();
-        settings.github = Some(settings::Github { app_id: 1 });
+        settings.github = Some(settings::AdapterApp { app_id: 1 });
         settings.archive = None;
         settings.warehouse = None;
         settings.disk = Default::default();
@@ -4681,7 +4681,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
             update_wants_the_app_key(f, "v2.31.0");
         },
         |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
                 app_id: OWN_APP_ID,
                 slug: "acme-a-app".to_owned(),
             });
@@ -4726,7 +4726,7 @@ fn own_app(d: &mut Dirs, key: &str) {
     let toml = d.repo.join("factories/a/factory.toml");
     let named = format!("\n[adapter]\napp_id = {OWN_APP_ID}\nslug = \"acme-a-app\"\n");
     std::fs::write(&toml, factory_toml(&d.settings.factories["a"].tag) + &named).unwrap();
-    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+    d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
         app_id: OWN_APP_ID,
         slug: "acme-a-app".to_owned(),
     });
@@ -4839,7 +4839,7 @@ async fn an_upgrade_carries_the_millwright_answer_from_before_the_bump() {
             update_wants_the_app_key(f, "v2.31.0");
         },
         |d| {
-            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryGithub {
+            d.settings.factories.get_mut("a").unwrap().app = Some(settings::FactoryAdapter {
                 app_id: OWN_APP_ID,
                 slug: "acme-a-app".to_owned(),
             });
@@ -8413,7 +8413,7 @@ async fn an_uninstalled_app_stops_the_upgrade_before_the_bump_and_the_drain() {
         Some(
             World::new()
                 .named(ROAD_REPO)
-                .with_app(ROAD_LOGIN, &provision::github::ROAD_GRANTS),
+                .with_app(ROAD_LOGIN, &provision::releases::ROAD_GRANTS),
         ),
     )
     .await;
@@ -8435,7 +8435,7 @@ async fn a_login_of_a_refused_shape_stops_the_upgrade_before_the_bump_and_the_dr
             Some(
                 World::new()
                     .named(ROAD_REPO)
-                    .with_app(login, &provision::github::ROAD_GRANTS)
+                    .with_app(login, &provision::releases::ROAD_GRANTS)
                     .install(ROAD_REPO, "9876543210"),
             ),
         )
@@ -9161,19 +9161,19 @@ async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_a
 #[test]
 fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
     let f = upgradable("v2.30.0", "v2.31.0");
-    provision::github::prepare_labels(&f, "acme/a").expect("the whole table is held");
+    provision::releases::prepare_labels(&f, "acme/a").expect("the whole table is held");
     let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
         .into_iter()
         .filter(|m| *m != tehas_ports::Mark::Epic)
         .collect();
     f.labels.hold(held);
-    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    let e = provision::releases::prepare_labels(&f, "acme/a").unwrap_err();
     assert!(
         e.contains("holds no") && e.contains("epic"),
         "the row is named: {e}"
     );
     f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
-    let e = provision::github::prepare_labels(&f, "acme/a").unwrap_err();
+    let e = provision::releases::prepare_labels(&f, "acme/a").unwrap_err();
     assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
     assert!(
         e.contains("the App may not make the labels of this repository"),

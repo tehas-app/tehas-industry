@@ -163,7 +163,7 @@ async fn get(url: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .build::<_, Empty<Bytes>>(net::https_only());
     let req = hyper::Request::get(url)
-        .header(hyper::header::USER_AGENT, crate::github::AGENT)
+        .header(hyper::header::USER_AGENT, crate::releases::AGENT)
         .body(Empty::new())
         .map_err(|e| format!("{url}: {e}"))?;
     let answer = client

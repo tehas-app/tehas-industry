@@ -302,7 +302,7 @@ fn settings_with(
     s.workshop = None;
     s.notes = Vec::new();
     s.refused = Default::default();
-    s.github = Some(settings::Github { app_id: 1 });
+    s.github = Some(settings::AdapterApp { app_id: 1 });
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();

@@ -1130,13 +1130,13 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let login = crate::github::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
+            let login = crate::releases::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
             // The login is the fifth line of a push to a release that reads
             // it, the one the machine runs or the one it will follow: one of
             // a shape the line refuses stops the upgrade here, not in the
             // push after the drain.
             let reads = running.as_ref().and_then(|r| r.as_deref());
-            if words.contains(&crate::github::LOGIN_WORD)
+            if words.contains(&crate::releases::LOGIN_WORD)
                 && reads.into_iter().chain([to_now]).any(create::takes_login)
             {
                 create::refuse_bot_login(&login).map_err(Stop::Failed)?;
@@ -1695,7 +1695,7 @@ async fn move_at<R: Runner, B: Backend>(
         // differs, so a resumed upgrade asks them with nothing to send.
         // The repository the settings loaded and checked with every other
         // value, not a second, lenient read of the file.
-        crate::github::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+        crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {

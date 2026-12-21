@@ -310,10 +310,10 @@ fn login(a: Option<&Account>) -> Option<&str> {
     a.map(|a| a.login.as_str())
 }
 
-/// The ticket's live hold, as the queue reads it (`github::hold_of`): its
+/// The ticket's live hold, as the queue reads it (`open_work::hold_of`): its
 /// hold comments against the newest approval mark put on in its history.
 pub fn hold_of(item: &WorkItem) -> Option<Hold> {
-    crate::github::hold_of(item).map(|(h, _)| h)
+    crate::open_work::hold_of(item).map(|(h, _)| h)
 }
 
 /// Whether an action needs an account the factory takes work from: each

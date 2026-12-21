@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use provision::Output;
 use provision::create::Runner;
-use provision::github::{
+use provision::layout::Layout;
+use provision::releases::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
     child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
     files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
     resolve_ref, shown_to_stranger, stranger_site,
 };
-use provision::layout::Layout;
 use sha2::Digest;
 use std::path::Path;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
@@ -318,7 +318,7 @@ fn opened_over(desk: Option<&'static Desked>) -> Result<(), String> {
     let hash = sha2::Sha256::digest(&program);
     let hash = hash.iter().map(|b| format!("{b:02x}")).collect();
     let files = [("tehas-adapter".to_owned(), hash)];
-    let pin = provision::github::Pin {
+    let pin = provision::releases::Pin {
         tag: "v9.9.9".to_owned(),
         files: files.into(),
     };
@@ -343,13 +343,13 @@ fn a_child_too_old_for_the_apps_calls_is_refused_at_its_opening() {
 /// The pin of a pinned folder of the laws' own: one route table member,
 /// its hash whatever the bytes hold, since the lender reads the table; the
 /// opener's hash round stands beside it and checked it before.
-fn table_pin() -> provision::github::Pin {
+fn table_pin() -> provision::releases::Pin {
     let mut files = std::collections::BTreeMap::new();
     files.insert(
         "adapter/dist/routes.json".to_owned(),
         "0".repeat(64), // a shape the pin admits; the lender reads, it does not hash
     );
-    provision::github::Pin {
+    provision::releases::Pin {
         tag: "v0".to_owned(),
         files,
     }
@@ -359,7 +359,7 @@ fn table_pin() -> provision::github::Pin {
 /// without the ones a credential rides to and the one git clones from.
 #[test]
 fn the_hosts_to_reach_are_the_entrys_origins() {
-    let entry = provision::github::vetted_entry().unwrap();
+    let entry = provision::releases::vetted_entry().unwrap();
     let hosts = code_hosts(&entry).unwrap();
     let names: Vec<&str> = hosts.iter().map(|h| h.name.as_str()).collect();
     let origins: Vec<&str> = entry.origins.iter().map(|o| o.host.as_str()).collect();
@@ -376,7 +376,7 @@ fn the_hosts_to_reach_are_the_entrys_origins() {
 /// sign is refused with the plugin's name, and none of the others is given.
 #[test]
 fn an_entrys_host_with_a_shell_sign_is_refused() {
-    let shipped = provision::github::vetted_entry().unwrap();
+    let shipped = provision::releases::vetted_entry().unwrap();
     for bad in ["$(id).example", "a;b", "`id`", "-z"] {
         let mut entry = shipped.clone();
         entry.origins[1].host = bad.to_owned();
@@ -387,8 +387,8 @@ fn an_entrys_host_with_a_shell_sign_is_refused() {
 
 /// The line an unreadable table ends the open on: the lender a folder
 /// of the laws' own should not give when its table does not read.
-fn lender_words(dir: &std::path::Path, pin: &provision::github::Pin) -> String {
-    match provision::github::stranger_lender(dir, pin) {
+fn lender_words(dir: &std::path::Path, pin: &provision::releases::Pin) -> String {
+    match provision::releases::stranger_lender(dir, pin) {
         Ok(_) => panic!("a table that does not read lent a lender"),
         Err(e) => e,
     }
@@ -407,7 +407,7 @@ fn the_opener_hands_a_lender_that_lends_none_and_names_every_origin_host() {
         {"id":"web","host":"127.0.0.1","credential":"none"}]}"#;
     std::fs::create_dir_all(dir.join("adapter/dist")).unwrap();
     std::fs::write(dir.join("adapter/dist/routes.json"), table).unwrap();
-    let lender = match provision::github::stranger_lender(&dir, &table_pin()) {
+    let lender = match provision::releases::stranger_lender(&dir, &table_pin()) {
         Ok(l) => l,
         Err(e) => panic!("a table that reads must give the opener its lender: {e}"),
     };
@@ -450,7 +450,7 @@ fn a_table_that_does_not_read_starts_no_child() {
     // The pin of a folder with no table member: the open names that,
     // and this is the line before Child::start: no child stands.
     let empty = TestDir::new("provision-pin-no-table");
-    let pin = provision::github::Pin {
+    let pin = provision::releases::Pin {
         tag: "v0".to_owned(),
         files: std::collections::BTreeMap::new(),
     };
@@ -691,7 +691,7 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap());
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "github::a_stranger_asks_git", "--nocapture"])
+        .args(["--exact", "releases::a_stranger_asks_git", "--nocapture"])
         .env("PATH", path)
         .env(SAW, &saw)
         .envs(env.iter().copied())

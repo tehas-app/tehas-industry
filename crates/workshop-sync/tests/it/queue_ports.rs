@@ -25,7 +25,7 @@ use tehas_ports::{
 };
 use testing::fake_mcp;
 use workshop_sync::Store;
-use workshop_sync::github::{self, QueueSite, Speaker};
+use workshop_sync::open_work::{self, QueueSite, Speaker};
 
 use crate::support::{REPO, queue_item};
 
@@ -79,7 +79,7 @@ fn status() -> Value {
 async fn sync_over(
     site: Arc<dyn Site>,
     refreshes: &BTreeSet<u64>,
-) -> Result<github::SyncReport, String> {
+) -> Result<open_work::SyncReport, String> {
     sync_ordering(site, refreshes, &Orders::default()).await
 }
 
@@ -88,13 +88,13 @@ async fn sync_ordering(
     site: Arc<dyn Site>,
     refreshes: &BTreeSet<u64>,
     orders: &Orders,
-) -> Result<github::SyncReport, String> {
+) -> Result<open_work::SyncReport, String> {
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status()));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let q = QueueSite::new(site);
     let markers: BTreeSet<String> = ["acme-owner".to_owned()].into();
-    github::sync(
+    open_work::sync(
         &q,
         &mcp,
         REPO,
@@ -103,7 +103,7 @@ async fn sync_ordering(
             epics: Vec::new(),
             loose: Vec::new(),
         },
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &BTreeSet::new(),
             markers: &markers,
@@ -153,9 +153,9 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     let world = busy_world();
     let item = queue_item(&world, 7).unwrap();
     assert!(item.ticket.history.more, "the windows hold more");
-    assert!(github::history_cut(&item));
+    assert!(open_work::history_cut(&item));
     assert!(
-        !github::label_events(&item)
+        !open_work::label_events(&item)
             .iter()
             .any(|e| e.label == queue::ticket::READY),
         "the approval is past the window"
@@ -198,7 +198,7 @@ fn a_full_window_that_holds_every_event_since_the_last_sync_is_read() {
     let world = busy_world();
     let item = queue_item(&world, 7).unwrap();
     let view = queue::View::default();
-    let reads = github::ticket_reads(std::slice::from_ref(&item), &view);
+    let reads = open_work::ticket_reads(std::slice::from_ref(&item), &view);
     // The newest of the full windows' oldest events: each window is
     // taken alone.
     let from = reads[0].cut.iter().copied().max().unwrap();
@@ -239,7 +239,7 @@ fn a_full_window_newer_than_what_was_kept_is_unknown_whatever_the_other_reaches(
         t
     });
     let item = queue_item(&world, 8).unwrap();
-    let reads = github::ticket_reads(std::slice::from_ref(&item), &queue::View::default());
+    let reads = open_work::ticket_reads(std::slice::from_ref(&item), &queue::View::default());
     let read = &reads[0];
     let mut cut = read.cut.clone();
     cut.sort_unstable();
@@ -343,7 +343,7 @@ async fn a_ticket_that_does_not_read_holds_every_ticket_that_names_a_path() {
     let held = &report.held[&6];
     assert_eq!((held.with, held.unread), (4, true), "{held:?}");
     assert_eq!(
-        github::overlap_says(held),
+        open_work::overlap_says(held),
         "it changes src/a.rs, and #4 did not read: the queue cannot say whether #4 changes them too or has work running on them"
     );
     assert_eq!(*orders.asked.lock().unwrap(), ["set [7]"]);
@@ -509,7 +509,7 @@ async fn each_refreshed_changes_files_hold_by_themselves() {
     };
     change(5, &["src/a.rs".to_owned()]);
     change(6, &["src/b.rs".to_owned()]);
-    let past: Vec<String> = (0..=github::FILES_MAX)
+    let past: Vec<String> = (0..=open_work::FILES_MAX)
         .map(|n| format!("gen/{n}.rs"))
         .collect();
     change(7, &past);
@@ -744,7 +744,7 @@ async fn a_ticket_with_six_closers_is_unread_with_the_words_of_a_cut_read() {
     assert!(!report.unread.contains_key(&3), "{:?}", report.unread);
     assert!(!report.open.contains_key(&4), "no row for it either");
     assert_eq!(
-        github::outcome_clause(&report.unread[&4], Speaker::Plain),
+        open_work::outcome_clause(&report.unread[&4], Speaker::Plain),
         "more than the read takes"
     );
 }
@@ -760,11 +760,11 @@ fn a_ticket_that_fails_another_way_is_unread_and_a_gone_one_is_not() {
         (key(6), Err(Outcome::NotFound)),
         (key(7), Err(Outcome::Unread(Unread::Malformed))),
     ]);
-    let (read, unread) = github::split_work(&work);
+    let (read, unread) = open_work::split_work(&work);
     assert!(read.is_empty());
     let words: Vec<(u64, String)> = unread
         .iter()
-        .map(|(n, o)| (*n, github::outcome_clause(o, Speaker::Plain)))
+        .map(|(n, o)| (*n, open_work::outcome_clause(o, Speaker::Plain)))
         .collect();
     assert_eq!(
         words,
@@ -823,7 +823,7 @@ fn every_outcome() -> Vec<Outcome> {
     every
 }
 
-/// The words a person reads of a ticket left out (`github::outcome_clause`
+/// The words a person reads of a ticket left out (`open_work::outcome_clause`
 /// with `Speaker::Plain`, Obeya's `left_out[].why`) are plain: for every way
 /// a read can fail, no path, no link, nothing a token could hide in, and
 /// never the code host's product, since Obeya's words are the tracker's
@@ -831,7 +831,7 @@ fn every_outcome() -> Vec<Outcome> {
 #[test]
 fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
     for o in &every_outcome() {
-        let words = github::outcome_clause(o, Speaker::Plain);
+        let words = open_work::outcome_clause(o, Speaker::Plain);
         assert!(!words.to_lowercase().contains("github"), "{o:?}: {words}");
         assert!(!words.is_empty(), "{o:?}");
         assert!(
@@ -861,7 +861,7 @@ fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
 fn the_operator_words_of_a_failed_read_are_as_they_were() {
     let said: Vec<String> = every_outcome()
         .iter()
-        .map(|o| github::outcome_clause(o, Speaker::Operator))
+        .map(|o| open_work::outcome_clause(o, Speaker::Operator))
         .collect();
     let mut want = vec![
         "GitHub has no such project",

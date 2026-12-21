@@ -4410,7 +4410,7 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
 /// and the managed factory watched through `queue`.
 fn in_process(
     s: &Server,
-    queue: workshop_sync::github::QueueSite,
+    queue: workshop_sync::open_work::QueueSite,
 ) -> (
     workshop_sync::Watched,
     std::path::PathBuf,
@@ -4465,9 +4465,9 @@ fn in_process(
 #[tokio::test]
 async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
     let s = server().await;
-    let queue = workshop_sync::github::QueueSite::new(Arc::new(tehas_ports::fake::FakeSite::new(
-        s.fake.world(),
-    )));
+    let queue = workshop_sync::open_work::QueueSite::new(Arc::new(
+        tehas_ports::fake::FakeSite::new(s.fake.world()),
+    ));
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -4547,9 +4547,9 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
         .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
         .times(1);
-    let queue = workshop_sync::github::QueueSite {
+    let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(faulty),
-        me: workshop_sync::github::Me::unread(|_, _| ()),
+        me: workshop_sync::open_work::Me::unread(|_, _| ()),
     };
     let me = queue.me.clone();
     let (watched, _log, _mcp) = in_process(&s, queue);

@@ -11,7 +11,7 @@
 //! secrets, init, the preflight and the upgrade. Where two private modules
 //! share a word, the root spelling carries the module's word:
 //! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and the
-//! App setup's `github_setup`, `github_check` and the rest.
+//! App setup's `adapter_app_setup`, `github_check` and the rest.
 
 pub mod adapter;
 pub mod creds;
@@ -19,10 +19,10 @@ pub mod init;
 pub mod preflight;
 pub mod upgrade;
 
+mod adapter_app_setup;
 mod bootstrap;
 mod check;
 mod front;
-mod github_setup;
 mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
@@ -33,17 +33,17 @@ mod release;
 mod settings_phase;
 mod skill_repos;
 
+pub use adapter_app_setup::{
+    Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,
+    Stop as GithubStop, check as github_check, check_factory as github_check_factory, code_of,
+    data_link, factory_repos, form_url, manifest, page, repos as github_repos,
+    setup as adapter_app_setup, waiting_for_app_id,
+};
 pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
-pub use github_setup::{
-    Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,
-    Stop as GithubStop, check as github_check, check_factory as github_check_factory, code_of,
-    data_link, factory_repos, form_url, manifest, page, repos as github_repos,
-    setup as github_setup, waiting_for_app_id,
-};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};

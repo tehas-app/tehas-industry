@@ -23,8 +23,8 @@ use industry_host::{
 };
 use provision::Output;
 use provision::create::Runner;
-use provision::github::Proof;
 use provision::layout::{Answers, Layout};
+use provision::releases::Proof;
 use sha2::Digest;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -324,7 +324,7 @@ impl Runner for Fake {
         proof: &Proof,
     ) -> Result<Box<dyn Credentials>, String> {
         if self.real {
-            return provision::github::child_credentials(l, repo, proof);
+            return provision::releases::child_credentials(l, repo, proof);
         }
         if let Some(pin) = &self.shut {
             return shut_port(l, pin, repo, Arc::new(proof.clone()));
@@ -353,7 +353,7 @@ fn shut_port(
     repo: &str,
     holder: Arc<dyn CredentialHolder>,
 ) -> Result<Box<dyn Credentials>, String> {
-    provision::github::child_credentials_of(l, pin, repo, holder, |_, _| {
+    provision::releases::child_credentials_of(l, pin, repo, holder, |_, _| {
         Ok(tehas_adapter_api::direct::direct(Vec::new(), None))
     })
 }
@@ -479,7 +479,7 @@ fn setup_by(
 ) -> (Result<Done, Stop>, String) {
     let mut said = Vec::new();
     let done = on(r, l, |on| {
-        industry_host::github_setup(on, o, p, clock, &mut |m| said.push(m.to_owned()))
+        industry_host::adapter_app_setup(on, o, p, clock, &mut |m| said.push(m.to_owned()))
     });
     let said = said.join("\n");
     let lines: Vec<String> = lock(&r.calls).iter().map(|(l, _)| l.clone()).collect();

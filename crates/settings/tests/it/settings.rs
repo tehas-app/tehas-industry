@@ -7276,7 +7276,7 @@ fn github_section_reads_app_id() {
     let repo = Repo::new();
     repo.factory("acme-web");
     let s = repo.load().unwrap();
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
     assert_eq!(settings::GITHUB_APP_KEY, "INDUSTRY_GITHUB_APP_KEY");
     assert_eq!(settings::GITHUB_CLIENT_ID, "INDUSTRY_GITHUB_CLIENT_ID");
     assert_eq!(
@@ -7505,7 +7505,7 @@ fn both_tables_stand_with_the_new_name_winning_and_the_old_still_said() {
     let (_, old, _) = carried_table_row();
     repo.write("industry.toml", &format!("{text}\n{old}\napp_id = 2\n"));
     let s = repo.load().unwrap();
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
     assert!(
         s.notes.iter().any(|n| *n == carry_note("industry.toml")),
         "{:?}",
@@ -8693,7 +8693,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
     assert_eq!(settings::view::acting_app_id(&s, &f), Ok(1));
-    f.app = Some(settings::FactoryGithub {
+    f.app = Some(settings::FactoryAdapter {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
@@ -8702,7 +8702,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     s.github = None;
     assert_eq!(
         settings::view::acting_app_id(&s, &f),
-        Err(settings::NO_GITHUB.to_owned())
+        Err(settings::NO_ADAPTER.to_owned())
     );
 }
 

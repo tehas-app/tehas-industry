@@ -1087,7 +1087,7 @@ fn a_plan_mark_is_a_planning_flow() {
 
 #[test]
 fn a_pull_request_from_the_history_is_one_on_github_only() {
-    let pr = workshop_sync::pr_of_url("https://github.com/acme/widget/pull/9").unwrap();
+    let pr = workshop_sync::change_of_link("https://github.com/acme/widget/pull/9").unwrap();
     assert_eq!(
         (pr.number(), pr.url()),
         (9, "https://github.com/acme/widget/pull/9")
@@ -1101,13 +1101,13 @@ fn a_pull_request_from_the_history_is_one_on_github_only() {
         "https://github.com/acme/wid get/pull/9",
         "https://github.com/acme/widget/pull/",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad}");
     }
 }
 
 #[test]
 fn a_pull_request_from_the_history_is_its_plain_page_alone() {
-    let pr = workshop_sync::pr_of_url("https://github.com/Acme/Wid_get.2/pull/12").unwrap();
+    let pr = workshop_sync::change_of_link("https://github.com/Acme/Wid_get.2/pull/12").unwrap();
     assert_eq!(
         (pr.number(), pr.url()),
         (12, "https://github.com/Acme/Wid_get.2/pull/12")
@@ -1128,7 +1128,7 @@ fn a_pull_request_from_the_history_is_its_plain_page_alone() {
         "https://github.com/acme/widget/pull/9\n",
         "https://github.com/acme/widget/pull/-9",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad:?}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad:?}");
     }
 }
 
@@ -1137,7 +1137,7 @@ fn a_pull_request_from_the_history_is_its_plain_page_alone() {
 #[test]
 fn a_pull_request_number_is_at_most_nine_digits_and_its_names_are_names() {
     let url = "https://github.com/acme/widget/pull/999999999";
-    let pr = workshop_sync::pr_of_url(url).expect("nine digits");
+    let pr = workshop_sync::change_of_link(url).expect("nine digits");
     assert_eq!((pr.number(), pr.url()), (999_999_999, url));
     for bad in [
         "https://github.com/../widget/pull/9",
@@ -1146,7 +1146,7 @@ fn a_pull_request_number_is_at_most_nine_digits_and_its_names_are_names() {
         "https://github.com/acme/widget/pull/007",
         "https://github.com/acme/widget/pull/1000000000",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad}");
     }
 }
 

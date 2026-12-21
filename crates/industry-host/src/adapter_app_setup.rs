@@ -9,7 +9,7 @@
 //! browser that refuses such links. The site sends the owner back to their
 //! own account's page with `?code=`, which they paste here. The site is
 //! asked through child hosts of the pinned adapter alone
-//! ([`provision::github::child_credentials`]), and the addresses a person is
+//! ([`provision::releases::child_credentials`]), and the addresses a person is
 //! sent to are the pages of the vetted entry.
 //!
 //! The site gives the key of a new app once. So all that can refuse is asked
@@ -35,8 +35,8 @@ use super::creds;
 use super::prompt::Prompt;
 use super::settings_phase;
 use provision::create::Runner;
-use provision::github::Proof;
 use provision::layout::Layout;
+use provision::releases::Proof;
 
 /// How often the wizard asks for the installation, and for how long. One of
 /// the questions of each ask goes out with no credential, and the site takes
@@ -127,7 +127,7 @@ fn address(
     if !is_login(name) {
         return Err(format!("{name:?} is not an account name"));
     }
-    Ok(page(&provision::github::vetted_entry()?.reach, name)?)
+    Ok(page(&provision::releases::vetted_entry()?.reach, name)?)
 }
 
 /// Where the site takes a manifest: an organisation's settings, or the

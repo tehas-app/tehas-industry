@@ -8,8 +8,8 @@
 //!
 //! The rest the workshop reads stays at the crate's root, each for another
 //! reason. `[workshop]`, `[gateway]` and the pools are sections
-//! other crates read too. `app_id` and its message `NO_GITHUB` are how
-//! every command finds the app's ID, and the private `github_app_id` is how
+//! other crates read too. `app_id` and its message `NO_ADAPTER` are how
+//! every command finds the app's ID, and the private `adapter_app_id` is how
 //! Obeya's view reaches it.
 //! `command_timeout` is a check the loader runs on each factory's
 //! `millwright.env`, and the loader never imports from a view.

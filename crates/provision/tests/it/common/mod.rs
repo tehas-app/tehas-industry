@@ -872,7 +872,7 @@ impl OwnApp {
     pub fn port(
         &self,
         repo: &str,
-        proof: &provision::github::Proof,
+        proof: &provision::releases::Proof,
     ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
         if let Some(why) = self.shut.lock().unwrap().clone() {
             return Err(why);
@@ -891,7 +891,7 @@ impl OwnApp {
 
 /// The ID `proof` is signed for, its signature held to the key of the
 /// factory's own app in these laws.
-fn signer(proof: &provision::github::Proof) -> String {
+fn signer(proof: &provision::releases::Proof) -> String {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use tehas_ports::CredentialHolder;
