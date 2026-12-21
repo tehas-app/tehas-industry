@@ -20,7 +20,7 @@ sudo industry init
 
 `latest` names the newest stable release, never a beta or a release
 candidate. To try a pre-release on a test host, write its tag in the `tag=`
-line, for example `tag=v2.2.0-beta.4`, and run the rest as it stands.
+line, for example `tag=v2.2.0-beta.5`, and run the rest as it stands.
 
 The installer runs only once its signature holds with industry's release
 key (`deploy/minisign.pub`) and its trusted comment names the tag it was
@@ -811,8 +811,8 @@ client ID and secret:
 | Secret | Value |
 | --- | --- |
 | `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, read until 2.3 | the base64 of the `.pem` file GitHub gave |
-| `INDUSTRY_GITHUB_CLIENT_ID` | the app's client ID |
-| `INDUSTRY_GITHUB_CLIENT_SECRET` | a client secret made on the app's page |
+| `INDUSTRY_ADAPTER_CLIENT_ID`, or the older `INDUSTRY_GITHUB_CLIENT_ID`, read until 2.3 | the app's client ID |
+| `INDUSTRY_ADAPTER_CLIENT_SECRET`, or the older `INDUSTRY_GITHUB_CLIENT_SECRET`, read until 2.3 | a client secret made on the app's page |
 
 Nothing else is configured. Industry looks up the login (`GET /app`), the
 installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
@@ -1467,7 +1467,7 @@ upgrade ends with an error that names each one left and the command that
 stops it. When the container's own rows cannot be read, the workshop's rows
 in the host's rows file name its adapter hosts; when those name none, the
 error gives the command below that stops every one in the container. A
-host that went back to 2.1 before v2.2.0-rc.1 still runs them: stop them by hand, on the host
+host that went back to 2.1 before v2.2.0-beta.5 still runs them: stop them by hand, on the host
 
 ```sh
 for u in /etc/systemd/system/industry-adapter@*.service; do
@@ -1619,24 +1619,32 @@ INDUSTRY_ADAPTER_APP_KEY is not set: printf '%s' "$VALUE" | sudo industry secret
 The notice, not the doctor, tells a key that still stands under the old
 name.
 
-A host that has moved the key sets it under the old name again before
-going back to 2.1, since 2.1 reads that name alone. A host that has not
-moved it has nothing to do. With the `app.pem` of the move, or another
-new key from the app's page:
+A host that has moved the key goes back to 2.1 with no step of its own
+first. Before anything else changes, the way back writes the key under
+the old name, which 2.1 reads alone, with the value 2.2 acts with, and
+says so on the terminal, never the value:
 
 ```
-base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
 sudo industry upgrade --version <the 2.1 tag> --force
 ```
 
-While both names are set, 2.2 reads the new one and 2.1 the old one.
-Unset the old name again once the host runs 2.2. A host that goes back
-without it has no key for 2.1: its gateway mints no token, so a factory's
-ask for one is answered 503 `not-served`, and 2.1's `workshop create`
-stops with `INDUSTRY_GITHUB_APP_KEY is not in industry's secrets`. With a
-workshop, the downgrade then ends with `the workshop's container did not
-report taking it`. Set the key under the old name and run `sudo industry
-workshop create` to mend it.
+```
+INDUSTRY_GITHUB_APP_KEY set in industry.env with the value of INDUSTRY_ADAPTER_APP_KEY: <the 2.1 tag> reads the old name alone
+```
+
+Where the old name held another value, the line says `replaced` in place
+of `set`. The client ID and secret set under their new names are written
+and said the same way. A host that has not moved the key, or whose old
+name holds the same value, has nothing written and sees no such line.
+Both names may stay set: 2.1 reads the old one, and 2.2 the new one,
+with no notice, once the host runs 2.2 again. Where it cannot write
+`industry.env`, the upgrade stops with nothing changed and names each
+old name to set; with the `app.pem` of the move, or another new key from
+the app's page, set the key and run the upgrade again:
+
+```
+base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
+```
 
 ### Skills from other repositories
 
@@ -2030,8 +2038,8 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    yourself:
 
    ```
-   sudo industry secrets set INDUSTRY_GITHUB_CLIENT_ID
-   sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET
+   sudo industry secrets set INDUSTRY_ADAPTER_CLIENT_ID
+   sudo industry secrets set INDUSTRY_ADAPTER_CLIENT_SECRET
    ```
 
    Any GitHub account may sign in. Reading a page of a private factory needs
