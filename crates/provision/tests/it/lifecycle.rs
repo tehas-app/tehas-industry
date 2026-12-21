@@ -7019,7 +7019,7 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
     }
     // --to was held to this before; a host that runs from a checkout can be
     // sent below 2.2 by the newest release too.
-    if target != installed && crate::releases::names_upstream() {
+    if target != installed && crate::github::names_upstream() {
         if let Some(words) = super::way::back(&target, super::way::running(host)) {
             tell(&words);
             return 78;
@@ -7495,7 +7495,7 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
     // v2.2 while instance.env names an upstream, is asked only of a target
     // that is not the version installed, so a rerun at its own tag never
     // reaches it.
-    let back = "if target != installed && crate::releases::names_upstream() {\n        \
+    let back = "if target != installed && crate::github::names_upstream() {\n        \
                 if let Some(words) = super::way::back(&target, super::way::running(host)) {";
     assert!(
         go.contains(back),
